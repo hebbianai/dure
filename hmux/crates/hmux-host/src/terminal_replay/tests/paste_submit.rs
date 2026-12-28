@@ -614,3 +614,269 @@ fn qwen_after_focus_out_needs_a_recognisable_footer_below_the_empty_editor() {
         assert_eq!(replay.at_empty_qwen_editor(), empty, "{footer}");
     }
 }
+
+// Goose 1.64.0 and Hermes v1.1.2. Restore cursor and mode changes omitted
+// from the recorded text. Hermes parks its hidden cursor at the left margin
+// on a suggestion, even after focus-out.
+const RECORDED: &str = include_str!("recorded/goose-hermes.txt");
+const HINT: &str = "   Ctrl+P expand paste to read / edit";
+const LABEL_SEVEN: &str = "[[ ZQfirst1x7 QLINE.. [7 lines] .. QLINE4 QLINE5 QLINE6 QLINE7 ]]";
+const FIRST_SEVEN: &str = "ZQfirst1x7\nQLINE2\nQLINE3\nQLINE4\nQLINE5\nQLINE6\nQLINE7";
+
+fn hermes_frame(status: &str, body: &str, hint: bool) -> Vec<u8> {
+    let last = 40 - usize::from(hint);
+    let start = last - body.matches('\n').count();
+    let column = body.split('\n').next_back().unwrap().chars().count() + 4;
+    let cursor = if body.starts_with("Try \"")
+        || matches!(body, "Ctrl+C to interrupt…" | "Ask me anything…")
+    {
+        "\x1b[?25l\x1b[40;1H".to_owned()
+    } else {
+        format!("\x1b[?25h\x1b[{last};{column}H")
+    };
+    let body = body.replace('\n', "\r\n   ");
+    let footer = if hint {
+        format!("\r\n{HINT}")
+    } else {
+        String::new()
+    };
+    format!(
+        "\x1b[?2004h\x1b[H\x1b[2J\x1b[{};1H{status}\r\n ❯ {body}{footer}{cursor}",
+        start - 1
+    )
+    .into_bytes()
+}
+
+const READY: &str = " ─ ready │ gpt 4o │ 2 sessions ─ ~/room";
+const BUSY: &str = " ─ ヽ(>∀<☆)☆ ruminating…    · 0s │ gpt";
+
+#[test]
+fn hermes_waits_for_the_session_then_for_the_exact_paste_and_its_hint() {
+    assert!(RECORDED.contains(&format!(" ❯ {LABEL_SEVEN}\n{HINT}")));
+    let starting = RECORDED
+        .lines()
+        .find(|s| s.contains("summoning hermes"))
+        .unwrap();
+    for width in [40, 100] {
+        let wrapped = if width == 40 {
+            "[[ ZQfirst1x7 QLINE.. [7 lines] ..\n QLINE4 QLINE5 QLINE6 QLINE7 ]]"
+        } else {
+            LABEL_SEVEN
+        };
+        let long = "q".repeat(600);
+        let rows = long
+            .as_bytes()
+            .chunks(usize::from(width - 6))
+            .map(|s| std::str::from_utf8(s).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let large = format!("ZQbusy1x3000{}", "q".repeat(2988));
+        let large_label = if width == 40 {
+            "[[ ZQbusy1x3000qqqq.. [1 lines] ..\n qqqqqqqqqqqqqqqqqqqqqqqqqqqq ]]"
+        } else {
+            "[[ ZQbusy1x3000qqqq.. [1 lines] .. qqqqqqqqqqqqqqqqqqqqqqqqqqqq ]]"
+        };
+        for (text, body, hint) in [
+            (SHORT, SHORT, false),
+            (
+                "ZQrest1x3\nQLINE2\nQLINE3",
+                "ZQrest1x3\nQLINE2\nQLINE3",
+                false,
+            ),
+            (FIRST_SEVEN, wrapped, true),
+            (SEVEN, "[[ 1 2 3 4 5 6 7 [7 lines] ]]", true),
+            (long.as_str(), rows.as_str(), false),
+            (large.as_str(), large_label, true),
+        ] {
+            let mut replay = ready("hermes", width, false);
+            if width == 100 {
+                draws(
+                    &mut replay,
+                    &hermes_frame(starting, "Try \"how does the config loader work?\"", false),
+                );
+                assert!(replay.startup_editor_pending());
+                assert!(!replay.input_reserved_for_person());
+            }
+            let empty = hermes_frame(READY, "Try \"explain this codebase\"", false);
+            draws(&mut replay, &empty);
+            assert!(!replay.startup_editor_pending());
+            let paste = replay
+                .deferred_paste(text)
+                .expect("even a short Hermes paste waits");
+            let id = replay.record_deferred_paste(paste).unwrap();
+            let now = Instant::now();
+            replay
+                .ingest_output_at(&hermes_frame(READY, body, hint), now)
+                .unwrap();
+            assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+            assert!(!replay.claim_resubmit(now + LATER));
+            assert_eq!(
+                replay.deferred_enter(id, now + Duration::from_millis(149)),
+                Some(false)
+            );
+            assert_eq!(
+                replay.deferred_enter(id, now + Duration::from_millis(150)),
+                Some(true),
+                "{body}"
+            );
+            replay
+                .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+                .unwrap();
+            assert_eq!(replay.deferred_enter(id, now + LATER), None);
+            assert!(replay.input_reserved_for_person());
+            draws(&mut replay, &hermes_frame(READY, "", false));
+            assert!(!replay.input_reserved_for_person());
+            assert!(!replay.claim_resubmit(now + LATER));
+        }
+    }
+}
+
+#[test]
+fn hermes_never_submits_an_orphan_or_someone_elses_text() {
+    for (body, hint) in [
+        (LABEL_SEVEN, false),
+        (
+            "[[ ZQfirst1x7 QLINE.. [8 lines] .. QLINE4 QLINE5 QLINE6 QLINE7 ]]",
+            true,
+        ),
+        ("someone else", false),
+    ] {
+        let mut replay = ready("hermes", 100, false);
+        draws(&mut replay, &hermes_frame(READY, "", false));
+        let paste = replay.deferred_paste(FIRST_SEVEN).unwrap();
+        let id = replay.record_deferred_paste(paste).unwrap();
+        draws(&mut replay, &hermes_frame(READY, LABEL_SEVEN, true));
+        draws(&mut replay, &hermes_frame(READY, body, hint));
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + LATER),
+            Some(true)
+        );
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+}
+
+#[test]
+fn hermes_pauses_over_a_dialog_and_a_persons_key_cancels_the_enter() {
+    let mut replay = ready("hermes", 40, true);
+    draws(
+        &mut replay,
+        &hermes_frame(BUSY, "Ctrl+C to interrupt…", false),
+    );
+    let paste = replay.deferred_paste(SHORT).unwrap();
+    let id = replay.record_deferred_paste(paste).unwrap();
+    let draft = hermes_frame(BUSY, SHORT, false);
+    draws(&mut replay, &draft);
+    let now = Instant::now() + LATER;
+    assert_eq!(replay.deferred_enter(id, now), Some(true));
+    replay.ingest_output_at(DIALOG, now).unwrap();
+    assert_eq!(replay.deferred_enter(id, now + LATER), Some(false));
+    replay.ingest_output_at(&draft, now + LATER).unwrap();
+    assert_eq!(replay.deferred_enter(id, now + LATER), Some(false));
+    replay.record_controller_key_input();
+    draws(&mut replay, &draft);
+    assert_eq!(replay.deferred_enter(id, now + 2 * LATER), None);
+}
+
+#[test]
+fn goose_needs_the_live_readline_prompt_and_never_repeats_a_submit() {
+    let (usage, hint) = RECORDED
+        .split_once("\n\n")
+        .unwrap()
+        .0
+        .split_once("\n> ")
+        .unwrap();
+    for width in [40, 100] {
+        let mut replay = ready("goose", width, false);
+        let empty = format!("\x1b[H\x1b[2J{usage}\r\n> \x1b[2m{hint}\x1b[0m\r\x1b[2C");
+        draws(&mut replay, empty.as_bytes());
+        assert!(replay.startup_editor_pending());
+        assert!(!replay.input_reserved_for_person());
+        draws(&mut replay, b"\x1b[?2004h");
+        assert!(!replay.startup_editor_pending());
+        // Real input moved back to column two can spell the same hint.
+        let typed = empty.replace("\x1b[2m", "");
+        draws(&mut replay, typed.as_bytes());
+        assert!(replay.startup_editor_pending());
+        draws(&mut replay, empty.as_bytes());
+        draws(&mut replay, b"\x1b[?2004l");
+        assert!(replay.startup_editor_pending());
+        draws(&mut replay, b"\x1b[?2004h");
+        draws(&mut replay, DIALOG);
+        assert!(replay.startup_editor_pending());
+        draws(&mut replay, empty.as_bytes());
+        replay
+            .record_written_submit(
+                SubmitWrite::Admitted,
+                ProgramStatusRead::Settled,
+                None,
+                Some(SHORT),
+            )
+            .unwrap();
+        assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+        draws(&mut replay, b"\r\x1b[K> Send one messagez");
+        assert!(replay.startup_editor_pending());
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+        draws(&mut replay, b"\x1b[?2004l\r\nOK");
+        assert!(replay.startup_editor_pending());
+        draws(&mut replay, empty.as_bytes());
+        draws(&mut replay, b"\x1b[?2004h");
+        assert!(!replay.input_reserved_within(DraftGuardScope::OverDraft));
+        assert!(!replay.startup_editor_pending());
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+}
+
+#[test]
+fn hermes_knows_its_other_launch_hints_only_with_the_parked_cursor() {
+    for hint in [
+        "Ask me anything…",
+        "Try \"/help\" for commands",
+        "Try \"how does the config loader",
+    ] {
+        let mut replay = ready("hermes", 40, false);
+        draws(&mut replay, &hermes_frame(READY, hint, false));
+        assert!(!replay.startup_editor_pending());
+        draws(&mut replay, b"\x1b[?25h\x1b[40;4H");
+        assert!(
+            replay.startup_editor_pending(),
+            "a person moved to the start of a draft"
+        );
+    }
+}
+
+#[test]
+fn hermes_after_focus_out_parks_the_cursor_before_the_empty_marker() {
+    let mut replay = ready("hermes", 40, false);
+    draws(&mut replay, &hermes_frame(READY, "", false));
+    draws(&mut replay, b"\x1b[?25l\x1b[40;1H");
+    assert!(!replay.startup_editor_pending());
+    let paste = replay.deferred_paste(SHORT).unwrap();
+    let id = replay.record_deferred_paste(paste).unwrap();
+    draws(&mut replay, &hermes_frame(READY, SHORT, false));
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + LATER),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_reported_question_over_the_same_hermes_editor_forbids_enter() {
+    let mut replay = ready("hermes", 100, false);
+    draws(&mut replay, &hermes_frame(READY, "", false));
+    let paste = replay.deferred_paste(SHORT).unwrap();
+    let id = replay.record_deferred_paste(paste).unwrap();
+    draws(&mut replay, &hermes_frame(READY, SHORT, false));
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::new(
+            AgentRuntimeLifecycle::Running,
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::InputRequired,
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + LATER),
+        Some(true)
+    );
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+}

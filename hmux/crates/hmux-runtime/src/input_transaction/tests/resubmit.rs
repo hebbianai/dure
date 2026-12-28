@@ -128,12 +128,12 @@ fn the_persons_key_after_the_claim_keeps_the_hosts_enter_out() {
     assert_eq!(writes, [b" now".to_vec()]);
 }
 
-fn qwen_host() -> SessionHost {
-    let mut host = host(true);
+fn editor_host(provider: &str, bracketed: bool) -> SessionHost {
+    let mut host = host(bracketed);
     host.observe_provider_conversation_identity(
         &fence(),
         ProviderConversationIdentityObservation::new(
-            "qwen-code",
+            provider,
             "conversation-1",
             ProviderConversationIdentitySource::ProviderEvent,
         ),
@@ -144,6 +144,11 @@ fn qwen_host() -> SessionHost {
         AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
     )
     .unwrap();
+    host
+}
+
+fn qwen_host() -> SessionHost {
+    let mut host = editor_host("qwen-code", true);
     let rule = "─".repeat(80);
     host.ingest_output(
         &fence(),
@@ -228,6 +233,10 @@ fn a_collapsed_paste_is_not_a_written_submit() {
 }
 
 fn existing_qwen_prompt(text: &[u8]) -> InputIntent {
+    editor_prompt("qwen-code", text)
+}
+
+fn editor_prompt(provider: &str, text: &[u8]) -> InputIntent {
     let mut input = existing_prompt(text, "conversation-1");
     let Some(input_intent::Intent::AgentPrompt(prompt)) = &mut input.intent else {
         unreachable!()
@@ -236,7 +245,7 @@ fn existing_qwen_prompt(text: &[u8]) -> InputIntent {
     else {
         unreachable!()
     };
-    target.expected_provider_id = "qwen-code".into();
+    target.expected_provider_id = provider.into();
     input
 }
 
@@ -594,4 +603,282 @@ fn windows_waits_for_the_reader_before_enter_and_rechecks_the_restored_editor() 
         task.join().unwrap();
         assert!(rx.try_recv().is_err());
     });
+}
+
+const GOOSE: &str =
+    "  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ 0% 22/128k\r\n> \x1b[2mEnter to send · Ctrl+J newline\x1b[0m\r\x1b[2C";
+const HERMES: &str = "\x1b[23;1H ─ ready │ gpt 4o │ 1s │ voice off\r\n ❯ ";
+
+#[test]
+fn goose_and_hermes_refuse_before_any_byte_without_an_open_empty_editor() {
+    for (provider, screen, bracketed) in [
+        ("goose", GOOSE, false),
+        ("goose", "OK2", true),
+        ("goose", "> ", true),
+        ("hermes", HERMES, false),
+        (
+            "hermes",
+            "\x1b[23;1H ─ summoning hermes… │  │ voice off\r\n ❯ ",
+            true,
+        ),
+        ("hermes", "unknown", true),
+    ] {
+        let mut host = editor_host(provider, bracketed);
+        host.ingest_output(&fence(), screen.as_bytes()).unwrap();
+        for input in [
+            draft_guarded(b"hello", true),
+            over_draft(b"hello", true),
+            editor_prompt(provider, b"hello"),
+        ] {
+            let prompt = matches!(input.intent, Some(input_intent::Intent::AgentPrompt(_)));
+            let check = if prompt {
+                admission(&input)
+            } else {
+                guarded_admission(&input)
+            };
+            let result = apply_input_transaction_with_actor(
+                &mut host,
+                &fence(),
+                &mut SubmitScanner::default(),
+                PtyInput::Structured(&input),
+                ControllerInputEffect::DraftCapable,
+                check,
+                None,
+                |_| panic!("no bytes before {provider} is ready"),
+            )
+            .unwrap();
+            assert_eq!(
+                result.outcome,
+                InputTransactionOutcome::NotWritten(if prompt {
+                    OperationReceiptReason::AgentRuntimeChanged
+                } else {
+                    OperationReceiptReason::UnsubmittedDraft
+                })
+            );
+            assert!(result.admitted_agent_runtime_revision.is_none());
+            assert!(result.runtime_state.is_none());
+            assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
+        }
+    }
+}
+
+#[test]
+fn goose_rechecks_paste_mode_at_the_first_byte_and_keeps_the_submit_together() {
+    let mut host = editor_host("goose", true);
+    host.ingest_output(&fence(), GOOSE.as_bytes()).unwrap();
+    let input = draft_guarded(b"hello", true);
+    let mut pending = PreparedInput::new(
+        &mut host,
+        &fence(),
+        PtyInput::Structured(&input),
+        ControllerInputEffect::DraftCapable,
+        guarded_admission(&input),
+    )
+    .unwrap();
+    host.ingest_output(&fence(), b"\x1b[?2004l").unwrap();
+    let mut scanner = SubmitScanner::default();
+    let step = pending
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |_| panic!("Goose has left raw mode"),
+        )
+        .unwrap();
+    assert!(matches!(
+        step,
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft),
+            ..
+        })
+    ));
+    host.ingest_output(&fence(), b"\x1b[?2004h").unwrap();
+    let mut bytes = vec![];
+    let result = pending
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |b| {
+                bytes.push(b.to_vec());
+                PtyWriteOutcome::from_progress(b.len(), b.len(), Ok(()))
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        result,
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::Written,
+            ..
+        })
+    ));
+    assert_eq!(bytes, [b"\x1b[200~hello\x1b[201~\r".to_vec()]);
+}
+
+#[test]
+fn hermes_keeps_one_transaction_across_the_body_and_the_settled_enter() {
+    for input in [
+        draft_guarded(b"hello", true),
+        editor_prompt("hermes", b"hello"),
+    ] {
+        let mut host = editor_host("hermes", true);
+        host.ingest_output(&fence(), HERMES.as_bytes()).unwrap();
+        let check = if matches!(input.intent, Some(input_intent::Intent::AgentPrompt(_))) {
+            admission(&input)
+        } else {
+            guarded_admission(&input)
+        };
+        let mut pending = PreparedInput::new(
+            &mut host,
+            &fence(),
+            PtyInput::Structured(&input),
+            ControllerInputEffect::DraftCapable,
+            check,
+        )
+        .unwrap();
+        let mut scanner = SubmitScanner::default();
+        let mut bytes = vec![];
+        let mut write = |b: &[u8]| {
+            bytes.push(b.to_vec());
+            PtyWriteOutcome::from_progress(b.len(), b.len(), Ok(()))
+        };
+        let step = pending
+            .advance(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                ProgramStatusRead::Settled,
+                &mut write,
+            )
+            .unwrap();
+        assert!(matches!(step, InputStep::Pending(None)));
+        host.ingest_output(&fence(), b"hello").unwrap();
+        std::thread::sleep(Duration::from_millis(160));
+        let step = pending
+            .advance(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                ProgramStatusRead::Unsettled,
+                |_| panic!("reader still publishing"),
+            )
+            .unwrap();
+        assert!(matches!(step, InputStep::Pending(None)));
+        let step = pending
+            .advance(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                ProgramStatusRead::Settled,
+                &mut write,
+            )
+            .unwrap();
+        assert!(matches!(
+            step,
+            InputStep::Complete(InputTransaction {
+                outcome: InputTransactionOutcome::Written,
+                ..
+            })
+        ));
+        assert_eq!(bytes, [b"\x1b[200~hello\x1b[201~".to_vec(), b"\r".to_vec()]);
+        assert!(
+            !host
+                .claim_resubmit(&fence(), Instant::now() + LATER)
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn an_unpublished_frame_stops_the_first_byte_even_over_a_visible_empty_editor() {
+    for (provider, screen) in [("goose", GOOSE), ("hermes", HERMES)] {
+        let mut host = editor_host(provider, true);
+        host.ingest_output(&fence(), screen.as_bytes()).unwrap();
+        let input = draft_guarded(b"hello", true);
+        let mut pending = PreparedInput::new(
+            &mut host,
+            &fence(),
+            PtyInput::Structured(&input),
+            ControllerInputEffect::DraftCapable,
+            guarded_admission(&input),
+        )
+        .unwrap();
+        let step = pending
+            .advance(
+                &mut host,
+                &fence(),
+                &mut SubmitScanner::default(),
+                ProgramStatusRead::Unsettled,
+                |_| panic!("a pending redraw could be a dialog"),
+            )
+            .unwrap();
+        assert!(matches!(
+            step,
+            InputStep::Complete(InputTransaction {
+                outcome: InputTransactionOutcome::NotWritten(
+                    OperationReceiptReason::UnsubmittedDraft
+                ),
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn a_python_hermes_launch_can_finish_a_guarded_paste_without_a_process_report() {
+    let mut host = host(true);
+    host.expect_sender_editor(&fence(), "hermes").unwrap();
+    assert!(
+        host.input_reserved_within(&fence(), hmux_host::terminal_replay::DraftGuardScope::Whole)
+            .unwrap()
+    );
+    assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
+    host.ingest_output(&fence(), HERMES.as_bytes()).unwrap();
+    let input = draft_guarded(b"hello", true);
+    let mut pending = PreparedInput::new(
+        &mut host,
+        &fence(),
+        PtyInput::Structured(&input),
+        ControllerInputEffect::DraftCapable,
+        guarded_admission(&input),
+    )
+    .unwrap();
+    let mut scanner = SubmitScanner::default();
+    let step = pending
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |bytes| {
+                assert_eq!(bytes, b"\x1b[200~hello\x1b[201~");
+                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+            },
+        )
+        .unwrap();
+    assert!(matches!(step, InputStep::Pending(None)));
+    host.ingest_output(&fence(), b"hello").unwrap();
+    std::thread::sleep(Duration::from_millis(160));
+    let step = pending
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |bytes| {
+                assert_eq!(bytes, b"\r");
+                PtyWriteOutcome::from_progress(1, 1, Ok(()))
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        step,
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::Written,
+            runtime_state: None,
+            ..
+        })
+    ));
 }
