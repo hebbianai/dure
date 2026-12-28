@@ -463,4 +463,7 @@ INSERT INTO child_result_terminal_deliveries (outcome_id, message_id)
 VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-results.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
 
 -- step 112 -> 113
+INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
+
+-- step 113 -> 114
 UPDATE agent_spawn_events SET started_by_agent = 1 WHERE sequence = 1;

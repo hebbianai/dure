@@ -28,6 +28,7 @@ import {
 	credentialSwitcherLabel,
 } from "@/lib/agents/credentialSwitcherLabel";
 import {
+	isOccupiedFolderFailure,
 	isSwitchNotFailed,
 	isSwitchReplaceable,
 	isSwitchUnderWay,
@@ -96,6 +97,11 @@ interface AgentCredentialSwitcherProps {
 	/** The account on this computer a failed switch was moving to, and its
 	 * sign-in, offered beside a failure that found it signed out (#2662). */
 	signInTarget?: { name: string; signIn: () => void };
+	/** Recovery action offered beside an occupied-folder conflict (#3530):
+	 * switch to the backend-suggested alternative account with room. */
+	folderConflict?: {
+		switchAlternative: { id: string; name: string };
+	};
 	/** Lets the owning pane open the menu, e.g. from a sign-in recovery. */
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
@@ -134,6 +140,7 @@ export function AgentCredentialSwitcher({
 	servers,
 	onManageAccounts,
 	signInTarget,
+	folderConflict,
 	open: controlledOpen,
 	onOpenChange,
 	variant = "toolbar",
@@ -160,6 +167,10 @@ export function AgentCredentialSwitcher({
 	// sign-in under the failure (#2662).
 	const signedOut =
 		signInTarget && targetSignedOutFailure(settled, signInTarget.name);
+	const occupiedFolder = isOccupiedFolderFailure(settled);
+	const occupiedAlternative = occupiedFolder
+		? folderConflict?.switchAlternative
+		: undefined;
 	const failure = missingLogin || signedOut || settled;
 	const named = (account: AccountChoice) => ({
 		id: account.id,
@@ -261,7 +272,9 @@ export function AgentCredentialSwitcher({
 				label.state !== "ready" ? (
 					<>
 						<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
-							{label.header}
+							{occupiedFolder && !occupiedAlternative
+								? `${label.header} ${t("agents.accountSwitch.chooseOrAdd")}`
+								: label.header}
 						</DropdownMenuLabel>
 						{missingLogin && (
 							<>
@@ -281,6 +294,22 @@ export function AgentCredentialSwitcher({
 									<span className="text-xs">
 										{t("agents.chat.recovery.signInTo", {
 											account: signInTarget?.name ?? "",
+										})}
+									</span>
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
+							</>
+						)}
+						{occupiedAlternative && (
+							<>
+								<DropdownMenuItem
+									disabled={mutationDisabled}
+									onSelect={() => switchAccount(occupiedAlternative.id)}
+								>
+									<KeyRound />
+									<span className="text-xs">
+										{t("work.new.switchAccount", {
+											account: occupiedAlternative.name,
 										})}
 									</span>
 								</DropdownMenuItem>

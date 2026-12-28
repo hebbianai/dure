@@ -25,11 +25,11 @@ vi.mock("@/components/agents/RecoveryPinMenuItem", () => ({
 	RecoveryPinMenuItem: () => null,
 }));
 
-const accounts = ["home", "work"].map(
+const accounts = ["home", "work", "spare"].map(
 	(id): AccountProfile => ({
 		id,
 		provider: "codex",
-		name: id === "home" ? "Home" : "Work",
+		name: id === "home" ? "Home" : id === "work" ? "Work" : "Spare",
 		dir: `/accounts/codex-${id}`,
 	}),
 );
@@ -48,7 +48,7 @@ const port = {
 };
 
 function Control() {
-	const { switcher, dialog } = useAgentAccountSwitch({
+	const { switcher, dialog, confirmation } = useAgentAccountSwitch({
 		agent,
 		binding,
 		port,
@@ -58,6 +58,7 @@ function Control() {
 	return (
 		<>
 			{switcher && <AgentCredentialSwitcher {...switcher} />}
+			{confirmation}
 			{dialog}
 		</>
 	);
@@ -72,12 +73,13 @@ const openMenu = () =>
 
 /** The backend's words for the new account's folder (provider-profile). */
 const check =
-	"credential_overlay_wrong_type: the account folder has its own skills where Dure links the shared ones from the provider's home; move them out of the folder and try again";
+	"credential_overlay_wrong_type: the account folder has its own skills where Dure links the shared ones from the provider's home; leave them intact; use another account or add a new one";
 
-describe("a switch to an account whose folder has entries of its own (#2733)", () => {
+describe("a switch to an account whose folder has entries of its own (#2733, #3530)", () => {
 	beforeEach(() => {
 		get.mockReset().mockResolvedValue({
 			ownConversations: [],
+			blockedProfiles: [],
 			profiles: [],
 			policy: null,
 		});
@@ -93,26 +95,31 @@ describe("a switch to an account whose folder has entries of its own (#2733)", (
 	});
 	afterEach(cleanup);
 
-	for (const [from, refusal] of [
-		// The backend keeps the registry's code and names the check.
+	for (const [from, refusal, expectsAlternative] of [
+		// The backend keeps the registry's code and names the check and
+		// authoritative alternative from provider_recovery_api::suggested.
 		[
 			"the backend",
 			new DureBackendRequestError(
 				"provider_credential_profile_unavailable",
 				check,
 				{ kind: "operation", disposition: "retry_same" },
+				{ reasonCheck: "credential_overlay_wrong_type", alternative: "spare" },
 			),
+			true,
 		],
-		// This computer prepared the folder itself.
-		["this computer", new Error(check)],
+		// Older backend or local preparation without details.alternative: still
+		// offers separate sign-in without inventing an unverified alternative.
+		["this computer", new Error(check), false],
 	] as const) {
-		it(`names the folder and what to do in the menu, refused by ${from}`, async () => {
+		it(`names the folder and offers safe recovery in the menu, refused by ${from}`, async () => {
 			port.switch.mockRejectedValue(refusal);
 			render(<Control />);
 			openMenu();
 			fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
 			await waitFor(() => expect(port.switch).toHaveBeenCalledWith("work"));
-			const said = t("agents.accountSwitch.accountFolder", {
+			const said = t("agents.accountSwitch.accountFolderNamed", {
+				account: "Work",
 				entries: "skills",
 			});
 			await waitFor(() =>
@@ -120,11 +127,102 @@ describe("a switch to an account whose folder has entries of its own (#2733)", (
 					t("agents.account.switchFailed"),
 				),
 			);
-			// No dialog that suggests another account instead.
+			// No dialog that suggests replacing the account automatically.
 			expect(screen.queryByRole("dialog")).toBeNull();
 			openMenu();
 			const menu = await screen.findByRole("menu");
 			expect(menu.textContent).toContain(said);
+			if (expectsAlternative) {
+				expect(menu.textContent).toContain(
+					t("work.new.switchAccount", { account: "Spare" }),
+				);
+				expect(menu.textContent).not.toContain(
+					t("agents.accountSwitch.chooseOrAdd"),
+				);
+			} else {
+				expect(menu.textContent).not.toContain(
+					t("work.new.switchAccount", { account: "Spare" }),
+				);
+				expect(menu.textContent).toContain(
+					t("agents.accountSwitch.chooseOrAdd"),
+				);
+			}
+			// "Add account…" at the bottom stays the one place to add.
+			expect(menu.textContent).toContain(t("agents.account.add"));
 		});
 	}
+
+	it("marks a blocked target from provider_recovery.get as Has its own files, lets the backend decide live, and offers Spare on refusal (#3530)", async () => {
+		const workProfile = {
+			schemaVersion: 1,
+			providerId: "codex",
+			referenceId: "work",
+			credentialGeneration: "gen-work",
+		};
+		const spareProfile = {
+			schemaVersion: 1,
+			providerId: "codex",
+			referenceId: "spare",
+			credentialGeneration: "gen-spare",
+		};
+		get.mockResolvedValue({
+			ownConversations: [],
+			blockedProfiles: [
+				{
+					profile: workProfile,
+					check: "credential_overlay_wrong_type",
+					entries: ["sessions"],
+					more: 0,
+				},
+			],
+			profiles: [workProfile, spareProfile],
+			policy: null,
+			logins: null,
+			names: null,
+		});
+		const occupiedSessions =
+			"credential_overlay_wrong_type: the account folder has its own sessions where Dure links the shared ones from the provider's home; leave them intact; use another account or add a new one";
+		port.switch
+			.mockRejectedValueOnce(
+				new DureBackendRequestError(
+					"provider_credential_profile_unavailable",
+					occupiedSessions,
+					{ kind: "operation", disposition: "retry_same" },
+					{ reasonCheck: "credential_overlay_wrong_type", alternative: "spare" },
+				),
+			)
+			.mockResolvedValueOnce({ kind: "completed" });
+		render(<Control />);
+		openMenu();
+		const menu = await screen.findByRole("menu");
+		await waitFor(() =>
+			expect(menu.textContent).toContain(t("agents.status.hasOwnFiles")),
+		);
+		// Clicking still asks the backend live so a freshly cleared folder is
+		// never falsely blocked by a stale cache; a still-occupied folder
+		// refuses before busy with the backend's authoritative alternative.
+		fireEvent.click(screen.getByRole("menuitem", { name: /Work/ }));
+		await waitFor(() => expect(port.switch).toHaveBeenCalledWith("work"));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await waitFor(() =>
+			expect(screen.getByRole("button").textContent).toContain(
+				t("agents.account.switchFailed"),
+			),
+		);
+		openMenu();
+		const afterMenu = await screen.findByRole("menu");
+		expect(afterMenu.textContent).toContain(
+			t("agents.accountSwitch.accountFolderNamed", {
+				account: "Work",
+				entries: "sessions",
+			}),
+		);
+		// Clicking the suggested alternative switches cleanly with no extra prompt.
+		fireEvent.click(
+			screen.getByRole("menuitem", {
+				name: t("work.new.switchAccount", { account: "Spare" }),
+			}),
+		);
+		await waitFor(() => expect(port.switch).toHaveBeenCalledWith("spare"));
+	});
 });

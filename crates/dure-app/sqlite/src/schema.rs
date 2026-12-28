@@ -2251,6 +2251,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_DELIVERIES,
     crate::pull_request_events::CREATE_DELIVERY_INDEX,
     crate::pull_request_events::CREATE_QUEUED_INDEX,
+    crate::pull_request_events::CREATE_REVIEW_STARTS,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4298,20 +4299,34 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             112 => {
-                let statements =
-                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
-                        Vec::new()
-                    } else {
-                        vec![crate::agent_spawn::ADD_STARTED_BY_AGENT]
-                    };
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     112,
                     113,
-                    &statements,
+                    &[crate::pull_request_events::CREATE_REVIEW_STARTS],
                     "migrate_v112_to_v113",
+                )
+                .await?;
+            }
+            113 => {
+                // A pre-merge build used 113 for origin instead of review
+                // starts. Complete either store without replacing its rows.
+                let statement =
+                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
+                        crate::pull_request_events::CREATE_REVIEW_STARTS
+                    } else {
+                        crate::agent_spawn::ADD_STARTED_BY_AGENT
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    113,
+                    114,
+                    &[statement],
+                    "migrate_v113_to_v114",
                 )
                 .await?;
             }
