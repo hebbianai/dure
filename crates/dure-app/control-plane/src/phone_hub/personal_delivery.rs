@@ -223,7 +223,8 @@ async fn all_settled(
         return Ok(since);
     }
     // An earlier input may still wait, need an answer, or have ended with
-    // nobody knowing whether it arrived. Walk back to the last reply.
+    // nobody knowing whether it arrived. Walk back to the last reply. One
+    // they deleted on the way there may still be on its way to the agent.
     let Some(reply) = opened
         .reply_status(row.conversation.clone())
         .await
@@ -235,8 +236,8 @@ async fn all_settled(
     let start = reply.answered.saturating_add(1);
     while end > start && !since.unconfirmed {
         let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
-        let earlier = opened
-            .reply_inputs(
+        let (standing, deleted) = opened
+            .inputs_and_deleted(
                 row.conversation.clone(),
                 first - 1,
                 Range::Before(end),
@@ -244,11 +245,13 @@ async fn all_settled(
             )
             .await
             .map_err(personal_error)?;
-        let seqs = earlier.iter().map(|message| message.seq).collect();
-        let more = check(seqs, reply.posted, false).await?;
+        let more = check(standing, reply.posted, false).await?;
         since.waits |= more.waits;
         since.received |= more.received;
         since.unconfirmed |= more.unconfirmed;
+        if !deleted.is_empty() {
+            since.waits |= check(deleted, reply.posted, true).await?.waits;
+        }
         end = first;
     }
     Ok(since)

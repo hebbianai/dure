@@ -410,6 +410,12 @@ async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
     listed.delete(listed.newest().await).await;
     assert_eq!(chat.queue().await.len(), 1);
     assert_eq!(listed.says().await, [false; 3]);
+    // A later one that is given to nobody does not hide it.
+    let post = personal::post(&listed.dm, TEXT, "behind-it");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
     let drained = chat.state.agent_conversations.start_queued_turn(binding);
     drained.await.unwrap().unwrap();
