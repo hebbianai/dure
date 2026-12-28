@@ -218,6 +218,23 @@ it.each(["hold", "pointerup", "pointercancel", "removed"])("keeps a Work row thr
   expect(root.textContent).toContain("desktop-created");
 });
 
+it("never transfers a hold to a different Host with the same session id", async () => {
+  const host = { ...hub, id: "other", account: { user: "qa", host_key_fingerprints: ["SHA256:qa"] } };
+  native.hubList.mockResolvedValue([hub, host]);
+  native.hubOpen.mockImplementation(async (id) => probe(id === hub.id ? [session("existing")] : []));
+  await launch();
+  await vi.advanceTimersByTimeAsync(1_700);
+  const row = button(".work-row__open");
+  row.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+  const other = { ...session("existing", "this-laptop"), session_name: "other session" };
+  native.hubOpen.mockImplementation(async (id) => probe(id === host.id ? [other] : []));
+  await vi.advanceTimersByTimeAsync(300);
+  expect(row.isConnected).toBe(true);
+  await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS - 300);
+  expect(root.querySelector(".row-menu")).toBeNull();
+  expect(button(".work-row__open").textContent).toContain("other session");
+});
+
 it("finishes a manual Search refresh when a press turns into a scroll", async () => {
   await launch();
   button(".work-search").click();

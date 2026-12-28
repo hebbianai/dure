@@ -207,7 +207,7 @@ type ScmSheet =
 
 /** One open row menu. See `State.rowMenu`. */
 interface RowMenu {
-  readonly sessionId: string;
+  readonly rowKey: string;
   readonly anchor: MenuAnchor;
 }
 
@@ -504,8 +504,8 @@ interface State {
    *
    * Identity and geometry, never a node: `render()` replaces the whole tree and
    * a census does that several times a minute, so the element the finger landed
-   * on is gone long before the menu is next drawn. The same reason `opening`
-   * carries a session id rather than a row.
+   * on is gone long before the menu is next drawn. The key distinguishes
+   * rows on different Hosts that share a session id.
    */
   rowMenu?: RowMenu;
   /**
@@ -2039,7 +2039,7 @@ export function startApp(root: HTMLElement): () => void {
    * with nothing behind it.
    */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.sessionId === open.sessionId);
+    const row = listedRows().find((candidate) => candidate.key === open.rowKey);
     if (!row) {
       queueMicrotask(() => setState({ rowMenu: undefined }));
       return undefined;
@@ -2392,7 +2392,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
         pressing: listingRedraw.pressing,
         currentItem: (item) => listingRedraw.pending() ? currentItems().find((row) => row.key === item.key) : item,
-        hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        hold: (row, anchor) => setState({ rowMenu: { rowKey: row.key, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
