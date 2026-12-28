@@ -3220,7 +3220,9 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
 /// nothing, neither the deleted words nor the others, and is not told of the
 /// cut again. Each message that is left reads as one of which nobody knows
 /// whether the agent has it, which is what Work reads of it: its sender
-/// decides whether to send it again.
+/// decides whether to send it again. Sent again, as a new message with its
+/// words, it reaches the agent alone: neither the notice nor the deleted
+/// words come with it.
 #[tokio::test]
 async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
     use dure_app::AgentQueuedTurnStore as _;
@@ -3288,6 +3290,16 @@ async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
             unconfirmed.push(message);
         }
     }
+    queue_input(&state, &binding, "and the tests?").await;
+    let sent = eventually(async || {
+        step().await;
+        !runtime.commands.inputs.lock().unwrap().is_empty()
+    })
+    .await;
+    for _ in 0..3 {
+        step().await;
+    }
+    let heard_again = runtime.commands.inputs.lock().unwrap().clone();
     for task in loops {
         task.abort();
     }
@@ -3297,6 +3309,8 @@ async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
     assert_eq!(waiting, 0, "the notice is withdrawn");
     assert!(heard.is_empty(), "{heard:?}");
     assert_eq!(unconfirmed, [long.as_str(), "message-later"]);
+    sent.expect("the message sent again never reached the provider");
+    assert_eq!(heard_again, ["and the tests?"]);
 }
 
 /// The notice of a cut is one input: it holds every message of the turn or
