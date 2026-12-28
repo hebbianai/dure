@@ -1649,9 +1649,13 @@ impl TerminalReplay {
     /// The admission of a prompt that no input of the person's holds back:
     /// it goes to the conversation and the provider state the Host knows.
     fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
+        // A running process can still be asking for folder trust. Wait here
+        // so the writer's last check need not refuse the one-shot brief.
         if target.is_fresh()
-            && target.expected_provider_id() == Some(AgentProvider::Cline.as_str())
-            && !self.at_empty_paste_editor(Some(AgentProvider::Cline))
+            && let Some(provider @ (AgentProvider::Cline | AgentProvider::CommandCode)) = target
+                .expected_provider_id()
+                .and_then(AgentProvider::from_id)
+            && !self.at_empty_paste_editor(Some(provider))
         {
             return AgentPromptAdmission::Pending;
         }
