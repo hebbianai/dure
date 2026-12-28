@@ -83,8 +83,9 @@ export function readerMessageWaits(row: TeamRecentConversation): boolean {
 
 /** Nobody knows whether the agent has something the reader wrote since it
  * last wrote (#4301). Dure gives no such message again by itself, so its
- * row waits for the reader until the agent writes. An agent that was removed
- * writes nothing any more: its row waits for nothing. */
+ * row says so until the agent writes, and waits for the reader while the
+ * agent could take it (`unconfirmedWaits`). An agent that was removed writes
+ * nothing any more: its row says and waits for nothing. */
 export function readerMessageUnconfirmed(row: TeamRecentConversation): boolean {
 	return row.messagesUnconfirmed === true && recentAgent(row)?.here !== false;
 }

@@ -1,4 +1,5 @@
 import type { WorkConversationRow } from "@/lib/work/conversationList";
+import { hasRoomBeside } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
@@ -9,7 +10,9 @@ import { useWorkNewStore } from "@/lib/work/workNewStore";
  * and it shows: the New view, which stands in the conversations' place,
  * closes with its note kept. */
 export function openWorkRowBeside(row: WorkConversationRow, at?: number): void {
+	const open = useWorkConversationStore.getState();
+	if (!hasRoomBeside(open, row.key, open.room)) return;
 	useWorkNewStore.getState().close();
 	clearWorkReminder(row);
-	useWorkConversationStore.getState().openBeside(row.key, at);
+	open.openBeside(row.key, at);
 }

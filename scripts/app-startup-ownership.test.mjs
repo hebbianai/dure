@@ -34,7 +34,8 @@ describe("native startup ownership wiring", () => {
     expect(coordinatorStartup.indexOf("on_ready();")).toBeLessThan(coordinatorStartup.indexOf("handle.publish(Phase::Ready(startup.managed_authority, 0))"));
     const run = source("lib.rs").split("pub fn run() {")[1];
     expect(run).toContain("current_for_bundle(&context.config().identifier)");
-    expect(run).toContain(".start(app.path().resource_dir()?, app_instance, move ||");
+    expect(run).toContain("let resources = app_resources::resource_dir(app)?;");
+    expect(run).toContain(".start(resources, app_instance, move ||");
     expect(run).toContain("server::start(app_handle, cli_request_broker, app_instance)");
   });
 });

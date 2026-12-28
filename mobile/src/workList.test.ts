@@ -466,6 +466,26 @@ describe("the Work list's conversations", () => {
 		expect(agentWay(rows, "agent-worker", vi.fn(), "host").project).toBe("Atlas");
 	});
 
+	it("keeps a full Host conversation on one row when the Host hub goes offline and SSH lists the session", () => {
+		const account = { user: "dev", host_key_fingerprints: ["key"] };
+		const session = agent("worker", "working");
+		const host = { ...hub("host", "Build", [session], false), account };
+		const ssh = { ...session, presentation: undefined };
+		const held = heldAccounts(
+			[{ id: "host", account }],
+			[{ id: "srv-build", username: "dev", host_key_fingerprint: "key" }],
+			[host],
+			(h) => h.id,
+		);
+		const { list } = projectWork({
+			...model([host], [{ ...said("host", "Build", [talk("worker", 1, "Ready?", { unread: 1 })]), reachable: false }]),
+			census: [{ serverId: "srv-build", serverLabel: "Build", reachable: true, session: ssh }],
+			held,
+		});
+		expect(workItems(list)).toHaveLength(1);
+		expect(list.top[0].talk?.source.id).toBe("host");
+	});
+
 	it("does not take another computer's conversation when a resting agent has the same ID", () => {
 		const resting = (id: string): HubSessions => ({
 			...hub(id, id, [agent(id, "exited", { patch: {
@@ -1069,7 +1089,8 @@ describe("Finished on the phone", () => {
 				talk("ended", 5, "Done"),
 				{ ...talk("received", 6, "Rebase it", { mine: true }), messagesReceived: true },
 				talk("unheard", 7, "Rebase it", { mine: true }),
-				// Nobody knows whether it had the person's message (#4301): it waits.
+				// Nobody knows whether it had the person's message (#4301): it keeps
+				// its place, as one whose message waits does.
 				{ ...talk("lost", 4, "Rebase it", { mine: true }), messagesUnconfirmed: true },
 				talk("unread", 8, "Done", { unread: 1 }),
 				talk("moving", 9, "Done"),
@@ -1078,8 +1099,28 @@ describe("Finished on the phone", () => {
 			],
 		);
 		expect(finished(list)).toEqual(["Agent ended", "Talk removed", "Agent received"]);
-		expect(names(list.top)).toEqual(["Agent lost", "Agent unread"]);
+		expect(names(list.top)).toEqual(["Agent unread"]);
 		expect(names(workItems(list))).toHaveLength(8);
+	});
+
+	it("calls the person for an unconfirmed message of an agent that runs, not of one that is stopped (#4301)", () => {
+		const lost = (id: string) => ({ ...talk(id, 4, "Rebase it", { mine: true }), messagesUnconfirmed: true as const });
+		const list = (state: string) => project(
+			[agent("stopped", state, { patch: state === "exited" ? { ready: false, lifecycle: "exited" } : {} }), agent("moved", "waiting")],
+			[lost("stopped"), lost("moved")],
+		);
+		// A stopped agent takes nothing until someone resumes it: its row stays
+		// where it was and the number leaves it out.
+		const stopped = list("exited");
+		expect(names(stopped.top)).toEqual(["Agent moved"]);
+		expect(stopped.waiting).toBe(1);
+		expect(workScopes(stopped).waiting).toBe(1);
+		expect(names(workItems(stopped))).toContain("Agent stopped");
+		expect(finished(stopped)).toEqual([]);
+		// Resumed, it is counted like the others.
+		const resumed = list("waiting");
+		expect(names(resumed.top).sort()).toEqual(["Agent moved", "Agent stopped"]);
+		expect(resumed.waiting).toBe(2);
 	});
 
 	it("keeps a lead that ended in its place while its worker still runs", () => {

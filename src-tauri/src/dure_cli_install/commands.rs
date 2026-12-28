@@ -11,7 +11,33 @@ pub(super) fn startup_bundle(channel: &str, resource_dir: &Path) -> Option<PathB
         return None;
     }
     let bundle = resource_dir.join("resources/dure-cli/current");
+    if cfg!(windows) {
+        return packaged_version(
+            &resource_dir.join("resources").join("dure-cli").join("versions"),
+            env!("CARGO_PKG_VERSION"),
+        );
+    }
     (cfg!(target_os = "macos") || (cfg!(target_os = "linux") && bundle.exists())).then_some(bundle)
+}
+
+/// An installer for Windows can't carry the `current` link, so there the
+/// version is found by itself: the only one, or this app's own beside what an
+/// update could not remove of an older one.
+fn packaged_version(versions: &Path, app_version: &str) -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(versions)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    if found.len() > 1 {
+        let own = format!("{app_version}+");
+        found.retain(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&own))
+        });
+    }
+    let version = found.pop()?;
+    found.is_empty().then_some(version)
 }
 
 pub(crate) fn resolve_channel_dure_payload(
@@ -19,7 +45,10 @@ pub(crate) fn resolve_channel_dure_payload(
     home: &Path,
 ) -> Result<Option<PathBuf>, String> {
     let install_root = channel_install_root(channel, home);
-    let command = install_root.join("current").join("bin").join("dure");
+    let command = install_root
+        .join("current")
+        .join("bin")
+        .join(format!("dure{}", std::env::consts::EXE_SUFFIX));
     let Some(canonical_root) = canonicalize_optional(&install_root, "Dure CLI install root")?
     else {
         return Ok(None);
@@ -36,7 +65,6 @@ pub(crate) fn resolve_channel_dure_payload(
 
 /// Resolve the companion from the same immutable installation as the CLI.
 /// PATH and another version's companion cannot select the hook runtime.
-#[cfg(unix)]
 pub(crate) fn resolve_control_plane_companion(
     channel: &str,
     home: &Path,
@@ -57,7 +85,6 @@ pub(crate) fn resolve_control_plane_companion(
     installed_companion(channel, home)
 }
 
-#[cfg(unix)]
 pub(crate) fn installed_companion(channel: &str, home: &Path) -> Result<PathBuf, String> {
     let payload = resolve_channel_dure_payload(channel, home)?
         .ok_or_else(|| "managed provider runtime is not installed".to_string())?;
@@ -91,9 +118,8 @@ fn bundled_companion(current: &Path) -> Result<PathBuf, String> {
     Ok(current.join("bin").join("dure-control-plane"))
 }
 
-#[cfg(unix)]
 fn companion_in(directory: &Path) -> Result<PathBuf, String> {
-    let expected = directory.join("dure-control-plane");
+    let expected = directory.join(format!("dure-control-plane{}", std::env::consts::EXE_SUFFIX));
     let command = canonicalize_optional(&expected, "managed provider runtime")?
         .ok_or_else(|| "managed provider runtime is not installed".to_string())?;
     if command != expected {
@@ -103,6 +129,29 @@ fn companion_in(directory: &Path) -> Result<PathBuf, String> {
     }
     validate_executable_file(&command, "managed provider runtime")?;
     Ok(command)
+}
+
+#[cfg(test)]
+mod packaged_version_tests {
+    use super::packaged_version;
+
+    #[test]
+    fn a_packaged_version_is_this_apps_own_beside_a_leftover() {
+        let versions = tempfile::tempdir().unwrap();
+        let found = || packaged_version(versions.path(), "0.2.0");
+        assert_eq!(found(), None);
+        let add = |name: &str| {
+            let version = versions.path().join(name);
+            std::fs::create_dir(&version).unwrap();
+            version
+        };
+        let left = add("0.1.0+old");
+        assert_eq!(found(), Some(left));
+        let own = add("0.2.0+new");
+        assert_eq!(found(), Some(own));
+        add("0.2.0+again");
+        assert_eq!(found(), None);
+    }
 }
 
 #[cfg(all(test, unix))]

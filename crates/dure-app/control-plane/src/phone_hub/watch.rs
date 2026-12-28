@@ -18,11 +18,10 @@
 //! pass. So it does with each read between two passes, where a nudge waits
 //! for it. The pass is still read for the hub's rows meanwhile.
 //!
-//! Between two passes it reads the agents last read working every 5 s, while
-//! no screen is attached, and an agent it is nudged to read at once: one the
-//! screen alerted about, or one a phone wrote to through this hub (#1246 S3
-//! design 6.3). With a screen attached it keeps the resting pace: the
-//! screen's alerts nudge it for the agents the screen shows (question 2).
+//! Between passes a Host change, a screen alert or a phone write nudges
+//! the watch, even with a screen attached. Without a screen it also reads
+//! working agents every 5 s when their subscription is unavailable or a
+//! change still needs a successful probe.
 //!
 //! The agents on chat have no Host to read. While the watch runs, a feed of
 //! their conversations tells each change (`chat_watch.rs`), and the same task
@@ -320,7 +319,13 @@ impl HostReader for AlertWatch {
     /// task has dealt with what it was told: the working agents only while
     /// no screen is attached, and what it is nudged to read.
     fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
-        if !self.runs || self.behind.load(Ordering::Acquire) {
+        if self.behind.load(Ordering::Acquire) {
+            return false;
+        }
+        // A listed pass while behind wrote only the rows. The task has
+        // caught up now and can take the phone's waiting read again.
+        self.runs |= self.on && self.rows.writes();
+        if !self.runs {
             return false;
         }
         if between == Between::Quick
@@ -339,6 +344,14 @@ impl HostReader for AlertWatch {
     /// each, and tells whoever awaits that look (`AlertOwner::looked`).
     fn acts_on(&self, reading: &HostReading) -> bool {
         self.runs && Shown::of(reading).is_some()
+    }
+
+    fn defers_nudges(&self) -> bool {
+        self.on && self.behind.load(Ordering::Acquire)
+    }
+
+    fn answers_here(&self) -> bool {
+        self.runs
     }
 
     fn reads_working(&self) -> bool {

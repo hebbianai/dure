@@ -2,21 +2,17 @@
 // box does when the person presses Send, and what the quick message box
 // (#3098) asks the main window to do for them. One function, so one draft and
 // one Send lock: the draft's `sending`, under the draft's own place.
-import { type DraftPlace, draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { type DraftPlace, draftAt, useComposerDrafts, writeFirstPlace } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
 import { writeFirst } from "@/lib/work/writeFirst";
 import type { ComposerSent } from "@/lib/team/composerSend";
 
+export { writeFirstPlace };
+
 /** A post the person's device keeps and sends again: it goes from the box,
  * as one sent does, and its conversation shows once it is in. */
 export const NOT_SENT = "not_sent";
-
-/** Where the first words to an agent are kept, as the conversations' boxes
- * keep theirs: they stay while another row shows. */
-export function writeFirstPlace(profile: string, agentId: string): DraftPlace {
-	return `first:${profile}\n${agentId}`;
-}
 
 /** Sends the draft at `place` as the first words to `to`, unless it is on
  * its way already or holds no words or files: then nothing is sent and nothing is

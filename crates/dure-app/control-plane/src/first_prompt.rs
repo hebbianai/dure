@@ -253,7 +253,9 @@ async fn follow(state: Arc<ServiceState>, held: HeldPrompt) {
 async fn settle(state: &ServiceState, held: HeldPrompt, answer: FirstPrompt) {
     state.first_prompts.answered(&held.session, answer);
     match held.sender {
-        HeldFor::Start => {}
+        // Its first note in Work is read with the answer: open lists and
+        // pages read again.
+        HeldFor::Start => state.phone_hub.personal_progress.invalidate(),
         HeldFor::Delegation(receipt) => {
             if matches!(answer, FirstPrompt::LetGo(_)) {
                 // A later read can finish the same recording if this backend stops.
