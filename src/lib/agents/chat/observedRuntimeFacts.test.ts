@@ -9,6 +9,7 @@ import {
 	observedSessionInit,
 	observedTurnCompleted,
 	observedTurnSettings,
+	reduceObservedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 import cloudTurnVectors from "../../../../crates/dure-app/testdata/cloud-turn-unconfirmed-v1.json";
 
@@ -430,6 +431,192 @@ describe("observedTurnSettings", () => {
 		// A page that holds neither, as a long turn leaves it, knows nothing.
 		expect(observedTurnSettings(page([]))).toBeUndefined();
 		expect(observedTurnSettings(undefined)).toBeUndefined();
+	});
+
+	it("reads session_turn_settings as inSession and drops started picks after failed, canceled, silent or later turns (#2718)", () => {
+		const ran = evidence("ran-1", 1, "session_turn_settings", {
+			phase: "ran",
+			model: "claude-sonnet-5-6",
+			effort: "low",
+		});
+		const started = evidence("started-2", 2, "session_turn_settings", {
+			phase: "started",
+			model: "opus",
+			effort: "high",
+		});
+		const lifecycle = (
+			sequence: number,
+			state:
+				| "session_ready"
+				| "turn_failed"
+				| "turn_canceled"
+				| "turn_completed",
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `${state}-${sequence}`,
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: sequence,
+				body: { type: "lifecycle", state, detail: null },
+			},
+		});
+
+		expect(observedTurnSettings(page([ran, started]))).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: false },
+		});
+		for (const state of ["turn_failed", "turn_canceled", "turn_completed"] as const) {
+			expect(
+				observedTurnSettings(page([ran, started, lifecycle(3, state)])),
+			).toEqual({
+				model: "claude-sonnet-5-6",
+				effort: "low",
+				inSession: true,
+			});
+		}
+		// When `ran` follows `turn_completed`, `started.ended` stays true so
+		// unconfirmed picks can be reported as not taken.
+		const ran4 = evidence("ran-4", 4, "session_turn_settings", {
+			phase: "ran",
+			model: "claude-sonnet-5-6",
+			effort: "low",
+		});
+		expect(
+			observedTurnSettings(
+				page([ran, started, lifecycle(3, "turn_completed"), ran4]),
+			),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: true },
+		});
+		// A later unchanged turn's `ran` does not revive an earlier turn's `started`.
+		expect(
+			observedTurnSettings(
+				page([
+					ran,
+					started,
+					lifecycle(3, "turn_completed"),
+					ran4,
+					lifecycle(5, "turn_completed"),
+					evidence("ran-6", 6, "session_turn_settings", {
+						phase: "ran",
+						model: "claude-sonnet-5-6",
+						effort: "low",
+					}),
+				]),
+			),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+		});
+		// Bounded page with `session_ready + started + turn_failed` keeps
+		// in-session turn settings enabled instead of collapsing to null.
+		expect(
+			observedTurnSettings(
+				page([lifecycle(1, "session_ready"), started, lifecycle(3, "turn_failed")]),
+			),
+		).toEqual({
+			model: null,
+			effort: null,
+			inSession: true,
+		});
+
+		// Long turn pushes `ran` off the page, leaving `started`: reducer keeps
+		// previous model/effort, and clears `started` when the turn aborts —
+		// even if `started` also scrolled off the page.
+		const initial = reduceObservedTurnSettings(undefined, page([ran]));
+		const longRunning = reduceObservedTurnSettings(initial, page([started]));
+		expect(longRunning.observed).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: false },
+		});
+		expect(
+			reduceObservedTurnSettings(
+				longRunning,
+				page([started, lifecycle(3, "turn_failed")]),
+			).observed,
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+		});
+		expect(
+			reduceObservedTurnSettings(longRunning, page([lifecycle(3, "turn_canceled")]))
+				.observed,
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+		});
+		// An earlier aborted turn on the page before a new active turn's `started`
+		// must NOT clear the active turn's `started`.
+		expect(
+			reduceObservedTurnSettings(
+				initial,
+				page([lifecycle(2, "turn_failed"), started]),
+			).observed,
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: false },
+		});
+		// Long turn pushes `started` itself off the 128-row page, then ends with
+		// `turn_completed` + `ran` (e.g. capped effort): preserve the active
+		// turn's `started` as `ended: true` across that `ran` row and any later
+		// non-turn refreshes of the same page, then drop it on the next turn's `ran`.
+		const scrolledOut = reduceObservedTurnSettings(longRunning, page([]));
+		expect(scrolledOut).toEqual(longRunning);
+		const ran151 = evidence("ran-151", 151, "session_turn_settings", {
+			phase: "ran",
+			model: "claude-sonnet-5-6",
+			effort: "low",
+		});
+		const cappedEnd = reduceObservedTurnSettings(
+			scrolledOut,
+			page([lifecycle(150, "turn_completed"), ran151]),
+		);
+		expect(cappedEnd.observed).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: true },
+		});
+		const refreshedSameTurn = reduceObservedTurnSettings(
+			cappedEnd,
+			page([
+				lifecycle(150, "turn_completed"),
+				ran151,
+				evidence("usage-152", 152, "context_usage", { tokens: 100 }),
+			]),
+		);
+		expect(refreshedSameTurn.observed).toEqual(cappedEnd.observed);
+		expect(
+			reduceObservedTurnSettings(
+				refreshedSameTurn,
+				page([
+					lifecycle(160, "turn_completed"),
+					evidence("ran-161", 161, "session_turn_settings", {
+						phase: "ran",
+						model: "claude-sonnet-5-6",
+						effort: "low",
+					}),
+				]),
+			).observed,
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+		});
 	});
 });
 

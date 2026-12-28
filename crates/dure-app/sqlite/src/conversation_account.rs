@@ -1,8 +1,8 @@
 //! Whether Dure moved a provider conversation to another account.
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1,
-    DomainStoreErrorV1, ProviderIdV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1,
+    AgentSpawnJournalReceiptV1, DomainStoreErrorV1, ProviderIdV1,
 };
 use serde::de::DeserializeOwned;
 
@@ -154,6 +154,35 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("login_agent_names", error))
     }
 
+    /// The same active assignments as the account list, including default
+    /// logins and the selected model for limits that apply only to it.
+    pub async fn active_login_agents(
+        &self,
+    ) -> Result<Vec<(AgentRuntimeSelectionV1, String)>, DomainStoreErrorV1> {
+        use crate::agent_runtime_transition::{SELECTION_COLUMNS, selection_from_row};
+        use sqlx::Row as _;
+
+        let query = sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECTION_COLUMNS}, COALESCE(a.given_name, a.display_name) AS name
+             FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
+             WHERE {}
+             ORDER BY name, selections.agent_id",
+            active_assignment()
+        ));
+        sqlx::query(query)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("active_login_agents", error))?
+            .into_iter()
+            .map(|row| {
+                let name = row
+                    .try_get("name")
+                    .map_err(|error| map_sqlx("active_login_agents", error))?;
+                Ok((selection_from_row(row)?, name))
+            })
+            .collect()
+    }
+
     /// A restart replaces the selection timestamp. Earlier selections also
     /// survive in request, stop and transition receipts. Only a committed
     /// target is evidence of a change. A completed removal retires the
@@ -190,7 +219,16 @@ pub(super) fn login_agent_query() -> String {
             FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
             WHERE selections.provider_id = ?1
               AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'
-              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes
+              AND {}
+            ORDER BY 3, selections.agent_id
+        "#,
+        active_assignment()
+    )
+}
+
+fn active_assignment() -> String {
+    format!(
+        r#"NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes
                   WHERE {} AND closes.state = 'stopped')
               AND selections.agent_id NOT IN (
                   SELECT agent_id FROM agent_runtime_closes
@@ -198,7 +236,6 @@ pub(super) fn login_agent_query() -> String {
               AND selections.agent_id NOT IN (
                   SELECT agent_id FROM agent_runtime_transitions
                   WHERE state IN ('source_stopped','repair_required','target_started'))
-            ORDER BY 3, selections.agent_id
         "#,
         crate::agent_runtime_close::EFFECTIVE_CLOSE
     )
