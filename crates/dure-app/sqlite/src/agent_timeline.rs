@@ -4507,9 +4507,12 @@ async fn complete_pending_answer_on(
         })
 }
 
+/// With `shown`, the page as a client shows it
+/// ([`crate::agent_deleted_messages::show_on`]).
 pub(crate) async fn read(
     pool: &SqlitePool,
     request: &AgentTimelineReadRequestV1,
+    shown: bool,
 ) -> Result<AgentTimelineReadV1, DomainStoreErrorV1> {
     request.validate()?;
     // SQLite's plain BEGIN is already deferred. sqlx 0.8 confirms a custom
@@ -4522,7 +4525,12 @@ pub(crate) async fn read(
         .begin()
         .await
         .map_err(|error| map_sqlx("read_agent_timeline", error))?;
-    let result = read_on(&mut transaction, request).await?;
+    let mut result = read_on(&mut transaction, request).await?;
+    if shown && let AgentTimelineReadV1::Page { page } = &mut result {
+        let page = &mut **page;
+        crate::agent_deleted_messages::show_on(&mut transaction, &page.binding, &mut page.rows)
+            .await?;
+    }
     transaction
         .commit()
         .await

@@ -32,6 +32,7 @@ use dure_app::{
 use sqlx::SqlitePool;
 
 mod agent_bootstrap;
+mod agent_deleted_messages;
 mod agent_dispatch_stop;
 mod agent_goals;
 mod agent_hand_offs;
@@ -1042,7 +1043,14 @@ impl AgentTimelineStore for SqliteDomainStore {
         &'a self,
         request: &'a dure_app::AgentTimelineReadRequestV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentTimelineReadV1> {
-        Box::pin(agent_timeline::read(&self.pool, request))
+        Box::pin(agent_timeline::read(&self.pool, request, false))
+    }
+
+    fn read_agent_timeline_shown<'a>(
+        &'a self,
+        request: &'a dure_app::AgentTimelineReadRequestV1,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTimelineReadV1> {
+        Box::pin(agent_timeline::read(&self.pool, request, true))
     }
 }
 

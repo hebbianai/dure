@@ -17,11 +17,9 @@
 
 use std::ffi::OsString;
 
-mod relay;
+pub(crate) mod relay;
 use relay::Allowed;
 pub(crate) use relay::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD, STEER_METHOD};
-#[cfg(test)]
-mod tests;
 
 pub async fn run_from_arguments(
     arguments: impl Iterator<Item = OsString>,

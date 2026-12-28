@@ -8,6 +8,7 @@ use tokio::time::{Duration, Instant};
 
 use crate::agent_conversation::AgentProviderCommands;
 use crate::hmux_session_inspection::AgentActivityEvidence;
+pub(crate) use crate::json_rpc_socket_client::{REQUEST_TIMEOUT, RequestPatience};
 use crate::provider_turn_settings::ProviderTurnSettings;
 
 /// What a connection reports its provider doing ([`ManagedProviderConnection::activity`]).
@@ -66,8 +67,6 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
         0
     }
 }
-
-pub(crate) use crate::json_rpc_socket_client::{REQUEST_TIMEOUT, RequestPatience};
 
 /// How long a provider that was already running has to answer an attach that
 /// serves its Chat. One that is busy with a turn can take longer than a

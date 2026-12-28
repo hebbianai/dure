@@ -20,28 +20,12 @@ use hmux_client::ProviderStateEnvironment;
 use crate::owned_process_group::OwnedProcessGroup;
 use hebbian_bounded_process::person_launch;
 
+mod invocation;
+pub(crate) use invocation::apply_account_invocation;
+
 // Within the CLI's request deadline, which an account listing waits on.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Moves `command`, a process of `provider` with `environment` applied, onto
-/// the account `environment` selects, if any: the invocation's arguments,
-/// which come first, and its variables. A process on the person's own login
-/// is left as it is.
-pub(crate) fn apply_account_invocation(
-    command: &mut tokio::process::Command,
-    provider: &str,
-    environment: &ProviderStateEnvironment,
-) {
-    let Some(invocation) = provider_account_invocation_v1(provider) else {
-        return;
-    };
-    if let Some(account) = invocation.selected_account(environment.values()) {
-        command
-            .args(invocation.arguments(account))
-            .envs(invocation.environment().iter().copied());
-    }
-}
 
 /// The environment a launch on the account in `directory` gets.
 pub(crate) fn account_environment(
