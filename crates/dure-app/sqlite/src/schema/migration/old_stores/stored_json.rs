@@ -37,8 +37,8 @@ use dure_app::{
 use serde_json::Value;
 
 use super::store_rows::{Read, StoredReads, read};
-use crate::RestingTurn;
 use crate::agent_dispatch_stop::StoredStopPlanTailV1;
+use crate::{RestingTurn, StopRequester};
 
 /// What a workflow definition's write returned: the definition's record, or
 /// the run a manual start made.
@@ -142,6 +142,10 @@ const READS: &[(&str, Read)] = &[
     (
         "agent_runtime_closes.resting_turn_json",
         read::<RestingTurn>,
+    ),
+    (
+        "agent_runtime_closes.stopped_by_json",
+        read::<StopRequester>,
     ),
     (
         "agent_runtime_selections.selection_json",

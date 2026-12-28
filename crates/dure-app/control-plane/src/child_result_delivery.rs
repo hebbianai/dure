@@ -1378,6 +1378,7 @@ async fn observe_child(
             if let Some(quiet) = stops::quiet_stop(
                 state,
                 run,
+                &child.agent_id,
                 &child.parent,
                 &operation_id,
                 interface,
