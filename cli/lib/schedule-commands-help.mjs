@@ -71,6 +71,11 @@ export const SCHEDULE_COMMANDS = Object.freeze({
       summary: ["Read the retained report of one scheduled run"],
     },
     {
+      name: "clean",
+      usage: ["dure schedule clean <id> [--yes] [--backend ID] [--json]"],
+      summary: ["Preview unused agents from stuck or finished timed runs. Add --yes to remove them."],
+    },
+    {
       name: "prune",
       usage: ["dure schedule prune <id> [--yes] [--backend ID] [--json]"],
       summary: ["List or remove idle, stalled Runs of a schedule"],

@@ -1053,6 +1053,7 @@ dure schedule set <schedule-id> --disabled --expected-revision <revision> \
   --idempotency-key <stable-key> --backend devbox --json
 dure schedule delete <schedule-id> --expected-revision <revision> \
   --idempotency-key <stable-key> --backend devbox --json
+dure schedule clean <schedule-id> --backend devbox [--yes] [--json]
 dure schedule prune <schedule-id> --backend devbox [--yes] [--json]
 ```
 
@@ -1164,6 +1165,10 @@ with `schedule_claude_project_trust_required`; choosing “Don't ask” does not
 folder trust. Never answer a trust or other startup prompt yourself. While the
 app is open there, Dure asks at the next run: use a new run-once key or wait for
 the next scheduled occurrence.
+
+`schedule clean` previews unused agents from stuck or finished timed runs and explains
+which ones it keeps, including those with incomplete input history.
+Add `--yes` to remove the listed agents as `dure remove` does.
 
 `schedule prune` lists the schedule's idle Runs: started, no report yet, and no
 turn running, such as a Run stuck at a provider startup prompt, a sign-in or a

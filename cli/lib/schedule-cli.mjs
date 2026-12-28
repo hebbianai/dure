@@ -59,7 +59,7 @@ async function agentRefusalText({ code, message, candidates }) {
   return ambiguousSelectionText({ message, candidates }, "No schedule was saved.");
 }
 
-export async function runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry, removeAgent }) {
+export async function runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry, loadServer }) {
   const sub = opts.rest[0];
   if (sub === "create" || sub === "put") {
     const settings = { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1 };
@@ -78,8 +78,8 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     return;
   }
   if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
-  if (sub === "prune") {
-    await runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent });
+  if (sub === "prune" || sub === "clean") {
+    await runScheduleCleanup(opts, { backendProfileQueryContext, fail, loadServer });
     return;
   }
   const action =
@@ -228,20 +228,28 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
   await writeScheduleReport(report, opts);
 }
 
-/** `prune` lists a schedule's idle Runs; with --yes it stops each one. */
-async function runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent }) {
-  const scheduleId = opts.rest[1];
-  if (opts.rest.length !== 2 || !scheduleId) fail(subcommandUsage("prune"));
+async function runScheduleCleanup(opts, { backendProfileQueryContext, fail, loadServer }) {
+  const [sub, scheduleId] = opts.rest;
+  if (opts.rest.length !== 2 || !scheduleId || (sub === "clean" && (opts.all || opts.allBackends))) fail(subcommandUsage(sub));
   const { collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode } = await import("./schedule-prune.mjs");
-  const report = await collectSchedulePrune({
+  const { collectScheduleClean, formatScheduleClean, scheduleCleanExitCode } = await import("./schedule-clean.mjs");
+  const [collect, format, exitCode] = sub === "clean"
+    ? [collectScheduleClean, formatScheduleClean, scheduleCleanExitCode]
+    : [collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode];
+  const removeAgent = async (selector, backend, cleanup) => {
+    const { collectAgentRemoval } = await import("./agent-remove-command.mjs");
+    const target = cleanup ? { agentId: selector, backendId: backend.profile.id, cleanup } : { selector };
+    return collectAgentRemoval({ ...target, appServer: loadServer(), resolveBackend: async () => backend });
+  };
+  const report = await collect({
     scheduleId,
     apply: Boolean(opts.yes),
     backend: await backendProfileQueryContext(opts),
     deadlineMs: deadlineOption(opts),
     removeAgent,
   });
-  process.stdout.write(`${opts.json ? JSON.stringify(report) : formatSchedulePrune(report)}\n`);
-  process.exitCode = schedulePruneExitCode(report);
+  process.stdout.write(`${opts.json ? JSON.stringify(report) : format(report)}\n`);
+  process.exitCode = exitCode(report);
 }
 
 function announceRetryKey(idempotencyKey, opts) {

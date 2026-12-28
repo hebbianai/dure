@@ -665,7 +665,9 @@ impl AgentDispatchStopStore for SqliteDomainStore {
             dure_app::AgentRuntimeCloseRecordV1,
         ),
     > {
-        Box::pin(agent_dispatch_stop::authorize(&self.pool, request, None))
+        Box::pin(agent_dispatch_stop::authorize(
+            &self.pool, request, None, None,
+        ))
     }
 
     fn terminalize_agent_dispatch_stop<'a>(

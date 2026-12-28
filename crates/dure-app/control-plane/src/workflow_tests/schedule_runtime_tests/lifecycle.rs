@@ -81,6 +81,20 @@ async fn restore(state: &ServiceState, agent: &AgentIdV1, wake: &OperationIdV1) 
 }
 
 #[tokio::test]
+async fn schedule_cleanup_cannot_prove_no_one_typed_into_a_terminal() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let launched = launch(&root, &state).await;
+    put_to_rest(&state, &launched.agent, "schedule-rest").await;
+    let form = schedule_runtime::ScheduleForm::of(&["schedule.cleanup_v1".into()]);
+    let body =
+        json!({"schemaVersion":1, "scheduleId":"every-minute","maxItems":20,"includeRuntime":true});
+    let runs = schedule_runtime::invoke(&state, form, "schedule.occurrences", &body)
+        .await
+        .unwrap();
+    assert_eq!(runs["occurrences"][0]["cleanup"]["reason"], "history");
+}
+
+#[tokio::test]
 async fn a_resting_scheduled_run_is_not_a_manager_feed_child() {
     let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let launched = launch(&root, &state).await;

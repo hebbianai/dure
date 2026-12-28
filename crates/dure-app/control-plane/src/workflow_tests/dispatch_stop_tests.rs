@@ -28,6 +28,7 @@ use hmux_client::recovery_journal::managed_create_ledger::{
 };
 
 mod checkout_tests;
+mod schedule_clean;
 mod shell_checkout_tests;
 
 #[derive(Clone, Copy)]

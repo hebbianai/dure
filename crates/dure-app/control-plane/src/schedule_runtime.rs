@@ -22,6 +22,7 @@ const MAX_SCHEDULE_ITEMS: usize = 128;
 const MAX_OCCURRENCE_ITEMS: usize = 256;
 const SCHEDULE_TICK_INTERVAL: Duration = Duration::from_secs(30);
 mod agent_prompt;
+pub(crate) mod cleanup;
 pub(crate) mod conversation;
 mod expression;
 pub(crate) mod lifecycle;

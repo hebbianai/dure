@@ -1,0 +1,164 @@
+import { describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { collectScheduleClean, formatScheduleClean, scheduleCleanExitCode } from "../cli/lib/schedule-clean.mjs";
+
+const capability = "schedule.cleanup_v1";
+const schedule = { schemaVersion: 1, scheduleId: "nightly", name: "Nightly", expression: "* * * * *",
+  enabled: true, timezone: "UTC", revision: 1, createdAtMs: 1, updatedAtMs: 1,
+  runTemplate: { projectId: "repo", providerId: "codex", prompt: "Review", permissionMode: "default" } };
+
+function occurrence(key, fields = {}) {
+  return { schemaVersion: 2, scheduleId: "nightly", scheduleRevision: 1, idempotencyKey: key,
+    trigger: { kind: "scheduled", scheduledForMs: 60_000 }, createdAtMs: 60000, updatedAtMs: 60001,
+    launchState: "started", operationId: `spawn-${key}`, blockedReason: "usage_limit",
+    runtime: { state: "unavailable", errorCode: "schedule_runtime_not_native", observedAtMs: 2,
+      conversation: { activity: "waiting", attention: "error" } },
+    cleanup: { agentId: `agent-${key}`, name: `review-${key}`, revision: "a".repeat(64) }, ...fields };
+}
+
+const finished = { runId: "r", taskId: "t", dispatchId: "d", workspaceId: "w", generation: 1, completed: true };
+
+async function fixture(occurrences, options = {}) {
+  const operations = [];
+  const capabilities = ["schedule.agent_target_v1", "schedule.runtime_observation_v1", "schedule.progress_v1",
+    ...options.old ? [] : [capability]];
+  const backend = { profile: { id: "remote", transport: { kind: "ssh" }, expected: { capabilities } } };
+  const requestBackend = async (profile, request) => {
+    operations.push(request.operation);
+    expect(profile).toBe(backend.profile);
+    if (request.operation === "schedule.show") {
+      if (options.unknown) throw new BackendTransportError("backend_transport_remote_error",
+        { details: { code: "schedule_not_found", disposition: "terminal" } });
+      return { result: { schemaVersion: 1, schedule: options.schedule ?? schedule } };
+    }
+    expect(request.operation).toBe("schedule.occurrences");
+    expect(request.requiredCapabilities).toContain(capability);
+    expect(request.body.scheduleId).toBe("nightly");
+    return { result: { schemaVersion: 1, occurrences } };
+  };
+  const removeAgent = vi.fn(options.remove ?? (async () => ({ ok: true, dispatchStop: { status: "workspace_preserved" } })));
+  const report = await collectScheduleClean({ scheduleId: "nightly", backend, requestBackend, removeAgent, apply: options.apply });
+  return { report, text: formatScheduleClean(report), exit: scheduleCleanExitCode(report), operations, removeAgent };
+}
+
+describe("dure schedule clean", () => {
+  it("has nothing to remove without any runs", async () => {
+    const f = await fixture([], { apply: true });
+    expect(f.text).toMatch(/nothing to clean/i);
+    expect(f.exit).toBe(0);
+    expect(f.removeAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["question", "provider waiting for an answer or approval"],
+    ["sign_in", "sign-in required"],
+    ["usage_limit", "provider usage limit reached"],
+    ["no_turn", "no turn started within 10 minutes"],
+  ])("previews %s in the words of schedule runs without even planning a stop", async (blockedReason, words) => {
+    const f = await fixture([occurrence("one", { blockedReason })]);
+    expect(f.operations).toEqual(["schedule.show", "schedule.occurrences"]);
+    expect(f.removeAgent).not.toHaveBeenCalled();
+    expect(f.text).toContain("review-one");
+    expect(f.text).toContain("1970-01-01T00:01:00.000Z");
+    expect(f.text).toContain(words);
+    expect(f.report.runs[0].blockedReason).toBe(blockedReason);
+    expect(f.report).toMatchObject({ kind: "dure.schedules.clean", applied: false,
+      runs: [{ agentId: "agent-one", name: "review-one", scheduledForMs: 60000, status: expect.stringContaining(words) }] });
+  });
+
+  it.each([
+    ["working", { runtime: { state: "unavailable", errorCode: "schedule_runtime_not_native",
+      observedAtMs: 2, conversation: { activity: "working", attention: "none" } } }, /working/i],
+    ["manual", { trigger: { kind: "manual" } }, /by hand/i],
+    ["prompt", { agentId: "someone", blockedReason: undefined }, /existing agent/i],
+    ["failed start", { launchState: "failed", operationId: undefined, errorCode: "start_failed", cleanup: undefined }, /failed to start/i],
+    ["queued", { launchState: "pending", cleanup: undefined }, /pending/i],
+    ["missing observation", { runtime: undefined }, /unreadable/i],
+    ["unavailable host", { runtime: { state: "unavailable", errorCode: "unreachable", observedAtMs: 1 } }, /unreadable/i],
+    ["missing proof", { cleanup: undefined }, /unreadable/i],
+    ["later input", "input", /written to/i],
+    ["manager", "manager", /manages/i],
+    ["untracked work", "worktree", /untracked/i],
+    ["unmerged commits", "worktree", /commits/i],
+    ["incomplete history", "history", /input history/i],
+    ["future status", "future", /unreadable/i],
+  ])("leaves %s alone and explains it", async (_, value, reason) => {
+    const fields = typeof value === "string" ? { cleanup: { agentId: "agent-one", name: "review-one", reason: value } } : value;
+    const f = await fixture([JSON.parse(JSON.stringify(occurrence("one", fields)))], { apply: true });
+    expect(f.removeAgent).not.toHaveBeenCalled();
+    expect(f.report.runs).toEqual([]);
+    expect(f.text).toMatch(reason);
+    expect(f.report.skipped).toHaveLength(1);
+  });
+
+  it("includes a resting agent that reported and sends the exact ID and observed revision", async () => {
+    const run = occurrence("report", { run: finished, runtime: {
+      state: "unavailable", errorCode: "schedule_runtime_sleeping", observedAtMs: 2 } });
+    const f = await fixture([run], { apply: true });
+    expect(f.text).toMatch(/finished/i);
+    expect(f.removeAgent).toHaveBeenCalledWith("agent-report", expect.objectContaining({ profile: expect.objectContaining({ id: "remote" }) }),
+      { operationId: "spawn-report", revision: run.cleanup.revision });
+    expect(f.exit).toBe(0);
+  });
+
+  it("reports each result in order even when the middle removal fails", async () => {
+    const calls = [];
+    const f = await fixture(["a", "b", "c"].map(key => occurrence(key)), { apply: true, remove: async id => {
+      calls.push(id);
+      await Promise.resolve();
+      calls.push("done");
+      return id === "agent-b" ? { ok: false, error: { code: "agent_dispatch_stop_conflict", message: "Agent changed" } }
+        : { ok: true, dispatchStop: { status: "workspace_preserved" } };
+    } });
+    expect(calls).toEqual(["agent-a", "done", "agent-b", "done", "agent-c", "done"]);
+    expect(f.exit).toBe(1);
+    expect(f.report.runs.map(r => r.stop.ok)).toEqual([true, false, true]);
+    expect(f.text).toMatch(/review-b.*Agent changed/);
+    expect(f.text).toMatch(/review-c.*removed/);
+  });
+
+  it("leaves an idle agent that has not been blocked or reported alone", async () => {
+    const item = occurrence("new");
+    delete item.blockedReason;
+    item.runtime.conversation.attention = "none";
+    const f = await fixture([item], { apply: true });
+    expect(f.removeAgent).not.toHaveBeenCalled();
+    expect(f.report.skipped[0].reason).toBe("waiting");
+  });
+
+  it("keeps going on a thrown transport error", async () => {
+    const f = await fixture([occurrence("a"), occurrence("b")], { apply: true, remove: async id => {
+      if (id === "agent-a") throw new BackendTransportError("backend_transport_unavailable");
+      return { ok: true, dispatchStop: { status: "workspace_preserved" } };
+    } });
+    expect(f.exit).toBe(1);
+    expect(f.report.runs.map(r => r.stop.ok)).toEqual([false, true]);
+  });
+
+  it("groups agents left alone by reason", async () => {
+    const f = await fixture(["a", "b"].map(key => occurrence(key, { trigger: { kind: "manual" } })));
+    expect(f.text.split("\n").filter(line => /by hand/.test(line))).toEqual([expect.stringMatching(/2 .*by hand/)]);
+  });
+
+  it("never lists or removes the target of a message schedule", async () => {
+    const { runTemplate, ...base } = schedule;
+    const f = await fixture([], { apply: true, schedule: { ...base, agentPrompt: { agentId: "kept", prompt: "Hi" } } });
+    expect(f.operations).toEqual(["schedule.show"]);
+    expect(f.text).toMatch(/existing agent/i);
+    expect(f.exit).toBe(0);
+  });
+
+  it("distinguishes an unknown schedule from an empty one", async () => {
+    const f = await fixture([], { unknown: true, apply: true });
+    expect(f.exit).toBe(2);
+    expect(f.text).toContain("schedule_not_found");
+    expect(f.operations).toEqual(["schedule.show"]);
+  });
+
+  it("refuses an older backend before removal", async () => {
+    const f = await fixture([occurrence("old")], { old: true, apply: true });
+    expect(f.exit).toBe(2);
+    expect(f.report.error.code).toBe("backend_capability_unsupported");
+    expect(f.removeAgent).not.toHaveBeenCalled();
+  });
+});

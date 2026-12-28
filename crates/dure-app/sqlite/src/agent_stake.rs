@@ -6,7 +6,46 @@ use crate::agent_queue::not_unconfirmed_fallback_sql;
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, storage};
 
+// A timed start owns a fresh conversation. Only its deterministic first
+// prompt is exempt, even if another message has the same text or timestamp.
+pub(crate) async fn schedule_input_on(
+    connection: &mut sqlx::SqliteConnection,
+    binding: &dure_app::AgentInteractionBindingV1,
+    operation: &OperationIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let (_, initial) = dure_app::structured_prompt_identity(operation)
+        .ok_or_else(|| storage("schedule_input", "invalid prompt identity"))?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM agent_turn_effects WHERE interaction_session_id=?1 AND client_message_id<>?2
+           UNION ALL SELECT 1 FROM agent_queued_turns WHERE interaction_session_id=?1 AND client_message_id<>?2
+           UNION ALL SELECT 1 FROM agent_pending_answer_effects WHERE interaction_session_id=?1
+           UNION ALL SELECT 1 FROM agent_person_inputs WHERE interaction_session_id=?1
+           UNION ALL SELECT 1 FROM agent_timeline_rows WHERE interaction_session_id=?1
+             AND body_type='message' AND json_extract(body_json,'$.role')='user'
+             AND client_message_id IS NOT ?2)",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(initial.as_str())
+    .fetch_one(connection)
+    .await
+    .map_err(|e| map_sqlx("schedule_input", e))
+}
+
 impl crate::SqliteDomainStore {
+    pub async fn schedule_has_input(
+        &self,
+        binding: &dure_app::AgentInteractionBindingV1,
+        operation: &OperationIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_sqlx("schedule_input", e))?;
+        schedule_input_on(&mut connection, binding, operation).await
+    }
+
     /// The Agents a person put directly under this one.
     pub async fn agents_put_under(
         &self,

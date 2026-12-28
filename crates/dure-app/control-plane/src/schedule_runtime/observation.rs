@@ -20,9 +20,11 @@ pub(super) async fn occurrences(
     occurrences: &[ScheduleOccurrenceRecordV2],
     include_runtime: bool,
     progress: bool,
+    cleanup: bool,
 ) -> Value {
     // One shared budget bounds the whole history read, including stale Hosts.
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_millis(if cleanup { 8_000 } else { 800 });
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);
@@ -50,7 +52,7 @@ pub(super) async fn occurrences(
                 Some(_) => occurrence.launch_state == ScheduleLaunchStateV1::Pending,
                 None => {
                     occurrence.launch_state == ScheduleLaunchStateV1::Started
-                        && !occurrence.run.as_ref().is_some_and(|run| run.completed)
+                        && (cleanup || !occurrence.run.as_ref().is_some_and(|run| run.completed))
                 }
             };
             if !watched {
@@ -70,6 +72,9 @@ pub(super) async fn occurrences(
             }
             runtime["observedAtMs"] = json!(now_ms().unwrap_or(0));
             value["runtime"] = runtime;
+            if cleanup && let Some(fact) = super::cleanup::inspect(state, &occurrence).await {
+                value["cleanup"] = fact;
+            }
             value
         })
         .buffered(8)

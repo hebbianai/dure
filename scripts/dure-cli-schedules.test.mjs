@@ -74,6 +74,11 @@ const occurrence = {
   createdAtMs: 1700000040000,
   updatedAtMs: 1700000040001,
 };
+if (request.expected.requiredCapabilities.includes("schedule.cleanup_v1")) {
+  occurrence.cleanup = { agentId: "agent-fixture", name: "Review", revision: "a".repeat(64) };
+  occurrence.runtime = { state: "unavailable", errorCode: "schedule_runtime_not_native", observedAtMs: 2,
+    conversation: { activity: "waiting", attention: "error" } };
+}
 const progress = request.expected.requiredCapabilities.includes("schedule.progress_v1");
 if (progress) {
   schedule.enabled = false;
@@ -972,6 +977,28 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
   });
   const requested = (fixture) => existsSync(fixture.requestLog)
     ? readFileSync(fixture.requestLog, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+  it("advertises the schedule cleanup capability", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"));
+    expect(manifest.identity.capabilities).toContain("schedule.cleanup_v1");
+  });
+
+  it("previews one schedule as JSON on the selected SSH backend", () => {
+    const fixture = installRemoteFixture({ capabilities: ["schedule.cleanup_v1", "schedule.progress_v1", "schedule.runtime_observation_v1"] });
+    const result = run(fixture, ["clean", "nightly", "--backend", "remote", "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: "dure.schedules.clean", applied: false, scheduleId: "nightly",
+      runs: [{ agentId: "agent-fixture", name: "Review", status: expect.stringContaining("sign-in required") }] });
+    expect(requested(fixture).map(r => r.operation)).toEqual(["schedule.show", "schedule.occurrences"]);
+  });
+
+  it.each([[], ["first", "second"], ["--all"], ["nightly", "--all"], ["nightly", "--all-backends"]])("requires exactly one schedule (%s)", (...args) => {
+    const fixture = installRemoteFixture();
+    const result = run(fixture, ["clean", ...args, "--yes"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/schedule clean|--all/);
+    expect(requested(fixture)).toEqual([]);
+  });
+
   const selecting = ["agent_spawn.list", "agent_runtime.projection.inspect"];
   const checkIn = ["--id", "check-in", "--cron", "0 * * * *", "--backend", "remote"];
 
