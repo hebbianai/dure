@@ -50,3 +50,41 @@ export async function controlPlanePrograms() {
       ?? await cargoArtifact(["build", ...backend, "--bin", "dure-control-plane"], "dure-control-plane"),
   };
 }
+
+/** Exercise a sender's paste and Enter against the model, including a queued turn. */
+export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel }) {
+  const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
+  const start = modelRequests.length;
+  const expected = [];
+  const send = async (text) => {
+    // Without the guard, command-input waits for the paste receipt before sending Enter.
+    const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
+    assert.equal(receipt.atomic, true, "text and Enter must share one Host write");
+    expected.push(text);
+  };
+  const finish = async () => {
+    await advanceModel();
+    await waitFor(async () => {
+      const { agentRuntimeState } = await command(["session", "show", session.session_id]);
+      return agentRuntimeState?.activity === "waiting" && agentRuntimeState.attention === "none";
+    }, "idle after the model reply");
+  };
+
+  await send("DURE_SHORT");
+  await finish();
+  await send("DURE_SEVEN\nsecond\nthird\nfourth\nfifth\nsixth\nseventh");
+  await finish();
+  await send("DURE_LONG_".padEnd(600, "x"));
+  await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
+  await send("DURE_DURING_WORK");
+  await advanceModel();
+  await finish();
+  await command(["send-keys", ...target, "--literal", "\x1b[O"]);
+  await send("DURE_UNFOCUSED");
+  await finish();
+  await command(["send-keys", ...target, "--literal", "\x1b[I"]);
+
+  // Count only the newest user input in each request. The rest is replayed history.
+  assert.deepEqual(modelRequests.slice(start).map(prompt), expected,
+    "the model must receive each whole message once in its own turn");
+}

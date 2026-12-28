@@ -7,7 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
-import { cargoArtifact, run } from "./managed-provider-fixture.mjs";
+import { cargoArtifact, checkSubmittedMessages, run } from "./managed-provider-fixture.mjs";
 import { prepareQwenExtension } from "../../crates/dure-app/resources/managed-qwen-extension.mjs";
 
 const execute = promisify(execFile);
@@ -381,6 +381,13 @@ try {
       active.repeated = (await current()).agentRuntimeState;
       assert.equal(active.repeated.activity, "waiting");
       assert.equal(active.repeated.attention, "none");
+      await checkSubmittedMessages({
+        command, session, fence, waitFor, advanceModel, modelRequests: evidence.modelRequests,
+        prompt: ({ body }) => {
+          const content = body.messages.findLast((message) => message.role === "user").content;
+          return Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+        },
+      });
     }
     await quit();
     active.passed = true;

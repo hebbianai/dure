@@ -135,7 +135,7 @@ async function checkActivity(sessionId, privateInput) {
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     environment.OPENAI_BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
     evidence.version = (await execute(openclaude, ["--version"], { env: environment, cwd: workspace, timeout: 30_000 })).stdout.trim();
-    assert(["0.32.0 (OpenClaude)", "0.34.0 (OpenClaude)"].includes(evidence.version),
+    assert(["0.32.0 (OpenClaude)", "0.34.0 (OpenClaude)", "0.40.0 (OpenClaude)"].includes(evidence.version),
       "requalify explicitly when upgrading the fixture CLI");
     const request = Buffer.from(JSON.stringify({
       ...privateInput ? { schema: "hmux-managed-create-v7", schemaVersion: 7, privateInput }
