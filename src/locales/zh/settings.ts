@@ -68,6 +68,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.terminalBell": "终端提示音",
 	"settings.agents.new": "新智能体",
 	"settings.agents.reader.title": "合并前",
+	"settings.agents.reader.about": "你选择的智能体会审阅每个改动这些文件的已完成 PR。Dure 会告诉创建 PR 的智能体等待批准。",
 	"settings.agents.reader.outside": "使用你的 GitHub 账号的智能体可以在 Dure 之外合并拉取请求。",
 	"settings.agents.reader.ended": "{reader} 已结束。请选择其他审阅者。",
 	"settings.agents.reader.question": "{reader} 在 {time} 收到了关于 PR #{number} 的问题，尚未答复。",

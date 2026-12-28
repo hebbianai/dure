@@ -120,7 +120,7 @@ it("names the day of a question that was asked before today", async () => {
 	const sinceMs = new Date(2026, 6, 20, 14, 5).getTime();
 	request.mockResolvedValue({ result: { ...chosen, question: { number: 42, sinceMs, waiting: 0 } } });
 	render(<ProjectReaderSection />);
-	expect(await screen.findByText("Finch has had the question about PR #42 since Mon, 2:05 PM.")).toBeTruthy();
+	expect(await screen.findByText("Finch has had the question about PR #42 since Mon 2:05 PM.")).toBeTruthy();
 });
 
 it("hides the entire section when the reader capability is missing", async () => {

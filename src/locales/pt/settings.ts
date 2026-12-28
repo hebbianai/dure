@@ -68,6 +68,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.terminalBell": "Sino do terminal",
 	"settings.agents.new": "Novos agentes",
 	"settings.agents.reader.title": "Antes de mesclar",
+	"settings.agents.reader.about": "O agente escolhido revisa cada PR concluído que altera estes arquivos. O Dure pede ao agente que o criou que espere a aprovação.",
 	"settings.agents.reader.outside": "Um agente que usa sua conta do GitHub pode mesclar alterações fora do Dure.",
 	"settings.agents.reader.ended": "{reader} foi encerrado. Escolha outro agente para a revisão.",
 	"settings.agents.reader.question": "{reader} está com a pergunta sobre o PR nº {number} desde as {time}.",

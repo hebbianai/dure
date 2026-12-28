@@ -68,6 +68,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.terminalBell": "Cloche du terminal",
 	"settings.agents.new": "Nouveaux agents",
 	"settings.agents.reader.title": "Avant la fusion",
+	"settings.agents.reader.about": "L’agent choisi relit chaque PR terminée qui modifie ces fichiers. Dure demande à l’agent qui l’a créée d’attendre son accord.",
 	"settings.agents.reader.outside": "Un agent qui utilise votre compte GitHub peut fusionner des changements en dehors de Dure.",
 	"settings.agents.reader.ended": "{reader} a terminé. Choisissez un autre agent pour la relecture.",
 	"settings.agents.reader.question": "{reader} a la question sur la PR nº {number} depuis {time}.",

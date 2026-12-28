@@ -76,6 +76,7 @@ export function ProjectReaderSection() {
 	if (!rows.size) return null;
 	return (
 		<SettingsSection label={t("settings.agents.reader.title")} className="@container gap-4">
+			<p className="text-xs text-muted-foreground">{t("settings.agents.reader.about")}</p>
 			{projects.map(({ path, name }) => {
 				const row = rows.get(path);
 				if (!row) return null;

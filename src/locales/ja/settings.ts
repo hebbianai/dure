@@ -68,6 +68,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.terminalBell": "Terminal ベル",
 	"settings.agents.new": "新しいエージェント",
 	"settings.agents.reader.title": "マージの前に",
+	"settings.agents.reader.about": "選んだエージェントが、これらのファイルを変更する PR を完成のたびに確認します。PR を作ったエージェントには、承認を待つよう Dure が伝えます。",
 	"settings.agents.reader.outside": "あなたの GitHub アカウントを使うエージェントは、Dure の外でもマージできます。",
 	"settings.agents.reader.ended": "{reader} は終了しました。別のレビュー担当を選んでください。",
 	"settings.agents.reader.question": "{reader} は {time} に PR #{number} についての質問を受け取り、まだ回答していません。",

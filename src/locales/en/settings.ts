@@ -71,6 +71,7 @@ export const settingsEnglishTranslations = {
 	"settings.nav.keyword.terminalBell": "Terminal bell",
 	"settings.agents.new": "New agents",
 	"settings.agents.reader.title": "Before merging",
+	"settings.agents.reader.about": "The agent you choose reads each finished pull request that changes these files. Dure tells the agent that made it to wait for its yes.",
 	"settings.agents.reader.outside": "An agent using your GitHub login can merge outside Dure.",
 	"settings.agents.reader.ended": "{reader} has ended. Choose another reader.",
 	"settings.agents.reader.question": "{reader} has had the question about PR #{number} since {time}.",
