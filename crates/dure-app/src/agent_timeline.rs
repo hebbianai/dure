@@ -283,6 +283,16 @@ impl AgentInteractionBindingV1 {
             }
             _ => return Ok(self.timeline_epoch.clone()),
         };
+        self.new_timeline_epoch(target, conversation)
+    }
+
+    /// A fresh Chat has no provider conversation ID yet. Its new runtime
+    /// still identifies its empty timeline across a replay.
+    pub fn new_timeline_epoch(
+        &self,
+        target: &AgentProviderRuntimeFenceV1,
+        conversation: &str,
+    ) -> Result<AgentTimelineEpochV1, DomainStoreErrorV1> {
         let mut digest = Sha256::new();
         for field in [
             "agent-timeline-conversation-epoch/v1",

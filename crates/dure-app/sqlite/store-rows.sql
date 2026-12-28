@@ -451,3 +451,9 @@ UPDATE agent_runtime_at_rest_changes SET goes_on_from = 'terminal-1:attention-1'
 
 -- step 109 -> 110
 UPDATE agent_runtime_closes SET stopped_by_json = '{"agent":{"agentId":"agents.agent_id"}}';
+
+-- step 110 -> 111
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)
+VALUES ('agent-1', 'chat-1', NULL, 'handover-1', 1, 100, '{"asked_at_ms":100,"progress_at_ms":100,"attempts":0,"waiting":false,"agent":"agent-1","revision":1,"conversation":"old-1","chat":"chat-1","terminal":null,"key":"handover-1","compact":false,"earlier":[],"step":"Waiting"}');
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)
+VALUES ('agent-2', NULL, 'terminal-2', 'handover-2', 1, 100, '{"asked_at_ms":100,"progress_at_ms":150,"attempts":0,"waiting":false,"agent":"agent-2","revision":2,"conversation":"old-2","chat":null,"terminal":"terminal-2","key":"handover-2","compact":false,"earlier":[],"step":{"Ready":"Message"}}');
