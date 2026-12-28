@@ -15,8 +15,9 @@ import {
   validSpawnParentAgent,
   validSpawnParentClaim,
 } from "./contracts/spawn-parent.mjs";
-import { callerAsClient, identifyCaller } from "./client-introduction.mjs";
+import { identifyCaller, keepsClientOutbox } from "./client-introduction.mjs";
 import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
+import { CLIENT_LINK_CAPABILITY } from "./profile-messages-command.mjs";
 import { sessionAgentIds } from "./run-agent-selection.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
@@ -180,16 +181,24 @@ async function wholeParentSession(options, list = (keep) => sessionCensus(keep, 
   return { ...options, selector: pair.sessionId, workspaceId: pair.workspaceId };
 }
 
-// A plain terminal pane has a Session too. An exact local binding tells us
-// to warn an agent, but only client_link.client can supply a return address.
-async function terminalAgent(session, registry, callerBackend, requestBackend) {
-  if (registry?.agents?.some(({ runtimeBinding: binding }) => binding?.source === "local" &&
-      binding.sessionId === session.sessionId && binding.workspaceId === session.workspaceId)) return true;
+// Even without a return route, ask the local backend the same question as
+// for a remote parent. It knows about moves the current bindings don't show.
+async function terminalAgent(session, { registry, callerBackend, requestBackend, askedForClient }) {
   const local = await callerBackend();
-  if (!local) return false;
-  const owners = await sessionAgentIds({ ...session, backend: local,
-    requestBackend: requestWithin({ deadlineMs: 2500 }, requestBackend) }).catch(() => null);
-  return owners?.length === 1;
+  const request = requestWithin({ deadlineMs: 2500 }, requestBackend);
+  if (local?.profile?.expected?.capabilities?.includes(CLIENT_LINK_CAPABILITY)) {
+    if (!askedForClient) {
+      const client = await identifyCaller({ caller: { session } }, { backend: async () => local, request });
+      if (client !== undefined) return Boolean(client);
+    }
+  } else if (local) {
+    const owners = await sessionAgentIds({ ...session, backend: local, requestBackend: request }).catch(() => null);
+    if (owners) return owners.length === 1;
+  }
+  // Only fall back to an exact listed binding if the backend couldn't
+  // answer. A stale list must never override a rejected claim.
+  return registry?.agents?.filter(({ runtimeBinding: binding }) => binding?.source === "local" &&
+    binding.sessionId === session.sessionId && binding.workspaceId === session.workspaceId).length === 1;
 }
 
 /**
@@ -218,19 +227,20 @@ export async function resolveRunParentAcrossBackends(options, {
   const resolved = resolveRunParent({ ...withSession, registry });
   if (options.backend?.error) return resolved;
   const { backend, environment = process.env } = options;
-  const client = !resolved.parent && !options.noParent && await callerAsClient(backend, { environment, identify });
-  const link = client ? { parent: client, source: "caller_client" } : resolved;
   const acceptsOrigin = acceptsAgentOrigin(backend?.profile);
-  if (link.parent && !acceptsOrigin) return link;
+  if ((resolved.parent || options.noParent) && !acceptsOrigin) return resolved;
   // --parent can name someone else. Only the calling environment and this
   // computer's evidence about it say who placed the order.
   const caller = callerClaim(environment);
-  const known = client || caller?.agentId || (caller?.session &&
-    await terminalAgent(caller.session, registry, callerBackend, requestBackend));
+  const askForClient = !resolved.parent && !options.noParent && keepsClientOutbox(backend);
+  const client = caller && askForClient && await identify({ caller });
+  const link = client ? { parent: client, source: "caller_client" } : resolved;
+  const known = client || caller?.agentId || (caller?.session && client !== null &&
+    await terminalAgent(caller.session, { registry, callerBackend, requestBackend, askedForClient: askForClient }));
   if (!known) return link;
   return {
     ...link,
-    ...(!link.parent ? { source: "unlinked_agent" } : {}),
+    ...(!link.parent && !options.noParent ? { source: "unlinked_agent" } : {}),
     ...(acceptsOrigin ? { startedByAgent: true } : {}),
   };
 }

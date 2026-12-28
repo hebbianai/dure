@@ -147,11 +147,9 @@ async fn agent(
         BackendDispatchError::terminal("client_link_agent_unknown")
             .with_message("only an agent of this computer can be introduced to a backend")
     };
-    // Like a local Run, a remote Run can be started by a command still
-    // running in an earlier Session. Only its sole recorded owner qualifies.
     let agent_id = match (&claim.agent_id, &claim.session) {
         (None, Some(session)) if claim.is_valid() => {
-            crate::agent_spawn_parents::session_agent(&state.store, session).await?
+            crate::agent_spawn_parent_claim::caller_session_agent(state, session).await?
         }
         _ => claim.agent(state).await,
     }

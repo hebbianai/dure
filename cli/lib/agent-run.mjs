@@ -29,7 +29,7 @@ import { startWaits } from "./run-startup-gate.mjs";
 import { shortId } from "./short-id.mjs";
 import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
-import { introduceCaller, messagesFromBackend, recordRunParent } from "./client-introduction.mjs";
+import { enableMessagesCommand, introduceCaller, messagesFromBackend, recordRunParent } from "./client-introduction.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
@@ -466,8 +466,14 @@ async function startAgentRun({
   // This computer records the Run before its child can act, so that the
   // child's first result finds it (#1799). Without the record, no result of
   // the Run reaches the agent that starts it.
-  let missingRoute = parentSource === "unlinked_agent" ? "no_parent" : undefined;
-  if (validSpawnParentClient(parent)) {
+  // A retry can have a client on just one side. Only register a caller
+  // named by this computer and confirmed by the recorded plan.
+  const { receipt, accountNotice } = previewReport;
+  const request = receipt.plan.request;
+  const callerClient = validSpawnParentClient(parent);
+  const linked = callerClient && request.parentClient;
+  let missingRoute;
+  if (linked) {
     const { operationId, plan: { agentId } } = previewReport.receipt;
     const recorded = await recordRun({
       profileId: backend.profile.id,
@@ -479,11 +485,11 @@ async function startAgentRun({
     } else if (backend.profile.transport.kind === "ssh" && await messagesFrom(backend.profile.id) === false) {
       missingRoute = "messages_off";
     }
+  } else if (callerClient || parentSource === "unlinked_agent") {
+    missingRoute = request.parentClient ? "unconfirmed" : "no_parent";
   }
 
   // Said before the start makes a worktree, and kept in the report.
-  const { receipt, accountNotice } = previewReport;
-  const request = receipt.plan.request;
   const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
     request.executionProfile.reference_id !== executionProfile.reference_id;
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
@@ -491,8 +497,12 @@ async function startAgentRun({
     accountWarning: checkLead ? accountWarning : undefined });
   if (missingRoute) {
     const follow = dureCommandLine(["wait", receipt.plan.agentId, "--backend", backend.profile.id]);
-    hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute,
-      message: `Results can't reach you automatically, so follow the worker with \`${follow}\`.` });
+    const message = missingRoute === "messages_off"
+      ? `Ask the person here to run \`${enableMessagesCommand(backend.profile.id)}\` to receive results, or follow the worker with \`${follow}\`.`
+      : missingRoute === "unconfirmed"
+        ? `If results don't arrive, follow the worker with \`${follow}\`.`
+        : `Results can't reach you automatically, so follow the worker with \`${follow}\`.`;
+    hostWarnings.push({ code: "run_parent_unreachable", cause: missingRoute, message });
   }
   const place = placeChoice && await import("./run-place.mjs");
   if (accountNotice && !checkLead && !place?.placeSaysAccount(placeChoice, accountNotice)) hostWarnings.unshift(accountWarning(false));
@@ -518,7 +528,7 @@ async function startAgentRun({
   if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
-  if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
+  if (report.receipt?.state === "succeeded" && linked) {
     await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
   }
   return { report, presentationProject: presentationProject ?? null, interactionFallback };

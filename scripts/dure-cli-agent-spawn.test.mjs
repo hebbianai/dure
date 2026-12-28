@@ -3433,7 +3433,8 @@ describe("dure run and spawn CLI", () => {
       expect(body.parentClient ?? body.parent ?? body.parentClaim ?? body.parentAgent).toBeUndefined();
       expect(JSON.stringify(body)).not.toContain("agent-on-this-computer");
     }
-    expect(result.stderr).toContain("dure wait");
+    if (flags.includes("--no-parent")) expect(result.stderr).not.toContain("dure wait");
+    else expect(result.stderr).toContain("dure wait");
   });
 
   it("starts an inbox-only Run in a terminal session and reports the choice", () => {

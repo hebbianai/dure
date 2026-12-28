@@ -73,6 +73,38 @@ describe("a Run on a remote backend records the agent of this computer that star
       operation: "agent_runtime.native_session.resolve.v1", body: { schemaVersion: 1, ...SESSION },
     }), expect.anything());
   });
+
+  it("asks about a moved agent's exact session even when the server has no outbox", async () => {
+    const local = backend({ kind: "local", capabilities: [CLIENT_LINK_CAPABILITY, "agent_runtime.native_session.resolve.v1"] });
+    const requestBackend = vi.fn(async (_profile, { operation }) => ({ result: operation === "client_link.client"
+      ? { schemaVersion: 1, ...CLIENT }
+      : { schemaVersion: 1, ...SESSION, complete: true, agents: [] } }));
+    const resolved = await resolveRunParentAcrossBackends(
+      { environment: CALLER_ENV, backend: backend({ capabilities: ["agent_spawn.started_by_agent.v1"] }) },
+      { callerBackend: async () => local, requestBackend },
+    );
+    expect(resolved).toEqual({ parent: undefined, source: "unlinked_agent", startedByAgent: true });
+    expect(requestBackend).toHaveBeenCalledExactlyOnceWith(local.profile, expect.objectContaining({
+      operation: "client_link.client", body: { schemaVersion: 1, agent: { session: SESSION } },
+    }), expect.anything());
+  });
+
+  it.each([
+    ["the session has no unique agent", "client_link_agent_unknown", { source: "none" }],
+    ["the lookup is unavailable", "client_link_store_failed", { source: "unlinked_agent", startedByAgent: true }],
+  ])("uses a listed binding only as a fallback when %s", async (_reason, code, expected) => {
+    const local = backend({ kind: "local", capabilities: [CLIENT_LINK_CAPABILITY] });
+    const requestBackend = vi.fn(async () => { throw Object.assign(new Error("refused"), { details: { code } }); });
+    const registry = { state: "available", agents: [
+      { id: CLIENT.agentId, runtimeBinding: { source: "local", hostId: "local", ...SESSION } },
+    ] };
+    const resolved = await resolveRunParentAcrossBackends(
+      { environment: CALLER_ENV, registry, backend: backend({ capabilities: ["agent_spawn.started_by_agent.v1"] }) },
+      { callerBackend: async () => local, requestBackend },
+    );
+    expect(resolved).toEqual({ parent: undefined, ...expected });
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("dure run warns the caller before starting a worker it cannot hear from", () => {
@@ -80,10 +112,10 @@ describe("dure run warns the caller before starting a worker it cannot hear from
   const terminal = { id: CLIENT.agentId, runtimeBinding: { source: "local", hostId: "local", ...SESSION } };
   const origin = "agent_spawn.started_by_agent.v1";
 
-  async function start({ environment = chat, agents = [], noParent, client = CLIENT, recorded = CLIENT,
+  async function start({ environment = chat, agents = [], noParent, client = CLIENT, recorded = CLIENT, plannedClient,
     messages = true, kind, selector, workspaceId, capabilities = [CLIENT_OUTBOX_CAPABILITY] } = {}) {
     const target = backend({ kind, capabilities: ["agent_spawn.start.v1", ...capabilities] });
-    const identify = vi.fn(async () => client);
+    const identify = vi.fn(async () => client ?? undefined);
     const { parent, source, startedByAgent } = await resolveRunParentAcrossBackends({
       environment, backend: target, registry: { state: "available", agents }, noParent, selector, workspaceId,
     }, { identify, callerBackend: async () => null });
@@ -97,22 +129,25 @@ describe("dure run warns the caller before starting a worker it cannot hear from
       bodies.push(body);
       const receipt = body.prepareOnly ? canonicalNativeReceipt() : succeededNativeReceipt();
       receipt.plan.request.agentNameSupplied = true;
-      if (body.parentClient) receipt.plan.request.parentClient = body.parentClient;
+      const saved = plannedClient === undefined ? body.parentClient : plannedClient;
+      if (saved) receipt.plan.request.parentClient = saved;
       if (body.parent) receipt.plan.request.parent = body.parent;
       return {
         backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 },
           capabilities: target.profile.expected.capabilities, observedAtMs: Date.now() },
         result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo/dure" },
-          conversation: body.prepareOnly || body.parentClient || body.startedByAgent ? null : { conversation: "personal-start", seq: 1 } },
+          conversation: body.prepareOnly || saved || body.startedByAgent ? null : { conversation: "personal-start", seq: 1 } },
       };
     };
+    const recordRun = vi.fn(async () => recorded);
+    const introduce = vi.fn(async () => CLIENT);
     const { report } = await collectAgentRun({
       ...request(), newAgent: true, agentNameSupplied: true, prompt: "never serialize this prompt",
       backend: target, requestBackend, parent, parentSource: source, startedByAgent, warn: (line) => order.push(line),
-      recordRun: async () => recorded, messagesFrom: async () => messages, introduce: async () => CLIENT,
+      recordRun, messagesFrom: async () => messages, introduce,
     });
     expect(report.receipt?.state, JSON.stringify(report.error)).toBe("succeeded");
-    return { bodies, order, report, identify, required };
+    return { bodies, order, report, identify, required, recordRun, introduce };
   }
 
   it.each([
@@ -153,20 +188,40 @@ describe("dure run warns the caller before starting a worker it cannot hear from
   });
 
   it.each([
+    ["fails", null, CLIENT],
+    ["recovers", CLIENT, null],
+  ])("keeps the recorded plan without introducing a client when the lookup %s on retry", async (_why, client, plannedClient) => {
+    const { report, order, recordRun, introduce } = await start({ client, plannedClient });
+    expect(report.receipt.plan.request.parentClient).toEqual(plannedClient ?? undefined);
+    expect(recordRun).not.toHaveBeenCalled();
+    expect(introduce).not.toHaveBeenCalled();
+    expect(order).toEqual(["prepare", expect.stringContaining("dure wait"), "start"]);
+  });
+
+  it("does not warn about an intentionally omitted parent", async () => {
+    const { bodies, order, report } = await start({ noParent: true, capabilities: [origin, CLIENT_OUTBOX_CAPABILITY] });
+    for (const body of bodies) expect(body.parentClient ?? body.parentAgent ?? body.parentClaim ?? body.parent).toBeUndefined();
+    expect(order).toEqual(["prepare", "start"]);
+    expect(report.hostWarnings).toBeUndefined();
+  });
+
+  it.each([
     ["messages are off", { messages: false }, CLIENT],
     ["recording failed", { recorded: null }, CLIENT],
     ["the client changed", { recorded: { ...CLIENT, clientId: "computer-9876543210" } }, CLIENT],
     ["the local backend cannot name a Chat agent", { client: null }],
     ["the terminal agent has no client", { environment: CALLER_ENV, agents: [terminal], client: null }],
     ["the server has no outbox", { capabilities: [] }],
-    ["the caller chose no parent", { noParent: true }],
   ])("keeps only a real client and gives a way to follow the worker when %s", async (_why, options, expected) => {
     const { bodies, order, report } = await start(options);
     for (const body of bodies) {
       expect(body.parentClient).toEqual(expected);
       expect(body.parentAgent ?? body.parentClaim ?? body.parent).toBeUndefined();
     }
-    const message = `Results can't reach you automatically, so follow the worker with \`dure wait ${report.receipt.plan.agentId} --backend remote-a\`.`;
+    const follow = `\`dure wait ${report.receipt.plan.agentId} --backend remote-a\``;
+    const message = options.messages === false
+      ? `Ask the person here to run \`dure profiles messages remote-a on\` to receive results, or follow the worker with ${follow}.`
+      : `Results can't reach you automatically, so follow the worker with ${follow}.`;
     expect(order).toEqual(["prepare", message + "\n", "start"]);
     expect(report.hostWarnings).toContainEqual(expect.objectContaining({ message }));
   });
@@ -183,10 +238,13 @@ describe("dure run warns the caller before starting a worker it cannot hear from
 describe("dure run introduces the agent only once the backend started the Run", () => {
   const PROMPT = "never serialize this prompt";
 
-  function spawnBackend({ applyFails = false } = {}) {
+  function spawnBackend({ applyFails = false, plannedClient } = {}) {
     let preview;
     return vi.fn(async (_profile, envelope) => {
-      if (envelope.operation === "agent_spawn.preview") preview = canonicalNativeReceipt(envelope.body);
+      if (envelope.operation === "agent_spawn.preview") {
+        preview = canonicalNativeReceipt(envelope.body);
+        if (plannedClient) preview.plan.request.parentClient = plannedClient;
+      }
       if (envelope.operation === "agent_spawn.apply" && applyFails) {
         throw Object.assign(new Error("refused"), { code: "backend_transport_remote_error" });
       }
@@ -201,6 +259,17 @@ describe("dure run introduces the agent only once the backend started the Run", 
   }
 
   const remote = { profile: { id: "remote-a", transport: { kind: "local" }, expected: { capabilities: [] } } };
+
+  it("rejects a different recorded client before registering the Run", async () => {
+    const recordRun = vi.fn();
+    const introduce = vi.fn();
+    const requestBackend = spawnBackend({ plannedClient: { ...CLIENT, agentId: "other-agent" } });
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: remote,
+      requestBackend, parent: CLIENT, recordRun, introduce });
+    expect(report.error.code).toBe("backend_agent_spawn_identity_mismatch");
+    expect(recordRun).not.toHaveBeenCalled();
+    expect(introduce).not.toHaveBeenCalled();
+  });
 
   it("after a Run the backend started", async () => {
     const introduce = vi.fn(async () => CLIENT);

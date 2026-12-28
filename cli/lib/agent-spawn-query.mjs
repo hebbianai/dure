@@ -1073,7 +1073,12 @@ function previewRequestMatches(plan, expectedRequest) {
   if (expected.parentClaim !== undefined) {
     if (!recordsParentClaim(actual, expected.parentClaim)) return false;
     delete expected.parentClaim;
-    Object.assign(expected, spawnParentFieldsOf(actual));
+    if (actual.parent) expected.parent = actual.parent;
+    if (actual.parentAgent) expected.parentAgent = actual.parentAgent;
+  } else if (!expected.parent && !expected.parentAgent && (!expected.parentClient || !actual.parentClient)) {
+    // The caller lookup can fail on either attempt. Two supplied clients
+    // still have to match, and the receipt keeps the original route.
+    expected.parentClient = actual.parentClient;
   }
   // A plan recorded before the backend recorded agentNameSupplied replays
   // without it: its key and name, matched here, say the same.
@@ -1188,14 +1193,6 @@ function promptDigest(prompt) {
   return typeof prompt === "string" && prompt.length > 0
     ? `sha256:${createHash("sha256").update(prompt).digest("hex")}`
     : null;
-}
-
-/** The parent fields a Run's request recorded. */
-function spawnParentFieldsOf(request) {
-  return {
-    ...(request.parent === undefined ? {} : { parent: request.parent }),
-    ...(request.parentAgent === undefined ? {} : { parentAgent: request.parentAgent }),
-  };
 }
 
 function previewRequest(options) {

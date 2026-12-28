@@ -11,7 +11,7 @@ use dure_app::{
 };
 
 use crate::ServiceState;
-use crate::agent_spawn_parents::session_agent;
+use crate::agent_runtime_session_lookup::session_owners;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 
 /// The parent fields a Run's request records.
@@ -107,11 +107,26 @@ pub(crate) async fn for_preview(
     }
 }
 
+/// A caller naming just its Session may still be running a background
+/// command after a move. Consult history only if the Session is unbound.
+pub(crate) async fn caller_session_agent(
+    state: &ServiceState,
+    session: &AgentSpawnParentV1,
+) -> Result<Option<AgentIdV1>, String> {
+    let owners = session_owners(state, &session.session_id, Some(&session.workspace_id), 2)
+        .await
+        .ok_or("agent_spawn_store_failed")?;
+    match owners.as_slice() {
+        [owner] => Ok(Some(owner.binding.agent_id.clone())),
+        [] => crate::agent_spawn_parents::session_agent(&state.store, session).await,
+        _ => Ok(None),
+    }
+}
+
 /// The parent a new Run records for `claim`. An Agent is recorded when the
 /// backend has a record of it, with the Session its current binding names
 /// (none on a chat runtime; the claimed one while it has no binding). A
-/// Session-only claim records that Session and its one recorded Agent, even
-/// when a background command outlived the binding.
+/// Session-only claim records that Session and its caller when known.
 /// An Agent the backend has no record of is recorded as the caller reported
 /// it.
 async fn record(
@@ -121,7 +136,7 @@ async fn record(
     let Some(agent_id) = &claim.agent_id else {
         let session = claim.session.clone();
         let parent_agent = match &session {
-            Some(session) => session_agent(&state.store, session).await?,
+            Some(session) => caller_session_agent(state, session).await?,
             None => None,
         };
         return Ok(ParentFields {

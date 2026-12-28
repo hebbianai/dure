@@ -173,6 +173,20 @@ async fn a_background_start_keeps_the_agent_that_left_its_session() {
 }
 
 #[tokio::test]
+async fn a_local_start_prefers_the_current_agent_of_a_reused_session() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let _repository = register_preview_project(&state).await;
+    seed_native_owner(&state, LEAD, "previous", LEAD_WORKSPACE).await;
+    rehost(&state, LEAD, "current").await;
+    seed_native_owner(&state, "second", "previous", LEAD_WORKSPACE).await;
+    let claim = json!({"parentClaim":{"session":session("previous")}});
+    assert_eq!(
+        recorded(&state, "reused", claim).await,
+        parent_record(Some(session("previous")), Some("second"))
+    );
+}
+
+#[tokio::test]
 async fn a_remote_start_can_name_the_one_agent_that_left_its_session() {
     use super::client_link_tests::link_request;
 
@@ -195,6 +209,10 @@ async fn a_remote_start_can_name_the_one_agent_that_left_its_session() {
         "client_link_agent_unknown"
     );
     seed_native_owner(&state, "second", "previous", LEAD_WORKSPACE).await;
+    assert_eq!(
+        identify(session("previous")).await.unwrap()["agentId"],
+        "second"
+    );
     rehost(&state, "second", "elsewhere").await;
     assert_eq!(
         identify(session("previous")).await.unwrap_err().code,

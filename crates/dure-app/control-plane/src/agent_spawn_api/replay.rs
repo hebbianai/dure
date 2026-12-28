@@ -62,7 +62,12 @@ pub(super) fn reconcile_existing(
         || persisted_request.effort != request.effort
         || persisted_request.parent != request.parent
         || persisted_request.parent_agent != request.parent_agent
-        || persisted_request.parent_client != request.parent_client
+        // A live caller lookup can fail on either attempt. Never add or
+        // remove a route on replay, but refuse two different addresses.
+        || matches!(
+            (&persisted_request.parent_client, &request.parent_client),
+            (Some(recorded), Some(requested)) if recorded != requested
+        )
         || persisted_request.send_delivery != request.send_delivery
         || !super::agent_name::replay_keeps_agent_name_fact(persisted_request, &request)
         || persisted_resolution.permission_override != request.permission_override
