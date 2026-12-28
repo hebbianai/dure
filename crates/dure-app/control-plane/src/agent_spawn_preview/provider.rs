@@ -231,7 +231,7 @@ async fn check(
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
     let model = quota_model(provider, requested)?;
     let automatic_group = requested.is_none() && model.is_some();
-    let room = included_room(provider, account, &login, model, now)?;
+    let mut room = included_room(provider, account, &login, model, now)?;
     if !automatic_group && !supported(state, candidate) {
         return Err(unsupported());
     }
@@ -246,6 +246,7 @@ async fn check(
     let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
     let mut inconclusive = false;
     let source = lookup::Source::new(state, provider, profile);
+    room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
     let listing = if suggestion {
         let models = source.suggest(&login, now, needs_catalog).await?;
         inconclusive = needs_catalog && models.is_none();
@@ -548,6 +549,7 @@ fn included_room(
     let subscription = !login.pay_by_use
         && (!matches!(provider.as_str(), "codex" | "claude") || login.account.is_some());
     let room = ProviderLaunchRoomV1 {
+        superseded_sign_out_at_ms: None,
         provider_id: provider.clone(),
         account: account.cloned(),
         reading: limiting

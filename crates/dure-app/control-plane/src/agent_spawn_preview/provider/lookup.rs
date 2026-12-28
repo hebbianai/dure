@@ -20,6 +20,17 @@ fn signed_out() -> Value {
     json!({"reason":"signed_out"})
 }
 
+fn successful_reading(seen: &ProviderLoginObservationV1) -> Option<i64> {
+    seen.usage.captured_at_ms.filter(|_| {
+        seen.usage.source.is_some()
+            && seen
+                .usage
+                .last_check
+                .as_ref()
+                .is_none_or(|check| check.error.is_none())
+    })
+}
+
 /// Own only the read handles a check needs, never a pending question or
 /// the service. A caller leaving or reaching its deadline drops its wait.
 #[derive(Clone)]
@@ -46,6 +57,50 @@ impl Source {
         }
     }
 
+    /// Only a sign-in newer than this exact report can supersede it.
+    /// Ranking checks its timestamp again, in case another report arrived
+    /// while the provider answered. Nothing is written back to recovery.
+    pub(super) async fn check_report(
+        &self,
+        seen: &ProviderLoginObservationV1,
+        now: i64,
+    ) -> Result<Option<i64>, Value> {
+        let AgentExecutionProfileV1::CredentialReference {
+            credential_generation: Some(generation),
+            ..
+        } = &self.profile
+        else {
+            return Ok(None);
+        };
+        let Some(report) = self
+            .store
+            .provider_recovery_signed_out(&self.provider)
+            .await
+            .map_err(|_| unknown())?
+            .into_iter()
+            .find(|report| report.profile.credential_generation == *generation)
+        else {
+            return Ok(None);
+        };
+        let stored = self
+            .credentials
+            .suggestion_stamp(&self.provider, &self.profile)
+            .await
+            .map_err(|_| unknown())?;
+        let reading = match successful_reading(seen) {
+            Some(at) if at <= now && self.same_generation_at(at).await => Some(at),
+            _ => None,
+        };
+        let renewed = stored.written_at_ms.filter(|at| *at <= now).max(reading);
+        if stored.present != Some(false) && supersedes_report(generation, renewed, &report) {
+            return Ok(Some(report.signed_out_at_ms));
+        }
+        self.credentials
+            .lookup
+            .revoke(&self.provider, &self.profile, now);
+        Err(signed_out())
+    }
+
     async fn identity(
         &self,
         seen: &ProviderLoginObservationV1,
@@ -56,28 +111,9 @@ impl Source {
             .suggestion_stamp(&self.provider, &self.profile)
             .await
             .map_err(|_| unknown())?;
-        let renewed = seen
-            .usage
-            .captured_at_ms
+        let renewed = successful_reading(seen)
             .max(stored.written_at_ms)
             .filter(|at| *at <= now);
-        let reported = if let AgentExecutionProfileV1::CredentialReference {
-            credential_generation: Some(generation),
-            ..
-        } = &self.profile
-        {
-            self.store
-                .provider_recovery_signed_out(&self.provider)
-                .await
-                .map_err(|_| unknown())?
-                .iter()
-                .any(|report| {
-                    report.profile.credential_generation == *generation
-                        && !supersedes_report(generation, renewed, report)
-                })
-        } else {
-            false
-        };
         if seen.signed_in == Some(false)
             || seen.signed_out.is_some_and(|detail| {
                 let check = seen
@@ -88,7 +124,6 @@ impl Source {
                     .max(detail.since_ms);
                 renewed.is_none() || check >= renewed
             })
-            || reported
             || stored.present == Some(false)
         {
             self.credentials
@@ -116,22 +151,18 @@ impl Source {
         else {
             return false;
         };
-        self.identity(&seen, now)
-            .await
-            .is_ok_and(|identity| identity == login.identity)
+        self.check_report(&seen, now).await.is_ok()
+            && self
+                .identity(&seen, now)
+                .await
+                .is_ok_and(|identity| identity == login.identity)
             && !login.lock().invalidated
     }
 
     async fn bind(&self, seen: &ProviderLoginObservationV1, now: i64) -> Result<Arc<Login>, Value> {
         let identity = self.identity(seen, now).await?;
         let login = self.credentials.lookup.bind(identity, now);
-        if let Some(at) = seen.usage.captured_at_ms
-            && seen.usage.source.is_some()
-            && seen
-                .usage
-                .last_check
-                .as_ref()
-                .is_none_or(|check| check.error.is_none())
+        if let Some(at) = successful_reading(seen)
             && login.accepts(at, now)
             && self.same_generation_at(at).await
         {
@@ -352,6 +383,7 @@ pub(crate) async fn on_catalog(state: &Arc<ServiceState>, provider: &ProviderIdV
                 .credentials
                 .observe_profile_login(&provider, &profile, now)
                 .await
+                && source.check_report(&seen, now).await.is_ok()
                 && let Ok(login) = source.bind(&seen, now).await
                 && login.confirmed(now)
                 && source
@@ -393,6 +425,7 @@ pub(crate) async fn launching(
         .credentials
         .observe_profile_login(&source.provider, &source.profile, now)
         .await?;
+    source.check_report(&seen, now).await.ok()?;
     let identity = source.identity(&seen, now).await.ok()?;
     let login = source.credentials.lookup.bind(identity, now);
     Some(Launch { source, login })
