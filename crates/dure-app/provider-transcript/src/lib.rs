@@ -54,7 +54,7 @@ pub use images::{
     transcript_record_words,
 };
 use inbox_wake::InboxWake;
-pub use pi::{find_pi_conversation, pi_turn};
+pub use pi::{find_pi_conversation, pi_project_directory_name, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
     ProviderConversationActivity, ProviderToolCall, ProviderToolResult, ProviderToolState,

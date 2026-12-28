@@ -74,6 +74,8 @@ mod client_outbox;
 mod client_views;
 mod conversation_account;
 pub use conversation_account::UsageBinding;
+mod conversation_storage;
+pub use conversation_storage::ConversationStorageInventoryV1;
 mod error;
 mod held_agent_starts;
 mod open_steps;

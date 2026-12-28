@@ -23,6 +23,25 @@ use crate::{
 /// The longest session header a lookup reads, as the Pi Chat runtime does.
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 
+/// The name of the folder under Pi's `sessions` root that holds the
+/// conversations started in `cwd`: `--<path-with-separators-as-dashes>--`.
+#[must_use]
+pub fn pi_project_directory_name(cwd: &Path) -> String {
+    let cwd = cwd.to_string_lossy();
+    let without_root = cwd.trim_start_matches(['/', '\\']);
+    let encoded = without_root
+        .chars()
+        .map(|character| {
+            if matches!(character, '/' | '\\' | ':') {
+                '-'
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    format!("--{encoded}--")
+}
+
 /// The message a Pi `message` entry records.
 pub(crate) fn pi_message(value: &Value) -> Option<&Value> {
     (value.get("type").and_then(Value::as_str) == Some("message"))

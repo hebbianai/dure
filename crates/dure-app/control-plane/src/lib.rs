@@ -200,6 +200,7 @@ mod caller_agent_claim;
 mod capability_wire;
 mod client_link;
 mod client_outbox;
+mod conversation_storage;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -4585,7 +4586,9 @@ async fn dispatch_authorized(
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
         }
-        storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
+        storage_api::INSPECT_OPERATION
+        | storage_api::RECLAIM_OPERATION
+        | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
         child_result_policy::GET_OPERATION | child_result_policy::PUT_OPERATION => {

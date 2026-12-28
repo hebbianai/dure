@@ -1,6 +1,7 @@
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { projectWords, wholeProjectId } from "./project-selector.mjs";
 import { listRunRecords } from "./run-agent-selection.mjs";
@@ -10,6 +11,11 @@ const STORAGE_CAPABILITY = "storage.v1";
 /** The backend takes `timeLimitMs`: it answers by then with what it measured
  * and names the checkouts left over. */
 const TIME_LIMIT_CAPABILITY = "storage.time_limit.v1";
+/** The backend measures provider conversation sizes and dates (#4898). */
+const CONVERSATIONS_CAPABILITY = "storage.conversations.v1";
+/** Minimum remaining budget before `dure storage` walks conversations instead
+ * of reading the cached snapshot. */
+const MIN_CONVERSATIONS_MEASURE_MS = 5_000;
 /** Measuring every checkout reads every file of its build output; the backend
  * allows these requests its long response deadline. */
 const STORAGE_DEADLINE_MS = 180_000;
@@ -29,9 +35,10 @@ const STORAGE_HELP = `dure storage — free space and build output on the backen
   dure storage reclaim [--project PROJECT] [--yes] [--backend ID] [--json]
 
 dure storage shows the free space of the volumes holding the backend's
-registered projects, the space used by store migration backups, and, for each
-repository, the build output (target folders) of its main checkout and every
-linked worktree, largest first.
+registered projects, the space used by store migration backups, for each
+repository the build output (target folders) of its main checkout and every
+linked worktree (largest first), and the space used by agents' conversations
+in each provider's folder (reading only file sizes and dates, never contents).
 --all lists every worktree. --project measures one project, by its name or ID
 (dure projects list shows both). Nothing is measured in the background.
 
@@ -331,6 +338,93 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
   return lines;
 }
 
+function providerLabel(id) {
+  return PROVIDERS[id]?.label ?? id;
+}
+
+function englishList(items) {
+  if (items.length <= 1) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+function conversationBucketFragments(name, bucket, suffix) {
+  const parts = [name, formatBytes(bucket.totalBytes)];
+  if (bucket.oldBytes > 0) parts.push(`${formatBytes(bucket.oldBytes)} old`);
+  if ((bucket.providers?.length ?? 0) > 1) {
+    parts.push(
+      bucket.providers
+        .map((entry) => `${providerLabel(entry.provider)} ${formatBytes(entry.totalBytes)}`)
+        .join(", "),
+    );
+  }
+  const line = `  ${parts.join(" · ")}`;
+  return suffix ? `${line} (${suffix})` : line;
+}
+
+function conversationLines(conversations) {
+  if (!conversations) return [];
+  const lines = ["", "Agent conversations"];
+  const snapshot = conversations.snapshot;
+  const cutoff = conversations.oldCutoffDays ?? 14;
+  if (!snapshot) {
+    lines.push("  Not measured yet.");
+  } else if (snapshot.totalBytes === 0 && snapshot.fileCount === 0) {
+    lines.push(
+      snapshot.stoppedEarly
+        ? `  At least ${formatBytes(0)} · the measurement stopped after ${seconds(snapshot.elapsedMs)}`
+        : "  No conversation files found.",
+    );
+  } else {
+    if (snapshot.stoppedEarly) {
+      lines.push(
+        `  At least ${formatBytes(snapshot.totalBytes)} · the measurement stopped after ${seconds(snapshot.elapsedMs)}`,
+      );
+    }
+    const summary = [
+      `${formatBytes(snapshot.totalBytes)} in ${snapshot.fileCount} file${snapshot.fileCount === 1 ? "" : "s"}`,
+    ];
+    if (snapshot.oldBytes > 0) {
+      summary.push(`${formatBytes(snapshot.oldBytes)} from agents that ended more than ${cutoff} days ago`);
+    }
+    if (snapshot.helperBytes > 0) {
+      summary.push(`${formatBytes(snapshot.helperBytes)} in helpers`);
+    }
+    lines.push(`  ${summary.join(" · ")}`);
+    for (const project of snapshot.projects ?? []) {
+      lines.push(conversationBucketFragments(project.displayName, project));
+    }
+    if (snapshot.other) {
+      lines.push(
+        conversationBucketFragments(
+          "Other folders",
+          snapshot.other,
+          "outside your projects, or started outside Dure",
+        ),
+      );
+    }
+  }
+  const claude = conversations.retention?.claude;
+  if (claude?.present) {
+    lines.push(
+      claude.cleanupPeriodDays === 0
+        ? "  Claude Code is set not to keep conversations."
+        : `  Claude Code removes its conversations after ${claude.cleanupPeriodDays} days by itself.`,
+    );
+  }
+  const gemini = conversations.retention?.gemini;
+  if (gemini?.present && gemini.enabled && gemini.maxAge) {
+    lines.push(`  Gemini CLI removes its conversations after ${gemini.maxAge} by itself.`);
+  }
+  const noCleanup = (snapshot?.providersWithoutCleanup ?? []).map(providerLabel);
+  if (noCleanup.length === 1) {
+    lines.push(`  ${noCleanup[0]} keeps conversations until they're removed.`);
+  } else if (noCleanup.length > 1) {
+    lines.push(`  ${englishList(noCleanup)} keep conversations until they're removed.`);
+  }
+  return lines;
+}
+
 /** `backendId` is the backend that answered, for the commands printed, and
  * `timeLimitMs` how long it was asked to measure. */
 /** `holderId` gives each stopped holder's ID as the hint that removes it names it
@@ -338,7 +432,7 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
 export function formatStorage(result, { all = false, backendId, timeLimitMs, holderId = (id) => id } = {}) {
   const backupLines = storeBackupLines(result);
   if (result.repositories.length === 0) {
-    return [...backupLines, "No projects are registered on this backend."].join("\n");
+    return [...backupLines, "No projects are registered on this backend.", ...conversationLines(result.conversations)].join("\n");
   }
   const lines = [...volumeLines(result), ...backupLines];
   if (result.repositories.some((repository) => unmeasured(repository).length > 0)) {
@@ -349,6 +443,7 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs, hol
   for (const repository of result.repositories) {
     lines.push("", ...repositoryLines(result, repository, { all, backendId, holderId }));
   }
+  lines.push(...conversationLines(result.conversations));
   if (reclaimableWorktrees(result).length > 0 || reclaimableBuildOutputs(result).length > 0) {
     lines.push("", "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).");
   }
@@ -616,6 +711,7 @@ export async function runStorageCommand(
     }
     const deadlineMs = Math.min(STORAGE_DEADLINE_MS, backend.profile.deadlineMs);
     const timeLimitMs = timeLimit(backend.profile, deadlineMs);
+    const startedAt = Date.now();
     const measuring = request(
       "storage.inspect",
       {
@@ -629,7 +725,27 @@ export async function runStorageCommand(
       `Measuring build output. This can take up to ${seconds(timeLimitMs ?? deadlineMs)} on a large host.`,
     )));
     if (parsed.action === "inspect") {
-      output(parsed.json ? JSON.stringify(inspected) : formatStorage(inspected, { ...parsed, backendId: backend.profile.id,
+      let conversations;
+      if (backend.profile.expected.capabilities.includes(CONVERSATIONS_CAPABILITY)) {
+        const remainingMs = timeLimitMs === undefined
+          ? undefined
+          : Math.max(0, timeLimitMs - (Date.now() - startedAt));
+        const mode = remainingMs !== undefined && remainingMs < MIN_CONVERSATIONS_MEASURE_MS
+          ? "cached"
+          : "measure";
+        conversations = await request(
+          "storage.conversations.inspect",
+          {
+            schemaVersion: 1,
+            mode,
+            ...(project.projectId ? { projectId: project.projectId } : {}),
+            ...(mode === "measure" && remainingMs !== undefined ? { timeLimitMs: remainingMs } : {}),
+          },
+          [CONVERSATIONS_CAPABILITY],
+        );
+      }
+      const combined = conversations ? { ...inspected, conversations } : inspected;
+      output(parsed.json ? JSON.stringify(combined) : formatStorage(combined, { ...parsed, backendId: backend.profile.id,
         timeLimitMs, holderId: await holderIds(inspected, { backend, requestBackend, registry: loadRegistry() }) }));
       return 0;
     }

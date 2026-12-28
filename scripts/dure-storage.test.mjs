@@ -691,4 +691,123 @@ describe("dure storage refusals", () => {
     expect(applied.text).toContain("Removed 2 worktrees and 1 build output folder");
     expect(fake.requests.some((request) => request.operation === "storage.reclaim" && request.body.buildOutputs?.length === 1)).toBe(true);
   });
+
+  it("measures and prints agent conversations when the backend advertises storage.conversations.v1 (#4898)", async () => {
+    const conversations = {
+      schemaVersion: 1,
+      oldCutoffDays: 14,
+      retention: {
+        claude: { present: true, cleanupPeriodDays: 30, isDefault: true, settingsPath: "/home/u/.claude/settings.json" },
+        gemini: { present: false, enabled: true, maxAge: "30d" },
+      },
+      snapshot: {
+        schemaVersion: 1,
+        measuredAtMs: 1_798_432_618_000,
+        stoppedEarly: false,
+        elapsedMs: 1_200,
+        totalBytes: 45 * GIB,
+        fileCount: 320,
+        oldBytes: 32 * GIB,
+        oldConversationCount: 18,
+        helperBytes: 12 * GIB,
+        projects: [
+          {
+            projectId: "app",
+            displayName: "App",
+            totalBytes: 41 * GIB,
+            fileCount: 300,
+            oldBytes: 30 * GIB,
+            oldConversationCount: 16,
+            helperBytes: 12 * GIB,
+            providers: [
+              { provider: "claude", totalBytes: 38 * GIB, fileCount: 280, oldBytes: 28 * GIB, oldConversationCount: 15, helperBytes: 12 * GIB },
+              { provider: "codex", totalBytes: 3 * GIB, fileCount: 20, oldBytes: 2 * GIB, oldConversationCount: 1 },
+            ],
+          },
+        ],
+        other: {
+          totalBytes: 4 * GIB,
+          fileCount: 20,
+          oldBytes: 2 * GIB,
+          oldConversationCount: 2,
+          providers: [
+            { provider: "antigravity", totalBytes: 4 * GIB, fileCount: 20, oldBytes: 2 * GIB, oldConversationCount: 2 },
+          ],
+        },
+        providersWithoutCleanup: ["codex", "antigravity"],
+      },
+    };
+    const fake = backend(inspected, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.conversations.v1", "projects.list"],
+    });
+    const baseRequest = fake.requestBackend;
+    fake.requestBackend = vi.fn(async (profile, request, options) => {
+      if (request.operation === "storage.conversations.inspect") {
+        fake.requests.push(request);
+        return { result: conversations };
+      }
+      return baseRequest(profile, request, options);
+    });
+
+    const plain = await run([], fake);
+    expect(plain.status).toBe(0);
+    expect(plain.text).toContain("Agent conversations");
+    expect(plain.text).toContain("45.0 GiB in 320 files · 32.0 GiB from agents that ended more than 14 days ago · 12.0 GiB in helpers");
+    expect(plain.text).toContain("App · 41.0 GiB · 30.0 GiB old · Claude Code 38.0 GiB, Codex 3.0 GiB");
+    expect(plain.text).toContain("Other folders · 4.0 GiB · 2.0 GiB old (outside your projects, or started outside Dure)");
+    expect(plain.text).toContain("Claude Code removes its conversations after 30 days by itself.");
+    expect(plain.text).toContain("Codex and Antigravity keep conversations until they're removed.");
+
+    const asJson = await run(["--json"], fake);
+    expect(asJson.status).toBe(0);
+    expect(JSON.parse(asJson.text).conversations).toEqual(conversations);
+
+    // Reclaim never touches conversations.
+    fake.requests.length = 0;
+    const reclaim = await run(["reclaim"], fake);
+    expect(reclaim.status).toBe(0);
+    expect(fake.requests.some((request) => request.operation === "storage.conversations.inspect")).toBe(false);
+  });
+
+  it("formats stopped-early conversation measurements and disabled Claude persistence", () => {
+    const partial = {
+      ...inspected,
+      conversations: {
+        schemaVersion: 1,
+        oldCutoffDays: 14,
+        retention: {
+          claude: { present: true, cleanupPeriodDays: 0, isDefault: false },
+          gemini: { present: true, enabled: true, maxAge: "7d" },
+        },
+        snapshot: {
+          schemaVersion: 1,
+          measuredAtMs: 1_798_432_618_000,
+          stoppedEarly: true,
+          elapsedMs: 30_000,
+          totalBytes: 18 * GIB,
+          fileCount: 90,
+          oldBytes: 0,
+          oldConversationCount: 0,
+          projects: [
+            {
+              projectId: "app",
+              displayName: "App",
+              totalBytes: 18 * GIB,
+              fileCount: 90,
+              oldBytes: 0,
+              oldConversationCount: 0,
+              providers: [{ provider: "claude", totalBytes: 18 * GIB, fileCount: 90, oldBytes: 0, oldConversationCount: 0 }],
+            },
+          ],
+          providersWithoutCleanup: [],
+        },
+      },
+    };
+    const text = formatStorage(partial, { backendId: "local" });
+    expect(text).toContain("At least 18.0 GiB · the measurement stopped after 30 seconds");
+    // Single provider: omits provider breakdown.
+    expect(text).toContain("  App · 18.0 GiB\n");
+    expect(text).toContain("Claude Code is set not to keep conversations.");
+    expect(text).toContain("Gemini CLI removes its conversations after 7d by itself.");
+  });
 });

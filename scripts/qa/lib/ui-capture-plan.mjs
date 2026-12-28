@@ -98,6 +98,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["list", "list-ko", "left", "left-ko", "forgotten", "forgotten-ko"],
     about: "Settings › Kept passwords and keys: two values, one that couldn't be removed, and after Forget",
   },
+  "conversation-storage": {
+    page: "scripts/qa/conversation-storage.fixture.html",
+    viewport: { width: 760, height: 560 },
+    scenes: ["empty", "few", "many", "stopped", "many-ko"],
+    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, and Korean",
+  },
   "markdown-svg": {
     ...markdownSvg,
     viewport: { width: 960, height: 840 },
