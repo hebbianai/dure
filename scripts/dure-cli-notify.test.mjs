@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport-error.mjs";
+import { profileForDescriptor } from "../cli/lib/local-backend-profile.mjs";
 import { isUnseenCharacter, runNotifyCommand } from "../cli/lib/notify-command.mjs";
 
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -232,7 +233,6 @@ describe("dure notify", () => {
  * `answer` is the backend's, `app` the running app's descriptor and receipt. */
 function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend } = {}) {
   const backendRequests = [];
-  const backendOptions = [];
   const appRequests = [];
   const pauses = [];
   const output = { stdout: "", stderr: "" };
@@ -246,14 +246,13 @@ function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend
       appRequests.push(request);
       return typeof app.receipt === "function" ? app.receipt() : app.receipt;
     },
-    requestBackend: async (_profile, request, options) => {
+    requestBackend: async (_profile, request) => {
       backendRequests.push(request);
-      backendOptions.push(options);
       return answer(request);
     },
     pause: async (ms) => { pauses.push(ms); },
   });
-  return { run, output, backendRequests, backendOptions, appRequests, pauses };
+  return { run, output, backendRequests, appRequests, pauses };
 }
 
 /** An answer that refuses the first `times` requests with `code`, then is
@@ -312,11 +311,9 @@ describe("dure notify through this host's backend", () => {
   it("asks the backend first, as the agent this process runs as", async () => {
     const queued = { schemaVersion: 1, status: "delivered", notice: "n.1", agent: { id: "agent-1", name: "Builder" },
       desktop: { status: "shown" }, phone: { status: "queued" } };
-    const { run, output, backendRequests, backendOptions, appRequests } =
+    const { run, output, backendRequests, appRequests } =
       withBackend({ answer: () => ({ result: queued }), app: APP });
     expect(await run(["Build", "is", "green"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
-    // Longer than the backend's 3 s wait for its apps, and no longer.
-    expect(backendOptions[0].deadlineMs).toBe(10_000);
     expect(backendRequests).toEqual([{
       operation: "phone_hub.notify",
       body: { schemaVersion: 1, text: "Build is green", sender: { agentId: "agent-1" } },
@@ -351,13 +348,16 @@ describe("dure notify through this host's backend", () => {
     expect(older.backendRequests).toEqual([]);
   });
 
-  it("asks no app when the backend may have shown it already", async () => {
-    for (const code of ["backend_transport_timeout", "backend_transport_malformed_response"]) {
-      const late = withBackend({ answer: () => { throw new BackendTransportError(code); }, app: APP });
-      expect(await late.run(["--json", "hi"])).toBe(1);
-      expect(JSON.parse(late.output.stderr).error.code).toBe(code);
-      expect(late.appRequests).toEqual([]);
-    }
+  it.each([
+    "backend_transport_timeout", "backend_transport_malformed_response",
+    "backend_request_deadline_exceeded", "backend_request_worker_failed",
+  ])("reports an uncertain outcome without sending again after %s", async (code) => {
+    const answer = code.startsWith("backend_request_") ? refusedBy(code) : () => { throw new BackendTransportError(code); };
+    const late = withBackend({ answer, app: APP });
+    expect(await late.run(["--json", "hi"])).toBe(1);
+    expect(JSON.parse(late.output.stderr).error).toEqual({ code, message: expect.stringContaining("may have been kept") });
+    expect(late.backendRequests).toHaveLength(1);
+    expect(late.appRequests).toEqual([]);
   });
 
   it("reports what the backend refused, and asks no app", async () => {
@@ -426,7 +426,7 @@ describe("dure notify through this host's backend", () => {
       agent: { id: "agent-1", name: "Builder" }, kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 } } }), app: APP });
     expect(await agent.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     expect(agent.output.stdout)
-      .toBe(`Kept for the person from Builder: ${parts} The person reads it in your conversation: don't send it again.\n`);
+      .toBe(`Kept for the person from Builder: ${parts} The person reads it in your conversation: don't send it again.\nThis is message 9.\n`);
     expect([...command.appRequests, ...agent.appRequests]).toEqual([]);
   });
 
@@ -466,6 +466,33 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
   const kept = { organizationId: "org-1", conversation: "cnv-1", seq: 9 };
   const notSent = (reason) => ({ status: "not_sent", reason });
 
+  it("waits for a late kept receipt and prints the message number without sending again", async () => {
+    const generation = "generation-1";
+    const profile = profileForDescriptor({ generation, socketPath: "fixture" }, ["phone_hub.v1"]);
+    const requests = [];
+    const localExchange = async (_endpoint, bytes, { deadlineMs }) => {
+      const { operation, apiVersion, requestId } = JSON.parse(bytes.toString("utf8"));
+      requests.push([operation, deadlineMs]);
+      // Saved near the backend's 20 s deadline, with the reply still in transit.
+      if (deadlineMs <= 20_500) return { kind: "timeout", stdout: Buffer.alloc(0) };
+      const response = { schemaVersion: 1, apiVersion, requestId, kind: "dure.backend.response",
+        backend: { id: profile.expected.backendId, generation, protocol: profile.expected.protocol.maximum,
+          capabilities: profile.expected.capabilities, observedAtMs: Date.now() },
+        result: { status: "kept", kept, agent: builder, desktop: { status: "unconfirmed" }, phone: notSent("off") } };
+      return { kind: "success", stdout: Buffer.from(JSON.stringify(response)) };
+    };
+    let stdout = "";
+    const code = await runNotifyCommand(["x".repeat(1536)], {
+      environment: { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" },
+      loadBackend: async () => ({ profile, transportOptions: { localExchange } }),
+      loadDescriptor: () => null,
+      stdout: (text) => { stdout += text; },
+    });
+    expect(requests).toEqual([["phone_hub.notify", 30_000]]);
+    expect(code).toBe(0);
+    expect(stdout).toContain("This is message 9.");
+  });
+
   it("sends a long message whole and exits 0 when it is kept, with or without a notification", async () => {
     const long = "word ".repeat(400).trim();
     const held = { schemaVersion: 1, status: "kept", alerted: false, notice: "cnv-1:9", kept, agent: builder,
@@ -476,7 +503,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(quiet.appRequests).toEqual([]);
     expect(quiet.output.stdout).toBe(
       "Kept for the person from Builder, with no notification: desktop not shown and phone not alerted "
-      + "(this computer's notification limits held it back). The person reads it in your conversation: don't send it again.\n");
+      + "(this computer's notification limits held it back). The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
 
     // A backend that names the limit says which, shared by every agent on
     // this computer, and when notifications go again (#3151).
@@ -499,7 +526,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       const named = withBackend({ answer: () => ({ result: { ...held, computerLimit } }) });
       expect(await named.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
       expect(named.output.stdout).toBe(`Kept for the person from Builder, with no notification: ${words}.`
-        + " The person reads it in your conversation: don't send it again.\n");
+        + " The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
     }
     const unknown = withBackend({ answer: () => ({ result: { ...held, computerLimit: { limit: "week", most: 1 } } }) });
     await unknown.run(["hi"], { DURE_AGENT_ID: "agent-1" });
@@ -511,7 +538,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(JSON.parse(loud.output.stdout)).toEqual({ ok: true, ...shown });
     const words = withBackend({ answer: () => ({ result: shown }) });
     await words.run(["Which one?"], { DURE_AGENT_ID: "agent-1" });
-    expect(words.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\n");
+    expect(words.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\nThis is message 9.\n");
   });
 
   it("names the Work summary time, including when an app handles the desktop part", async () => {
@@ -527,7 +554,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(waiting.appRequests).toEqual([]);
     expect(waiting.output.stdout).toBe(
       "Kept for the person from Builder. Alert bundled in the Work summary scheduled for 13:10:00 UTC."
-      + " The person reads it in your conversation: don't send it again.\n");
+      + " The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
 
     const summary = { count: 2, atMs, pending: false };
     const noApp = { ...result, summary, desktop: notSent("no_app"), phone: notSent("no_phone"),
@@ -600,7 +627,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(busy.output.stdout).toBe("Kept for the person from Builder, with no notification: "
       + "desktop not shown (no Dure app is connected to this host), "
       + "phone not alerted (no phone paired with this host gets messages)."
-      + " The person reads it in your conversation: don't send it again.\n");
+      + " The person reads it in your conversation: don't send it again.\nThis is message 9.\n");
 
     // Still busy: the message is fine and was not kept, so the same command
     // is the next step, not a shorter message.
@@ -910,6 +937,22 @@ describe("dure notify asks the person (#2843)", () => {
     const older = withBackend({ answer: answers({}) });
     expect(await older.run(["--withdraw", "9"], agent)).toBe(1);
     expect(older.output.stderr).toContain("Questions are kept only by this host's Dure backend");
+  });
+
+  it("refuses to send a plain permission question as quiet progress", async () => {
+    const text = "May I publish the release notes?";
+    const quiet = withBackend({
+      answer: () => ({ result: {
+        schemaVersion: 1, status: "kept", alerted: false, progress: true, agent: builder, shown: text,
+        kept: { organizationId: "org-1", conversation: "cnv-1", throughSeq: 4 },
+        desktop: notSent("quiet_progress"), phone: notSent("quiet_progress"),
+      } }),
+      app: APP,
+    });
+    expect(await quiet.run(["--progress", "--permission", text], agent)).toBe(2);
+    expect(quiet.output.stderr).toContain("--progress cannot be combined");
+    expect(quiet.backendRequests).toEqual([]);
+    expect(quiet.appRequests).toEqual([]);
   });
 
   it("sends quiet interim progress through the backend without falling back to desktop popups and refuses decisions", async () => {

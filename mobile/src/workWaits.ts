@@ -33,7 +33,7 @@ import {
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
-import { limitResetsText, needsPersonParts } from "./agentRowText";
+import { continuesAfterResetText, limitResetsText, needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element, withMessageLang } from "./dom";
@@ -43,7 +43,7 @@ import { type KeyAskCard, keyAskKey, renderKeyAskCard } from "./homeKeyAsk";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import type { ModelOfferPress } from "./modelOfferPresses";
-import { createRequestPresses } from "./requestPress";
+import { createRequestPresses, type RequestPresses } from "./requestPress";
 import type { TextPart } from "./textParts";
 import "./agentChatView.css";
 import "./workWaits.css";
@@ -118,6 +118,13 @@ export function needsYouKey({ view: { row }, approval, question, chatRequest, fa
 	return rowRequestKey(row, (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id ?? failed);
 }
 
+/** What a press on the card is for: another offer of a model is another press,
+ * also where the card stays (#4621). */
+export function pressKey(card: NeedsYouCard): string {
+	const offer = card.view.goOnWithModel;
+	return offer ? JSON.stringify([needsYouKey(card), offer.stop, offer.model]) : needsYouKey(card);
+}
+
 /**
  * Whether the row still shows its wait: an approval or chat request whose
  * answer reached the computer leaves at once, as the chat's card does, and the
@@ -160,12 +167,11 @@ export function placeWaits(
 	{ keys, folders }: ComputerAsks,
 	leadsCards: readonly NeedsYouCard[] = [],
 ): void {
-	const requests = cards.map(needsYouKey);
-	diffs.keep([...requests, ...leadsCards.map(needsYouKey)]);
+	diffs.keep([...cards.map(needsYouKey), ...leadsCards.map(needsYouKey)]);
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),
-		...requests,
+		...cards.map(pressKey),
 	]);
 }
 
@@ -243,7 +249,7 @@ function failureSentences(
 	const { failure, view } = card;
 	const atLimit = stoppedAtLimit(card);
 	const group = (offered ?? waits)?.group;
-	const resets = group !== undefined || atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
+	const resets = group !== undefined || atLimit ? (continuesAfterResetText(view.continuesAtMs) ?? limitResetsText(view.limitResetsAtMs)) : undefined;
 	if (group !== undefined) {
 		const [until, then] = waits ? modelWaitKeys(waits.after, waits.told === true) : [];
 		return [
@@ -271,7 +277,7 @@ function failureSentences(
  * The failed turn of an agent, above the box of its conversation: why, and
  * the way on. Its message is sent again where its chat offers that, and one a
  * limit stopped goes on with another account (#4493), in the colour of what
- * waits for the person; anything else is done where the agent opens. Where its
+ * waits for the person unless it goes on by itself; anything else is done where the agent opens. Where its
  * computer offers a model that has room, that comes first and the account
  * second (#4621).
  */
@@ -279,6 +285,8 @@ export function renderFailureRow(
 	card: NeedsYouCard,
 	actions: WaitActions,
 	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
+	/** The presses that place this card, where the list doesn't. */
+	placed: RequestPresses = presses,
 ): HTMLElement {
 	const key = needsYouKey(card);
 	const answer = chatAnswers[key];
@@ -286,7 +294,9 @@ export function renderFailureRow(
 	const offered = press && card.view.goOnWithModel;
 	const waits = offered ? undefined : card.view.modelChangeWaits;
 	const atLimit = offered !== undefined || waits !== undefined || stoppedAtLimit(card);
-	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : card.failure?.unconfirmed ? "unconfirmed" : "failed"}`);
+	// One that goes on by itself only gets an offer: it doesn't stand still for the person.
+	const look = card.view.continuesAtMs !== undefined ? "goes-on" : atLimit ? "limit" : card.failure?.unconfirmed ? "unconfirmed" : "failed";
+	const item = element("li", `needs-you__card talk-ask talk-ask--${look}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
 	wireCardOpen(item, openCard);
@@ -308,7 +318,7 @@ export function renderFailureRow(
 			t(press.moving ? "agents.chat.recovery.goOnWithModelMoving" : "agents.chat.recovery.goOnWithModel", { model: offered.name }),
 		);
 		goOn.type = "button";
-		presses.wire(goOn, key, () => press.moving, press.run);
+		placed.wire(goOn, pressKey(card), () => press.moving, press.run);
 		item.append(goOn);
 	}
 	const switchAccount = atLimit ? actions.switchAccount?.(card) : undefined;

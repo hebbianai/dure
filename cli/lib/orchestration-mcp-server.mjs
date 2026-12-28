@@ -8,6 +8,7 @@ import {
   requestOrchestration,
 } from "./orchestration-client.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
+import { appsTool, callApps } from "./apps-mcp-tool.mjs";
 import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 import { deferredWake, inboxReadWakeNotice } from "./deferred-wake.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
@@ -635,11 +636,14 @@ export async function handleMcpRequest(
       serverInfo: { name: "dure-orchestration", version: "1" },
     };
   }
-  if (message.method === "tools/list") return { tools: [...tools, ...appControlMcpTools, jevMcpTool] };
+  if (message.method === "tools/list") {
+    return { tools: [...tools, ...appControlMcpTools, jevMcpTool, appsTool] };
+  }
   if (message.method !== "tools/call") throw new Error(`unsupported MCP method: ${message.method}`);
   const endpoint = defaultOrchestrationEndpoint(environment);
   const name = message.params?.name;
   const input = message.params?.arguments ?? {};
+  if (name === appsTool.name) return toolResult(await callApps(endpoint, input, environment));
   if (name === "jev_evaluate") return callJevMcpTool(input, environment, dependencies);
   const appResult = await callAppControlMcpTool(name, input, environment, dependencies);
   if (appResult !== undefined) return appResult;

@@ -1290,6 +1290,21 @@ impl LocalConnection {
         Ok(())
     }
 
+    pub(crate) fn detach_before(
+        &mut self,
+        reason: &'static str,
+        deadline: Instant,
+    ) -> Result<(), ClientError> {
+        let result = begin_detach_with_deadline(
+            &self.writer,
+            self.detach_started.as_ref(),
+            reason,
+            Some(deadline),
+        );
+        self.shutdown();
+        result.map(|_| ())
+    }
+
     #[cfg(feature = "terminal-state-stream")]
     pub fn detach_confirmed(
         &mut self,
@@ -1435,15 +1450,28 @@ fn begin_detach(
     started: &AtomicBool,
     reason: &'static str,
 ) -> Result<bool, ClientError> {
+    begin_detach_with_deadline(writer, started, reason, None)
+}
+
+fn begin_detach_with_deadline(
+    writer: &LocalWriter,
+    started: &AtomicBool,
+    reason: &'static str,
+    deadline: Option<Instant>,
+) -> Result<bool, ClientError> {
     if started
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return Ok(false);
     }
-    writer.send(FrameBody::Detach(Detach {
+    let frame = FrameBody::Detach(Detach {
         reason: Some(reason.to_string()),
-    }))?;
+    });
+    match deadline {
+        Some(limit) => writer.send_before(frame, limit)?,
+        None => writer.send(frame)?,
+    }
     Ok(true)
 }
 

@@ -502,6 +502,26 @@ describe("BackendMessages", () => {
 		).toBeTruthy();
 	});
 
+	it("says that the server refused the keys, not that it can't be reached", () => {
+		show(
+			consents("presence", [
+				{
+					...given,
+					link: {
+						...given.link,
+						phase: "parked",
+						lastFailure: "unreachable",
+						loginDenied: true,
+						failuresInARow: 9,
+					},
+				},
+			]),
+		);
+		expect(
+			screen.getByText(t("settings.backends.messages.link.loginDenied")),
+		).toBeTruthy();
+	});
+
 	it("is linking until the first read of a new link lands, not unreachable", () => {
 		show(
 			consents("presence", [

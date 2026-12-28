@@ -23,7 +23,7 @@ import {
   formatSignedOutDetail,
   parseSignedOutDetail,
 } from "@/lib/usage/signedOutDetail";
-import type { HubSessions } from "./allSessions";
+import type { RowRoute } from "./allSessions";
 import { currentLanguage, t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import type {
@@ -34,27 +34,10 @@ import type {
   SessionAccountUsage,
 } from "./sessionAccountWire";
 
-/** The computer that can switch this session's account, and what it said about it. */
-export interface AccountHub {
-  readonly hubId: string;
-  readonly hubLabel: string;
-  readonly session: HubProbeSession;
-}
-
-/**
- * The first reachable paired computer that lists this session with an
- * account line. A row may have come by SSH while a laptop also lists it; the
- * laptop is still the one that can switch it.
- */
-export function accountHub(sessionId: string, hubs: readonly HubSessions[]): AccountHub | undefined {
-  for (const hub of hubs) {
-    if (!hub.reachable) continue;
-    const session = hub.sessions.find((candidate) => candidate.session_id === sessionId);
-    if (session?.presentation?.account) {
-      return { hubId: hub.hubId, hubLabel: hub.hubLabel, session };
-    }
-  }
-  return undefined;
+/** An account request names only the session ID on its computer. Prefer
+ * the first reachable route where that ID identifies this row alone. */
+export function accountHub(routes: readonly RowRoute[]): RowRoute | undefined {
+  return routes.find(({ hub, session, unique }) => hub.reachable && unique && session.presentation?.account);
 }
 
 /** The most of an unnamed login's id its name shows. */

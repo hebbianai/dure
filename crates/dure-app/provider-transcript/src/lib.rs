@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{BufRead, Read},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{Duration, UNIX_EPOCH},
 };
 mod accounts;
 mod antigravity;
@@ -113,6 +113,18 @@ pub struct ProviderTranscriptEntry {
     /// answer a phone ([`hub`]), never sent to a view.
     #[serde(skip)]
     pub attached_files: Vec<TranscriptFileReference>,
+    /// Whether the provider wrote it to say that an error stopped the turn,
+    /// such as its limit: a view shows it as the agent's text, but the agent
+    /// did not say it.
+    #[serde(skip)]
+    pub reports_error: bool,
+    /// Whether it is a command the person ran in the provider's program that
+    /// asked the agent for nothing, such as `/usage` ([`claude_command_caveat`]).
+    #[serde(skip)]
+    pub asks_nothing: bool,
+    /// Whether the agent ended its turn with it.
+    #[serde(skip)]
+    pub ends_turn: bool,
 }
 
 /// What an entry is that neither the person nor the agent said.
@@ -162,6 +174,9 @@ impl ProviderTranscriptEntry {
             attachments,
             origin,
             attached_files: Vec::new(),
+            reports_error: false,
+            asks_nothing: false,
+            ends_turn: false,
         }
     }
 
@@ -208,6 +223,9 @@ impl ProviderTranscriptEntry {
                 trigger,
                 command: None,
             }),
+            reports_error: false,
+            asks_nothing: false,
+            ends_turn: false,
         }
     }
 
@@ -244,12 +262,17 @@ pub fn safe_id(value: &str) -> bool {
 }
 
 pub fn mtime(path: &Path) -> u64 {
+    modified_at(path).as_secs()
+}
+
+/// Listings use seconds, but copies of one conversation can change within a
+/// second, so the newest of them is chosen by this.
+pub fn modified_at(path: &Path) -> Duration {
     fs::metadata(path)
         .ok()
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .unwrap_or_default()
 }
 
 /// The first `max_bytes` of a transcript's records, plain or compressed.
@@ -502,7 +525,8 @@ pub fn find_claude_conversation(root: &Path, conversation_id: &str) -> Option<(P
         .filter(|project| project.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|project| {
             let path = project.path().join(format!("{conversation_id}.jsonl"));
-            path.is_file().then(|| (mtime(&path), project.path(), path))
+            path.is_file()
+                .then(|| (modified_at(&path), project.path(), path))
         })
         .max_by_key(|(modified, _, _)| *modified)
         .map(|(_, project, path)| (project, path))
@@ -539,12 +563,22 @@ pub fn find_codex_conversation(
     depth: usize,
     inspected: &mut usize,
 ) -> Option<(u64, PathBuf)> {
+    newest_codex_rollout(directory, conversation_id, depth, inspected)
+        .map(|(modified, path)| (modified.as_secs(), path))
+}
+
+fn newest_codex_rollout(
+    directory: &Path,
+    conversation_id: &str,
+    depth: usize,
+    inspected: &mut usize,
+) -> Option<(Duration, PathBuf)> {
     if depth > 4 || *inspected >= MAX_TRANSCRIPT_DISCOVERY_ENTRIES {
         return None;
     }
     let entries = fs::read_dir(directory).ok()?;
     let suffix = format!("{conversation_id}.jsonl");
-    let mut best: Option<(u64, PathBuf)> = None;
+    let mut best: Option<(Duration, PathBuf)> = None;
     for entry in entries
         .flatten()
         .take(MAX_TRANSCRIPT_DISCOVERY_ENTRIES.saturating_sub(*inspected))
@@ -557,12 +591,12 @@ pub fn find_codex_conversation(
             continue;
         };
         let candidate = if kind.is_dir() {
-            find_codex_conversation(&entry.path(), conversation_id, depth + 1, inspected)
+            newest_codex_rollout(&entry.path(), conversation_id, depth + 1, inspected)
         } else if kind.is_file()
             && transcript_name(&entry.path()).is_some_and(|name| name.ends_with(&suffix))
             && codex_file_has_identity(&entry.path(), conversation_id)
         {
-            Some((mtime(&entry.path()), entry.path()))
+            Some((modified_at(&entry.path()), entry.path()))
         } else {
             None
         };
@@ -962,6 +996,7 @@ fn read_window(
             .reading(typed);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
+    let mut asks_nothing = false;
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
     let (mut tool_bytes, mut tool_calls) = (0usize, 0usize);
     // Records left out at the front stay for an older page, which starts
@@ -1008,6 +1043,8 @@ fn read_window(
         };
         unterminated_tail = !terminated;
         final_turn.record(provider, &value, record_offset, parse);
+        asks_nothing |= provider == "claude" && claude_command_caveat(&value);
+        let mut ends_turn = false;
         if let Some(text) =
             provider_final_response(provider, &value).filter(|text| !text.trim().is_empty())
         {
@@ -1015,10 +1052,14 @@ fn read_window(
                 return Err("provider final response exceeds the output limit".to_string());
             }
             final_response = Some(text);
+            ends_turn = true;
         }
         let mut entry = None;
         let mut taken = false;
         if let Some((role, text)) = parse(&value) {
+            // The note speaks of the next record alone, also where that one
+            // joins the summary before it.
+            let noted = role == ConversationTurnRole::User && std::mem::take(&mut asks_nothing);
             if role == ConversationTurnRole::User {
                 let before = records.back_mut().and_then(|record| record.entry.as_mut());
                 taken = before.is_some_and(|entry| take_command(entry, &text));
@@ -1039,6 +1080,9 @@ fn read_window(
                 };
                 let mut made = ProviderTranscriptEntry::new(role, text, attachments);
                 made.attached_files = attached_files;
+                made.reports_error = provider == "claude" && claude_main_thread_error(&value);
+                made.asks_nothing = noted && made.text.starts_with('/');
+                made.ends_turn = ends_turn && role == ConversationTurnRole::Agent;
                 entry = Some(made);
             }
         } else {
@@ -1119,7 +1163,10 @@ fn read_window(
                 .map_or(records_start, |record| record.offset),
         };
     }
-    let older_cursor = (more || trimmed).then(|| {
+    // Skipping an oversized record at the floor leaves nothing to page into.
+    // A read of what was appended says so instead: only a whole read helps.
+    let appended = before.is_none() && after > 0;
+    let older_cursor = (more || (trimmed && (cut > after || appended))).then(|| {
         // A record longer than the read window leaves no whole record in it;
         // the older page then starts inside that record.
         if cut >= end {
@@ -1146,7 +1193,7 @@ fn read_window(
     }
     // A read from a floor to the end continues the read that ended there,
     // which holds the calls these results end.
-    let results = if before.is_none() && after > 0 {
+    let results = if appended {
         window.take_earlier()
     } else {
         Vec::new()
@@ -1366,13 +1413,11 @@ fn conversation_path(
 /// archived copies.
 fn codex_rollout(codex_sessions: &Path, conversation_id: &str) -> Option<PathBuf> {
     let mut inspected = 0;
-    let active = find_codex_conversation(codex_sessions, conversation_id, 0, &mut inspected);
+    let active = newest_codex_rollout(codex_sessions, conversation_id, 0, &mut inspected);
     let archived = codex_sessions
         .parent()
         .map(|root| root.join("archived_sessions"))
-        .and_then(|directory| {
-            find_codex_conversation(&directory, conversation_id, 0, &mut inspected)
-        });
+        .and_then(|directory| newest_codex_rollout(&directory, conversation_id, 0, &mut inspected));
     [active, archived]
         .into_iter()
         .flatten()
@@ -1609,6 +1654,45 @@ pub fn read_session_settings(
             .find_map(|value| turn(&value).map(Found::Settled))
     })?
     .unwrap_or_default())
+}
+
+/// Reads `requestedModel` and `effort` for the newest real main-thread
+/// assistant record matching one of `message_ids` (oldest to newest) in
+/// Claude's JSONL transcript; never reads across turns (#2718).
+pub fn read_claude_message_turn_settings(
+    home: &Path,
+    session_id: &str,
+    message_ids: &[String],
+) -> Option<ProviderSessionSettings> {
+    if !safe_id(session_id) || message_ids.is_empty() {
+        return None;
+    }
+    let (_, path) = find_claude_conversation(&home.join("projects"), session_id)?;
+    for bytes in [
+        NEAR_SESSION_SETTINGS_BYTES,
+        MAX_SESSION_SETTINGS_SOURCE_BYTES,
+    ] {
+        let content = bounded_suffix(&path, bytes)?;
+        for target in message_ids.iter().rev() {
+            for line in content.lines().rev() {
+                if !line.contains(target.as_str()) {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if value.pointer("/message/id").and_then(Value::as_str) != Some(target.as_str()) {
+                    continue;
+                }
+                if let Some(settings) =
+                    claude_turn_settings(&value).filter(|s| s.model.is_some() || s.effort.is_some())
+                {
+                    return Some(settings);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// What a conversation's latest main-thread turn ran on.

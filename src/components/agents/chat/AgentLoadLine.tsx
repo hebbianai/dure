@@ -1,3 +1,5 @@
+import { agentKey } from "@/lib/work/conversationList";
+import { openWorkRow } from "@/lib/work/openWorkRow";
 import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { reduceAgentContext } from "@/lib/ipc/dureAgentContext";
 import { hostTurnRuns } from "@/lib/agents/agentStateModel";
@@ -72,7 +74,7 @@ export function useAgentLoad({ agentId, profile }: Target) {
 			if (fact) {
 				const midnight = new Date().setHours(24, 0, 0, 0);
 				const at =
-					(fact.line || fact.messageCount) && fact.untilMs > 0
+					(fact.line || fact.messageCount || fact.handOff) && fact.untilMs > 0
 						? Math.min(midnight, fact.untilMs)
 						: midnight;
 				timer = setTimeout(() => void read(), Math.max(1000, at - Date.now()));
@@ -298,6 +300,36 @@ function UnconfirmedMessage({
 	);
 }
 
+function HandOffLine({
+	handOff,
+	profile,
+	indented,
+}: {
+	handOff: NonNullable<AgentLoadV1["handOff"]>;
+	profile: string;
+	indented?: boolean;
+}) {
+	const [before, after] = tAround("agents.compaction.handed", "name", {
+		work: handOff.work,
+	});
+	return (
+		<WaitBar tone="quiet" slot="agent-hand-off" indented={indented}>
+			<span className="min-w-0 [overflow-wrap:anywhere]">
+				{before}
+				<Button
+					variant="link"
+					type="button"
+					className="h-auto whitespace-nowrap p-0 text-[1em] text-inherit underline underline-offset-2"
+					onClick={() => void openWorkRow({ key: agentKey(profile, handOff.agentId) })}
+				>
+					{handOff.name}
+				</Button>
+				{after}
+			</span>
+		</WaitBar>
+	);
+}
+
 type LineProps = Target & {
 	provider?: string;
 	busy: boolean;
@@ -333,6 +365,9 @@ export function AgentLoadLine(props: LineProps) {
 						{waitingMessages(waiting)}
 					</span>
 				</WaitBar>
+			)}
+			{profile && load.fact?.handOff && (
+				<HandOffLine handOff={load.fact.handOff} profile={profile} indented={indented} />
 			)}
 			<LoadLine {...props} {...load} />
 		</>

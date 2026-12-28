@@ -85,9 +85,9 @@ describe("the dure notify receipt in words (#2943)", () => {
     const said = "Kept for the person and delivered from Builder: desktop shown, "
       + "phone not alerted (no phone paired with this host gets messages).";
     // The app that showed it runs on the person's computer.
-    expect(describeNotifyReceipt(shown, { appHere: false })).toBe(`${said} ${OTHER_PHONES}`);
+    expect(describeNotifyReceipt(shown, { appHere: false })).toBe(`${said} ${OTHER_PHONES}\nThis is message 9.`);
     // This host is that computer: its phone part is the whole of it.
-    expect(describeNotifyReceipt(shown, { appHere: true })).toBe(said);
+    expect(describeNotifyReceipt(shown, { appHere: true })).toBe(`${said}\nThis is message 9.`);
     // The person has it in view there, or the app has not answered yet.
     for (const desktop of [notSent("visible"), { status: "unconfirmed", reason: "no_answer" }]) {
       expect(describeNotifyReceipt({ ...shown, status: "kept", alerted: false, desktop }, { appHere: false }))
@@ -98,7 +98,7 @@ describe("the dure notify receipt in words (#2943)", () => {
     expect(describeNotifyReceipt(alone, { appHere: false })).toBe("Kept for the person from Builder, with no notification: "
       + "desktop not shown (no Dure app is connected to this host), "
       + "phone not alerted (no phone paired with this host gets messages)."
-      + " The person reads it in your conversation: don't send it again.");
+      + " The person reads it in your conversation: don't send it again.\nThis is message 9.");
     // This host alerted a phone of its own.
     expect(describeNotifyReceipt({ ...shown, phone: { status: "queued" } }, { appHere: false })).not.toContain(OTHER_PHONES);
     // A command's message is handed on as an agent's is (#1297).
@@ -113,7 +113,7 @@ describe("the dure notify receipt in words (#2943)", () => {
       summary: { count: 2, atMs: Date.parse("2026-12-21T13:10:00Z"), pending: false } };
     expect(describeNotifyReceipt(summary, { appHere: false })).toBe(
       "Kept for the person from Builder. Alert bundled in the Work summary at 13:10:00 UTC. "
-      + `Desktop shown, phone not alerted (no phone paired with this host gets messages). ${OTHER_PHONES}`);
+      + `Desktop shown, phone not alerted (no phone paired with this host gets messages). ${OTHER_PHONES}\nThis is message 9.`);
   });
 });
 
@@ -140,11 +140,11 @@ describe("dure notify on a host with and without a Dure app (#2943)", () => {
     // A server that never ran the app, and one whose app quit and left its descriptor behind.
     const quit = spawnSync(process.execPath, ["-e", ""]).pid;
     for (const descriptor of [null, { ...app, processId: quit }]) {
-      expect(await notify(["Build is green"], descriptor)).toEqual({ code: 0, stdout: `${said} ${OTHER_PHONES}\n` });
+      expect(await notify(["Build is green"], descriptor)).toEqual({ code: 0, stdout: `${said} ${OTHER_PHONES}\nThis is message 9.\n` });
     }
     // The person's own computer: its app runs, or is one from before a descriptor named its process.
     for (const descriptor of [{ ...app, processId: process.pid }, app]) {
-      expect(await notify(["Build is green"], descriptor)).toEqual({ code: 0, stdout: `${said}\n` });
+      expect(await notify(["Build is green"], descriptor)).toEqual({ code: 0, stdout: `${said}\nThis is message 9.\n` });
     }
   });
 

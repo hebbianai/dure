@@ -1,5 +1,6 @@
-//! A move to another provider (#2857): the Agent goes on in a new Chat
-//! conversation on one of that provider's logins, and stays the same Agent.
+//! A move to another provider (#2857): the Agent goes on in a new
+//! conversation on one of that provider's logins, in the kind of view it has
+//! (Chat or terminal), and stays the same Agent.
 
 use super::*;
 use dure_app::{ProviderCredentialProfileStore as _, ProviderRecoveryStore as _};
@@ -29,28 +30,29 @@ pub(super) async fn admit(
             "agent_runtime_transition_request_invalid",
         ));
     };
-    let chat = AgentInteractionProfileV1::StructuredProtocol;
-    let target_runtime_moves = state
-        .structured_runtimes
-        .resolve(target_provider)
-        .is_some_and(|runtime| runtime.starts_moved_conversations());
-    if !immediate || source.interaction_profile != chat || body.target_interaction_profile != chat {
+    if !immediate || source.interaction_profile != body.target_interaction_profile {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_transition_request_invalid",
         )
         .with_message(
-            "Only a Chat agent moves to another provider's Chat, and only right away. \
-                     Nothing was stopped or changed.",
+            "An agent moves to another provider in the view it has, Chat to Chat or terminal \
+                     to terminal, and only right away. Nothing was stopped or changed.",
         ));
     }
-    if !target_runtime_moves {
-        return Err(crate::BackendDispatchError::terminal(
-            "agent_runtime_structured_profile_unavailable",
-        )
-        .with_message(
-            "That provider's Chat here can't take an agent from another provider yet. \
-                     Nothing was stopped or changed.",
-        ));
+    if !starts_moved_agents(state, source, target_provider) {
+        let (code, message) = match source.interaction_profile {
+            AgentInteractionProfileV1::StructuredProtocol => (
+                "agent_runtime_structured_profile_unavailable",
+                "That provider's Chat here can't take an agent from another provider yet. \
+                 Nothing was stopped or changed.",
+            ),
+            AgentInteractionProfileV1::NativeCli => (
+                "agent_runtime_native_profile_unavailable",
+                "A terminal agent goes on with another provider only from Claude Code to Codex \
+                 so far. Nothing was stopped or changed.",
+            ),
+        };
+        return Err(crate::BackendDispatchError::terminal(code).with_message(message));
     }
     let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
     let read_refused = |error: dure_app::DomainStoreErrorV1| {
@@ -138,7 +140,7 @@ pub(super) async fn admit(
     }
     launch_selection(
         &state.agent_providers,
-        &source.permission_mode,
+        source,
         target_provider,
         target_execution_profile,
         body.target_launch_selection.as_ref(),
@@ -155,6 +157,88 @@ pub(super) async fn admit(
     })
 }
 
+/// What a terminal must show before a move stops it: no unsent text of its
+/// person, and a conversation Dure can read, since the other provider is told
+/// nothing else of the work.
+pub(super) async fn admit_terminal(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    target_provider: &ProviderIdV1,
+    inspection: &HmuxSessionInspection,
+    conversation: Option<&str>,
+) -> Result<(), crate::BackendDispatchError> {
+    let target = dure_app::provider_display_name(target_provider.as_str());
+    if !inspection.is_exited_exact() && inspection.holds_unsent_text() {
+        return Err(
+            source_busy(AgentBusyReason::InputPending, None).with_message(&format!(
+                "The agent's terminal has unsent text. Send or clear it, then go on with \
+                 {target}. Nothing was stopped or changed."
+            )),
+        );
+    }
+    admit_conversation(state, source, target_provider, conversation).await
+}
+
+/// The second half of [`admit_terminal`], which holds for a terminal that has
+/// already stopped too.
+pub(super) async fn admit_conversation(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    target_provider: &ProviderIdV1,
+    conversation: Option<&str>,
+) -> Result<(), crate::BackendDispatchError> {
+    let Some(conversation) = conversation else {
+        return Ok(());
+    };
+    let target = dure_app::provider_display_name(target_provider.as_str());
+    if provider_handover::read_terminal(state, source, conversation)
+        .await
+        .is_some()
+    {
+        return Ok(());
+    }
+    let current = dure_app::provider_display_name(source.provider_id.as_str());
+    Err(crate::BackendDispatchError::terminal(
+        "agent_runtime_provider_conversation_unavailable",
+    )
+    .with_message(&format!(
+        "Dure can't read this agent's {current} conversation, so {target} would start without \
+         it. Nothing was stopped or changed."
+    )))
+}
+
+/// Whether `provider` takes the Agent of `source` in the view it has. Between
+/// terminals that is Claude Code to Codex alone so far.
+fn starts_moved_agents(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    provider: &ProviderIdV1,
+) -> bool {
+    match source.interaction_profile {
+        AgentInteractionProfileV1::NativeCli => {
+            source.provider_id.as_str() == "claude" && provider.as_str() == "codex"
+        }
+        AgentInteractionProfileV1::StructuredProtocol => state
+            .structured_runtimes
+            .resolve(provider)
+            .is_some_and(|runtime| runtime.starts_moved_conversations()),
+    }
+}
+
+/// Whether `provider` can go on with the Agent `source` runs on `login`: its
+/// Chat takes a moved Agent, and has the Agent's permission mode or a
+/// stricter one. Recovery asks before it stops anything; `admit` checks the
+/// organizations too.
+pub(crate) fn takes_agent(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> bool {
+    starts_moved_agents(state, source, provider)
+        && launch_selection(&state.agent_providers, source, provider, login, None).is_ok()
+}
+
 /// The provider's own refusal of a mode it doesn't have.
 const PERMISSION_UNSUPPORTED: &str = "permission_mode_unsupported";
 
@@ -165,7 +249,7 @@ const PERMISSION_UNSUPPORTED: &str = "permission_mode_unsupported";
 /// only when its person names the mode.
 fn launch_selection(
     providers: &dure_app::AgentProviderRegistry,
-    source_permission: &dure_app::ProviderPermissionModeV1,
+    source: &AgentRuntimeSelectionV1,
     target_provider: &ProviderIdV1,
     target_execution_profile: &AgentExecutionProfileV1,
     asked: Option<&AgentRuntimeLaunchSelectionV1>,
@@ -174,29 +258,55 @@ fn launch_selection(
     let effort = asked.and_then(|launch| launch.effort.clone());
     let candidates: Vec<_> = match asked.and_then(|launch| launch.permission_mode.clone()) {
         Some(permission_mode) => vec![permission_mode],
-        None => source_permission.this_or_stricter().collect(),
+        None => source.permission_mode.this_or_stricter().collect(),
     };
     let conversation = AgentProviderConversationPlanV1::fresh();
     for permission_mode in candidates {
-        let plan =
-            providers.structured_session_plan(dure_app::AgentProviderStructuredSessionRequestV1 {
-                provider_id: target_provider,
-                execution_profile: target_execution_profile,
-                permission_mode: &permission_mode,
-                model: model.as_ref(),
-                effort: effort.as_ref(),
-                has_setup_command: false,
-                provider_conversation_ref: &conversation,
-            });
-        match plan {
-            Ok(Some(_)) => {
+        let planned = match source.interaction_profile {
+            AgentInteractionProfileV1::StructuredProtocol => providers
+                .structured_session_plan(dure_app::AgentProviderStructuredSessionRequestV1 {
+                    provider_id: target_provider,
+                    execution_profile: target_execution_profile,
+                    permission_mode: &permission_mode,
+                    model: model.as_ref(),
+                    effort: effort.as_ref(),
+                    has_setup_command: false,
+                    provider_conversation_ref: &conversation,
+                })
+                .map(|plan| plan.is_some()),
+            AgentInteractionProfileV1::NativeCli => providers
+                .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+                    provider_id: target_provider,
+                    permission_mode: &permission_mode,
+                    model: model.as_ref(),
+                    effort: effort.as_ref(),
+                    provider_conversation_ref: None,
+                    conversation_placeholder:
+                        hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                    account_moved: false,
+                    launch_features: &Default::default(),
+                })
+                .map(|plan| plan.is_some()),
+        };
+        match planned {
+            Ok(true) => {
                 return Ok(AgentRuntimeLaunchSelectionV1 {
                     model,
                     effort,
                     permission_mode: Some(permission_mode),
                 });
             }
-            Ok(None) => return Err("agent_runtime_structured_profile_unavailable".to_owned()),
+            Ok(false) => {
+                return Err(match source.interaction_profile {
+                    AgentInteractionProfileV1::StructuredProtocol => {
+                        "agent_runtime_structured_profile_unavailable"
+                    }
+                    AgentInteractionProfileV1::NativeCli => {
+                        "agent_runtime_native_profile_unavailable"
+                    }
+                }
+                .to_owned());
+            }
             // The next stricter mode may be one it has.
             Err(error) if error.code.as_str() == PERMISSION_UNSUPPORTED => {}
             Err(error) => return Err(error.code.as_str().to_owned()),
@@ -216,9 +326,35 @@ mod tests {
         source: ProviderPermissionModeV1,
         asked: Option<AgentRuntimeLaunchSelectionV1>,
     ) -> Result<AgentRuntimeLaunchSelectionV1, String> {
+        pick_in(
+            AgentInteractionProfileV1::StructuredProtocol,
+            chat,
+            source,
+            asked,
+        )
+    }
+
+    fn pick_in(
+        view: AgentInteractionProfileV1,
+        chat: &[&str],
+        permission_mode: ProviderPermissionModeV1,
+        asked: Option<AgentRuntimeLaunchSelectionV1>,
+    ) -> Result<AgentRuntimeLaunchSelectionV1, String> {
         launch_selection(
             &crate::provider_extension::test_local_agent_provider_registry_with_chat(chat),
-            &source,
+            &AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: dure_app::AgentIdV1::new("agent-1").unwrap(),
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                interaction_profile: view,
+                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                permission_mode,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 1,
+            },
             &ProviderIdV1::new("codex").unwrap(),
             &AgentExecutionProfileV1::ProviderDefault,
             asked.as_ref(),
@@ -269,6 +405,17 @@ mod tests {
         assert_eq!(
             picked.permission_mode,
             Some(ProviderPermissionModeV1::AutoEdit)
+        );
+    }
+
+    /// A terminal needs no Chat of the other provider.
+    #[test]
+    fn a_terminals_move_is_planned_as_a_terminal() {
+        let terminal = AgentInteractionProfileV1::NativeCli;
+        let kept = ProviderPermissionModeV1::AutoEdit;
+        assert_eq!(
+            pick_in(terminal, &["claude"], kept.clone(), None),
+            Ok(mode(kept))
         );
     }
 

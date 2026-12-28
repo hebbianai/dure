@@ -18,14 +18,14 @@ afterEach(() => {
 	vi.resetAllMocks();
 });
 
-function moved(id: string) {
+function moved(id: string, handover?: true) {
 	const agent = managedAgentFixture({ id, runtimeBinding: managedBindingFixture({ stopFence: stopFenceFixture() }) });
 	useStore.setState({ sessionScheduleNotices: {
 		[agent.sessionId]: { local: {
 			ownerKey: agentRuntimePresentationOwnerKey(agent),
 			routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
 			selectionRevision: 4,
-			state: "failed", revision: 2,
+			state: "failed", revision: 2, ...(handover && { handover }),
 		} },
 	} });
 	return agent;
@@ -55,4 +55,10 @@ it("dismisses this move without sending and never offers it on a different sessi
 	fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 	expect(screen.queryByRole("status")).toBeNull();
 	expect(sendNativeAgentPrompt).not.toHaveBeenCalled();
+});
+
+it("says that an agent on another provider wasn't told what to go on with (#2857)", () => {
+	render(<WorkScheduleNotice agent={moved("handover", true)} name="Deployer" />);
+	expect(screen.getByRole("status").textContent).toContain(t("work.scheduleNotice.handoverFailed", { name: "Deployer" }));
+	expect(screen.getByRole("button", { name: t("work.scheduleNotice.retry") })).toBeTruthy();
 });

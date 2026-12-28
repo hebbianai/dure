@@ -265,7 +265,7 @@ struct TerminalPromptFacts {
     /// The program says through its own status (OSC 7501) that it works.
     program_working: bool,
     /// A dialog holds the terminal's keys; see
-    /// `TerminalReplay::terminal_dialog_open`, or an expected first-run
+    /// `TerminalReplay::dialog_holds_keys`, or an expected first-run
     /// question may (`TerminalReplay::start_held`).
     dialog_open: bool,
     /// Key input reached the terminal since the current attention was
@@ -599,6 +599,7 @@ pub struct TerminalReplay {
     working_directory: Option<WorkingDirectoryProjection>,
     execution_location: Option<ExecutionLocationProjection>,
     agent_identity: Option<AgentIdentityProjection>,
+    launch_requires_editor: bool,
     // What providers, controllers and the process lifecycle reported: the
     // projection the observation folds read and write. It never holds the
     // attention the Host raises itself (see `person_wait`).
@@ -1057,6 +1058,7 @@ impl TerminalReplay {
             working_directory: None,
             execution_location: None,
             agent_identity: None,
+            launch_requires_editor: false,
             agent_runtime_state: None,
             published_agent_runtime_state: None,
             provider_attention_cleared_at: None,
@@ -1408,6 +1410,7 @@ impl TerminalReplay {
         {
             self.program_status.seen_without_agent(current_until);
         }
+        self.launch_requires_editor = observation.requires_editor;
         self.agent_identity = Some(projection);
         Ok(changed)
     }
@@ -1544,7 +1547,7 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open() || self.start_held(),
+            dialog_open: self.dialog_holds_keys() || self.start_held(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: unix_ms_now(),
         }
@@ -1613,7 +1616,7 @@ impl TerminalReplay {
             // may (`own_enter_wait_ms`), and one that may not is refused, as
             // anything else refuses it.
             let waits = if target.is_fresh() {
-                self.terminal_dialog_open()
+                self.dialog_holds_keys()
                     || self.start_held()
                     || self.agent_startup_gate().is_some()
                     || (self.provider_start != ProviderStart::Ready && target.started_by_report())
@@ -1628,6 +1631,20 @@ impl TerminalReplay {
             };
         }
         let admission = self.admission_past_the_person(target);
+        // A hook can report the conversation while a trust dialog still
+        // owns the keys. Even then, recheck the editor at the write.
+        if admission == AgentPromptAdmission::Eligible
+            && self.launch_requires_editor
+            && matches!(target, AgentPromptTarget::ProcessObservedFreshAgent { .. })
+            && (matches!(
+                self.program_state(),
+                Some(ProgramStatusState::Working | ProgramStatusState::Blocked)
+            ) || self
+                .current_agent_provider()
+                .is_none_or(|agent| !self.shows_startup_editor(agent)))
+        {
+            return AgentPromptAdmission::Pending;
+        }
         // A held or in-flight fresh brief owns the terminal reservation before
         // any other agent prompt, so an inbox wake that becomes eligible on
         // the same report waits for the brief instead of spending its one
@@ -1645,7 +1662,19 @@ impl TerminalReplay {
     /// The admission of a prompt that no input of the person's holds back:
     /// it goes to the conversation and the provider state the Host knows.
     fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
-        if self.provider_conversation_identity.is_none() {
+        // A launch may seed a resumed conversation (for example after an
+        // account change). It is still the first typed prompt. Never bypass
+        // a provider's own identity or a change of conversation.
+        if self
+            .provider_conversation_identity
+            .as_ref()
+            .is_none_or(|identity| {
+                self.launch_requires_editor
+                    && !self.launch_conversation_in_doubt
+                    && identity.source == ProviderConversationIdentitySource::LaunchRequest
+                    && Some(identity.provider_id.as_str()) == target.expected_provider_id()
+            })
+        {
             if let AgentPromptTarget::ProcessObservedFreshAgent {
                 expected_provider_id,
             } = target

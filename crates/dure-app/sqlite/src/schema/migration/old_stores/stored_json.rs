@@ -160,6 +160,10 @@ const READS: &[(&str, Read)] = &[
         read::<AgentRuntimeRequestOutcomeV1>,
     ),
     (
+        "agent_runtime_transition_requests.restart_outcomes_json",
+        read::<crate::RestartOutcomes>,
+    ),
+    (
         "agent_runtime_transitions.record_json",
         read::<AgentRuntimeTransitionRecordV1>,
     ),
@@ -263,6 +267,10 @@ const READS: &[(&str, Read)] = &[
         read::<ProviderRecoveryPolicyV1>,
     ),
     ("pull_request_events.event_json", read::<PullRequestEventV1>),
+    (
+        "pull_request_questions.review_json",
+        read::<crate::pr_review::Details>,
+    ),
     ("remote_message_notices.record_json", waiting_notice),
     (
         "schedule_mutation_receipts.result_json",

@@ -25,8 +25,8 @@ import type { LiveTurn } from "./workingTurn";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
 import {
-	buildUnifiedListing,
-	flattenRows,
+	allSessionRows,
+	type RowRoute,
 	hubSessionKey,
 	type UnifiedRow,
 } from "./allSessions";
@@ -479,10 +479,7 @@ function lentTo(row: UnifiedRow, arranged: Arrangements): Omit<Arrangement, "fro
  * all that reads these rows: an alert's answer finds its card here.
  */
 function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">): HomeRow[] {
-	const placed = model.layout.desktop_order.length > 0;
-	const seated = placed ? buildUnifiedListing(model).groups.flatMap((group) => group.rows) : [];
-	const keys = new Set(seated.map((row) => row.key));
-	const rows = [...seated, ...flattenRows(model).filter((row) => !keys.has(row.key))];
+	const rows = allSessionRows(model);
 	// What the answering computers say about each session, the first that
 	// says it winning: a row that came by SSH still has the laptop's words.
 	// Kept by row key (`rowKey`): a full Host's own hub speaks only of its
@@ -528,7 +525,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 	}
 	const views = rows.map((row): HomeRow => {
 		const source = row.source;
-		const seat = row.hostGroup ? undefined : model.layout.placements[row.sessionId];
+		const seat = row.hostGroup ? undefined : model.layout.placements[row.key];
 		const shown = presentations.get(row.key);
 		const presentation: PresentedSession | undefined = shown && {
 			...shown,
@@ -644,15 +641,11 @@ export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" |
 	};
 }
 
-/** The future reset time of a reached usage limit for `sessionId` on a
- * reachable hub while that agent is in error (#2170). */
-export function sessionLimitResetMs(
-	hubs: Readonly<Record<string, { readonly reachable: boolean; readonly sessions: readonly { readonly session_id: string; readonly presentation?: SessionPresentation | null }[] }>>,
-	sessionId: string,
-): number | undefined {
-	for (const hub of Object.values(hubs)) {
+/** A reached usage limit reported by a reachable route for this row. */
+export function sessionLimitResetMs(routes: readonly RowRoute[]): number | undefined {
+	for (const { hub, session } of routes) {
 		if (!hub.reachable) continue;
-		const presentation = hub.sessions.find((session) => session.session_id === sessionId)?.presentation;
+		const { presentation } = session;
 		if (
 			presentation &&
 			isFailedDisplayState(presentedDisplayState(presentation)) &&

@@ -24,14 +24,14 @@ const PHONE_HUB_CAPABILITY = "phone_hub.v1";
  * when it is asked again: the app's path is then the one that reaches the
  * person. */
 const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", ...BACKEND_ADMISSION_REFUSALS]);
-/** How long this host's backend may take: it waits up to 2 s for the
- * person's workspace to be hosted and up to 3 s for the apps it told, and a
- * backend that does not answer by then is not waited for. */
-const BACKEND_DEADLINE_MS = 10_000;
-/** Transport failures after the request reached the backend: it may have
- * shown the message through an app's notice feed already, so the app is not
- * asked again. */
+/** Each upload step and the notice can take the backend's full 20 s
+ * REQUEST_DEADLINE. Leave time for the request and receipt in transit. */
+const BACKEND_DEADLINE_MS = 30_000;
+/** The backend may have kept or shown the message before the request
+ * stopped or its reply was lost. Never send it again through the app. */
 const BACKEND_MAY_HAVE_ACTED = new Set([
+  "backend_request_deadline_exceeded",
+  "backend_request_worker_failed",
   "backend_transport_timeout",
   "backend_transport_aborted",
   "backend_transport_output_limit",
@@ -50,8 +50,6 @@ const MAX_FILE_BYTES = 32 * 1024 * 1024;
 /** The most bytes one part of an upload brings (`MAX_PART_BYTES` in
  *  crates/dure-app/team/src/file.rs). */
 const UPLOAD_PART_BYTES = 128 * 1024;
-/** How long one request of an upload may take. */
-const UPLOAD_DEADLINE_MS = 30_000;
 /** What a backend from before files answers for an upload. */
 const UPLOADS_UNKNOWN = new Set(["backend_operation_unsupported", "team_operation_unknown"]);
 const NOTIFY_OPTIONS = {
@@ -253,7 +251,7 @@ async function uploadForPerson({ backend, requestBackend, sender, paths }) {
     operation: "team.personal_upload",
     body: { schemaVersion: 1, ...body },
     requiredCapabilities: [TEAM_CAPABILITY],
-  }, { ...backend.transportOptions, deadlineMs: UPLOAD_DEADLINE_MS })).result;
+  }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS })).result;
   const failed = (code, text) => Object.assign(new Error(`${text} Nothing was shown.`), { code });
   const key = `n-${randomBytes(16).toString("hex")}`;
   const attachments = [];
@@ -391,12 +389,13 @@ async function noticeFromBackend({ loadBackend, message, attachments, ask, repla
     return { ok: true, ...response.result };
   } catch (error) {
     const code = backendRefusalCode(error);
-    if (code === undefined && error instanceof BackendTransportError && BACKEND_MAY_HAVE_ACTED.has(error.code)) {
+    const failure = code ?? error?.code;
+    if (error instanceof BackendTransportError && BACKEND_MAY_HAVE_ACTED.has(failure)) {
       throw Object.assign(new Error(
-        "This host's backend took the message but did not say what became of it; it may have been kept or shown. It was not sent again."),
-      { code: error.code });
+        "This host's backend did not confirm the outcome. The message may have been kept or shown. It was not sent again."),
+      { code: failure });
     }
-    if (code === undefined) return { aside: { why: "unreachable", code: error?.code } };
+    if (code === undefined) return { aside: { why: "unreachable", code: failure } };
     if (code === "backend_operation_unsupported") return { aside: { why: "unsupported", code } };
     if (BACKEND_STEPS_ASIDE.has(code)) return { aside: { why: "busy", code } };
     throw Object.assign(new Error(refusedWords({ code, message, attachments, ask, progress })), { code });
@@ -603,7 +602,7 @@ export async function runNotifyCommand(args, {
     refuse("notify_usage", "Only an agent sends quiet progress: run dure notify --progress in an agent's pane.");
     return 2;
   }
-  if (progress && (ask || paths.length > 0 || values["decisions-read"] !== undefined
+  if (progress && (ask || values.permission || paths.length > 0 || values["decisions-read"] !== undefined
     || values.otherwise !== undefined || values.by !== undefined || values.in !== undefined)) {
     refuse("notify_usage", "--progress cannot be combined with --option, --field, --permission, --file or --otherwise: decisions and blockers surface via plain dure notify.");
     return 2;

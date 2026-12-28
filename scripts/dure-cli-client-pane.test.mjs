@@ -1808,6 +1808,27 @@ describe("mobile pane opening through the shared client transport", () => {
   expect(result.code).toBe(2); expect(JSON.parse(result.stderr).error.code).toBe("client_capability_missing");
   expect(fixture.requests.filter((request) => request.method === "POST")).toEqual([]);
  });
+ it("says what to use instead when pane open or close gets words it doesn't take", () => {
+  for (const [args, message] of [
+   [["pane", "open", "file"], "pane open file needs a PATH."],
+   [["pane", "open", "file", "https://example.com/report.html"],
+    "pane open file takes a file on this computer, not a URL. For a website: dure browser open-url URL."],
+   [["pane", "open", "browser"], "pane open takes mobile or file PATH. For a website: dure browser open-url URL."],
+   [["pane", "open", "file", ""], "pane open file needs a PATH."],
+   [["pane", "open", "file", "/srv/report.csv", "--backend", "devbox"],
+    "pane open takes no --backend: it shows what is on this computer. An agent that runs on the other computer links the file in its answer, as [/path/report.csv](/path/report.csv)."],
+   [["pane", "open", "file", "/srv/report.csv", "--host=ssh-1"], "pane open takes no --host: it shows what is on this computer. An agent"],
+   [["pane", "move", "term:1", "--space", "Review"],
+    "pane move takes the Spaces' IDs, not their names: --from-space-id ID --space-id ID. dure client observe shows them."],
+   [["pane", "close", "term:1", "--space", "Review", "--yes"],
+    "pane close takes the Space's ID, not its name: --space-id ID. dure client observe shows it."],
+  ]) expect(() => parseClientPresentationCommand(args), args.join(" ")).toThrow(message);
+  // A phone simulator is no file: the refusal stops at what the command shows.
+  expect(() => parseClientPresentationCommand(["pane", "open", "mobile", "--host", "ssh-1", "--space-id", "exact"]))
+   .toThrow(/^pane open takes no --host: it shows what is on this computer\.$/);
+  // A file URL is no website: it keeps the path rule's own words.
+  expect(() => parseClientPresentationCommand(["pane", "open", "file", "file:///srv/report.csv"])).toThrow("must be a local filesystem path");
+ });
 });
 
 describe("local file pane opening", () => {
@@ -2003,9 +2024,9 @@ describe("file presentation window", () => {
     expect(JSON.parse(result.stderr).error).toMatchObject({ code: "file_presentation_failed", message: "window creation failed" });
   });
 
-  it("discovers window presentation in offline help and the shipped guides", async () => {
+  it("discovers window presentation in offline help and the shipped guide", async () => {
     const { environment } = isolatedHome();
-    for (const args of [["--help"], ["client", "pane", "open", "--help"], ["skills", "get", "dure"], ["skills", "get", "dure-cli"]]) {
+    for (const args of [["--help"], ["client", "pane", "open", "--help"], ["skills", "get", "dure"]]) {
       const result = await runCli(args, environment);
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout).toMatch(/pane open file \S+ --window/);

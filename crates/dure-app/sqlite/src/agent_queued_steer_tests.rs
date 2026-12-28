@@ -567,3 +567,103 @@ async fn schema_one_hundred_and_one_gains_the_sent_inputs() {
         .await
         .unwrap();
 }
+
+/// Input its provider gives back before any turn has it waits again under
+/// its second ID: a steer from the queue that the provider refuses, and a
+/// start that a cloud thread refuses as busy. Not so once its message was
+/// deleted while the provider held it (#4937): the delete left it withdrawn
+/// there. The same holds for a copy of the message that waited under a
+/// second ID and is refused as a steer: it would wait under one more. The
+/// notice of a cut turn that gives several messages again under that second
+/// ID still does, for the others' words. It goes on without the message
+/// where the rows of its turn are at hand (#5005, `agent_unread_message_tests`),
+/// which they are not here.
+#[tokio::test]
+async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_deleted() {
+    let message = queued_input(1);
+    let several = dure_app::cut_notice_with_messages(&[message.input.as_str(), "and one more"]);
+    for (busy, copy, deleted) in [
+        (false, None, false),
+        (false, None, true),
+        (true, None, false),
+        (true, None, true),
+        (false, Some(&message.input), false),
+        (false, Some(&message.input), true),
+        (false, Some(&several), true),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("refused-deleted.sqlite")).await;
+        let input = match copy {
+            Some(input) => {
+                let again = dure_app::refused_steer_queue_id(message.client_message_id.as_str());
+                AgentStartTurnIntentV1 {
+                    turn_id: AgentTurnIdV1::new(&again).unwrap(),
+                    client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+                    input: input.clone(),
+                    ..message.clone()
+                }
+            }
+            None => message.clone(),
+        };
+        let session = &input.interaction_session_id;
+        if !busy {
+            store
+                .record_agent_turn_intent(&start_turn(), None)
+                .await
+                .unwrap();
+        }
+        store.enqueue_agent_turn(&input, None).await.unwrap();
+        let held = if busy {
+            store
+                .prepare_queued_agent_turn_with_admission(session, &input.runtime, 120, true, None)
+                .await
+        } else {
+            store
+                .prepare_queued_agent_steer(session, &input.runtime, 120)
+                .await
+        };
+        held.unwrap().expect("the provider is given the input");
+        if deleted {
+            store
+                .withdraw_held_agent_input(session, &message.client_message_id, 120)
+                .await
+                .unwrap();
+        }
+        let refused = AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: session.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": if busy { "cloud_thread_busy" } else { "turn_not_running" }
+            })),
+            updated_at_ms: 121,
+        };
+        let admission = busy.then(|| dure_app::AgentTurnAdmission {
+            retry: true,
+            rows: Vec::new(),
+        });
+        store
+            .complete_agent_turn_effect_with_admission(&refused, admission)
+            .await
+            .unwrap();
+        let waits: Vec<_> = tail(&store)
+            .await
+            .queued_inputs
+            .inputs
+            .into_iter()
+            .map(|input| input.client_message_id.to_string())
+            .collect();
+        let again = dure_app::refused_steer_queue_id(input.client_message_id.as_str());
+        let again = if deleted && copy != Some(&several) {
+            vec![]
+        } else {
+            vec![again]
+        };
+        assert_eq!(
+            waits, again,
+            "busy {busy}, copy {copy:?}, deleted {deleted}"
+        );
+    }
+}

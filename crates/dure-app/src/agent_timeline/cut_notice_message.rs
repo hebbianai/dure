@@ -1,7 +1,8 @@
 //! The text an agent is given when Dure gives it again the messages of a turn
 //! its runtime's replacement cut off (#3633): Dure's words, with each message
 //! whole between them. The control plane's `continuation/cut_turn.rs` gives
-//! it, under the second ID of the message that began the turn.
+//! it, under the second ID of the first message it holds: the one that began
+//! the turn, unless its sender deleted that one meanwhile.
 //!
 //! The words are for the agent, so nothing shows them to a person: there the
 //! message stands alone, as its person wrote it, and the messages of a turn
@@ -21,8 +22,14 @@ use std::borrow::Cow;
 use crate::work_message_preview;
 
 const BEFORE: &str = "Your last turn was cut off before it finished: Dure restarted this \
-                      conversation's runtime. Nothing shows that you began on the message that \
-                      started it, so here it is again:\n\n";
+                      conversation's runtime. Nothing shows that you began on this message, so \
+                      here it is again:\n\n";
+/// The words before one message until #4937, which conversations hold. They
+/// named the message that started the turn, and the one message left of a
+/// turn may have joined it.
+const BEFORE_STARTED: &str = "Your last turn was cut off before it finished: Dure restarted \
+                              this conversation's runtime. Nothing shows that you began on the \
+                              message that started it, so here it is again:\n\n";
 const AFTER: &str = "\n\nIf you had begun on it, check what already happened before you repeat a \
                      step that changes something.";
 
@@ -63,7 +70,8 @@ pub fn cut_notice_with_messages<S: AsRef<str>>(messages: &[S]) -> String {
 /// message, and never several as one.
 #[must_use]
 pub fn cut_notice_messages(text: &str) -> Vec<&str> {
-    if let Some(message) = text.strip_prefix(BEFORE) {
+    let one = [BEFORE, BEFORE_STARTED];
+    if let Some(message) = one.iter().find_map(|before| text.strip_prefix(*before)) {
         return vec![message.strip_suffix(AFTER).unwrap_or(message)];
     }
     let Some(messages) = text.strip_prefix(BEFORE_MESSAGES) else {
@@ -110,6 +118,25 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[test]
+    fn the_words_written_before_are_still_read() {
+        let before = "Your last turn was cut off before it finished: Dure restarted this \
+                      conversation's runtime. Nothing shows that you began on the message that \
+                      started it, so here it is again:\n\nRun the tests.\n\nIf you had begun \
+                      on it, check what already happened before you repeat a step that changes \
+                      something.";
+        assert_eq!(cut_notice_messages(before), ["Run the tests."]);
+        assert_eq!(without_cut_notice(before), "Run the tests.");
+        // What Dure writes now is true of a message that joined the turn too.
+        assert_eq!(
+            cut_notice_with_messages(&["Run the tests."]),
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime. Nothing shows that you began on this message, so here it is again:\n\nRun \
+             the tests.\n\nIf you had begun on it, check what already happened before you \
+             repeat a step that changes something."
+        );
     }
 
     #[test]

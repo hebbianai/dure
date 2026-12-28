@@ -78,7 +78,8 @@ export function agentRuntimeSettingActions({
 		)
 			? effort
 			: null;
-	const takesNextTurn = takesTurnSettings && !launch.pending;
+	const takesNextTurn =
+		takesTurnSettings && !launch.pending && !launch.restartWaiting;
 	/** Whether a pick of these is taken from the next turn: each named, or
 	 * as it is (the backend's rule; it decides). Anything else restarts. */
 	const inPlace = (model: string | null, effort: string | null) =>

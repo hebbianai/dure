@@ -5,7 +5,7 @@
  */
 import { formatDuration } from "./hub-run-records.mjs";
 import { notAskedWords } from "./notify-ask.mjs";
-import { notReplacedWords, versionLines } from "./notify-replaces.mjs";
+import { notReplacedWords, messageNumberLines } from "./notify-replaces.mjs";
 
 /** Why an agent's message was not kept, as `notKept` says it. */
 const NOT_KEPT = {
@@ -147,7 +147,7 @@ export function describeNotifyReceipt(receipt, { ask, files = [], replaces, appH
   const seq = receipt.kept?.seq;
   return ask && Number.isSafeInteger(seq)
     ? `${said}\nThe question is message ${seq}; dure notify --withdraw ${seq} withdraws it.`
-    : [said, ...versionLines(receipt.kept, files)].join("\n");
+    : [said, ...messageNumberLines(receipt.kept, files)].join("\n");
 }
 
 function describeKeptReceipt(receipt, appHere) {
