@@ -68,6 +68,37 @@ try {
     assert.deepEqual(await selected(agentId), source, `${step}: the runtime changed`);
     return error;
   }
+  /** Presses Left until Claude starts a new live background copy, then returns
+   * its settled list entry. Retrying Left handles both a slow Terminal and
+   * settings reloads (such as macOS FSEvents latency after restoring
+   * settings.json). */
+  async function startCopy() {
+    let list = await listed();
+    const before = new Set(list.map(({ id }) => id));
+    const isNew = ({ id, kind, state }) =>
+      Boolean(id) && kind === "background" && state !== "stopped" && state !== "failed" && !before.has(id);
+    await until(async () => {
+      await press(agentId, "Left");
+      await delay(1_500);
+      list = await listed();
+      return list.some(isNew);
+    }, "the left arrow made no copy", { timeoutMs: 30_000 })
+      .catch((error) => {
+        if (error.message !== "the left arrow made no copy") throw error;
+        throw new Error(`${error.message}: ${JSON.stringify(list)}`);
+      });
+    await delay(1_000);
+    // Claude lists the Agent's own Terminal for a moment longer, and a new
+    // copy's pid can appear shortly after its entry.
+    return until(async () => {
+      list = await listed();
+      return list.find((entry) => entry.pid && isNew(entry));
+    }, "the background copy reported no process ID", { timeoutMs: 10_000, intervalMs: 250 })
+      .catch((error) => {
+        if (error.message !== "the background copy reported no process ID") throw error;
+        throw new Error(`${error.message}: ${JSON.stringify(list)}`);
+      });
+  }
 
   const first = await previewed("idle");
   assert.equal(fs.existsSync(daemon), false, "the check started Claude's background service");
@@ -90,14 +121,7 @@ try {
   // Both kinds of copy: found by the process table, and by the record alone.
   const kinds = new Map();
   for (let copy = 0; copy < COPIES && kinds.size < 2; copy += 1) {
-    const before = new Set((await listed()).map(({ id }) => id));
-    await until(async () => {
-      await press(agentId, "Left");
-      await delay(1_500);
-      return (await listed()).some(({ id, kind }) => kind === "background" && !before.has(id));
-    }, "the left arrow made no copy", { timeoutMs: 30_000 });
-    await delay(1_000);
-    const made = (await listed()).find(({ id, kind }) => kind === "background" && !before.has(id));
+    const made = await startCopy();
     assert.notEqual(made.sessionId, conversation);
     const named = commandLine(made.pid).includes(conversation);
     const error = await refused("a copy runs", "agent_project_move_background_session");
@@ -137,11 +161,7 @@ try {
   passed("refuses when Claude doesn't list its sessions");
 
   // A crash leaves Claude's record of a copy behind, with no process.
-  await press(agentId, "Left");
-  // Claude lists the Agent's own Terminal for a moment longer.
-  const crashed = await until(async () => (await listed()).find(({ pid, kind, state }) =>
-    pid && kind === "background" && state !== "stopped"),
-  "the left arrow made no copy", { timeoutMs: 30_000 });
+  const crashed = await startCopy();
   await refused("a copy runs again", "agent_project_move_background_session");
   // Of this disposable account only: its service, as Claude itself names it for
   // this account, and the copy's two processes, which that service started.
@@ -158,12 +178,30 @@ try {
   assert.deepEqual(foreign, [], `not this run's own, so nothing was stopped: ${foreign}`);
   for (const pid of own) process.kill(pid, "SIGKILL");
   assert.ok(recordNames(conversation), "the record lost the crashed copy at once");
-  // Claude's agents screen changes as its service goes, which outdates a plan.
+  // Claude's agents screen changes as its service goes, which outdates a plan
+  // before admission (`agent_project_move_preview_stale`) or between admission
+  // and the stop (`agent_runtime_source_retained` with `session_not_as_planned`
+  // or `host_reports_change`).
+  const isOutdatedPlan = (error) =>
+    error?.remoteCode === "agent_project_move_preview_stale" ||
+    (error?.remoteCode === "agent_runtime_source_retained" &&
+      ["session_not_as_planned", "host_reports_change"].includes(error?.keptCause));
+  let lastMove;
   const moved = await until(async () => {
     const plan = await previewed("the copy's processes ended");
     const read = (await move("--move-plan", planOf(plan), "--confirm-restart")).projectMove;
-    return read.error?.remoteCode === "agent_project_move_preview_stale" ? undefined : read;
-  }, "every plan was outdated", { timeoutMs: 60_000, intervalMs: 1_000 });
+    lastMove = read;
+    if (!isOutdatedPlan(read.error)) return read;
+    passed("re-previews an outdated move plan", {
+      code: read.error.remoteCode,
+      ...(read.error.keptCause ? { keptCause: read.error.keptCause } : {}),
+    });
+    return undefined;
+  }, "every plan was outdated", { timeoutMs: 60_000, intervalMs: 1_000 })
+    .catch((error) => {
+      if (error.message !== "every plan was outdated") throw error;
+      throw new Error(`${error.message}: ${JSON.stringify(lastMove?.error ?? lastMove?.state)}`);
+    });
   assert.equal(moved.state, "completed", JSON.stringify(moved));
   await ready(agentId, conversation, "moved");
   await ask(agentId, "QA_AFTER_MOVE", LOGIN);
