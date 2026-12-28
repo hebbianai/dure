@@ -4,19 +4,17 @@ export interface RevealableSecondaryWindow {
 	setFocus(): Promise<void>;
 }
 
-export const SECONDARY_WINDOW_EVENT_TIMEOUT_MS = 1_000;
 export const SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS = 1_000;
 export const SECONDARY_WINDOW_REVEAL_TIMEOUT_MS = 1_500;
 export const SECONDARY_WINDOW_CLOSE_TIMEOUT_MS = 1_500;
-/** How long the steps of an opening may take together: looking for the
- *  window, waiting for its creation and showing it
+/** How long the steps of an opening may take together
  *  (`secondaryWindowOpening`). On a busy machine an answer can take seconds,
  *  and with a short limit for each step, an opening that was only slow
  *  failed (#3635). The limits above are each step's default, as for the last
  *  steps of a window that closes. */
 export const SECONDARY_WINDOW_OPEN_TIMEOUT_MS = 10_000;
 
-export class SecondaryWindowOperationTimeout extends Error {
+class SecondaryWindowOperationTimeout extends Error {
 	constructor(operation: string) {
 		super(`${operation} timed out`);
 		this.name = "SecondaryWindowOperationTimeout";
