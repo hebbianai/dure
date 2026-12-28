@@ -1,7 +1,8 @@
 use super::{
-    ControlReceiptState, DismissLimitMenuState, FrameBody, Hello, HelloAck, InputReceiptState,
-    ManagedProviderStopReceiptState, OperationReceiptReason, ProcessProof, ProtocolVersion,
-    ResizeReceiptState, SessionFence, StandaloneTerminateReceiptState, VersionRange, WireFrame,
+    ControlReceiptState, DismissLimitMenuRefusal, DismissLimitMenuState, FrameBody, Hello,
+    HelloAck, InputReceiptState, ManagedProviderStopReceiptState, OperationReceiptReason,
+    ProcessProof, ProtocolVersion, ResizeReceiptState, SessionFence,
+    StandaloneTerminateReceiptState, VersionRange, WireFrame,
 };
 use std::fmt;
 
@@ -1691,7 +1692,7 @@ mod tests {
 
     #[test]
     fn dismiss_limit_menu_receipt_requires_reason_only_when_not_written() {
-        use crate::{DismissLimitMenuReceipt, DismissLimitMenuRefusal};
+        use crate::DismissLimitMenuReceipt;
 
         assert!(
             frame(FrameBody::DismissLimitMenuReceipt(
