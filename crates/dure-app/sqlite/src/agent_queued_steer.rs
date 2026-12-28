@@ -344,9 +344,10 @@ impl crate::SqliteDomainStore {
     /// reader of the timeline takes a queue row under a second ID for a
     /// steer its provider refused ([`dure_app::input_shown_once`]).
     ///
-    /// The same write takes the message out of the notice of a cut turn that
-    /// waits ([`leave_out_of_notices_on`]). True when such a notice changed:
-    /// what the queue shows is other than before, maybe without a row.
+    /// A second write then takes the message out of the notice of a cut turn
+    /// that waits ([`leave_out_of_notices_on`]). True when such a notice
+    /// changed: what the queue shows is other than before, maybe without a
+    /// row.
     pub async fn withdraw_held_agent_input(
         &self,
         session: &AgentInteractionSessionIdV1,
@@ -421,18 +422,22 @@ impl crate::SqliteDomainStore {
             .await
             .map_err(failed)?;
         }
-        let changed = leave_out_of_notices_on(&mut tx, &binding, Some(original), at_ms).await?;
         tx.commit().await.map_err(failed)?;
-        Ok(changed)
+        // A write of its own: where a notice cannot be read, the record
+        // above stands.
+        self.leave_out_of_waiting_notices(session, Some(original), at_ms)
+            .await
     }
 
-    /// Takes the messages that are withdrawn out of the notices of cut turns
-    /// that wait ([`leave_out_of_notices_on`]): for a notice that was put
-    /// together while the sender of one of its messages deleted that message.
-    /// True when a notice changed.
-    pub async fn leave_withdrawn_out_of_waiting_notices(
+    /// Takes the messages that are withdrawn, and `deleted` with its edits,
+    /// out of the notices of cut turns that wait
+    /// ([`leave_out_of_notices_on`]). Without `deleted` it is for a notice
+    /// that was put together while the sender of one of its messages deleted
+    /// that message. True when a notice changed.
+    pub async fn leave_out_of_waiting_notices(
         &self,
         session: &AgentInteractionSessionIdV1,
+        deleted: Option<&AgentClientMessageIdV1>,
         at_ms: i64,
     ) -> Result<bool, DomainStoreErrorV1> {
         let failed = |error| map_sqlx("leave_out_of_waiting_notice", error);
@@ -444,7 +449,7 @@ impl crate::SqliteDomainStore {
         let Some(binding) = binding_on(&mut tx, session).await? else {
             return Ok(false);
         };
-        let changed = leave_out_of_notices_on(&mut tx, &binding, None, at_ms).await?;
+        let changed = leave_out_of_notices_on(&mut tx, &binding, deleted, at_ms).await?;
         tx.commit().await.map_err(failed)?;
         Ok(changed)
     }
@@ -465,13 +470,13 @@ const NOTICE_TURN_ROWS: i64 = 256;
 /// messages that are left: the same input while its first message is left,
 /// and else the input of the next one's second ID in the notice's place in
 /// the queue, which leaves the ID it had withdrawn. Where none is left the
-/// notice is withdrawn. The agent gets neither both notices nor none: this is
-/// one write with the record that withdraws the message.
+/// notice is withdrawn. All of that is one write, so the agent gets neither
+/// both notices nor none.
 ///
 /// A notice its provider is being given is past this, as input a turn took
-/// is. So is one whose turn the newest rows no longer show whole, or show
-/// with a message left that the notice does not hold. True when a notice
-/// changed.
+/// is: it is asked again when that provider gives it back
+/// ([`waits_again_on`]). So is one whose turn the newest rows no longer show
+/// as the notice has it. True when a notice changed.
 async fn leave_out_of_notices_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -522,9 +527,12 @@ async fn leave_out_of_notices_on(
     let mut changed = false;
     for kept in notices {
         let waits = &kept.intent.client_message_id;
-        let Some(first) = dure_app::refused_steer_original_id(waits.as_str()) else {
-            continue;
-        };
+        // A steer of the notice that its provider refused waits under a
+        // second ID of the notice's own.
+        let mut first = waits.as_str();
+        while let Some(of) = dure_app::refused_steer_original_id(first) {
+            first = of;
+        }
         // The cut it tells of: the newest whose turn held its first message.
         // What a provider wrote since is no text of that turn.
         let cuts = rows.iter().rev().filter(|row| {
@@ -543,6 +551,15 @@ async fn leave_out_of_notices_on(
         else {
             continue;
         };
+        // The notice holds messages of that turn, in the turn's order.
+        let held = dure_app::cut_notice_messages(&kept.intent.input);
+        let mut sent = turn.iter();
+        if !held
+            .iter()
+            .all(|message| sent.any(|(_, text)| text == message))
+        {
+            continue;
+        }
         let mut left = Vec::with_capacity(turn.len());
         for (id, text) in turn {
             let gone = deleted.is_some_and(|deleted| {
@@ -553,7 +570,6 @@ async fn leave_out_of_notices_on(
             }
         }
         // Each that is left is one the notice holds, in the notice's order.
-        let held = dure_app::cut_notice_messages(&kept.intent.input);
         let mut rest = held.iter();
         if left.len() >= held.len()
             || !left
@@ -570,27 +586,16 @@ async fn leave_out_of_notices_on(
         };
         let texts: Vec<&str> = left.iter().map(|(_, text)| *text).collect();
         let input = dure_app::cut_notice_with_messages(&texts);
-        let again = dure_app::refused_steer_queue_id(next.as_str());
-        let (Ok(id), Ok(turn_id)) = (
-            AgentClientMessageIdV1::new(again.as_str()),
-            AgentTurnIdV1::new(again.as_str()),
-        ) else {
-            continue;
-        };
         if input.len() > dure_app::MAX_AGENT_TIMELINE_TEXT_BYTES_V1 {
             continue;
         }
-        let intent = AgentStartTurnIntentV1 {
-            turn_id,
-            client_message_id: id,
-            input,
-            ..kept.intent.clone()
-        };
-        let id = &intent.client_message_id;
-        if id == waits {
+        if next.as_str() == first {
             // The same input says less: no row of the conversation changes.
             let record = AgentQueuedTurnRecordV1 {
-                intent: intent.clone(),
+                intent: AgentStartTurnIntentV1 {
+                    input,
+                    ..kept.intent.clone()
+                },
                 ..kept.clone()
             };
             sqlx::query(
@@ -606,23 +611,53 @@ async fn leave_out_of_notices_on(
             .execute(&mut *connection)
             .await
             .map_err(failed)?;
-        } else {
-            // Input kept under that ID stays as it is, and so does the notice.
-            if receipt_on(connection, session, id).await?.is_some()
-                || turn_effect_on(connection, session, id).await?.is_some()
-            {
-                continue;
-            }
-            let Some(place) = queue_place_on(connection, session, waits).await? else {
-                continue;
-            };
-            record_state_on(connection, binding, &kept.intent, canceled, at_ms).await?;
-            queue_at_on(connection, binding, &intent, place, at_ms).await?;
-            copy_origin_on(connection, &kept.intent, &intent).await?;
+            changed = true;
+            continue;
         }
+        let again = dure_app::refused_steer_queue_id(next.as_str());
+        let (Ok(id), Ok(turn_id)) = (
+            AgentClientMessageIdV1::new(again.as_str()),
+            AgentTurnIdV1::new(again.as_str()),
+        ) else {
+            continue;
+        };
+        // Input kept under that ID stays as it is, and so does the notice.
+        if receipt_on(connection, session, &id).await?.is_some()
+            || turn_effect_on(connection, session, &id).await?.is_some()
+        {
+            continue;
+        }
+        let Some(place) = queue_place_on(connection, session, waits).await? else {
+            continue;
+        };
+        let intent = AgentStartTurnIntentV1 {
+            turn_id,
+            client_message_id: id,
+            input,
+            ..kept.intent.clone()
+        };
+        record_state_on(connection, binding, &kept.intent, canceled, at_ms).await?;
+        queue_at_on(connection, binding, &intent, place, at_ms).await?;
+        copy_origin_on(connection, &kept.intent, &intent).await?;
         changed = true;
     }
     Ok(changed)
+}
+
+/// `intent` waits again after its provider was being given it: a start that
+/// a cloud thread gave back, or a steer its provider refused. Where it is the
+/// notice of a cut turn, it goes on without the messages that were withdrawn
+/// meanwhile ([`leave_out_of_notices_on`]).
+async fn waits_again_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    if dure_app::cut_notice_messages(&intent.input).len() >= 2 {
+        leave_out_of_notices_on(connection, binding, None, at_ms).await?;
+    }
+    Ok(())
 }
 
 /// Whether the input that would wait again for `message` is withdrawn: its
@@ -643,7 +678,9 @@ async fn withdrawn_on(
 
 pub(crate) async fn release_reservation_on(
     connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
     intent: &AgentStartTurnIntentV1,
+    at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     let session = &intent.interaction_session_id;
     let id = &intent.client_message_id;
@@ -656,7 +693,7 @@ pub(crate) async fn release_reservation_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("release_busy_input", error))?;
-    Ok(())
+    waits_again_on(connection, binding, intent, at_ms).await
 }
 
 /// A definite refusal moves the input to its second ID once, in the
@@ -673,7 +710,7 @@ pub(crate) async fn requeue_busy_on(
     let id = &intent.client_message_id;
     let existing = receipt_on(connection, session, id).await?;
     if existing.is_some() && dure_app::refused_steer_original_id(id.as_str()).is_some() {
-        release_reservation_on(connection, intent).await?;
+        release_reservation_on(connection, binding, intent, at_ms).await?;
         return Ok(true);
     }
     let queued = requeued(intent)?;
@@ -822,7 +859,7 @@ pub(crate) async fn requeue_refused_on(
         )
         .await?;
     }
-    Ok(())
+    waits_again_on(connection, binding, &queued, at_ms).await
 }
 
 /// Takes back an unrun fallback copy (`<original>-queued`) of an input whose

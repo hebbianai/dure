@@ -373,106 +373,147 @@ async fn a_message_deleted_while_its_turn_held_it_does_not_wait_again() {
     }
 }
 
-/// Dure only lost the provider of a turn that held three messages: no exit
-/// status says that they went unread, so the store queues none again, and
-/// the control plane gives them in one notice, under the second ID of the
-/// first. That notice still waits when the sender of one of them deletes it
-/// (#5005). The write that withdraws the message takes it out of the notice:
-/// the same input in the same place while its first message is left, with no
-/// row that says so, and the input of the next one's second ID in that place
-/// once the first is gone, which leaves the ID it had withdrawn. A message's
-/// edit leaves with it. Where none is left the notice is withdrawn. Asked
-/// again, nothing changes, and a notice its provider is being given is past
-/// this.
+const STEERED: &str = "and run clippy";
+const EDITED: &str = "run the tests and fmt";
+
+/// Dure only lost the provider of a turn that held three messages, the one
+/// that began it, one steered into it and an edit of the first: no exit
+/// status says that they went unread, so the store queues none again. The
+/// control plane gives them in one notice, under the second ID of the first,
+/// which waits here ahead of other input: the notice and that input.
+/// `deleted_before` is deleted while the turn still holds the messages, and
+/// with `turn_runs` a turn of the new runtime runs when the notice is queued.
+async fn notice_of_a_cut_waits(
+    store: &SqliteDomainStore,
+    deleted_before: Option<&str>,
+    turn_runs: bool,
+) -> (AgentStartTurnIntentV1, AgentStartTurnIntentV1) {
+    let first = start_turn();
+    store.record_agent_turn_intent(&first, None).await.unwrap();
+    for (message, input, at) in [
+        ("client-message-steered", STEERED, 112),
+        ("client-message-1-edited-1", EDITED, 113),
+    ] {
+        let steer = AgentStartTurnIntentV1 {
+            client_message_id: id(message),
+            input: input.into(),
+            requested_at_ms: at,
+            ..start_turn()
+        };
+        store.record_agent_steer_intent(&steer, None).await.unwrap();
+        acknowledge(store, 1, message).await;
+    }
+    acknowledge(store, 1, "client-message-1").await;
+    if let Some(message) = deleted_before {
+        let (session, message) = (session(), id(message));
+        let changed = store.withdraw_held_agent_input(&session, &message, 130);
+        assert!(!changed.await.unwrap(), "no notice waits yet");
+    }
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert!(
+        waiting(store).await.is_empty(),
+        "nothing says they went unread"
+    );
+    provider_is_up(store, 2, 1).await;
+    if turn_runs {
+        let next = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new("turn-next").unwrap(),
+            client_message_id: id("client-message-next"),
+            input: "a result came in".into(),
+            runtime: runtime(2),
+            requested_at_ms: 162,
+            ..start_turn()
+        };
+        store.record_agent_turn_intent(&next, None).await.unwrap();
+    }
+    let whole = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("client-message-1-queued").unwrap(),
+        client_message_id: id("client-message-1-queued"),
+        input: dure_app::cut_notice_with_messages(&[first.input.as_str(), STEERED, EDITED]),
+        runtime: runtime(2),
+        requested_at_ms: 165,
+        ..start_turn()
+    };
+    store.enqueue_agent_turn(&whole, None).await.unwrap();
+    let behind = AgentStartTurnIntentV1 {
+        runtime: runtime(2),
+        requested_at_ms: 166,
+        ..later()
+    };
+    store.enqueue_agent_turn(&behind, None).await.unwrap();
+    (whole, behind)
+}
+
+/// The input that waits in the conversation's queue, in its order: each
+/// one's ID and its words.
+async fn waiting_words(store: &SqliteDomainStore) -> Vec<(String, String)> {
+    let session = session();
+    let mut waits = Vec::new();
+    for input in tail(store).await.queued_inputs.inputs {
+        let kept = store.inspect_agent_input(&session, &input.client_message_id);
+        let kept = kept.await.unwrap().unwrap();
+        waits.push((
+            input.client_message_id.to_string(),
+            kept.intent().input.clone(),
+        ));
+    }
+    waits
+}
+
+/// The ID and the words of `input`, as [`waiting_words`] gives them.
+fn words(input: &AgentStartTurnIntentV1) -> (String, String) {
+    (input.client_message_id.to_string(), input.input.clone())
+}
+
+/// The notice of a cut turn still waits when the sender of one of its
+/// messages deletes that message (#5005). The delete takes the message out
+/// of the notice: the same input in the same place while its first message
+/// is left, with no row that says so, and the input of the next one's second
+/// ID in that place once the first is gone, which leaves the ID it had
+/// withdrawn. A message's edit leaves with it. Where none is left the notice
+/// is withdrawn. Asked again, nothing changes. Where input is kept under the
+/// ID the notice would take, the notice stays as it is.
 #[tokio::test]
 async fn the_notice_of_a_cut_that_waits_goes_on_without_a_message_deleted_since() {
-    let first = start_turn();
-    let (steered, edited) = ("and run clippy", "run the tests and fmt");
+    let first = start_turn().input;
     let notice = |messages: &[&str]| dure_app::cut_notice_with_messages(messages);
+    let session = session();
     for (deleted, left) in [
         (
             vec!["client-message-steered"],
-            Some((
-                "client-message-1-queued",
-                vec![first.input.as_str(), edited],
-            )),
+            Some(("client-message-1-queued", vec![first.as_str(), EDITED])),
         ),
         (
             vec!["client-message-1"],
-            Some(("client-message-steered-queued", vec![steered])),
+            Some(("client-message-steered-queued", vec![STEERED])),
         ),
         (vec!["client-message-steered", "client-message-1"], None),
     ] {
         let root = TempDir::new().unwrap();
         let store = provision(&root.path().join("waiting-notice.sqlite")).await;
-        store.record_agent_turn_intent(&first, None).await.unwrap();
-        for (message, input, at) in [
-            ("client-message-steered", steered, 112),
-            ("client-message-1-edited-1", edited, 113),
-        ] {
-            let steer = AgentStartTurnIntentV1 {
-                client_message_id: id(message),
-                input: input.into(),
-                requested_at_ms: at,
-                ..start_turn()
-            };
-            store.record_agent_steer_intent(&steer, None).await.unwrap();
-            acknowledge(&store, 1, message).await;
-        }
-        acknowledge(&store, 1, "client-message-1").await;
-        store
-            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
-            .await
-            .unwrap();
-        assert!(
-            waiting(&store).await.is_empty(),
-            "nothing says they went unread"
-        );
-        // The notice as the control plane queues it, and input behind it.
-        let whole = AgentStartTurnIntentV1 {
-            turn_id: AgentTurnIdV1::new("client-message-1-queued").unwrap(),
-            client_message_id: id("client-message-1-queued"),
-            input: notice(&[first.input.as_str(), steered, edited]),
-            runtime: runtime(2),
-            requested_at_ms: 165,
-            ..start_turn()
-        };
-        store.enqueue_agent_turn(&whole, None).await.unwrap();
-        let behind = AgentStartTurnIntentV1 {
-            runtime: runtime(2),
-            requested_at_ms: 166,
-            ..later()
-        };
-        store.enqueue_agent_turn(&behind, None).await.unwrap();
+        let (whole, behind) = notice_of_a_cut_waits(&store, None, false).await;
         let rows = tail(&store).await.rows;
 
         for (nth, message) in deleted.iter().enumerate() {
-            let changed =
-                store.withdraw_held_agent_input(&session(), &id(message), 170 + nth as i64);
+            let (message, at) = (id(message), 170 + nth as i64);
+            let changed = store.withdraw_held_agent_input(&session, &message, at);
             assert!(changed.await.unwrap(), "{message}");
-            let again = store.withdraw_held_agent_input(&session(), &id(message), 180 + nth as i64);
+            let again = store.withdraw_held_agent_input(&session, &message, at + 10);
             assert!(!again.await.unwrap(), "{message}, asked again");
         }
-        let mut waits = Vec::new();
-        for input in tail(&store).await.queued_inputs.inputs {
-            let kept = store.inspect_agent_input(&session(), &input.client_message_id);
-            let kept = kept.await.unwrap().unwrap();
-            waits.push((
-                input.client_message_id.to_string(),
-                kept.intent().input.clone(),
-            ));
-        }
-        let behind = (behind.client_message_id.to_string(), behind.input.clone());
         let expected: Vec<_> = left
             .iter()
             .map(|(id, messages)| (id.to_string(), notice(messages)))
-            .chain([behind])
+            .chain([words(&behind)])
             .collect();
-        assert_eq!(waits, expected, "{deleted:?}");
+        assert_eq!(waiting_words(&store).await, expected, "{deleted:?}");
         let moved = left
             .as_ref()
             .is_none_or(|(id, _)| *id != "client-message-1-queued");
-        let old = store.inspect_agent_input(&session(), &whole.client_message_id);
+        let old = store.inspect_agent_input(&session, &whole.client_message_id);
         let old = old.await.unwrap();
         assert_eq!(
             matches!(&old, Some(dure_app::AgentInputReceiptV1::Queued { receipt })
@@ -480,21 +521,120 @@ async fn the_notice_of_a_cut_that_waits_goes_on_without_a_message_deleted_since(
             moved,
             "{deleted:?}: {old:?}"
         );
-        if moved {
-            continue;
+        if !moved {
+            assert_eq!(tail(&store).await.rows, rows, "the same input: no row");
         }
-        assert_eq!(tail(&store).await.rows, rows, "the same input: no row");
-        // Its provider is being given it: past changing.
-        provider_is_up(&store, 2, 1).await;
-        let held = store
-            .prepare_queued_agent_turn_with_admission(&session(), &runtime(2), 190, true, None)
-            .await;
-        held.unwrap().expect("the provider is given the notice");
-        let late = store.withdraw_held_agent_input(&session(), &id("client-message-1"), 191);
-        assert!(!late.await.unwrap());
-        let kept = store.inspect_agent_input(&session(), &whole.client_message_id);
-        assert_eq!(kept.await.unwrap().unwrap().intent().input, expected[0].1);
     }
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("waiting-notice-kept.sqlite")).await;
+    let (whole, behind) = notice_of_a_cut_waits(&store, None, false).await;
+    let kept = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("client-message-steered-queued").unwrap(),
+        client_message_id: id("client-message-steered-queued"),
+        input: STEERED.into(),
+        runtime: runtime(2),
+        requested_at_ms: 167,
+        ..start_turn()
+    };
+    store.enqueue_agent_turn(&kept, None).await.unwrap();
+    let message = id("client-message-1");
+    let changed = store.withdraw_held_agent_input(&session, &message, 170);
+    assert!(!changed.await.unwrap());
+    assert_eq!(
+        waiting_words(&store).await,
+        [words(&whole), words(&behind), words(&kept)]
+    );
+}
+
+/// A notice its provider is being given is past changing, as input a turn
+/// took is. A message deleted then leaves the notice once it waits again
+/// (#5005): when a cloud thread that is busy gives the start back, and when
+/// a running turn's provider refuses the notice as a steer, which leaves it
+/// waiting under a second ID of its own.
+#[tokio::test]
+async fn a_message_deleted_while_a_provider_was_given_the_notice_leaves_it_once_it_waits_again() {
+    let first = start_turn().input;
+    let left = dure_app::cut_notice_with_messages(&[first.as_str(), EDITED]);
+    let (session, steered) = (session(), id("client-message-steered"));
+    for busy in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("given-notice.sqlite")).await;
+        let (whole, behind) = notice_of_a_cut_waits(&store, None, !busy).await;
+        let given = if busy {
+            store
+                .prepare_queued_agent_turn_with_admission(&session, &runtime(2), 190, true, None)
+                .await
+        } else {
+            store
+                .prepare_queued_agent_steer(&session, &runtime(2), 190)
+                .await
+        };
+        let given = given.unwrap().expect("the provider is given the notice");
+        assert_eq!(given.intent.client_message_id, whole.client_message_id);
+
+        let changed = store.withdraw_held_agent_input(&session, &steered, 191);
+        assert!(!changed.await.unwrap(), "busy {busy}");
+        let kept = store.inspect_agent_input(&session, &whole.client_message_id);
+        assert_eq!(kept.await.unwrap().unwrap().intent().input, whole.input);
+
+        let refused = dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session.clone(),
+            runtime: runtime(2),
+            client_message_id: whole.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": if busy { "cloud_thread_busy" } else { "turn_not_running" }
+            })),
+            updated_at_ms: 195,
+        };
+        let admission = busy.then(|| dure_app::AgentTurnAdmission {
+            retry: true,
+            rows: Vec::new(),
+        });
+        store
+            .complete_agent_turn_effect_with_admission(&refused, admission)
+            .await
+            .unwrap();
+        let waits = if busy {
+            vec![
+                (whole.client_message_id.to_string(), left.clone()),
+                words(&behind),
+            ]
+        } else {
+            vec![
+                words(&behind),
+                ("client-message-1-queued-queued".to_string(), left.clone()),
+            ]
+        };
+        assert_eq!(waiting_words(&store).await, waits, "busy {busy}");
+    }
+}
+
+/// The conversation put the notice together before the sender of one of its
+/// messages deleted that message, and queued it after: the message's words
+/// are in the notice that waits (#5005). Asked once the notice is queued, the
+/// store takes out what is withdrawn by then.
+#[tokio::test]
+async fn a_notice_queued_after_a_message_of_it_was_deleted_goes_on_without_that_message() {
+    let first = start_turn().input;
+    let session = session();
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("late-notice.sqlite")).await;
+    let deleted = Some("client-message-steered");
+    let (whole, behind) = notice_of_a_cut_waits(&store, deleted, false).await;
+    assert_eq!(waiting_words(&store).await, [words(&whole), words(&behind)]);
+
+    let changed = store.leave_out_of_waiting_notices(&session, None, 170);
+    assert!(changed.await.unwrap());
+    let left = dure_app::cut_notice_with_messages(&[first.as_str(), EDITED]);
+    assert_eq!(
+        waiting_words(&store).await,
+        [(whole.client_message_id.to_string(), left), words(&behind)]
+    );
+    let again = store.leave_out_of_waiting_notices(&session, None, 171);
+    assert!(!again.await.unwrap());
 }
 
 /// The frozen provider had taken the person's message and a second one,

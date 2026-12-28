@@ -167,9 +167,7 @@ pub(super) async fn tell(
     // withdrawn by now: the notice that waits goes on without it (#5005).
     if with_messages {
         let session = &binding.interaction_session_id;
-        let left_out = state
-            .store
-            .leave_withdrawn_out_of_waiting_notices(session, now);
+        let left_out = state.store.leave_out_of_waiting_notices(session, None, now);
         if left_out.await.unwrap_or(false) {
             state
                 .agent_conversations
