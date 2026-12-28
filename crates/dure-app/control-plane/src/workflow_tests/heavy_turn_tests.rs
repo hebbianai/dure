@@ -276,17 +276,17 @@ async fn heavy_turn_resolves_caller_agent_name_and_rejects_invalid_requests() {
         (
             "heavy_turn.list",
             json!({ "schemaVersion": 2 }),
-            "backend_request_invalid",
+            "request_invalid",
         ),
         (
             "heavy_turn.configure",
             json!({ "schemaVersion": 1, "limit": 0 }),
-            "backend_request_invalid",
+            "request_invalid",
         ),
         (
             "heavy_turn.configure",
             json!({ "schemaVersion": 1, "limit": 65 }),
-            "backend_request_invalid",
+            "request_invalid",
         ),
         (
             "heavy_turn.acquire",

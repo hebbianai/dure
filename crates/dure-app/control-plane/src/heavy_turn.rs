@@ -296,7 +296,7 @@ struct AcquireBodyV1 {
 }
 
 fn invalid(detail: &str) -> BackendDispatchError {
-    BackendDispatchError::terminal("backend_request_invalid").with_message(detail)
+    BackendDispatchError::terminal("request_invalid").with_message(detail)
 }
 
 pub(crate) async fn invoke(
