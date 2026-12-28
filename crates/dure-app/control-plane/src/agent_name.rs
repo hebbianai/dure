@@ -103,7 +103,7 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
 }
 
 /// What the Agent is called now.
-async fn called_now(
+pub(crate) async fn called_now(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<String>, BackendDispatchError> {

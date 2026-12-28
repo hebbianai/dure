@@ -708,15 +708,15 @@ async fn agent_name_reads_use_their_indexes_before_and_after_analyze() {
 }
 
 #[tokio::test]
-async fn schema_one_hundred_fifteen_gains_read_indexes_without_a_backup() {
+async fn schema_one_hundred_sixteen_gains_read_indexes_without_a_backup() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("store.sqlite");
     let store = long_history_store(&root).await;
-    // Include damaged JSON rows before migrating from v115 -> v116.
+    // Include damaged JSON rows before migrating from v116 -> v117.
     sqlx::query(
         "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
              journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
-         VALUES ('close-v115-bad', 'close-v115-bad', 'agent-hist-6', 'stopped', 2, '{}', '{', 1, 1)",
+         VALUES ('close-v116-bad', 'close-v116-bad', 'agent-hist-6', 'stopped', 2, '{}', '{', 1, 1)",
     )
     .execute(&store.pool)
     .await
@@ -724,7 +724,7 @@ async fn schema_one_hundred_fifteen_gains_read_indexes_without_a_backup() {
     sqlx::query(
         "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, \
              last_sequence, receipt_json, created_at_ms, updated_at_ms) \
-         VALUES ('spawn-v115-bad', 'spawn-v115-bad', 'tok-bad', 'applying', 1, '{', 1, 1)",
+         VALUES ('spawn-v116-bad', 'spawn-v116-bad', 'tok-bad', 'applying', 1, '{', 1, 1)",
     )
     .execute(&store.pool)
     .await
@@ -735,7 +735,7 @@ async fn schema_one_hundred_fifteen_gains_read_indexes_without_a_backup() {
         "DROP INDEX agent_spawn_receipts_state_agent_name_idx",
         "DROP INDEX workflow_interaction_events_opened_interaction_idx",
         "DROP INDEX workflow_interaction_deliveries_event_cursor_idx",
-        "UPDATE store_metadata SET schema_version = 115 WHERE singleton = 1",
+        "UPDATE store_metadata SET schema_version = 116 WHERE singleton = 1",
     ] {
         sqlx::query(statement).execute(&store.pool).await.unwrap();
     }
@@ -758,7 +758,7 @@ async fn schema_one_hundred_fifteen_gains_read_indexes_without_a_backup() {
         .collect();
     assert!(
         backups.is_empty(),
-        "additive step 115 -> 116 must take no backup: {backups:?}"
+        "additive step 116 -> 117 must take no backup: {backups:?}"
     );
     let indexes: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name IN ( \
