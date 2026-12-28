@@ -3,7 +3,7 @@
 //! sentences are the desktop's (`limitNoticeMessage`); the screen writes them
 //! into the alert mirror (`limitAlert.ts`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The sentences, with `{slot}`s for the names and the time.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -25,6 +25,17 @@ pub struct LimitCopy {
     model_limited: String,
     account_limited: String,
     clock: ClockCopy,
+}
+
+/// The sentences, or None for any this version can't read: they never cost
+/// the rest of the mirror.
+///
+/// # Errors
+/// When the document around them is broken.
+pub(crate) fn readable<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LimitCopy>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(|value| serde_json::from_value(value).ok())
 }
 
 /// How the phone's screens write a moment, as patterns with a slot for each
