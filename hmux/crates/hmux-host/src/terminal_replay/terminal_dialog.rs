@@ -1,7 +1,7 @@
 //! A dialog the running program reports or draws that nothing else reports.
 //!
-//! For a launched CLI whose submit is known only through controller input,
-//! its live controls can stand in for an absent status. These raise the
+//! A launched CLI can take its first brief on the command line. Its live
+//! controls can stand in for absent reports and status. These raise the
 //! same terminal wait and reserve the keys. They never authorize an answer.
 //!
 //! A program that speaks the Program Status Protocol reports `blocked` while
@@ -39,8 +39,7 @@ use super::approval_dialog::text_of;
 use super::cli_editors::CliEditor;
 use super::line_reading::{LINE_SETTLE, drawn_rule};
 use crate::local_protocol::{
-    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
-    AgentRuntimeStateSource, ProgramStatusState,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusState,
 };
 use std::time::{Duration, Instant};
 
@@ -115,9 +114,7 @@ impl TerminalReplay {
             .any(|cells| text_of(&cells).starts_with(menu_row))
     }
 
-    // Only a controller estimate needs a screen fallback. A new program
-    // status or provider report owns its own waits. Do not publish a
-    // transient gap while the program repaints in synchronized mode.
+    // Do not publish a transient gap during a synchronized repaint.
     pub(super) fn follow_drawn_dialog(&mut self, now: Instant) -> bool {
         let was_open = self.drawn_dialog.is_some();
         if self.synchronized_update.is_open() {
@@ -157,10 +154,9 @@ impl TerminalReplay {
     }
 
     fn reads_drawn_dialog(&self) -> bool {
-        self.program_state().is_none()
-            && self
-                .running_agent()
-                .is_some_and(|state| state.source == AgentRuntimeStateSource::ControllerInput)
+        self.running_agent().is_some()
+            && !self.provider_reports_turns()
+            && self.program_state().is_none()
     }
 
     fn drawn_dialog(&self) -> Option<DrawnDialog> {
