@@ -485,7 +485,8 @@ describe("dure wait --children", () => {
       .toMatchObject({ subject: "children", childrenMode: "any", query: "session-lead", workspaceId: "workspace-lead" });
     expect(() => parseWaitArguments(["--children", "some"])).toThrow(/--children next, any or all/);
     expect(() => parseWaitArguments(["--children", "all", "--workspace", "w"])).toThrow(/--workspace/);
-    expect(() => parseWaitArguments(["--children", "all", "--operation-id", "spawn-1"])).toThrow(/exactly one/);
+    expect(() => parseWaitArguments(["--children", "all", "--operation-id", "spawn-1"]))
+      .toThrow("A wait has one target: give one of --children, --operation-id.");
   });
 });
 
@@ -1096,7 +1097,8 @@ describe("dure wait --children next", () => {
       cursorOf({ "spawn-a": [] }), cursorOf({ "spawn-a": [5] }), cursorOf({ "spawn-a": Array(5).fill("x") }), cursorOf({ "": ["x"] })]) {
       expect(() => parseWaitArguments(["--children", "next", "--after", malformed])).toThrow(/--after/);
     }
-    expect(() => parseWaitArguments(["agent-a", "--after", cursor])).toThrow(/exactly one/);
+    expect(() => parseWaitArguments(["agent-a", "--after", cursor]))
+      .toThrow("--after goes with dure wait --children next|any|all, not with dure wait AGENT.");
   });
 });
 

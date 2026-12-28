@@ -7,8 +7,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 pub(crate) fn private_root() -> tempfile::TempDir {
-    // Keep local socket paths short even on macOS. The guardian of the tests
-    // on a real Hmux cleans up only inside the folder it gives them.
+    // Keep local socket paths short even on macOS. Under the supervised
+    // real-Hmux runner (scripts/run-hmux-tests.mjs), the temporary folder is
+    // inside the guardian's state root, which must hold every fixture it
+    // cleans up after (`RealHmux::install` checks it).
     #[cfg(unix)]
     let root = if std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").is_some() {
         tempfile::tempdir().unwrap()

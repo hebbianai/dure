@@ -145,6 +145,8 @@ export function createHomeListing(
 ) {
 	let first: StartedTalk | undefined;
 	let stopMinutes: (() => void) | undefined;
+	/** The list a pull was bound to: one that stands through a render is bound once. */
+	let pulled: HTMLElement | undefined;
 	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
 	const chatRequests = chat
@@ -176,12 +178,15 @@ export function createHomeListing(
 		// Read here, where every draw of the list passes: once it leads no
 		// longer, it doesn't lead again.
 		first = leadingTalk(first, lastConversation, said);
-		return {
+		const sources = {
 			census: reports ? mergeSessions(reports, serverListings) : [],
 			hubs: listings,
 			held,
-			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
+		};
+		return {
+			...sources,
+			layout: mergeLayouts(hubLayouts, sources),
 			firstTalk: first?.key,
 			choices: keptWorkChoices(localStorage),
 			notSent: unconfirmedTalks(localStorage),
@@ -295,7 +300,9 @@ export function createHomeListing(
 			stopMinutes?.();
 			stopMinutes = body && !body.querySelector(".work-results") ? followWorkingMinutes(body) : undefined;
 			ends?.mount(strip);
-			if (body && strip) attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
+			if (!body || !strip || body === pulled) return;
+			pulled = body;
+			attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
 		},
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */

@@ -150,6 +150,25 @@ pub fn exact_peer(_stream: &LocalStream) -> Option<Exact> {
     None
 }
 
+/// A relay may serve the signed desktop alone. The same account also runs
+/// agent commands and the SSH gateway, neither of which is that program.
+pub fn desktop(stream: &LocalStream) -> Option<Exact> {
+    #[cfg(target_os = "macos")]
+    {
+        let peer = exact_peer(stream)?;
+        let requirement = DESKTOP_RELEASE.parse().ok()?;
+        if dure_code_signature::meets(&peer.0, &requirement)
+            && dure_code_signature::hardened(&peer.0)
+            && exact_peer(stream).as_ref() == Some(&peer)
+        {
+            return Some(peer);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = stream;
+    None
+}
+
 /// The backend program expected at the other end of a local connection.
 #[cfg(target_os = "linux")]
 pub struct BackendProgram {
@@ -184,13 +203,24 @@ impl BackendProgram {
 }
 
 #[cfg(target_os = "macos")]
-/// A release of the backend: Developer ID, this team, this program.
-pub const RELEASE: &str = concat!(
-    "identifier \"dure-control-plane\" and anchor apple generic",
-    " and certificate 1[field.1.2.840.113635.100.6.2.6]",
-    " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
-    " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
-);
+macro_rules! release {
+    ($identifier:literal) => {
+        concat!(
+            "identifier \"",
+            $identifier,
+            "\" and anchor apple generic",
+            " and certificate 1[field.1.2.840.113635.100.6.2.6]",
+            " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
+            " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
+        )
+    };
+}
+
+#[cfg(target_os = "macos")]
+pub const RELEASE: &str = release!("dure-control-plane");
+
+#[cfg(target_os = "macos")]
+const DESKTOP_RELEASE: &str = release!("io.hebbian.ade");
 
 #[cfg(target_os = "macos")]
 pub enum BackendProgram {

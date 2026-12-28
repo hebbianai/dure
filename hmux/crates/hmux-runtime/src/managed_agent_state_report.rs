@@ -184,7 +184,20 @@ fn continue_conversation(
         return;
     };
     let announced = announced_by_process.is_some_and(|process_id| {
-        descriptor.names_live_provider_process(process_id, provider_generation_is_live)
+        if descriptor.names_live_provider_process(process_id, provider_generation_is_live) {
+            return true;
+        }
+        #[cfg(unix)]
+        if descriptor.provider_id == identity.provider_id
+            && qwen_restart_child(
+                &identity.provider_id,
+                &descriptor.provider_process,
+                process_id,
+            )
+        {
+            return true;
+        }
+        false
     });
     if !announced && transcript.is_none() {
         return;
@@ -209,6 +222,26 @@ fn continue_conversation(
     if announced || written_down {
         identity.previous_conversation_id = Some(current.conversation_id);
     }
+}
+
+/// Qwen can keep a supervisor on the PTY and restart its editor as a
+/// child. Only the registered editor announces a clean restart. Verify the
+/// one direct parent against the exact live launch, never walk up a shell's
+/// ancestry to find a matching process.
+#[cfg(unix)]
+fn qwen_restart_child(provider: &str, supervisor: &ProcessDescriptor, reporter: u32) -> bool {
+    use hmux_client::{exact_local_process_generation, exact_local_process_parent};
+
+    if provider != "qwen-code" {
+        return false;
+    }
+    let Ok(child) = exact_local_process_generation(reporter) else {
+        return false;
+    };
+    provider_generation_is_live(&child)
+        && exact_local_process_parent(&child)
+            .is_ok_and(|parent| parent.as_ref() == Some(supervisor))
+        && provider_generation_is_live(supervisor)
 }
 
 fn provider_generation_is_live(process: &ProcessDescriptor) -> bool {
@@ -281,5 +314,27 @@ fn request_failure(message: String) -> ManagedAgentStateReportFailure {
     ManagedAgentStateReportFailure {
         code: "hmux_managed_agent_state_report_request_invalid".to_string(),
         message,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use hmux_client::exact_local_process_generation;
+
+    #[test]
+    fn only_a_direct_child_of_the_same_live_qwen_supervisor_can_report_a_restart() {
+        let supervisor =
+            exact_local_process_generation(std::os::unix::process::parent_id()).unwrap();
+        let reporter = std::process::id();
+        assert!(qwen_restart_child("qwen-code", &supervisor, reporter));
+        assert!(!qwen_restart_child("claude", &supervisor, reporter));
+        assert!(!qwen_restart_child("antigravity", &supervisor, reporter));
+        if let Some(ancestor) = hmux_client::exact_local_process_parent(&supervisor).unwrap() {
+            assert!(!qwen_restart_child("qwen-code", &ancestor, reporter));
+        }
+        let mut other = supervisor;
+        other.start_marker.push('0');
+        assert!(!qwen_restart_child("qwen-code", &other, reporter));
     }
 }
