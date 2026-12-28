@@ -261,6 +261,20 @@ const KILO_LAUNCH: InlineConfigurationLaunch = InlineConfigurationLaunch {
     launcher: "managed-kilo-launch.sh",
 };
 
+/// The variables with which a terminal launch selects its reporter and its
+/// orchestration integration. Whatever Dure starts takes only what its own
+/// launch sets, never what it inherited from a terminal around it.
+pub fn managed_launch_selections_v1() -> impl Iterator<Item = &'static str> {
+    EXTENSION_LAUNCHES.iter().flat_map(|launch| {
+        let beside = launch.beside.iter();
+        std::iter::once(launch.variable)
+            .chain(launch.retired_variables.iter().copied())
+            .chain(beside.flat_map(|step| {
+                std::iter::once(step.orchestration).chain(step.legacy_orchestration)
+            }))
+    })
+}
+
 /// The managed integration of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`,
 /// as files for `directory`, an owner-only directory whose absolute path the
 /// launchers and settings name. Its hooks report through `hmux_runtime`.
@@ -318,17 +332,7 @@ pub fn managed_hook_integration_v1(
                 ),
                 None => (install, String::new()),
             };
-            // A launch selects only the reporter and the integration it sets
-            // itself, never ones it inherited.
-            let unset = std::iter::once(launch.variable)
-                .chain(launch.retired_variables.iter().copied())
-                .chain(EXTENSION_LAUNCHES.iter().flat_map(|other| {
-                    other.beside.iter().flat_map(|step| {
-                        std::iter::once(step.orchestration).chain(step.legacy_orchestration)
-                    })
-                }))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let unset = managed_launch_selections_v1().collect::<Vec<_>>().join(" ");
             // A provider that needs its integration stops when the extension
             // can't be installed; one whose integration only reports activity
             // starts without it, and the installer's refusal stays on screen.
