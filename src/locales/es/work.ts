@@ -91,6 +91,8 @@ export const work: Record<string, string> = {
 	"work.failedStart.noteHasFiles": "Este inicio incluía archivos que no se pueden volver a enviar desde aquí. Quita este agente e inicia uno nuevo.",
 	"work.conversations.unreachable": "No se puede conectar con su computadora",
 	"work.conversations.unreachableMessageWaits": "No se puede conectar con su computadora · tu mensaje espera",
+	"work.conversations.unreachableServer": "No se puede conectar con {server}",
+	"work.conversations.unreachableServerMessageWaits": "No se puede conectar con {server} · tu mensaje espera",
 	"work.conversation.showWork": "Ver su trabajo",
 	"work.conversation.openPane": "Abrir panel del agente",
 	"work.conversation.nothingYet": "Aún no hay nada. Lo que este agente te diga aparece aquí.",

@@ -91,6 +91,8 @@ export const work: Record<string, string> = {
 	"work.failedStart.noteHasFiles": "この開始にはファイルが付いており、ここからは再送できません。このエージェントを削除して、新しく開始してください。",
 	"work.conversations.unreachable": "コンピューターに接続できません",
 	"work.conversations.unreachableMessageWaits": "コンピューターに接続できません · メッセージが待っています",
+	"work.conversations.unreachableServer": "{server} に接続できません",
+	"work.conversations.unreachableServerMessageWaits": "{server} に接続できません · メッセージが待っています",
 	"work.conversation.showWork": "作業を表示",
 	"work.conversation.openPane": "作業ペインを開く",
 	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",

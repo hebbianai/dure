@@ -108,8 +108,8 @@ type WorkRowMenuPlace =
 			choices: WorkListChoices;
 			names: readonly string[];
 			shortId(id: string): string;
-			/** The row's Resume, while its agent isn't running. */
-			onResume?: () => void;
+			/** The row's Start or Resume, while its agent isn't running. */
+			resume?: { run(): void; label: string };
 	  };
 
 type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & WorkRowMenuPlace;
@@ -154,7 +154,7 @@ function WorkRowMenuBody({
 	const failedStart = useFailedStart(row);
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
 		resume: () => {
-			if (!dropdown) place.onResume?.();
+			if (!dropdown) place.resume?.run();
 		},
 		retryStart: () => {
 			if (row.direct) void useFailedStarts.getState().retry(row.key, row.direct.source.profile);
@@ -189,7 +189,7 @@ function WorkRowMenuBody({
 	};
 	const drawn = workRowMenuEntries({
 		appAgent: agent !== undefined,
-		resumable: !dropdown && place.onResume !== undefined,
+		resumeLabel: dropdown ? undefined : place.resume?.label,
 		failedStart: failedStart && !dropdown ? (failedStart.onlyRemove ? "remove" : "retry") : undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
@@ -304,7 +304,10 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 				<AgentContextMenu
 					agent={agent}
 					dropdown={dropdown}
-					presentFork={(forked) => useWorkConversationStore.getState().select(workRowKeyOf(forked))}
+					presentFork={(forked) => {
+						useWorkNewStore.getState().close();
+						useWorkConversationStore.getState().select(workRowKeyOf(forked));
+					}}
 					renderBody={(slots) => (
 						<WorkRowMenuBody
 							row={row}

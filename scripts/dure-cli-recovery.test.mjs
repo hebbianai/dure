@@ -110,6 +110,27 @@ test("recovery groups are sent only when named, require the boundary capability,
     "--expected-revision", "0", "--groups", "{}"]));
 });
 
+test("a put names the accounts to go on with only when asked, and none takes them back", async () => {
+  const requests = [];
+  const f = fixture(async (_, request) => {
+    requests.push(request);
+    return { result: { schemaVersion: 1, policy: { revision: 1 } } };
+  });
+  const put = ["put", "claude", "--enabled", "false", "--accounts", "[]", "--expected-revision", "0"];
+  const goOnWith = [{ profile: { schemaVersion: 1, providerId: "codex", referenceId: "work",
+    credentialGeneration: "generation-1" }, name: "Work" }];
+  for (const named of [["--go-on-with", JSON.stringify(goOnWith)], ["--go-on-with", "[]"], []]) {
+    assert.equal(await runRecoveryCommand([...put, ...named], f.options), true);
+  }
+  const capability = ["account_recovery.v1", "account_recovery.go_on_with.v1"];
+  assert.deepEqual(requests.map(({ body, requiredCapabilities }) => [body.goOnWith, requiredCapabilities]), [
+    [goOnWith, capability],
+    [[], capability],
+    [undefined, ["account_recovery.v1"]],
+  ]);
+  assert.throws(() => parseRecoveryCommand([...put, "--go-on-with", "{}"]));
+});
+
 test("a lost mutation response exposes the same retry identity and does not retry or change accounts", async () => {
   let calls = 0;
   const f = fixture(async () => { calls++; throw new Error("connection closed"); });

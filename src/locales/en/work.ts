@@ -92,6 +92,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.failedStart.noteHasFiles": "This start came with files, which can't be sent again from here. Remove this agent and start a new one.",
 	"work.conversations.unreachable": "Can't reach its computer",
 	"work.conversations.unreachableMessageWaits": "Can't reach its computer · your message waits",
+	"work.conversations.unreachableServer": "Can't reach {server}",
+	"work.conversations.unreachableServerMessageWaits": "Can't reach {server} · your message waits",
 	"work.conversation.showWork": "Show its work",
 	"work.conversation.openPane": "Open agent pane",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",

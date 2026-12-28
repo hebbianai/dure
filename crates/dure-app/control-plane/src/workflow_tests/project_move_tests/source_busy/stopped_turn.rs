@@ -703,6 +703,7 @@ async fn recovery_attempt(state: &ServiceState) -> dure_app::AgentRecoveryAttemp
                     .collect(),
                 continue_after_reset: false,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             100,
         )
