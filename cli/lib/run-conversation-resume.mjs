@@ -8,6 +8,39 @@ import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummar
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
 import { shortId, shortIds } from "./short-id.mjs";
 
+/** Help section for `dure runs resume --conversation`. */
+export const RUNS_RESUME_CONVERSATION_HELP = `Resume --conversation continues an exact provider conversation in the Agent that has
+it: the one the backend recorded, or whose session on this computer runs or last ran it.
+When that Agent's session has ended, the same Agent gets a new session, on its own
+account or the --account given, and keeps its manager, children, inbox, goal and name.
+A session that still runs is refused and left running: to change its account, use
+switch-account, and don't stop the Agent first. Several Agents on one conversation are
+refused and listed, each with the command that continues it; --agent chooses one.
+The preview says which Agent goes on; its Apply names that Agent with --agent (--agent
+none when it found none) and is refused if it no longer has the conversation; run it
+again after an uncertain response.
+A new Agent is started when no Agent has the conversation, for example after the Agent
+was removed, or with --new-agent. If an Agent in the same folder ended without anyone
+recording its conversation, as in a reboot, it may be that one, so it is named and
+nothing starts without --new-agent; --agent says that it is that one. A backend that
+can't say which Agent has it starts a new one, and the preview and stderr say so.
+--name, or a --project, --path or --worktree that isn't the Agent's own, needs
+--new-agent while an Agent has the conversation. The new Agent's receipt then names the
+dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).
+--provider names the provider that owns the conversation. For a new Agent --project or --path
+selects the registered project; without either the current directory selects it.
+It runs as a terminal session in the project's root folder, or with --worktree in
+the project's existing Git worktree rooted at PATH, which also selects the project
+unless --project is given. That folder must be the one the conversation started
+in; dure runs resume AGENT_ID names it for a removed Agent. A Claude conversation
+that started in a subfolder of the same checkout resumes in that subfolder while it
+exists, and any other one in that root folder. --account selects the
+account that owns the conversation, as for dure run. The preview records the plan
+and returns an exact Apply command; --confirm-restart starts the Agent and prints
+its Agent ID. A running local app lists it, as it does a dure run. A conversation
+another session still holds is refused, and that session keeps running. Keep the
+Apply command: it is also the retry after an uncertain response.`;
+
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
 /** The Agent whose runtime switch holds the conversation, as Hmux's refusal
@@ -22,7 +55,8 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * holds is refused there and that session is never stopped. The terminal
  * surface is pinned because only the Hmux create takes that reservation.
  * It runs in the project's root folder, or in the existing linked worktree
- * rooted at `worktreePath`: the folder the conversation started in. Like a
+ * rooted at `worktreePath`; the backend starts a Claude conversation in the
+ * subfolder of it that Claude recorded as its start, frozen at preview. Like a
  * `dure run`, the started Agent is registered with the local app, which then
  * lists it, and the app's record of an earlier Agent on the same conversation
  * points to it. `agentLookup` says why it is a new Agent: `none` has the
@@ -65,6 +99,7 @@ export async function collectRunConversationResume({
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
     idempotencyKey: requestId, includePresentationProject: appAdoptsBackgroundRuns(descriptor, backend.profile),
+    includeStartFolder: providerId === "claude",
   });
   if (preview.kind === "dure.agent_spawn.error" || !preview.receipt) {
     return failure(preview.error ?? { code: "agent_spawn_receipt_unavailable" });
@@ -104,6 +139,7 @@ export async function collectRunConversationResume({
   const prepared = {
     ...base, ok: true, state: "preview", agentId: planned.plan.agentId, operationId: planned.operationId,
     projectId: resolvedProject, worktreePath: resolvedWorktree, account: resolvedAccount,
+    ...(preview.startFolder ? { startFolder: preview.startFolder } : {}),
     ...(unrecorded?.others ? { notChecked: unrecorded.others } : {}),
     continuation: {
       requestId,
@@ -194,8 +230,10 @@ export function formatRunConversationResume(report) {
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
       ...(report.notice ? [report.notice] : []),
-      `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
-        ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
+      `Apply starts a new terminal Agent on this conversation in ${report.startFolder
+        ? report.startFolder
+        : report.worktreePath
+          ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
     ] : []),
     ...(report.sessionId ? [`Session: ${show(report.sessionId)}`,
