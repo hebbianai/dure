@@ -29,7 +29,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::conversation_storage::{
-    ConversationRoots, OLD_CONVERSATION_CUTOFF_DAYS, ProviderRetentionSettingsV1, current_wall_ms,
+    ConversationInventory, ConversationProjectRoot, ConversationRoots,
+    OLD_CONVERSATION_CUTOFF_DAYS, ProviderRetentionSettingsV1, current_wall_ms,
     filter_snapshot_for_project, live_hmux_conversations, load_snapshot, measure_conversations,
     read_retention, save_snapshot,
 };
@@ -463,9 +464,13 @@ async fn inspect_conversations(
     let ends = request
         .time_limit_ms
         .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
-    let all_projects: Vec<(ProjectProjection, PathBuf)> = catalog
+    let all_projects: Vec<ConversationProjectRoot> = catalog
         .projects()
-        .map(|project| (project.projection().clone(), project.root().to_path_buf()))
+        .map(|project| ConversationProjectRoot {
+            project_id: project.projection().id.clone(),
+            display_name: project.projection().display_name.clone(),
+            root: project.root().to_path_buf(),
+        })
         .collect();
     let mut inventory = state
         .store
@@ -486,11 +491,16 @@ async fn inspect_conversations(
         dure_git_checkout::in_background(move || {
             let live = live_hmux_conversations(&discovery_root);
             inventory.protected_conversations.extend(live);
+            let view = ConversationInventory {
+                project_roots: &inventory.project_roots,
+                conversation_projects: &inventory.conversation_projects,
+                protected_conversations: &inventory.protected_conversations,
+            };
             measure_conversations(
                 &roots,
                 &retention_for_walk,
                 &all_projects,
-                &inventory,
+                &view,
                 measured_at_ms,
                 || {
                     cancel.load(Ordering::Relaxed)

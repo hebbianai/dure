@@ -86,7 +86,7 @@ export interface ConversationStorageReport {
 const requester = () =>
 	createDureBackendRequester({
 		profileId: "local",
-		invalidResponseCode: "storage_conversations_response_invalid",
+		invalidResponseCode: "storage_inspection_failed",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "storage_conversations_backend_changed",
 		backendChangedMessage: "ipc.dureBackend.generationChanged",
@@ -96,7 +96,7 @@ const requester = () =>
 
 function contractError(): DureBackendRequestError {
 	return new DureBackendRequestError(
-		"storage_conversations_response_invalid",
+		"storage_inspection_failed",
 		t("ipc.dureRun.invalidResponse"),
 		{ kind: "contract" },
 	);
