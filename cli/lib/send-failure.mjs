@@ -1,6 +1,7 @@
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { validTransportToken } from "./backend-transport-error.mjs";
 import { CommandExit } from "./process-exit.mjs";
+import { unknownMessageFlag } from "./message-arguments.mjs";
 
 // How a `dure send` that failed says so: its sentence on stderr and, with
 // --json, one dure.send/v1 report on stdout, beside the receipt a send that
@@ -100,4 +101,11 @@ export function reportSendFailure(error, { json, fail, stdout = process.stdout }
   const report = sendFailureReport(error);
   if (json) stdout.write(`${JSON.stringify(report)}\n`);
   return fail(report.error.message);
+}
+
+/** What send says of an option it doesn't know. `--to` is what an agent
+ * reaches for first, and the recipient is the first word. */
+export function unknownSendFlag(flag, flags) {
+  if (flag === "--to") return 'dure send takes no --to: the recipient is the first word, as in dure send worker "text". Nothing was sent.';
+  return unknownMessageFlag(flag, flags, "message");
 }

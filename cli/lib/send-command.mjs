@@ -1,4 +1,4 @@
-import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
+import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
@@ -10,7 +10,7 @@ import {
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
-import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
+import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable, unknownSendFlag } from "./send-failure.mjs";
 import { followingSuccessor } from "./send-successor.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
@@ -541,10 +541,6 @@ function checkMessageArgs(args, settings) {
   if (outcome === "error") throw misusedOption(misplacedMessageOption(token));
   return outcome;
 }
-
-/** `--to` is what an agent reaches for first, and no option of send. */
-const NO_TO = 'dure send takes no --to: the recipient is the first word, as in dure send worker "text". Nothing was sent.';
-const unknownSendFlag = (flag, flags) => (flag === "--to" ? NO_TO : unknownMessageFlag(flag, flags, "message"));
 
 /** Whether the words the option parser left ask for the usage instead of
  * being a message. Words that can't be sent as one are refused. */
