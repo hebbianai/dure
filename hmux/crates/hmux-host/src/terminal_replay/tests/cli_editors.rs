@@ -830,6 +830,18 @@ fn a_picker_must_close_before_enter_even_if_the_words_match() {
             Some(true),
             "{text}"
         );
+        if provider == "cline" {
+            // The menu can outlive the redraw of the separator itself.
+            let popup = format!(
+                "{bar}\n❯ {text} \n{bar}\n╭{}╮\n│ ❯ /clear   Start a new session │",
+                "─".repeat(38)
+            );
+            draws(&mut replay, &frame(provider, &popup, (2, text.len() + 4)));
+            assert_eq!(
+                replay.deferred_enter(id, Instant::now() + SETTLE),
+                Some(false)
+            );
+        }
         draws(&mut replay, &draw(false));
         assert_eq!(
             replay.deferred_enter(id, Instant::now() + SETTLE),
@@ -841,10 +853,11 @@ fn a_picker_must_close_before_enter_even_if_the_words_match() {
 
 #[test]
 fn whitespace_inside_a_paste_label_is_significant() {
-    let mut replay = ready("command-code", 40, false);
-    draws(&mut replay, &interrupted("command-code"));
-    let id = reserve(&mut replay, &"x".repeat(301));
     for (gap, matches) in [("  ", false), (" ", true)] {
+        // An incorrect label spends this paste's Enter permanently.
+        let mut replay = ready("command-code", 40, false);
+        draws(&mut replay, &interrupted("command-code"));
+        let id = reserve(&mut replay, &"x".repeat(301));
         draws(
             &mut replay,
             &command_code_frame(&format!("[xxxxxxxxxx…{gap}+1L]{CARET}"), ""),
@@ -853,6 +866,13 @@ fn whitespace_inside_a_paste_label_is_significant() {
             replay.deferred_enter(id, Instant::now() + SETTLE) == Some(true),
             matches
         );
+        if !matches {
+            draws(
+                &mut replay,
+                &command_code_frame(&format!("[xxxxxxxxxx… +1L]{CARET}"), ""),
+            );
+            assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
+        }
     }
 }
 
