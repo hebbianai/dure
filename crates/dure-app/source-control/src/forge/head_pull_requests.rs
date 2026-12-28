@@ -175,6 +175,7 @@ const PULL_REQUESTS_PER_BRANCH: usize = 5;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeadPullRequestQuery {
     branches: Vec<String>,
+    revision: bool,
     followed: std::collections::BTreeSet<String>,
 }
 
@@ -200,6 +201,7 @@ impl HeadPullRequestQuery {
         }
         Self {
             branches: asked,
+            revision: false,
             followed: Default::default(),
         }
     }
@@ -235,6 +237,12 @@ impl HeadPullRequestQuery {
         arguments
     }
 
+    #[must_use]
+    pub fn with_revision(mut self) -> Self {
+        self.revision = true;
+        self
+    }
+
     fn text(&self, reviews_supported: bool) -> String {
         let mut variables = String::from("$owner:String!,$name:String!");
         let mut fields = String::from("nameWithOwner defaultBranchRef{name}");
@@ -247,10 +255,15 @@ impl HeadPullRequestQuery {
             } else {
                 String::new()
             };
+            let revision = if self.revision {
+                "isDraft baseRefName baseRefOid "
+            } else {
+                ""
+            };
             fields.push_str(&format!(
                 " b{index}:pullRequests(headRefName:$b{index},first:{PULL_REQUESTS_PER_BRANCH},\
                  orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number url state createdAt \
-                 mergedAt closedAt isCrossRepository headRefOid statusCheckRollup{{state}} {reviews}\
+                 mergedAt closedAt isCrossRepository headRefOid {revision}statusCheckRollup{{state}} {reviews}\
                  timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){{nodes{{__typename \
                  ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}}"
             ));
@@ -322,6 +335,9 @@ impl HeadPullRequestQuery {
             for (position, node) in nodes.iter().enumerate() {
                 let mut pull =
                     HeadPullRequest::deserialize(node).map_err(|_| ForgeUnavailable::Failed)?;
+                if self.revision {
+                    pull.revision = HeadRevision::deserialize(node).ok();
+                }
                 if pull.state == "OPEN" && !denied.contains(&(alias.as_str(), position as u64)) {
                     pull.checks = HeadPullRequestChecks::from_node(node);
                 }
@@ -368,6 +384,15 @@ pub struct HeadPullRequests {
     pub rate_limit: Option<ForgeRateLimit>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadRevision {
+    pub head_ref_oid: String,
+    pub base_ref_name: String,
+    pub base_ref_oid: String,
+    pub is_draft: bool,
+}
+
 /// One pull request, as the host names its facts.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -387,6 +412,8 @@ pub struct HeadPullRequest {
     /// The head lives in a fork that only shares the branch name.
     #[serde(default)]
     pub is_cross_repository: bool,
+    #[serde(skip)]
+    pub revision: Option<HeadRevision>,
     #[serde(skip)]
     pub checks: Option<HeadPullRequestChecks>,
     #[serde(skip)]
@@ -756,6 +783,7 @@ mod tests {
                             closed_at: Some("2026-12-06T06:52:28Z".into()),
                             timeline_items: Default::default(),
                             is_cross_repository: false,
+                            revision: None,
                             checks: None,
                             reviews: None,
                         }]
@@ -803,4 +831,18 @@ mod tests {
             Err(ForgeUnavailable::NotAuthenticated)
         );
     }
+}
+#[cfg(test)]
+#[test]
+fn pull_request_revision_survives_missing_checks() {
+    let query = HeadPullRequestQuery::new(["topic"]).with_revision();
+    assert!(query.text(true).contains("isDraft baseRefName baseRefOid"));
+    let reply = serde_json::json!({"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[
+        {"number":12,"url":"url","state":"OPEN","createdAt":"date","isDraft":false,"headRefOid":"a".repeat(40),"baseRefName":"main","baseRefOid":"b".repeat(40)}
+    ]}}}});
+    let response = query.parse(&reply.to_string()).unwrap();
+    let revision = response.branches[0].1[0].revision.as_ref().unwrap();
+    assert!(!revision.is_draft);
+    assert_eq!(revision.base_ref_name, "main");
+    assert_eq!(revision.head_ref_oid, "a".repeat(40));
 }

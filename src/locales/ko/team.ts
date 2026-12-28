@@ -513,4 +513,8 @@ export const team: Record<string, string> = {
 	"team.message.receipt.read": "읽음",
 	"team.message.receipt.answered": "답변됨",
 	"team.message.receipt.waits": "메시지가 기다리는 중",
+	"team.message.agentEditHint": "에이전트가 새 내용을 받습니다.",
+	"team.message.deleteAfterRead": "에이전트가 이미 읽은 메시지입니다. 삭제하고 에이전트에게 알릴까요?",
+	"team.message.retractionPending": "메시지를 삭제했습니다. Dure가 에이전트에게 알리는 중입니다.",
+	"team.message.retractionTaken": "메시지를 삭제했습니다. 에이전트에게 알렸습니다.",
 };

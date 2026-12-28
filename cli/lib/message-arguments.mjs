@@ -101,10 +101,18 @@ function nearestFlag(token, flags) {
   return suggestion;
 }
 
+/** `--host` sets a server up; a command that works with one takes its profile.
+ * `dure send` keeps its plain words: its options also serve a message to
+ * another computer (`--to-client`), which no profile names. */
+const NO_HOST = "Unknown flag --host: a server is named here by its backend profile, as --backend ID. " +
+  "dure profiles list shows them.";
+const namedByProfile = (flags) => flags.includes("--backend") && !flags.includes("--to-client");
+
 export function unknownMessageFlag(token, flags, subject = "prompt") {
+  const advice = subject ? ` To use it as text, put it after -- or quote it inside the ${subject}.` : "";
+  if (token.split("=", 1)[0] === "--host" && namedByProfile(flags)) return `${NO_HOST}${advice}`;
   const suggestion = nearestFlag(token, flags);
   const hint = suggestion ? ` Did you mean ${suggestion}?` : "";
-  const advice = subject ? ` To use it as text, put it after -- or quote it inside the ${subject}.` : "";
   return `Unknown flag ${token}.${hint}${advice}`;
 }
 

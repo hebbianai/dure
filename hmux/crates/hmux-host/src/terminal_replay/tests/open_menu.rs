@@ -345,18 +345,86 @@ fn quoted_limit_menu_above_the_prompt_is_not_a_limit_menu() {
 
 #[test]
 fn ruleless_viewport_and_alternate_screen_are_not_limit_menus() {
+    use crate::local_protocol::DismissLimitMenuRefusal;
+
     let mut replay = stopped();
+    let now = Instant::now();
     let raw = format!("\x1b[2J\x1b[H{}", LIMIT_MENU.join("\r\n"));
     replay.ingest_output(raw.as_bytes()).unwrap();
+    // Without a prompt rule above it, `menu_open` still holds sender writes,
+    // while `limit_menu_open` refuses to press Escape.
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    assert!(holds_guarded_writes(&replay));
     assert!(
         !replay.limit_menu_open(),
-        "without a prompt rule above it, viewport text is not a menu"
+        "without a prompt rule above it, viewport text is not a dismissible limit menu"
+    );
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now),
+        Err(DismissLimitMenuRefusal::NotOpen)
     );
 
-    // Alternate screen (pager/editor) showing a prompt rule and limit menu text.
+    // Alternate screen (pager/editor) showing a prompt rule and limit menu text:
+    // still holds sender writes, never dismissed by Dure.
     let alt = format!("\x1b[?1049h{}", screen("", LIMIT_MENU));
     replay.ingest_output(alt.as_bytes()).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    assert!(holds_guarded_writes(&replay));
     assert!(!replay.limit_menu_open());
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now),
+        Err(DismissLimitMenuRefusal::NotOpen)
+    );
+}
+
+/// In a short pane (14 rows or fewer with the 1.6.4 limit menu), the prompt
+/// rule scrolls out of view. Sender prompts and guarded writes must still be
+/// held so nothing types into "Add AI credits", while Escape is refused as
+/// `NotOpen` because no prompt rule proves the menu region.
+#[test]
+fn short_pane_limit_menu_without_rule_holds_writes_and_refuses_escape() {
+    use crate::local_protocol::DismissLimitMenuRefusal;
+
+    let mut replay = TerminalReplay::new(fence(), 12, 80, TerminalReplayLimits::default()).unwrap();
+    replay.read_program_status_with(ProgramStatusAdapter {
+        is_open_review: |_| false,
+        ends_turn: |_| false,
+        silenced: false,
+        menu_row: |provider| (provider == PROVIDER).then_some("Keyboard: "),
+        limit_menu_heading: |provider| (provider == PROVIDER).then_some("Quota limit reached"),
+    });
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            PROVIDER,
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::Error,
+            false,
+        ))
+        .unwrap();
+    replay
+        .ingest_output(screen("", LIMIT_MENU).as_bytes())
+        .unwrap();
+
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    assert!(holds_guarded_writes(&replay));
+    assert!(!replay.limit_menu_open());
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .limit_menu_since_unix_ms
+            .is_none()
+    );
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, Instant::now()),
+        Err(DismissLimitMenuRefusal::NotOpen)
+    );
 }
 
 #[test]

@@ -93,19 +93,16 @@ impl TerminalReplay {
         self.terminal_dialog_open() || self.menu_open()
     }
 
-    /// The rows below the prompt's bottom rule when the running program shows
-    /// a menu there (`menu_row`), ordered top-to-bottom. Returns `None` when
-    /// no menu is open, on the alternate screen, or when no full-width rule
-    /// separates a prompt from the menu rows.
-    fn menu_region_lines(&self) -> Option<Vec<String>> {
+    /// The rows below the prompt's bottom rule (or all visible rows when a
+    /// short pane scrolled the prompt rule out of view) when the running
+    /// program shows a menu (`menu_row`), ordered top-to-bottom, along with
+    /// whether a full-width prompt rule separated the menu from rows above it.
+    fn menu_region_lines(&self) -> Option<(Vec<String>, bool)> {
         let running = self
             .agent_runtime_state
             .as_ref()
             .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running);
         let menu_row = self.menu_row().filter(|_| running)?;
-        if self.terminal.alternate_screen() {
-            return None;
-        }
         let (rows, _) = self.terminal.size();
         let mut saw_rule = false;
         let mut lines = Vec::new();
@@ -119,35 +116,37 @@ impl TerminalReplay {
             }
             lines.push(text_of(&cells));
         }
-        if !saw_rule {
-            return None;
-        }
         lines.reverse();
         lines
             .iter()
             .any(|line| line.starts_with(menu_row))
-            .then_some(lines)
+            .then_some((lines, saw_rule))
     }
 
     /// Whether the running program shows a menu below its prompt: the row it
     /// draws under one (`menu_row`) is on the screen, and no rule of a prompt
-    /// is below that row.
+    /// is below that row. Keeps holding every sender's write even in a short
+    /// pane with no prompt rule in view or on the alternate screen.
     pub(super) fn menu_open(&self) -> bool {
         self.menu_region_lines().is_some()
     }
 
     /// Whether the running program shows its usage-limit menu below its
-    /// prompt: `limit_menu_heading` appears above `menu_row` inside the menu
-    /// region below the prompt's bottom rule.
+    /// prompt on the normal screen: a full-width prompt rule appears above
+    /// the menu region, and `limit_menu_heading` appears above `menu_row`
+    /// inside that region.
     #[must_use]
     pub fn limit_menu_open(&self) -> bool {
+        if self.terminal.alternate_screen() {
+            return false;
+        }
         let Some(menu_row) = self.menu_row() else {
             return false;
         };
         let Some(heading) = self.limit_menu_heading() else {
             return false;
         };
-        let Some(lines) = self.menu_region_lines() else {
+        let Some((lines, true)) = self.menu_region_lines() else {
             return false;
         };
         let Some(menu_row_index) = lines.iter().rposition(|line| line.starts_with(menu_row)) else {

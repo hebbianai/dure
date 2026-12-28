@@ -181,6 +181,7 @@ impl Writer<'_> {
 
             Change::AddAgent { .. }
             | Change::SetManagers { .. }
+            | Change::ReviseDelivery(_)
             | Change::AddDelivery(_)
             | Change::SettleDelivery { .. } => agent::write(self.connection, change),
             Change::PutUpload(upload) => self.put_upload(upload),

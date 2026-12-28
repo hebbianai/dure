@@ -31,7 +31,11 @@ statements! {
     SEEN = "SELECT dropped FROM home_seen WHERE kind = ?1 AND item = ?2";
     SEE = "INSERT INTO home_seen (kind, item) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
     DELIVERY_NOTICES =
-        "UPDATE message SET not_delivered = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL";
+        "UPDATE message SET not_delivered = ?2 WHERE id = ?1 AND (
+             deleted_at_ms IS NULL OR EXISTS (
+                 SELECT 1 FROM delivery WHERE conversation = message.conversation AND seq = message.seq
+                 AND json_extract(message_update, '$.retracted') = 1
+             ))";
     DEADLINE =
         "UPDATE message SET secret_wait = json_object('deadlineMs', ?2)
          WHERE id = ?1 AND deleted_at_ms IS NULL AND secret_wait IS NULL AND secret_used_at_ms IS NULL

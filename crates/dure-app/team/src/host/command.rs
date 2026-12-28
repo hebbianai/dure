@@ -795,6 +795,8 @@ pub enum Change {
         on: bool,
     },
     AddDelivery(Delivery),
+    /// Replace the contents of a waiting delivery without moving it in line.
+    ReviseDelivery(Delivery),
     /// What became of a delivery. It is sent no more, and its copy of the
     /// text goes; the row stays, as the record a turn it started acts by.
     SettleDelivery {
@@ -934,6 +936,7 @@ impl Change {
             // So is which version of it is the next.
             | Self::SetReplacedBy { .. }
             | Self::DeleteMessage { .. }
+            | Self::ReviseDelivery(_)
             | Self::SettleDelivery { .. }
             | Self::SetNotifications { .. }
             | Self::Mute { .. }
