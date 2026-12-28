@@ -89,6 +89,8 @@ export const work: Record<string, string> = {
 	"work.failedStart.noteHasFiles": "此次启动附带了文件，无法从这里重新发送。请移除此智能体，并启动一个新的。",
 	"work.conversations.unreachable": "无法连接它所在的电脑",
 	"work.conversations.unreachableMessageWaits": "无法连接它所在的电脑 · 你的消息在等待",
+	"work.conversations.unreachableServer": "无法连接 {server}",
+	"work.conversations.unreachableServerMessageWaits": "无法连接 {server} · 你的消息在等待",
 	"work.conversation.showWork": "查看其工作",
 	"work.conversation.openPane": "打开智能体面板",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",

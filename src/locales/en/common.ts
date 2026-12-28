@@ -57,7 +57,6 @@ export const commonEnglishTranslations = {
 	"common.fileExplorer": "File explorer",
 	"common.folderOpenFailed": "Failed to open folder: {e}",
 	"common.forkFailed": "Fork failed: {e}",
-	"common.hidden": "Hidden",
 	"common.hideDetails": "Hide details",
 	"common.hideFromList": "Hide from list",
 	"common.hmuxSwitch.failed": "Session conversion failed: {error}",

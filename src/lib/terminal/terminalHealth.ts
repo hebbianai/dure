@@ -22,9 +22,10 @@ export function hmuxPaneHealthId(
   return `${desktopId ?? "detached"}:${paneId}`;
 }
 
-/** What an attachment says about its connection before a frame proves it.
+/** A state-only observer is live as soon as the Host acknowledges it.
  * `ended` means the session is over and no successor follows. */
 export type HmuxPaneConnectionState =
+  | "live"
   | "connecting"
   | "recovering"
   | "error"

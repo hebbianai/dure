@@ -23,7 +23,7 @@ import { CLIENT_LINK_CAPABILITY, messagesOn } from "./profile-messages-command.m
 
 /** Whether `backend` is a remote backend whose agents may message this
  * computer's agents: one reached over SSH that keeps a client outbox. */
-function keepsClientOutbox(backend) {
+export function keepsClientOutbox(backend) {
   return backend?.profile?.transport?.kind === "ssh" &&
     (backend.profile.expected?.capabilities ?? []).includes(CLIENT_OUTBOX_CAPABILITY);
 }
@@ -35,14 +35,15 @@ function keepsClientOutbox(backend) {
 export async function callerAsClient(backend, { environment = process.env, identify = identifyCaller } = {}) {
   const caller = callerClaim(environment);
   if (!caller || !keepsClientOutbox(backend)) return undefined;
-  return await identify({ caller });
+  return (await identify({ caller })) ?? undefined;
 }
 
 /** This computer as remote backends know it and the calling agent, as this
- * computer's own backend names them: `{ clientId, agentId }`, or undefined
- * when it can't. Nothing is recorded. */
+ * computer's own backend names them: `{ clientId, agentId }`, null when the
+ * backend rejects the claim, or undefined when unavailable. Nothing is recorded. */
 export async function identifyCaller({ caller }, local = {}) {
-  return asClient(await askLocalBackend("client_link.client", { schemaVersion: 1, agent: caller }, local));
+  const result = await askLocalBackend("client_link.client", { schemaVersion: 1, agent: caller }, local);
+  return result === null ? null : asClient(result);
 }
 
 /** Whether this computer's backend lets agents on the backend `profileId`
@@ -51,6 +52,10 @@ export async function identifyCaller({ caller }, local = {}) {
 export async function messagesFromBackend(profileId, local = {}) {
   const result = await askLocalBackend("client_link.consents", { schemaVersion: 1 }, local);
   return Array.isArray(result?.consents) ? messagesOn(profileId, result.consents) : undefined;
+}
+
+export function enableMessagesCommand(profileId) {
+  return dureCommandLine(["profiles", "messages", profileId, "on"]);
 }
 
 /** Whether the backend `profile` reaches finds a recipient by the beginning
@@ -78,7 +83,7 @@ export async function answerRoute(backend, client, {
   if (messages === false) {
     return { unsaid: `The message doesn't say how to answer it: messages from agents on ${profileId} are off on ` +
       `this computer, so answers can't reach ${client.agentId} until the person here runs ` +
-      `${dureCommandLine(["profiles", "messages", profileId, "on"])}.` };
+      `${enableMessagesCommand(profileId)}.` };
   }
   const line = toClientAnswerLine(client, { short });
   return line ? { line } : {};
@@ -112,7 +117,8 @@ async function askLocalBackend(operation, body, { backend = appBackendContext, r
       body,
     }, local.transportOptions);
     return result;
-  } catch {
+  } catch (error) {
+    if (operation === "client_link.client" && error?.details?.code === "client_link_agent_unknown") return null;
     return undefined;
   }
 }

@@ -106,6 +106,10 @@ pub struct AgentNoticeV1 {
     /// app that predates it draws the notice by its summary, which names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderIdV1>,
+    /// The provider that move left, whose recovery settings can make the
+    /// next one without a person; an app that predates it reads the summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_provider: Option<ProviderIdV1>,
     /// What the notice says, in one English sentence that stands alone:
     /// stored with a notice of a kind an older backend doesn't know, and
     /// otherwise summarized when read ([`Self::for_read`]).
@@ -132,6 +136,8 @@ impl<'de> Deserialize<'de> for AgentNoticeV1 {
             #[serde(default)]
             provider: Option<ProviderIdV1>,
             #[serde(default)]
+            from_provider: Option<ProviderIdV1>,
+            #[serde(default)]
             summary: Option<String>,
         }
         let value = serde_json::Value::deserialize(deserializer)?;
@@ -147,6 +153,7 @@ impl<'de> Deserialize<'de> for AgentNoticeV1 {
                 sender: known.sender,
                 stopped_by: known.stopped_by,
                 provider: known.provider,
+                from_provider: known.from_provider,
                 summary,
             };
             if notice.kind != AgentNoticeKindV1::Unknown && notice.validate().is_ok() {
@@ -164,6 +171,7 @@ impl<'de> Deserialize<'de> for AgentNoticeV1 {
             sender: None,
             stopped_by: None,
             provider: None,
+            from_provider: None,
             summary: text("summary")
                 .filter(|summary| summary_fits(summary))
                 .map(Into::into),
@@ -245,6 +253,7 @@ impl AgentNoticeV1 {
             sender: Some(sender),
             stopped_by: None,
             provider: None,
+            from_provider: None,
             summary: None,
         }
     }
@@ -260,10 +269,14 @@ impl AgentNoticeV1 {
     /// (#2857).
     #[must_use]
     pub fn provider_move(
+        from: ProviderIdV1,
         provider: ProviderIdV1,
         stopped_by: Option<AgentTurnFailureReasonV1>,
     ) -> Self {
-        Self::moved(stopped_by, Some(provider))
+        Self {
+            from_provider: Some(from),
+            ..Self::moved(stopped_by, Some(provider))
+        }
     }
 
     fn moved(stopped_by: Option<AgentTurnFailureReasonV1>, provider: Option<ProviderIdV1>) -> Self {
@@ -274,6 +287,7 @@ impl AgentNoticeV1 {
             sender: None,
             stopped_by,
             provider,
+            from_provider: None,
             summary: None,
         }
         .summarized()
@@ -299,6 +313,7 @@ impl AgentNoticeV1 {
             sender: None,
             stopped_by: None,
             provider: None,
+            from_provider: None,
             summary: None,
         }
         .summarized()
@@ -402,6 +417,12 @@ impl AgentNoticeV1 {
         if self.stopped_by.is_some() && self.kind != AgentNoticeKindV1::AccountMove {
             return invalid("notice.stoppedBy", "belongs to an account move alone");
         }
+        if self.from_provider.is_some() && self.provider.is_none() {
+            return invalid(
+                "notice.fromProvider",
+                "belongs to a move to another provider",
+            );
+        }
         if self.provider.is_some() && self.kind != AgentNoticeKindV1::AccountMove {
             return invalid("notice.provider", "belongs to an account move alone");
         }
@@ -480,6 +501,7 @@ mod tests {
             sender: None,
             stopped_by: None,
             provider: None,
+            from_provider: None,
             summary: None,
         }
     }
@@ -623,9 +645,13 @@ mod tests {
 
     #[test]
     fn a_move_to_another_provider_names_the_provider_and_no_account() {
+        let claude = ProviderIdV1::new("claude").unwrap();
         let codex = ProviderIdV1::new("codex").unwrap();
-        let moved =
-            AgentNoticeV1::provider_move(codex.clone(), Some(AgentTurnFailureReasonV1::UsageLimit));
+        let moved = AgentNoticeV1::provider_move(
+            claude.clone(),
+            codex.clone(),
+            Some(AgentTurnFailureReasonV1::UsageLimit),
+        );
         moved.validate_written().unwrap();
         let wire = serde_json::to_value(&moved).unwrap();
         assert_eq!(
@@ -636,6 +662,7 @@ mod tests {
                 "revision": "account-move",
                 "stoppedBy": "usage_limit",
                 "provider": "codex",
+                "fromProvider": "claude",
                 "summary": "Moved to Codex after a usage limit. The agent continues."
             })
         );
@@ -648,7 +675,7 @@ mod tests {
             moved.summary
         );
         assert_eq!(
-            AgentNoticeV1::provider_move(codex.clone(), None).summary,
+            AgentNoticeV1::provider_move(claude.clone(), codex.clone(), None).summary,
             Some("Moved to Codex. The agent continues.".into())
         );
         // The released app reads it by its summary, so none is written
@@ -656,6 +683,12 @@ mod tests {
         let mut unsummarized = moved.clone();
         unsummarized.summary = None;
         assert!(unsummarized.validate_written().is_err());
+        // One an earlier Dure stored has no provider it left.
+        let mut stored = serde_json::to_value(&moved).unwrap();
+        stored.as_object_mut().unwrap().remove("fromProvider");
+        let stored: AgentNoticeV1 = serde_json::from_value(stored).unwrap();
+        assert_eq!(stored.kind, AgentNoticeKindV1::AccountMove);
+        assert_eq!(stored.from_provider, None);
         let mut child_with_provider = notice(1);
         child_with_provider.provider = Some(codex);
         assert!(child_with_provider.validate().is_err());

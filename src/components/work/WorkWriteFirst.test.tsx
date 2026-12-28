@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { currentLang, t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { momentLabel } from "@/lib/ui/moment";
@@ -38,10 +39,36 @@ afterEach(() => {
 	cleanup();
 	mocks.writeFirst.mockReset();
 	mocks.state = { sources: [] };
+	useBackendCompatibilityStore.setState({ backends: [] });
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 });
 
 describe("the box of an agent that has not written to the person (#3111)", () => {
+	it("only calls the first conversation empty while its computer can be reached", () => {
+		const server = "studio";
+		const profile = "server-1";
+		const view = show();
+		const empty = () => screen.queryByText(t("work.conversation.nothingYet"));
+		const source = (state: string) => {
+			mocks.state = { sources: [{ profile, server, state }] };
+			view.rerender(<WorkWriteFirst profile={profile} agentId="agent-agy" name="Atlas" />);
+		};
+		fireEvent.change(box(), { target: { value: "Hello" } });
+		source("unreachable");
+		expect(screen.getByRole("status").textContent).toContain(t("work.conversation.unreachable", { server }));
+		expect(empty()).toBeNull();
+		source("ready");
+		expect(empty()).toBeTruthy();
+		act(() => useBackendCompatibilityStore.setState({ backends: [{ profileId: profile, remote: null, kind: "unreachable" }] }));
+		expect(empty()).toBeNull();
+		source("unreachable");
+		act(() => useBackendCompatibilityStore.setState({ backends: [] }));
+		expect(empty()).toBeNull();
+		source("ready");
+		expect(empty()).toBeTruthy();
+		expect(box().value).toBe("Hello");
+	});
+
 	it("says over the box when the agent continues by itself, and when it stopped (#4550)", () => {
 		const at = Date.now();
 		const box = (now: AgentNow) => <WorkWriteFirst profile="server-1" agentId="agent-agy" name="Atlas" now={now} />;

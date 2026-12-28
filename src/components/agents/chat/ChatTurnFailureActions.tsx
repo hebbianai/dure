@@ -201,15 +201,27 @@ export function useLimitedModel(): string | undefined {
 	return useContext(ChatTurnFailureSurfaceContext)?.recovery?.limit?.model;
 }
 
-/** The latest failed turn as its surface words it, with what it knows of the
- * limit that stopped it. */
+/** A failed turn with what `recovery` knows of the limit that stopped it. One
+ * time is enough: when it goes on by itself, which the actions say, else when
+ * the limit resets. */
+export function limitedTurnFailure<T extends TurnFailurePresentation>(
+	failure: T,
+	recovery: ChatTurnFailureRecovery | undefined,
+): T {
+	const limit = recovery?.limit;
+	if (!limit) return failure;
+	const said = { ...failure, ...stoppedByLimit(failure, limit, currentLang()) };
+	return limit.resetsAtMs !== undefined && recovery.continuesAtMs !== undefined
+		? { ...said, detail: undefined }
+		: said;
+}
+
+/** The latest failed turn as its surface words it. */
 export function useLatestTurnFailure<T extends TurnFailurePresentation>(
 	failure: T | undefined,
 ): T | undefined {
-	const limit = useContext(ChatTurnFailureSurfaceContext)?.recovery?.limit;
-	return failure && limit
-		? { ...failure, ...stoppedByLimit(failure, limit, currentLang()) }
-		: failure;
+	const recovery = useContext(ChatTurnFailureSurfaceContext)?.recovery;
+	return failure && limitedTurnFailure(failure, recovery);
 }
 
 /** A failed turn as the box of an agent's own Chat holds it: the `latest` one
@@ -547,8 +559,11 @@ export function ChatTurnFailureActions({
 			className="mt-1.5 flex basis-full flex-wrap items-center gap-1.5"
 		>
 			{notes.map((note) => (
-				// What a change waits for is a sentence: the buttons start below it.
-				<span key={note} className={cn(note === withModel?.waits && "basis-full")}>
+				// What it waits for is a sentence: the buttons start below it.
+				<span
+					key={note}
+					className={cn((note === withModel?.waits || recovery?.continuesAtMs !== undefined) && "basis-full")}
+				>
 					{note}
 				</span>
 			))}

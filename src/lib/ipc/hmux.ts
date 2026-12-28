@@ -85,16 +85,15 @@ export interface HmuxStructuredTerminalAttachReceipt {
 	session?: HmuxSessionSummary;
 }
 
-/** How a pane attaches. A pane on screen is a `writer`. `hidden` keeps the
- * picture of a pane nobody can see about a second old: it delivers only the
- * newest frame, once a second, and every other record as it arrives. Showing
- * the pane replaces a `hidden` attachment with a writer. */
+/** A visible pane is a `writer`. A `hidden` agent pane follows runtime state
+ * without pictures, or takes one frame a second on older Hosts and gateways.
+ * Showing it replaces the observer with a writer and a fresh viewport. */
 export type HmuxStructuredTerminalAccess = "hidden" | "writer";
 /** What a structured attachment may see. `read_only` delivers every record
  * without writing; `semantic` follows the agent's state without its screen,
  * so the attachment delivers control records only; `alerts` follows a
- * terminal whose view is released: its first frame, then every record but the
- * frames, and the last frame just before the exit. */
+ * hidden or released shell, with its initial and final frames and all events
+ * in between. */
 export type HmuxStructuredTerminalAttachAccess =
 	| HmuxStructuredTerminalAccess
 	| "read_only"

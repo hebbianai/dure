@@ -1,0 +1,333 @@
+//! A handoff is an ordinary linked Run or one message to an idle direct
+//! report. Reserve that choice before either effect, including a terminal
+//! write for which the sender may never get a receipt.
+use super::*;
+use crate::{
+    agent_inbox::Handed,
+    agent_manager::manager_of,
+    agent_runtime_projection::{AgentRuntimeObservedV1, read_from},
+    agent_spawn_support::store_error,
+    caller_agent_claim::CallerAgentClaimV1,
+};
+use dure_app::{
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1, DomainStore,
+    ProviderPermissionModeV1,
+};
+use dure_app_sqlite::HandOffRequest;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+pub(crate) const OPERATION: &str = "agent_runtime.hand_off.v1";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    schema_version: u16,
+    caller: CallerAgentClaimV1,
+    brief: String,
+    issue: Option<String>,
+    reporters: BTreeSet<AgentIdV1>,
+    reuse: Option<AgentIdV1>,
+    #[serde(default)]
+    claimed: bool,
+    retry_key: String,
+    finish: Option<String>,
+}
+
+fn invalid() -> BackendDispatchError {
+    BackendDispatchError::terminal("agent_spawn_request_invalid")
+}
+
+fn hash(value: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(value))
+}
+
+fn ids(reports: &BTreeSet<AgentIdV1>) -> String {
+    reports
+        .iter()
+        .map(AgentIdV1::as_str)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+async fn name(state: &ServiceState, id: &AgentIdV1) -> Result<String, BackendDispatchError> {
+    let name = state
+        .store
+        .given_agent_names(std::slice::from_ref(id))
+        .await
+        .map_err(store_error)?
+        .pop()
+        .and_then(|(_, n)| n);
+    if let Some(name) = name {
+        return Ok(name);
+    }
+    Ok(state
+        .store
+        .agent(id)
+        .await
+        .map_err(store_error)?
+        .map_or_else(|| id.to_string(), |agent| agent.display_name))
+}
+
+async fn current(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    now: i64,
+) -> Result<(String, Option<i64>), BackendDispatchError> {
+    let Some(slot) = bound(state, id, false, false).await else {
+        return Ok((String::new(), None));
+    };
+    let mut track = slot.lock().await;
+    track.update(state, id, now, true).await;
+    if !track.recovered {
+        return Err("agent_runtime_observation_store_failed".into());
+    }
+    let episode = &track.episode;
+    Ok((
+        notice_prefix(id, &track.conversation),
+        (!episode.key.is_empty() && now < episode.until + WINDOW).then_some(episode.started),
+    ))
+}
+
+async fn tell(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    to: &AgentIdV1,
+    key: &str,
+    text: &str,
+    own_turn: bool,
+) -> Result<bool, BackendDispatchError> {
+    // Recheck each relationship at dispatch. A reporter may have moved
+    // while the new Run started. Never redirect unrelated work.
+    if manager_of(&state.store, to).await?.as_ref() != Some(agent) {
+        return Ok(false);
+    }
+    let target = ChildParent::Agent {
+        agent_id: to.clone(),
+        session: None,
+    };
+    let Some(inbox) = AgentInbox::of(state, &target).await? else {
+        return Ok(false);
+    };
+    let input_id = format!("hand-{}", hash(format!("{key}:{to}").as_bytes()));
+    let message = InboxMessage {
+        ids: InboxMessageIds {
+            interaction_id: format!("message.{input_id}"),
+            input_id,
+        },
+        title: format!("Work from {agent}"),
+        markdown: format!("[From agent {agent}. No approvals transfer.]\n{text}"),
+        from: None,
+        hearing: if own_turn {
+            Hearing::NextTurn
+        } else {
+            Hearing::OwnTurn
+        },
+        chat_notice: None,
+    };
+    Ok(matches!(inbox.hand(state, message).await?, Handed::Taken))
+}
+
+async fn confirmed(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    key: &str,
+    brief: &str,
+) -> Result<Option<AgentIdV1>, BackendDispatchError> {
+    let Some(receipt) = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(key)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(None);
+    };
+    let request = &receipt.plan.request;
+    if request.parent_agent.as_ref().map(|p| &p.agent_id) != Some(agent)
+        || request.prompt_digest.as_ref() != Some(&AgentSpawnPromptDigestV1::sha256(brief))
+        || request.permission_mode != ProviderPermissionModeV1::Default
+    {
+        return Err(invalid());
+    }
+    Ok((receipt.state == AgentSpawnJournalStateV1::Succeeded).then_some(receipt.plan.agent_id))
+}
+
+pub(crate) async fn apply(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let r: Request = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
+    let Some(summary) = r.brief.lines().find(|line| !line.trim().is_empty()) else {
+        return Err(invalid());
+    };
+    if r.schema_version != 1
+        || r.brief.len() > 16 * 1024
+        || r.reporters.len() > 32
+        || !crate::valid_token(&r.retry_key)
+        || r.finish.as_ref().is_some_and(|k| !crate::valid_token(k))
+        || r.brief
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return Err(invalid());
+    }
+    let agent = r.caller.agent(state).await.ok_or_else(invalid)?;
+    let AgentRuntimeObservedV1::Stable { selection, .. } = read_from(&state.store, &agent).await?
+    else {
+        return Ok(json!({"state":"unavailable"}));
+    };
+    if selection.permission_mode == ProviderPermissionModeV1::Plan {
+        return Ok(json!({"state":"plan"}));
+    }
+    let now = now_ms().map_err(|_| "backend_clock_invalid")?;
+    let (conversation, episode) = current(state, &agent, now).await?;
+    let fingerprint =
+        hash(&serde_json::to_vec(&(&r.brief, &r.issue, &r.reporters)).map_err(|_| invalid())?);
+    let scope = episode.map_or_else(
+        || format!("run:{}", r.retry_key),
+        |start| format!("episode:{conversation}:{start}"),
+    );
+    let key = format!("split-{}", hash(format!("{agent}:{scope}").as_bytes()));
+    let key = r.finish.as_deref().unwrap_or(&key);
+    for report in &r.reporters {
+        if manager_of(&state.store, report).await?.as_ref() != Some(&agent) {
+            return Ok(json!({"state":"unrelated","agentId":report}));
+        }
+    }
+    if let Some(to) = &r.reuse {
+        if r.reporters.contains(to) || manager_of(&state.store, to).await?.as_ref() != Some(&agent)
+        {
+            return Ok(json!({"state":"unrelated","agentId":to}));
+        }
+        let AgentRuntimeObservedV1::Stable {
+            selection: worker, ..
+        } = read_from(&state.store, to).await?
+        else {
+            return Ok(json!({"state":"unavailable"}));
+        };
+        if !selection
+            .permission_mode
+            .this_or_stricter()
+            .any(|mode| mode == worker.permission_mode)
+        {
+            return Ok(json!({"state":"permissions","agentId":to}));
+        }
+    }
+    let Some(row) = state
+        .store
+        .reserve_hand_off(
+            &agent,
+            HandOffRequest {
+                key,
+                fingerprint: &fingerprint,
+                conversation: &conversation,
+                episode,
+                reuse: r.reuse.as_ref(),
+                lookup_only: r.claimed || r.finish.is_some(),
+                now,
+            },
+        )
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(json!({"state": if r.claimed {"claimed"} else {"pending"}}));
+    };
+    let key = &row.key;
+    let same = row.fingerprint == fingerprint;
+    if let Some(id) = row.recipient {
+        let id = AgentIdV1::new(id).map_err(|_| invalid())?;
+        return Ok(
+            json!({"state":if same{"handed"}else{"already"},"agentId":id,"name":name(state,&id).await?,
+            "pending":row.reporters_pending.unwrap_or_default(),"replay":true}),
+        );
+    }
+    if !same {
+        return Ok(json!({"state":"pending","key":key}));
+    }
+    let to = if let Some(id) = row.reuse_id {
+        let id = AgentIdV1::new(id).map_err(|_| invalid())?;
+        if !row.fresh
+            || r.finish.is_some()
+            || !matches!(
+                tell(state, &agent, &id, key, &r.brief, true).await,
+                Ok(true)
+            )
+        {
+            return Ok(json!({"state":"uncertain","agentId":id}));
+        }
+        id
+    } else if let Some(to) = confirmed(state, &agent, key, &r.brief).await? {
+        to
+    } else {
+        return Ok(
+            json!({"state":if r.finish.is_none() && !r.claimed && r.reuse.is_none() {"start"}else{"pending"},"key":key}),
+        );
+    };
+    let mut pending = r.reporters;
+    let won = state
+        .store
+        .complete_hand_off(
+            &agent,
+            key,
+            &to,
+            summary,
+            &ids(&pending),
+            now_ms().map_err(|_| "backend_clock_invalid")?,
+        )
+        .await
+        .map_err(store_error)?;
+    if won {
+        state.agent_runtime_changes.announce(&agent);
+        let had_reporters = !pending.is_empty();
+        for reporter in pending.clone() {
+            let note = format!(
+                "Send future reports on this work to {to} with `dure send {to}`. Other work stays with {agent}.\n{summary}"
+            );
+            if matches!(
+                tell(state, &agent, &reporter, key, &note, false).await,
+                Ok(true)
+            ) {
+                pending.remove(&reporter);
+            }
+        }
+        if had_reporters {
+            state
+                .store
+                .hand_off_reporters_left(&agent, key, &ids(&pending))
+                .await
+                .map_err(store_error)?;
+        }
+    }
+    Ok(
+        json!({"state":"handed","agentId":to,"name":name(state,&to).await?,"pending":ids(&pending),"replay":!won}),
+    )
+}
+
+/// The newest confirmed handoff has the same lifetime as the load figures.
+pub(super) async fn show(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    now: i64,
+    answer: &mut Value,
+) -> Result<(), BackendDispatchError> {
+    let Some((to, work, at)) = state
+        .store
+        .recent_hand_off(id, now - WINDOW)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(());
+    };
+    let to = AgentIdV1::new(to).map_err(|_| invalid())?;
+    let until = at + WINDOW;
+    let value = json!({"agentId":to,"work":work,"name":name(state,&to).await?});
+    if answer.get("load").is_none() {
+        answer["load"] = json!({"todayCompactionCount":0,"todayHeldUpSeconds":0,"heldUpSeconds":0,"untilMs":until});
+    }
+    let load = &mut answer["load"];
+    if load["untilMs"].as_i64().is_none_or(|n| n == 0 || n > until) {
+        load["untilMs"] = json!(until)
+    }
+    load["handOff"] = value;
+    Ok(())
+}
