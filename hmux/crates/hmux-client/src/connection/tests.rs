@@ -1015,6 +1015,7 @@ fn viewport_seed_record() -> terminal_state_protocol::TerminalStateRecord {
                 input_output_timing: None,
                 find: None,
                 content_reduced: false,
+                exit_tail: None,
             },
         ))),
     }
@@ -2330,6 +2331,37 @@ fn an_agent_prompt_attach_requires_one_selected_prompt_lane() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn exit_tail_is_optional_and_preserves_the_observer_profile() {
+    let options = crate::TerminalSurfaceAttachment::connection_options(
+        crate::TerminalSurfaceAccess::ReadOnly,
+        None,
+    );
+    let reader = attach_capability_profile(&options);
+    let hidden = attach_capability_profile(&options.with_terminal_exit_tail());
+    assert_eq!(reader.required, hidden.required);
+    assert!(
+        !reader
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert!(
+        hidden
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert_eq!(hidden.requested.len(), reader.requested.len() + 1);
+    assert!(
+        reader
+            .requested
+            .iter()
+            .all(|c| hidden.requested.contains(c))
+    );
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn preferred_width_builder_preserves_metadata_and_is_optional() {
     use hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY;
     let options = crate::TerminalSurfaceAttachment::connection_options(
@@ -3123,6 +3155,55 @@ fn terminal_surface_delivery_replaces_viewports_across_fifo_receipts_and_events(
     };
     assert_eq!(latest.projection_revision, 3);
     assert_eq!(latest.title, "latest");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_keeps_the_marked_multipart_exit_tail_before_exit() {
+    use terminal_state_protocol::terminal_state_record;
+
+    let (mut surface, mut host) = terminal_surface_with_live_host();
+    write_viewport_revision(&mut host, 2);
+    let mut last = viewport_record_at(3, "final");
+    let Some(terminal_state_record::Body::ViewportFrame(frame)) = last.body.as_mut() else {
+        unreachable!()
+    };
+    frame.exit_tail = Some(true);
+    let parts = viewport_frame_parts(&last, b"exit-tail");
+    assert!(parts.len() > 1);
+    for part in &parts {
+        write_opaque_payload(&mut host, part);
+    }
+    host.write_frame(
+        &codec()
+            .encode(&WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 100,
+                body: FrameBody::Exit(Exit {
+                    final_output_seq: 3,
+                    exit_code: Some(0),
+                    platform_status: None,
+                    reason: "done".into(),
+                }),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+
+    let hold = HeldUntil(|| Instant::now() + Duration::from_secs(1));
+    for part in &parts {
+        let ConnectionRecord::TerminalState(delivered) =
+            surface.read_held_delivery_record(&hold).unwrap()
+        else {
+            panic!("exit overtook a viewport part");
+        };
+        assert_eq!(&delivered, part);
+    }
+    assert_eq!(surface.current_frame().viewport().exit_tail, Some(true));
+    let ConnectionRecord::Control(exit) = surface.read_held_delivery_record(&hold).unwrap() else {
+        panic!("missing exit after the marked batch");
+    };
+    assert!(matches!(exit.as_ref(), FrameBody::Exit(_)));
 }
 
 #[cfg(feature = "terminal-state-stream")]

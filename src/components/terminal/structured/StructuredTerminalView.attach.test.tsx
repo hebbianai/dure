@@ -10,6 +10,7 @@ import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
 } from "@/lib/terminal/hmuxPaneHealthStore";
+import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import {
 	hmuxManagedBinding,
@@ -31,6 +32,7 @@ import {
 	executionMarkerRecord,
 	inputReceiptRecord,
 	resizeAppliedReceiptRecord,
+	viewportFramePartRecords,
 	viewportFrameRecord,
 } from "@/test/terminalRecordFixtures";
 import { StructuredTerminalRecoveryStatus } from "./StructuredTerminalRecoveryStatus";
@@ -1615,6 +1617,184 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(view.queryByText(/No such file or directory/)).toBeNull();
 	});
 
+	describe("an SSH shell with no exit in this window", () => {
+		const sessionId = "standalone_source";
+		const workspaceId = "workspace_source";
+		const paneHealthId = "desktop-a:term:ssh";
+		const onHmuxSessionExit = vi.fn();
+		const listen = () => ({ dispose: () => {} });
+		const paneId = "ssh-shell";
+		const open = () => renderTerminalView({
+			paneApi: {
+				id: paneId,
+				getWindow: () => window,
+				group: { api: { onWillFocus: listen } },
+				onDidGroupChange: listen,
+				onDidActiveChange: listen,
+				onDidVisibilityChange: listen,
+				onDidActiveGroupChange: listen,
+			} as never,
+			sessionId,
+			binding: remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "cold"),
+			paneHealthId,
+			onHmuxSessionExit,
+		});
+
+		beforeEach(() => {
+			onHmuxSessionExit.mockReset();
+			clearHmuxPaneHealth(paneHealthId);
+			installAttachMock();
+		});
+
+		it.each([
+			["after restart", { lifecycle: "exited", hostLiveness: "absent" }],
+			["on an older Host", { lifecycle: "exited", hostLiveness: undefined }],
+		] as const)("shows an ended shell %s", async (_, facts) => {
+			const catalog = await mocks.remoteCatalog();
+			mocks.remoteCatalog.mockResolvedValue({
+				...catalog,
+				sessions: [{ ...catalog.sessions[0], ...facts }],
+			});
+			const view = open();
+			await waitFor(() => expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended"));
+			expect(paneActionSnapshot(paneId)).toMatchObject({ status: "ended", actions: [] });
+			expect(onHmuxSessionExit).toHaveBeenCalledExactlyOnceWith({
+				reason: "remote_hmux_session_exited",
+			});
+			expect(mocks.attach).not.toHaveBeenCalled();
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+		});
+
+		it("ends on confirmed archival of this exact standalone exit", async () => {
+			const endedStandalone = { sessionId, workspaceId };
+			mocks.remoteCatalog.mockResolvedValue({
+				schemaVersion: 1, hostId: "host-rts", sessions: [], endedStandalone,
+			});
+			open();
+			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledOnce());
+			expect(mocks.remoteCatalog).toHaveBeenCalledWith(expect.anything(), endedStandalone);
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+			expect(mocks.attach).not.toHaveBeenCalled();
+		});
+
+		it("takes a typed exit during native attach when the listing was still ready", async () => {
+			installAttachMock(() => Promise.reject({
+				code: "hmux_session_exited", message: "ended during attach", retryDirective: "never",
+			}));
+			open();
+			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledWith({ reason: "ended during attach" }));
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+		});
+
+		it("keeps a ready shell on another node retryable when this login cannot see its Host", async () => {
+			const catalog = await mocks.remoteCatalog();
+			mocks.remoteCatalog.mockResolvedValue({
+				...catalog, sessions: [{ ...catalog.sessions[0], hostLiveness: "absent" }],
+			});
+			const records = installAttachMock((attempt) =>
+				attempt <= 2 ? Promise.reject(new Error("remote_hmux_host_absent")) : undefined,
+			);
+			const view = open();
+			await view.findByText(TERMINAL_CONNECTION_FAILURE);
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+			expect(paneActionSnapshot(paneId)?.actions).toContain("reconnect");
+			// The initial attach and its one automatic retry both failed.
+			expect(mocks.attach).toHaveBeenCalledTimes(2);
+			mocks.remoteCatalog.mockResolvedValue(catalog);
+			await act(async () => {
+				expect(await invokePaneAction(paneId, "reconnect")).toMatchObject({ ok: true });
+			});
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(3));
+			expect(mocks.remoteCatalog).toHaveBeenLastCalledWith(expect.anything(), { sessionId, workspaceId });
+			await deliverViewportFrame(records[2], { texts: ["still running"] });
+			expect(visibleTerminalText(view.container)).toContain("still running");
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			"hmux_ssh_unreachable: could not reach host-rts over SSH: Connection refused",
+			"hmux_ssh_timed_out: the SSH transport gave up during handshake after 10s",
+			"hmux_ssh_authentication_refused: SSH authentication for user was refused",
+			"hmux_gateway_catalog_response_invalid: the remote Hmux catalog was invalid: could not read the gateway response: no Hmux frame arrived over SSH before the deadline",
+			"hmux_gateway_catalog_refused: the remote Hmux gateway refused the catalog request: authorization denied",
+			"remote_hmux_session_exited",
+		])("keeps Reconnect on a native command rejection (%s)", async (message) => {
+			mocks.remoteCatalog.mockRejectedValue(message);
+			const view = open();
+			await view.findByText(TERMINAL_CONNECTION_FAILURE);
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("error");
+			expect(paneActionSnapshot(paneId)?.actions).toContain("reconnect");
+		});
+
+		it.each([undefined, { sessionId, workspaceId: "another" }])(
+			"keeps an unconfirmed catalog miss retryable (%j)", async (endedStandalone) => {
+				mocks.remoteCatalog.mockResolvedValue({
+					schemaVersion: 1, hostId: "host-rts", sessions: [], endedStandalone,
+				});
+				const view = open();
+				await view.findByText(TERMINAL_CONNECTION_FAILURE);
+				expect(onHmuxSessionExit).not.toHaveBeenCalled();
+				expect(paneActionSnapshot(paneId)?.actions).toContain("reconnect");
+				expect(mocks.attach).not.toHaveBeenCalled();
+			},
+		);
+
+		it("shows the final screen here and reports the same exit in a second window without the picture", async () => {
+			const records = installAttachMock();
+			const view = renderTerminalView({
+				sessionId,
+				binding: remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "live"),
+				paneHealthId,
+				onHmuxSessionExit,
+			});
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(records[0], { texts: ["disk full"] });
+			await deliverRecord(records[0], new TextEncoder().encode(JSON.stringify({
+				kind: "control", body: { kind: "exit", payload: { exit_code: 3 } },
+			})));
+			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledWith({ exitCode: 3 }));
+			expect(visibleTerminalText(view.container)).toContain("disk full");
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+
+			// Mount a second document with its own module-scoped exit cache and
+			// pane health while the first window still has the exit picture.
+			const frame = document.body.appendChild(document.createElement("iframe"));
+			try {
+				const catalog = await mocks.remoteCatalog();
+				mocks.remoteCatalog.mockReset().mockResolvedValue({
+					...catalog, sessions: [{ ...catalog.sessions[0], lifecycle: "exited" }],
+				});
+				vi.resetModules();
+				const { StructuredTerminalView: SecondView } = await import("./StructuredTerminalView");
+				const secondHealth = await import("@/lib/terminal/hmuxPaneHealthStore");
+				expect(secondHealth.getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+				const exit = vi.fn();
+				const second = render(
+					<SecondView
+						surfaceId="pane-a"
+						sessionId={sessionId}
+						binding={remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "live")}
+						paneHealthId={paneHealthId}
+						onHmuxSessionExit={exit}
+					/>,
+					{ container: frame.contentWindow!.document.body },
+				);
+				await waitFor(() => expect(exit).toHaveBeenCalledExactlyOnceWith({
+					reason: "remote_hmux_session_exited",
+				}));
+				expect(mocks.remoteCatalog).toHaveBeenCalledOnce();
+				expect(mocks.attach).toHaveBeenCalledOnce();
+				expect(secondHealth.getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+				expect(visibleTerminalText(second.container)).not.toContain("disk full");
+				expect(visibleTerminalText(view.container)).toContain("disk full");
+				second.unmount();
+			} finally {
+				frame.remove();
+			}
+		});
+	});
+
 	// A session that exited while unattached (its Host gone, socket unlinked)
 	// refuses attach with hmux_session_exited. That is the same session fact a
 	// live stream reports as an exit record, so it must converge through the
@@ -1667,7 +1847,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(mocks.attach).toHaveBeenCalledOnce();
 	});
 
-	// A standalone shell has no exited presentation to converge into — its
+	// A local standalone shell has no exited presentation to converge into — its
 	// exited-session recovery is the error-driven respawn, which needs the
 	// failure to stay visible instead of vanishing into an exit receipt.
 	it("keeps the visible failure for a standalone session-exited refusal", async () => {
@@ -2503,7 +2683,126 @@ describe("StructuredTerminalView resize transaction", () => {
 			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
 		});
 
-		it("shows it for a pane that was left scrolled up", async () => {
+		it("shows every ordinary return to the tail even when a buffer change was coalesced", async () => {
+			const records = installAttachMock(() => ({ selectedCapabilities: ["terminal_exit_tail_v1"] }));
+			const view = renderTerminalView(freeTerminal("running-after-reset"));
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(records[0], {
+				followTail: false, hasMoreAfter: true, texts: ["pinned"],
+			});
+			for (const revision of [4n, 5n, 6n]) {
+				await deliverViewportFrame(records[0], {
+					projectionRevision: revision, followTail: true, texts: [`live ${revision}`],
+				});
+				expect(visibleTerminalText(view.container)).toContain(`live ${revision}`);
+			}
+			expect(onExit).not.toHaveBeenCalled();
+		});
+
+		it.each(["closed", "read failure", "new frame"])(
+			"releases a marked picture without an exit on %s", async (next) => {
+				const records = installAttachMock(() => ({ selectedCapabilities: ["terminal_exit_tail_v1"] }));
+				const view = renderTerminalView(freeTerminal(`marked-${next}`));
+				await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+				await deliverViewportFrame(records[0], {
+					followTail: false, hasMoreAfter: true, texts: ["pinned"],
+				});
+				await deliverViewportFrame(records[0], {
+					projectionRevision: 2n, exitTail: true, texts: ["last received"],
+				});
+				expect(visibleTerminalText(view.container)).toContain("pinned");
+				if (next === "new frame") {
+					await deliverViewportFrame(records[0], { projectionRevision: 3n, texts: ["newer"] });
+				} else if (next === "closed") {
+					await deliverRecord(records[0], closedRecord("hmux_transport_closed", "lost", "reconnect"));
+				} else {
+					const waiter = mocks.pullWaiters.get(structuredObserverId(1))?.shift();
+					expect(waiter).toBeDefined();
+					await act(async () => waiter?.reject(new Error("transport lost")));
+				}
+				await waitFor(() => expect(visibleTerminalText(view.container)).toContain(
+					next === "new frame" ? "newer" : "last received",
+				));
+				expect(onExit).not.toHaveBeenCalled();
+			},
+		);
+
+		it.each([
+			{ before: false, atExit: false },
+			{ before: true, atExit: true },
+			{ before: true, atExit: false },
+			{ before: false, atExit: true },
+		])("preserves a scrolled writer on screen and shows the end away (visible before $before, at exit $atExit)", async ({ before, atExit }) => {
+			const props = freeTerminal(`ended-writer-${before}-${atExit}`);
+			const records = installAttachMock(() => ({
+				selectedCapabilities: ["terminal_exit_tail_v1", "terminal_viewport_wheel_v1"],
+			}));
+			const view = renderTerminalView(props);
+			const show = async (visible: boolean) => {
+				mocks.workspaceActive = visible;
+				await act(async () => {
+					view.rerender(<StructuredTerminalView surfaceId="pane-a" {...props} />);
+				});
+			};
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			expect(mocks.attach.mock.calls[0]?.[0]).toMatchObject({ access: "writer" });
+			await deliverViewportFrame(records[0], { texts: ["running"], hasMoreBefore: true });
+			fireEvent.wheel(terminalViewport(view.container), { deltaY: -120 });
+			await flushFrames();
+			await waitFor(() => expect(sentRecords("viewportIntent")).toHaveLength(1));
+			await deliverViewportFrame(records[0], {
+				projectionRevision: 2n, appliedIntentSeq: 1n, followTail: false,
+				hasMoreAfter: true, texts: ["reading here"],
+			});
+			expect(visibleTerminalText(view.container)).toContain("reading here");
+			await show(before);
+			const last = viewportFrameRecord({
+				projectionRevision: 3n, appliedIntentSeq: 1n, followTail: true,
+				exitTail: true, texts: ["disk full"],
+			});
+			expect(decodeTerminalStateRecord(last).record.body).toMatchObject({
+				case: "viewportFrame", value: { exitTail: true },
+			});
+			await deliverRecords(records[0], ...(before ? viewportFramePartRecords(last) : [last]));
+			await flushFrames();
+			expect(visibleTerminalText(view.container)).toContain("reading here");
+			await show(atExit);
+			expect(mocks.detach).not.toHaveBeenCalled();
+			await end(records[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+			if (atExit) {
+				expect(visibleTerminalText(view.container)).toContain("reading here");
+				mocks.send.mockClear();
+				fireEvent.click(await view.findByRole("button", { name: t("terminal.chrome.scrollToBottom") }));
+				await flushFrames();
+				expect(visibleTerminalText(view.container)).toContain("disk full");
+				expect(mocks.send).not.toHaveBeenCalled();
+			} else {
+				await show(true);
+				await waitFor(() => expect(visibleTerminalText(view.container)).toContain("disk full"));
+				view.unmount();
+				const reopened = renderTerminalView(props);
+				await waitFor(() => expect(visibleTerminalText(reopened.container)).toContain("disk full"));
+			}
+			expect(mocks.attach).toHaveBeenCalledOnce();
+		});
+
+		it("shows a requested jump to the tail immediately, even with exit-tail support", async () => {
+			const records = installAttachMock(() => ({ selectedCapabilities: ["terminal_exit_tail_v1"] }));
+			const view = renderTerminalView(freeTerminal("ended-explicit-scroll"));
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(records[0], {
+				followTail: false, hasMoreAfter: true, texts: ["pinned"],
+			});
+			fireEvent.click(await view.findByRole("button", { name: t("terminal.chrome.scrollToBottom") }));
+			await waitFor(() => expect(sentRecords("viewportIntent")).toHaveLength(1));
+			await deliverViewportFrame(records[0], {
+				projectionRevision: 2n, appliedIntentSeq: 1n, followTail: true, texts: ["live tail"],
+			});
+			expect(visibleTerminalText(view.container)).toContain("live tail");
+		});
+
+		it("keeps the only picture an older Host sent for a scrolled pane", async () => {
 			const props = freeTerminal("ended-scrolled");
 			const onRecords = installAttachMock();
 			const left = renderTerminalView(props);

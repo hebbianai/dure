@@ -86,7 +86,11 @@ pub use catalog::{
     list_sessions_over_ssh, list_sessions_with_facts_over_ssh, source_control_status_over_ssh,
     write_session_input_over_ssh,
 };
-pub use catalog::{conversation, session_paste, session_resolution};
+pub use catalog::{
+    SESSION_PRESENCE_REQUEST_VERSION, SessionPresence, conversation,
+    list_sessions_with_standalone_exit_over_ssh, session_ended_over_ssh, session_paste,
+    session_resolution,
+};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves, end_connections};
 pub use error::{FailedJumpHost, ForwardRefusal, JumpHostFailure, SshTransportError};
