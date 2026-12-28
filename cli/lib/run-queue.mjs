@@ -17,6 +17,7 @@ import { limitResetTime } from "./usage-pace.mjs";
 export const AGENT_SPAWN_QUEUE_CAPABILITY = "agent_spawn.queue.v1";
 
 function providerLabel(id) {
+  if (!id) return "-";
   if (id === "auto") return "Auto";
   return PROVIDERS[id]?.label ?? id;
 }

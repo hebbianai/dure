@@ -365,4 +365,33 @@ describe("dure runs queue", () => {
     expect(res.error.waitReason).toEqual({ kind: "account_removed", providerId: "claude", accountName: "Work" });
     expect(formatRunsCommand(res)).toContain('account "Work" was removed');
   });
+
+  it("formats unreadable queue rows without printing null as the provider", async () => {
+    const test = fixture({
+      handler: async () => ({
+        result: {
+          schemaVersion: 1,
+          items: [
+            {
+              queueId: "queue-future01",
+              position: 1,
+              providerId: null,
+              title: "From newer version",
+              waitReason: { kind: "start_blocked", code: "agent_start_queue_unreadable_row" },
+              canStartNow: false,
+              unreadable: true,
+            },
+          ],
+          room: { workingAgents: 0, maxWorking: 4, configuredMaxWorking: null, autoMaxWorking: 4, loadLevel: "normal" },
+        },
+      }),
+    });
+    const listed = await test.run(["queue"]);
+    expect(listed.ok).toBe(true);
+    expect(formatRunsCommand(listed)).toBe([
+      "Room: 0/4 working (auto (4))",
+      "POS\tID\tPROVIDER\tTITLE\tSTATUS",
+      "#1\tqueue-future01\t-\tFrom newer version\tneeds a newer Dure version",
+    ].join("\n"));
+  });
 });

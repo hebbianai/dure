@@ -388,6 +388,8 @@ pub struct ComputerRoomV1 {
     pub auto_max_working: u32,
     pub load_level: &'static str,
     pub memory_level: &'static str,
+    #[serde(skip)]
+    pub computer_busy: bool,
 }
 
 impl ComputerRoomV1 {
@@ -403,7 +405,7 @@ impl ComputerRoomV1 {
 
     #[must_use]
     pub fn has_room(&self) -> bool {
-        !self.load_critical() && !self.memory_critical() && self.working_agents < self.max_working
+        !self.computer_busy && self.working_agents < self.max_working
     }
 
     #[must_use]
@@ -444,12 +446,11 @@ pub fn combine_queue_wait_reason(
     eligibility: Result<(), QueuedStartWaitReasonV1>,
     current_room: &ComputerRoomV1,
     existing: Option<&QueuedStartWaitReasonV1>,
+    now_ms: i64,
 ) -> Option<QueuedStartWaitReasonV1> {
     match eligibility {
         Err(reason) => Some(reason),
-        Ok(()) if existing.is_some_and(QueuedStartWaitReasonV1::is_from_launch) => {
-            existing.cloned()
-        }
+        Ok(()) if existing.is_some_and(|r| r.is_held_launch_failure(now_ms)) => existing.cloned(),
         Ok(()) if !current_room.has_room() => Some(current_room.busy_reason()),
         Ok(()) => None,
     }
@@ -652,6 +653,30 @@ mod tests {
         assert!(reason.is_held_launch_failure(1_000));
         assert!(reason.allows_start_now());
         assert!(!unreadable_wait_reason().allows_start_now());
+
+        let room = ComputerRoomV1 {
+            working_agents: 0,
+            max_working: 4,
+            configured_max_working: None,
+            auto_max_working: 4,
+            load_level: "normal",
+            memory_level: "normal",
+            computer_busy: false,
+        };
+        let launch_limit = QueuedStartWaitReasonV1::UsageLimit {
+            provider_id: Some("claude".into()),
+            account_name: None,
+            resets_at_ms: Some(5_000),
+            from_launch: true,
+        };
+        assert_eq!(
+            combine_queue_wait_reason(Ok(()), &room, Some(&launch_limit), 4_000),
+            Some(launch_limit.clone())
+        );
+        assert_eq!(
+            combine_queue_wait_reason(Ok(()), &room, Some(&launch_limit), 5_000),
+            None
+        );
     }
 
     #[test]

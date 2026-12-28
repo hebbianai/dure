@@ -632,6 +632,7 @@ pub struct ObservedComputerLoad {
     pub physical_memory_bytes: Option<u64>,
     pub load_level: &'static str,
     pub memory_level: &'static str,
+    pub is_busy: bool,
 }
 
 #[derive(PartialEq)]
@@ -669,7 +670,6 @@ pub enum QueueError {
     QueueFull(String),
     StoreFailed,
     ClockUnavailable,
-    PlanInvalid,
 }
 
 pub struct QueueErrorSpec {
@@ -758,13 +758,6 @@ impl QueueError {
             },
             Self::ClockUnavailable => QueueErrorSpec {
                 code: "agent_spawn_clock_unavailable",
-                message: None,
-                details: None,
-                retry_same: false,
-                terminal: false,
-            },
-            Self::PlanInvalid => QueueErrorSpec {
-                code: "agent_spawn_plan_invalid",
                 message: None,
                 details: None,
                 retry_same: false,
@@ -859,10 +852,7 @@ async fn build_prepared_queued_start<S: DomainStore + AgentStartQueueStore>(
 async fn build_computer_room<S, F, Fut>(
     store: &S,
     tracker: &StartQueueTracker,
-    logical_cores: Option<usize>,
-    physical_memory_bytes: Option<u64>,
-    load_level: &'static str,
-    memory_level: &'static str,
+    load: ObservedComputerLoad,
     running_chats: &[AgentInteractionBindingV1],
     is_chat_working: F,
 ) -> ComputerRoomV1
@@ -871,7 +861,8 @@ where
     F: FnMut(AgentInteractionBindingV1) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let auto_max = crate::default_max_working_agents(logical_cores, physical_memory_bytes);
+    let auto_max =
+        crate::default_max_working_agents(load.logical_cores, load.physical_memory_bytes);
     let configured = store
         .agent_start_queue_limit()
         .await
@@ -885,8 +876,9 @@ where
         max_working: configured.unwrap_or(auto_max),
         configured_max_working: configured,
         auto_max_working: auto_max,
-        load_level,
-        memory_level,
+        load_level: load.load_level,
+        memory_level: load.memory_level,
+        computer_busy: load.is_busy,
     }
 }
 
@@ -1022,16 +1014,9 @@ pub trait QueuedStartHost: Sync {
 async fn computer_room<H: QueuedStartHost>(host: &H) -> ComputerRoomV1 {
     let load = host.read_computer_load();
     let running = host.running_chat_bindings();
-    build_computer_room(
-        host.store(),
-        host.tracker(),
-        load.logical_cores,
-        load.physical_memory_bytes,
-        load.load_level,
-        load.memory_level,
-        &running,
-        |binding| host.is_chat_working(binding),
-    )
+    build_computer_room(host.store(), host.tracker(), load, &running, |binding| {
+        host.is_chat_working(binding)
+    })
     .await
 }
 
@@ -1041,6 +1026,20 @@ async fn check_item_eligibility<H: QueuedStartHost>(
     now_ms: i64,
     auto_cache: Option<&mut AutoRoomCache>,
 ) -> Result<(), QueuedStartWaitReasonV1> {
+    if let Ok(Some(existing)) = find_terminal_or_active_receipt(
+        host.store(),
+        &item.idempotency_key,
+        item.request.is_dynamic_account_or_provider(),
+        host.config().folder_waiting_code,
+    )
+    .await
+        && existing.state == AgentSpawnJournalStateV1::Failed
+    {
+        return Err(QueuedStartWaitReasonV1::StartBlocked {
+            code: queued_receipt_failure_code(&existing),
+            from_launch: false,
+        });
+    }
     let core = QueuedStartCoreV1::parse(&item.request.start_body).map_err(|_| {
         QueuedStartWaitReasonV1::StartBlocked {
             code: "agent_spawn_request_invalid".into(),
@@ -1223,7 +1222,9 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         if matches!(
             existing.state,
             AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
-        ) {
+        ) || (existing.state == AgentSpawnJournalStateV1::RetryRequired
+            && queued_receipt_failure_code(&existing) == host.config().folder_waiting_code)
+        {
             return Ok(json!({
                 "schemaVersion": 1,
                 "alreadyStarted": true,
@@ -1248,6 +1249,7 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
         check_item_eligibility(host, &preview, now, None).await,
         &current_room,
         None,
+        now,
     );
     let (record, ordinal) = host
         .store()
@@ -1291,6 +1293,7 @@ async fn list<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Er
                     check_item_eligibility(host, item, now, Some(&mut auto_cache)).await,
                     &current_room,
                     item.wait_reason.as_ref(),
+                    now,
                 );
                 projected.push(project_queued_start_summary(
                     item,
@@ -1335,6 +1338,7 @@ async fn get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Err
                 check_item_eligibility(host, item, now, None).await,
                 &current_room,
                 item.wait_reason.as_ref(),
+                now,
             );
             project_queued_start_detail(item, index + 1, live_reason.as_ref())
         }
@@ -1578,7 +1582,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                 AgentSpawnJournalStateV1::Failed => {
                     let reason = QueuedStartWaitReasonV1::StartBlocked {
                         code: queued_receipt_failure_code(&existing),
-                        from_launch: true,
+                        from_launch: false,
                     };
                     if listed.wait_reason.as_ref() != Some(&reason) {
                         let _ = host

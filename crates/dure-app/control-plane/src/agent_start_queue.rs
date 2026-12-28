@@ -14,7 +14,7 @@ pub(crate) use dure_app::{
 };
 use dure_app::{QueueFuture, QueuedStartHost};
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
-use hmux_local_platform::processor_load::{ComputerLoad, physical_memory_bytes};
+use hmux_local_platform::processor_load::ComputerLoad;
 #[cfg(test)]
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde::Deserialize;
@@ -235,9 +235,10 @@ impl QueuedStartHost for QueueHost<'_> {
         let l = self.state.start_queue.read_load();
         da::ObservedComputerLoad {
             logical_cores: l.processor.logical_cores,
-            physical_memory_bytes: physical_memory_bytes(),
+            physical_memory_bytes: l.memory.physical_memory_bytes,
             load_level: l.processor.level(),
             memory_level: l.memory.level(),
+            is_busy: l.is_busy(),
         }
     }
 
