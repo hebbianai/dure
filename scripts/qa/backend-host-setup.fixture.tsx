@@ -18,6 +18,8 @@
 // which `shared-stopped` says on the other Host's row afterwards.
 // `shared-relay` has gpu-rig's messages on as well, and a relay to it from
 // build-box's backend, which both its Hosts' rows show.
+// `login-denied-en` and `-ko` have messages on for build-box, whose server
+// accepted none of this computer's keys (#4951).
 // `gone` has build-box's server answer without Dure on it, a
 // profile of no Host whose backend is gone too, and gpu-rig's server give no
 // answer. `pins-one` has build-box's profile pin
@@ -66,7 +68,10 @@ const query = new URLSearchParams(location.search);
 const requested = query.get("scene") ?? "page";
 // commands-{en,ko}-{on,off,shared,shared-off,paired,absent} shows the whole dialog.
 const commands = /^commands-(en|ko)-(on|off|shared|shared-off|paired|absent)$/.exec(requested);
-const scene = commands ? (commands[2].startsWith("shared") ? "shared-both" : "shared") : requested;
+const loginDenied = /^login-denied-(en|ko)$/.exec(requested);
+const scene = commands
+	? commands[2].startsWith("shared") ? "shared-both" : "shared"
+	: loginDenied ? "shared" : requested;
 const pins = scene.startsWith("pins-");
 const removes = isRemovalScene(scene);
 /** Two Hosts of one backend. */
@@ -77,7 +82,7 @@ const both = [
 	"shared-stopped",
 	"shared-relay",
 ].includes(scene);
-const lang = (commands?.[1] ?? query.get("lang") ?? "en") as Lang;
+const lang = (commands?.[1] ?? loginDenied?.[1] ?? query.get("lang") ?? "en") as Lang;
 const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
@@ -141,7 +146,30 @@ function backend(
 
 /** The consents this computer's backend keeps. */
 const CONSENTS =
-	scene === "shared-both" || scene === "remove-shared" || scene === "shared-relay"
+	loginDenied
+		? [
+			{
+				consent: {
+					profileId: "build-box",
+					scope: "any",
+					grantedVia: "presence",
+					grantedAtMs: FOLLOWED_AT,
+				},
+				holds: true,
+				alsoFor: [],
+				link: {
+					phase: "parked",
+					lastReadAtMs: null,
+					delivered: 0,
+					notDelivered: 0,
+					held: 0,
+					failuresInARow: 1,
+					lastFailure: "unreachable",
+					loginDenied: true,
+				},
+			},
+		]
+		: scene === "shared-both" || scene === "remove-shared" || scene === "shared-relay"
 		? [
 			{
 				consent: {

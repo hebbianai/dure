@@ -811,4 +811,117 @@ describe("dure storage refusals", () => {
     expect(stale.status).toBe(0);
     expect(stale.text).toContain("kept .worktrees/has-env: ignored files: .env, .env.local and 3 more");
   });
+
+  it("offers and removes worktrees whose size was not measured in time without printing 0 KiB", async () => {
+    const partial = structuredClone(inspected);
+    partial.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("sized", 0, { reason: "merged", sizeBytes: 12 * GIB }),
+      linked("unsized", 0, { reason: "no_session", sizeBytes: null }),
+    ];
+    partial.repositories.pop();
+    const { text: plan } = await run(["reclaim"], backend(partial));
+    expect(plan).toContain("Reclaimable 2 worktrees, at least 12.0 GiB");
+    expect(plan).toContain("   12.0 GiB  .worktrees/sized    merged");
+    expect(plan).toContain("          —  .worktrees/unsized  no session");
+    expect(plan).not.toContain("0 KiB");
+
+    const allUnsized = structuredClone(partial);
+    allUnsized.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+    ];
+    const { text: storageText } = await run([], backend(allUnsized));
+    expect(storageText).toContain("  Reclaimable 1 worktree\n");
+    expect(storageText).not.toContain("Reclaimable 1 worktree, 0 KiB");
+
+    const { text: unsizedPlan } = await run(["reclaim"], backend(allUnsized));
+    expect(unsizedPlan).toContain("Reclaimable 1 worktree\n          —  .worktrees/unsized  merged");
+
+    const { text: jsonPlan } = await run(["reclaim", "--json"], backend(allUnsized));
+    expect(JSON.parse(jsonPlan).reclaimable[0].sizeBytes).toBeNull();
+
+    const fake = backend(allUnsized);
+    const { status, text: removed } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(0);
+    expect(removed).toContain("removed .worktrees/unsized (31.0 GiB)");
+    expect(fake.requests[1].operation).toBe("storage.reclaim");
+  });
+
+  it("negotiates partialBuildOutput and uses neutral incomplete wording without blaming a timeout", async () => {
+    const unknownOnly = structuredClone(inspected);
+    unknownOnly.repositories.pop();
+    unknownOnly.repositories[0].storage.unmeasured = [];
+    unknownOnly.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 0,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    // Backend advertising `storage.partial_build_output.v1` receives `partialBuildOutput: true`.
+    const capable = backend(unknownOnly, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1", "projects.list"],
+    });
+    const { text: unknownText } = await run(["--all"], capable);
+    expect(capable.requests[0]).toEqual({
+      operation: "storage.inspect",
+      body: { schemaVersion: 1, timeLimitMs: 150_000, partialBuildOutput: true },
+      requiredCapabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1"],
+    });
+    expect(unknownText).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(unknownText).not.toContain("time ran out");
+    expect(unknownText).not.toContain("NaN");
+    expect(unknownText).toContain("Build output unknown; 2 of 2 checkouts not measured in full");
+    expect(unknownText).toMatch(/—  \(main checkout\)\s+not measured/u);
+    expect(unknownText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(unknownText).not.toContain("0 KiB in 0 of 2 checkouts");
+
+    // Without `timeLimitMs` (e.g. a read error on a backend without time limits),
+    // `formatStorage` never prints `NaN seconds` or claims the deadline expired.
+    const withoutLimit = formatStorage(unknownOnly, { all: true, backendId: "local" });
+    expect(withoutLimit).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(withoutLimit).not.toContain("NaN");
+    expect(withoutLimit).not.toContain("time ran out");
+
+    const partial = structuredClone(inspected);
+    partial.repositories.pop();
+    partial.repositories[0].storage.unmeasured = [];
+    partial.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 12 * GIB,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    // Older backend without `storage.partial_build_output.v1` is never sent `partialBuildOutput`.
+    const legacy = backend(partial);
+    const { text: partialText } = await run(["--all"], legacy);
+    expect(legacy.requests[0].body.partialBuildOutput).toBeUndefined();
+    expect(legacy.requests[0].requiredCapabilities).toEqual(["storage.v1", "storage.time_limit.v1"]);
+    expect(partialText).toContain("Build output at least 12.0 GiB; 2 of 2 checkouts not measured in full");
+    expect(partialText).toMatch(/≥12\.0 GiB  \(main checkout\)\s+not measured in full/u);
+    expect(partialText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(partialText).toContain("Reclaimable 1 worktree");
+  });
 });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as runtime from "@/lib/ipc/dureAgentRuntime";
 import { hmux } from "@/lib/ipc";
 import * as backend from "@/lib/ipc/dureBackend";
+import * as remoteHmux from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { durableAppStorage, useStore } from "@/store";
 import { noChoices } from "@/lib/work/workSections";
@@ -323,6 +324,89 @@ it("does not inspect a remote route for a late local registration", async () => 
 	resolveRoute.mockResolvedValue(testDureBackendRouteAuthority("other", "1", "moved"));
 	await deliver();
 	expect(resolveRoute).toHaveBeenCalledWith("moved");
+	expect(inspect).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+});
+
+it("recovers a late SSH background registration without trusting a remote receipt's parent (#5008)", async () => {
+	const sshHost = { id: "host-build", name: "build", host: "backend.example.test", port: 22, user: "dure" } as const;
+	const project = { id: "ssh-project", kind: "ssh", sshHostId: sshHost.id, path: "/srv/repo", name: "repo", isRepo: true } as const;
+	const { deliver, resolveRoute, inspect, request, flush, agentId, sessionId, operationId, generation } = await backgroundRun("build-box", {
+		parentClient: { clientId: "this-computer", agentId: "lead" },
+	});
+	const sshRoute = testDureBackendRouteAuthority("remote-backend", "1", "build-box");
+	useStore.setState({ projects: [project], sshHosts: [sshHost as never], agents: [] });
+	resolveRoute.mockResolvedValue(sshRoute);
+	inspect.mockResolvedValue({
+		state: "stable", backend: sshRoute.backend, routeAuthority: sshRoute, backendProfileId: "build-box",
+		interactionProfile: "native_cli", providerId: "codex", agentId, sessionId, workspaceId: "workspace-late",
+		stopFence: generation, executionProfile: { kind: "provider_default" }, providerConversationRef: null,
+		launchSelection: { model: null, effort: null, permissionMode: "default" },
+		selectionRevision: 1, launchIdempotencyKey: null,
+		projectionContext: {
+			schemaVersion: 1, identity: { kind: "registered" }, agent: { agentId, workspaceId: "workspace-late", providerId: "codex" },
+			project: { projectId: "backend-project", rootPath: project.path },
+			workspace: { workspaceId: "workspace-late", projectId: "backend-project", rootPath: project.path },
+		},
+	});
+	request.mockResolvedValue({
+		routeAuthority: sshRoute, backend: sshRoute.backend,
+		result: { schemaVersion: 1, receipt: {
+			schemaVersion: 1, operationId, state: "succeeded",
+			plan: { operationId, agentId, workspaceId: "workspace-late", authority: { projectId: "backend-project", backendId: "remote-backend" },
+				launch: { interactionProfile: "native_cli", sessionId },
+				request: { agentName: "worker", providerId: "codex", worktree: { kind: "project_root" }, parentAgent: { agentId: "spoofed-local-lead" } } },
+			completed: [
+				{ stage: "worktree", attempt: 1, evidence: { stage: "worktree", workspace_id: "workspace-late", disposition: "adopted_existing" } },
+				{ stage: "runtime_launch", attempt: 1, evidence: { stage: "runtime_launch", session: { sessionId, workspaceId: "workspace-late", providerId: "codex", ...generation } } },
+			],
+		} },
+	});
+	vi.spyOn(remoteHmux, "resolveRemoteHmuxStandaloneController").mockResolvedValue({
+		session: { sessionId, workspaceId: "workspace-late", providerId: "codex", ...generation },
+	} as never);
+	await deliver({
+		source: "ssh", hostId: "build-box", remote: { host: "backend.example.test", port: 22, user: "dure" },
+	});
+	expect(useStore.getState().agents).toMatchObject([{
+		id: agentId,
+		name: "worker",
+		sessionId,
+		projectId: project.id,
+		worktreePath: project.path,
+		canonicalSpawn: { operationId, backendProfileId: "build-box" },
+		runtimeBinding: { source: "ssh", hostId: sshHost.id, backendProfileId: "build-box" },
+	}]);
+	expect(useStore.getState().agents[0]?.runParent).toBeUndefined();
+	expect(flush).toHaveBeenCalledOnce();
+});
+
+it("preserves typed presentation error codes on background registration refusal (#5008)", async () => {
+	const { deliver } = await backgroundRun("build-box");
+	useStore.setState({ sshHosts: [], agents: [] });
+	mocks.claim.mockResolvedValue(true);
+	await deliver({
+		source: "ssh", hostId: "build-box", remote: { host: "backend.example.test", port: 22, user: "dure" },
+		projectPath: "/srv/repo",
+	});
+	expect(mocks.complete).toHaveBeenCalledWith(
+		"expired",
+		expect.objectContaining({ ok: false, error: expect.objectContaining({ code: "client_backend_host_unmapped" }) }),
+		"agent.run-background",
+	);
+});
+
+it("refuses late SSH recovery when the profile moved to another server (#5008)", async () => {
+	const { deliver, resolveRoute, inspect, request } = await backgroundRun("build-box");
+	const moved = testDureBackendRouteAuthority("other-backend", "1", "build-box");
+	resolveRoute.mockResolvedValue({
+		...moved,
+		target: { source: "ssh", hostId: "build-box", remote: { host: "other.example.test", port: 22, user: "dure" } },
+	});
+	await deliver({
+		source: "ssh", hostId: "build-box", remote: { host: "backend.example.test", port: 22, user: "dure" },
+	});
+	expect(resolveRoute).toHaveBeenCalledWith("build-box");
 	expect(inspect).not.toHaveBeenCalled();
 	expect(request).not.toHaveBeenCalled();
 });

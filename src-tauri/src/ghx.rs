@@ -83,6 +83,8 @@ pub fn exec(repo: Option<&str>, args: &[String], timeout_ms: u64) -> GhExecOut {
     // Windows resolves installed CLI executables without requiring a Unix shell.
     #[cfg(not(unix))]
     let mut command = Command::new("gh");
+    #[cfg(windows)]
+    command.envs(hebbian_bounded_process::person_launch::path_override());
     command
         .current_dir(&cwd)
         .args(args)

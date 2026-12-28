@@ -572,21 +572,24 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-model-waits": ["error", true],
 	"asks-failed-model-waits-input": ["error", true],
 	"asks-failed-model-waits-byhand": ["error", true],
+	"continues-model": ["waiting", true],
+	"continues-model-waits": ["waiting", true],
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
 	"cloud-changes": ["waiting", true],
 	"go-on-untold": ["waiting", true],
 };
-/** The model the computer offers in the `asks-failed-model` scenes. */
-const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") && !scene.startsWith("asks-failed-model-waits") ? {
+/** The model the computer offers in the `asks-failed-model` scenes, and in
+ * `continues-model` to an agent that goes on by itself after the reset. */
+const modelOffer: HubModelOffer | undefined = /^(asks-failed|continues)-model(?!-waits)/.test(scene) ? {
 	group: "Claude and GPT models", stop: "4", model: "gemini-4-neon", name: query.get("name") ?? "Gemini 4 Neon",
 	...(scene.endsWith("-moving") ? { moving: true } : {}),
 	...(scene.endsWith("-failed") ? { failed: "unchanged" } : {}),
 	...(scene.endsWith("-untold") ? { failed: "untold" } : {}),
 } : undefined;
-/** The change of model that waits in the `asks-failed-model-waits` scenes. */
-const modelWait: HubModelChangeWait | undefined = scene.startsWith("asks-failed-model-waits") ? {
+/** The change of model that waits in the `-model-waits` scenes. */
+const modelWait: HubModelChangeWait | undefined = /^(asks-failed|continues)-model-waits/.test(scene) ? {
 	group: "Claude and GPT models", name: query.get("name") ?? "Gemini 4 Neon",
 	after: scene.endsWith("-input") ? "input" : "work",
 	...(scene.endsWith("-byhand") ? {} : { told: true }),
@@ -645,6 +648,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 			...(query.has("choice") ? { attemptId: "attempt-1" } : {}),
 		} } : {}),
 		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
+		...(scene.startsWith("continues-model") ? { continuesAtMs: now + 100 * MINUTE } : {}),
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
 		...(modelWait ? { modelChangeWaits: modelWait } : {}),

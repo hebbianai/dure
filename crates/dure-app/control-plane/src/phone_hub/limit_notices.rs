@@ -21,7 +21,7 @@ use crate::agent_recovery::{account_name, shown_name};
 use crate::hmux_session_inspection::{self, AgentRuntimeState};
 use crate::interaction_wake;
 use crate::limit_stop::{LimitReading, LimitRecovery, chat_reading, terminal_reading};
-use crate::phone_hub::notice_record::opaque;
+use crate::phone_hub::notice_record::{limit_login, opaque};
 use crate::phone_hub::notices::announce_limit;
 use crate::run_links::{ChildRuntime, child_runtime};
 
@@ -175,13 +175,7 @@ impl Stop {
 
     fn window(&self) -> String {
         let reading = &self.reading;
-        let login = match &reading.login {
-            AgentExecutionProfileV1::CredentialReference {
-                credential_generation: Some(generation),
-                ..
-            } => ("generation", Some(generation.as_str())),
-            login => ("reference", login.reference_id()),
-        };
+        let login = limit_login(&reading.login);
         opaque(&(
             &reading.provider,
             login,

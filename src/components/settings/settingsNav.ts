@@ -1,5 +1,5 @@
 import type { AgentPart, SearchEntry } from "@/lib/settings/settingsNavigation";
-import { Bell, Bot, HardDrive, Keyboard, Lock, Palette, Server, Smartphone, TerminalSquare, Users } from "lucide-react";
+import { Bell, Bot, HardDrive, LayoutGrid, Keyboard, Lock, Palette, Server, Smartphone, TerminalSquare, Users } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { providerLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
@@ -10,7 +10,7 @@ import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
 // The same destinations serve the sidebar, search and links from older clients.
 export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "plugins" | "usage"
-  | "terminal" | "shortcuts" | "notifications" | "mobile" | "workspaces"
+  | "terminal" | "shortcuts" | "notifications" | "apps" | "mobile" | "workspaces"
   | "servers" | "backends" | "environments" | "appearance" | "general"
   | "storage" | "updates" | "privacy" | "macos";
 
@@ -47,7 +47,7 @@ export function betaSetting(label: string) {
   ].includes(label);
 }
 
-export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null) {
+export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null, apps = false) {
   const at = (part: AgentPart, ...labels: string[]) => labels.map(label => ({ part, label }));
   const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
   return [
@@ -93,6 +93,9 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
       }),
     ] },
     { group: t("settings.nav.connections"), items: [
+      ...(mac && apps ? [page("apps", LayoutGrid, t("settings.nav.apps"), {
+        apps: [t("settings.mail.title"), t("settings.mail.setup")],
+      })] : []),
       page("mobile", Smartphone, t("settings.nav.phone"), {
         mobile: [t("settings.mobilePairing.title"), t("settings.mobile.install.pairCta"), t("settings.mobile.devices.title"),
           t("settings.mobile.devices.revoke"), t("settings.mobile.pair.useOneTime"), "QR"],

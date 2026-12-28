@@ -45,6 +45,7 @@ pub(crate) fn unseen(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         command
+            .envs(hebbian_bounded_process::person_launch::path_override())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("SSH_ASKPASS_REQUIRE", "force");
         let own_program = std::env::current_exe().ok();

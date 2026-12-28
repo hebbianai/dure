@@ -23,14 +23,15 @@ import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
 import type { FaultChoices } from "./faultChoices";
 import { choiceButtons, goesOn } from "./goesOn";
-import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
+import { goesOnAfterFault, homeRowDisplayState, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { t } from "./i18n";
-import { createRequestPresses } from "./requestPress";
+import { createRequestPresses, type RequestPresses } from "./requestPress";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
+	pressKey,
 	renderApprovalRow,
 	renderFailureRow,
 	renderQuestionRow,
@@ -156,13 +157,14 @@ export function renderTalkAsk(
 	answers: Readonly<Record<string, ApprovalAnswer>>,
 	actions: WaitActions,
 	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
+	placed?: RequestPresses,
 ): HTMLElement | undefined {
 	const { source } = card.view.row;
 	const terminal = opensChatOnly(source.session) ? undefined : actions.openTerminal;
 	const opens: WaitActions = terminal ? { ...actions, open: terminal, openLabel: t("chat.openTerminal") } : actions;
 	if (card.status.kind === "error") {
 		if (!waitShown(card, answers, chatAnswers)) return undefined;
-		return renderFailureRow(card, terminal ? opens : { ...actions, openLabel: t("talk.openChat") }, chatAnswers);
+		return renderFailureRow(card, terminal ? opens : { ...actions, openLabel: t("talk.openChat") }, chatAnswers, placed);
 	}
 	if (waitsOnApproval(card)) {
 		if (!waitShown(card, answers, chatAnswers)) return undefined;
@@ -189,7 +191,8 @@ export function renderTalkAsk(
 	return item;
 }
 
-/** The presses on a wait's two choices: a card that just came takes none yet. */
+/** The presses on the card of an agent that goes on by itself: one that just
+ * came takes none yet. */
 const goesOnPresses = createRequestPresses();
 
 /** The line of an agent that goes on by itself after a fault that passes, with
@@ -218,6 +221,16 @@ function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | u
 	return item;
 }
 
+/** The card of an agent that goes on by itself after its limit's reset, while it
+ * can go on with another model now or that change waits (#4621). It asks the
+ * person nothing, so the Work list holds no card of it. */
+function offeredWhileWaiting({ view }: WorkItem, actions: Pick<TalkAskApp, "modelOffer">): NeedsYouCard | undefined {
+	if (!view?.row.source.reachable || view.recoveryFault || view.continuesAtMs === undefined) return undefined;
+	if (homeRowDisplayState(view) !== "waiting") return undefined;
+	const card: NeedsYouCard = { view, status: { kind: "error" } };
+	return view.modelChangeWaits || actions.modelOffer?.(card) ? card : undefined;
+}
+
 /** The line of an agent that changed its model after a limit and wasn't told to
  * go on (#4621): the box below it is where the person tells it. */
 function renderUntold({ view }: WorkItem): HTMLElement | undefined {
@@ -232,11 +245,12 @@ function renderUntold({ view }: WorkItem): HTMLElement | undefined {
 /** The card above the box of `talk`, as home lists its agent now, or none. */
 export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): HTMLElement | undefined {
 	const list = workNow(app.listing());
-	const card = talkAsk(list, talk.key);
-	if (!card) {
-		const item = talkItem(list, talk.key);
-		return item && (renderGoesOn(item, Date.now(), app.faultChoices?.()) ?? renderUntold(item));
-	}
+	const item = talkItem(list, talk.key);
+	const asks = talkAsk(list, talk.key);
+	const waiting = asks || !item ? undefined : offeredWhileWaiting(item, app);
+	const card = asks ?? waiting;
+	if (!card) return item && (renderGoesOn(item, Date.now(), app.faultChoices?.()) ?? renderUntold(item));
+	if (waiting) goesOnPresses.place([pressKey(waiting)]);
 	return renderTalkAsk(
 		card,
 		app.answers(),
@@ -253,5 +267,6 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 			...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
 		},
 		app.chatAnswers?.() ?? {},
+		waiting && goesOnPresses,
 	);
 }
