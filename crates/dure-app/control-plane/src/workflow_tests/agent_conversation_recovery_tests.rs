@@ -3016,6 +3016,7 @@ async fn the_notice_of_a_cut_leaves_out_a_message_deleted_while_its_turn_held_it
 /// left: the agent hears nothing then, and is not told of the cut again.
 #[tokio::test]
 async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
+    use dure_app::AgentQueuedTurnStore as _;
     let notice = |messages: &[&str]| dure_app::cut_notice_with_messages(messages);
     let (taken, steered) = ("what is left to do?", "and is the build green?");
     let later = "and the tests?";
