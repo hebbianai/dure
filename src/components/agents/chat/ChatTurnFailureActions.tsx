@@ -208,11 +208,12 @@ export function useLatestTurnFailure<T extends TurnFailurePresentation>(
 		: failure;
 }
 
-/** The latest failed turn as the box of an agent's own Chat holds it, with Go
- * on where there is nothing else to press; none where the surface draws no
- * box. */
+/** A failed turn as the box of an agent's own Chat holds it: the `latest` one
+ * with Go on where there is nothing else to press, an earlier one with its own
+ * recoveries alone; none where the surface draws no box. */
 export function useBoxedTurnFailure(
 	failure: (TurnFailurePresentation & { readonly failedAtMs: number }) | undefined,
+	latest: boolean,
 ): (TurnFailurePresentation & { readonly failedAtMs?: number }) | undefined {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	if (!failure || !surface?.boxed) return undefined;
@@ -221,7 +222,7 @@ export function useBoxedTurnFailure(
 		...said,
 		// One time is enough: when it goes on, else when it stopped.
 		...(surface.recovery?.limit?.resetsAtMs === undefined && { failedAtMs }),
-		recoveries: [...said.recoveries, "go_on"],
+		recoveries: latest ? [...said.recoveries, "go_on"] : said.recoveries,
 	};
 }
 

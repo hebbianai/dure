@@ -64,7 +64,8 @@ ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, turn_i
 WHERE body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
 "#;
 
-/// The newest row that began or ended a turn, or that a person's message made.
+/// The newest row before ?3 that began or ended a turn, or that a person's
+/// message made.
 pub(crate) const LATEST_TURN_BOUNDARY_SQL: &str = r#"
 SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id,
        provider_message_id, body_json, created_at_ms
@@ -74,7 +75,7 @@ WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
         SELECT * FROM (
             SELECT sequence
             FROM agent_timeline_rows INDEXED BY agent_timeline_rows_lifecycle_sequence
-            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
+            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
               AND body_type = 'lifecycle'
               AND lifecycle_state IN
                 ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled')
@@ -84,7 +85,7 @@ WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
         SELECT * FROM (
             SELECT sequence
             FROM agent_timeline_rows INDEXED BY agent_timeline_rows_user_messages
-            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2
+            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
               AND body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
             ORDER BY sequence DESC LIMIT 1
         )
@@ -1284,19 +1285,6 @@ async fn apply_provider_event_on(
                     )
                     .await?;
                 }
-                if provider_worked(&item.body)
-                    && let Some(id) = &item.client_message_id
-                {
-                    timeline_changed |= confirm_lost_start_on(
-                        connection,
-                        &binding,
-                        event.event.sequence,
-                        id,
-                        &item.body,
-                        event.recorded_at_ms,
-                    )
-                    .await?;
-                }
                 let appended = append_item_on(connection, &binding, item).await?;
                 timeline_changed |= appended;
                 if appended
@@ -1470,13 +1458,15 @@ pub(crate) const HAD_UNCONFIRMED_ROW_SQL: &str = "SELECT EXISTS(\
       AND sequence > ?3 AND client_message_id = ?4 \
       AND body_type = 'error' AND json_extract(body_json, '$.code') = ?5)";
 
-/// Settles a non-accepted turn effect on the current runtime when the
-/// provider's own event stream proves it accepted `client_message_id` (#4301):
-/// marks the effect accepted with the host's receipt, drops any leftover
-/// client-sent mark, takes back any still-waiting `<id>-queued` fallback copy,
-/// and appends a `dure.delivery` / `confirmed` evidence row when an
-/// unconfirmed error row or fallback copy existed so live `after` readers drop
-/// the unconfirmed line immediately.
+/// Settles a turn effect nobody confirmed when the provider's own events or
+/// history prove that it has `client_message_id` (#4301): marks the effect
+/// accepted with the host's receipt, drops any leftover client-sent mark,
+/// takes back any still-waiting `<id>-queued` fallback copy, and appends a
+/// `dure.delivery` / `confirmed` evidence row when an unconfirmed error row or
+/// fallback copy existed so live `after` readers drop the unconfirmed line
+/// immediately. A start Dure had closed as unconfirmed goes on as the running
+/// turn while that closing is the newest boundary (#4817): a bridge writes
+/// what its provider ended before it says that the provider has the message.
 async fn accept_input_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -1488,88 +1478,13 @@ async fn accept_input_on(
     let Some(effect) = turn_effect_on(connection, session, client_message_id).await? else {
         return Ok(false);
     };
-    if effect.intent.runtime != binding.runtime || effect.state == AgentTurnEffectStateV1::Accepted
-    {
+    // An answer is often lost with its provider's process. The one that
+    // follows reads the same conversation and speaks for that input alone.
+    let known_here = effect.intent.runtime == binding.runtime
+        || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref());
+    if effect.state == AgentTurnEffectStateV1::Accepted || !known_here {
         return Ok(false);
     }
-    settle_accepted_on(
-        connection,
-        binding,
-        provider_sequence,
-        &effect,
-        accepted_at_ms,
-        true,
-    )
-    .await?;
-    Ok(true)
-}
-
-/// Whether `body`, a row a provider's event adds, is something its provider
-/// did in a turn: said, thought or ran, or the turn's start or end. What Dure
-/// or the provider's host notes of a message is none of these.
-fn provider_worked(body: &AgentTimelineItemBodyV1) -> bool {
-    matches!(
-        body,
-        AgentTimelineItemBodyV1::Message {
-            role: AgentTimelineMessageRoleV1::Assistant,
-            ..
-        } | AgentTimelineItemBodyV1::Reasoning { .. }
-            | AgentTimelineItemBodyV1::Tool { .. }
-            | AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::TurnStarted
-                    | AgentTimelineLifecycleStateV1::TurnCompleted
-                    | AgentTimelineLifecycleStateV1::TurnFailed
-                    | AgentTimelineLifecycleStateV1::TurnCanceled,
-                ..
-            }
-    )
-}
-
-/// Codex and Pi report no acceptance of an input. A row of theirs that says
-/// what they did in a turn is one for the message that began it, where that
-/// start was left unconfirmed (#4817). Their connection ends with the lost
-/// answer, so that row often comes from the runtime that follows.
-async fn confirm_lost_start_on(
-    connection: &mut SqliteConnection,
-    binding: &AgentInteractionBindingV1,
-    provider_sequence: i64,
-    client_message_id: &AgentClientMessageIdV1,
-    body: &AgentTimelineItemBodyV1,
-    at_ms: i64,
-) -> Result<bool, DomainStoreErrorV1> {
-    let session = &binding.interaction_session_id;
-    let Some(effect) = turn_effect_on(connection, session, client_message_id)
-        .await?
-        .filter(|effect| {
-            effect.state == AgentTurnEffectStateV1::Failed
-                && dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
-        })
-    else {
-        return Ok(false);
-    };
-    if !closed_unconfirmed_on(connection, binding, client_message_id).await? {
-        return Ok(false);
-    }
-    // A provider that took the message and is gone runs its turn no more, and
-    // a start or an end speaks for itself.
-    let runs = effect.intent.runtime == binding.runtime
-        && !matches!(body, AgentTimelineItemBodyV1::Lifecycle { .. });
-    settle_accepted_on(connection, binding, provider_sequence, &effect, at_ms, runs).await?;
-    Ok(true)
-}
-
-/// Records that the provider has the message of `effect`. `runs`: its turn
-/// goes on when Dure had closed it as unconfirmed.
-async fn settle_accepted_on(
-    connection: &mut SqliteConnection,
-    binding: &AgentInteractionBindingV1,
-    provider_sequence: i64,
-    effect: &AgentTurnEffectReceiptV1,
-    accepted_at_ms: i64,
-    runs: bool,
-) -> Result<(), DomainStoreErrorV1> {
-    let session = &binding.interaction_session_id;
-    let client_message_id = &effect.intent.client_message_id;
     let receipt = serde_json::json!({
         "acceptedEventSequence": provider_sequence,
         "clientMessageId": client_message_id.as_str(),
@@ -1594,7 +1509,7 @@ async fn settle_accepted_on(
     // A `prepared` effect has neither an unconfirmed line nor a `<id>-queued`
     // fallback copy, so skip both lookups on the live push-before-reply path.
     if effect.state == AgentTurnEffectStateV1::Prepared {
-        return Ok(());
+        return Ok(true);
     }
     let took_back = crate::agent_queued_steer::take_back_fallback_on(
         connection,
@@ -1634,32 +1549,38 @@ async fn settle_accepted_on(
         )
         .await?;
     }
-    // The turn Dure had closed goes on, unless another one began since. Its
-    // provider ends it as it ends any turn.
-    if runs
-        && latest_turn_boundary_on(connection, binding)
+    if closed_unconfirmed_on(connection, binding, client_message_id).await? {
+        let closing = closed_start_item_id(session, client_message_id)?;
+        if latest_turn_boundary_on(connection, binding)
             .await?
-            .is_some_and(|row| row.item.client_message_id.as_ref() == Some(client_message_id))
-        && closed_unconfirmed_on(connection, binding, client_message_id).await?
-    {
-        append_item_on(
+            .is_some_and(|row| row.item.item_id == closing)
+        {
+            append_item_on(
+                connection,
+                binding,
+                &AgentTimelineItemDraftV1 {
+                    item_id: stable_item_id("turn-went-on", &(session, client_message_id))?,
+                    turn_id: Some(effect.intent.turn_id.clone()),
+                    client_message_id: Some(client_message_id.clone()),
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnStarted,
+                        detail: None,
+                    },
+                    created_at_ms: accepted_at_ms,
+                },
+            )
+            .await?;
+        }
+        crate::agent_goals::go_on_after_confirmed_start_on(
             connection,
             binding,
-            &AgentTimelineItemDraftV1 {
-                item_id: stable_item_id("turn-went-on", &(session, client_message_id))?,
-                turn_id: Some(effect.intent.turn_id.clone()),
-                client_message_id: Some(client_message_id.clone()),
-                provider_message_id: None,
-                body: AgentTimelineItemBodyV1::Lifecycle {
-                    state: AgentTimelineLifecycleStateV1::TurnStarted,
-                    detail: None,
-                },
-                created_at_ms: accepted_at_ms,
-            },
+            &closing,
+            accepted_at_ms,
         )
         .await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The row that closes the turn of a start its host refused, or one nobody
@@ -1672,7 +1593,9 @@ fn closed_start_item_id(
 }
 
 /// Whether the start ?3 closed (`closed_start_item_id`) was left unconfirmed:
-/// the row before it says so under the same message (#4817).
+/// the row before it says so under the same message (#4817). A reader that has
+/// only the rows knows it by the same rule, `closesUnconfirmedStart` in
+/// `src/lib/agents/chat/unconfirmedDelivery.ts`.
 pub(crate) const CLOSED_UNCONFIRMED_SQL: &str = "SELECT EXISTS(\
     SELECT 1 FROM agent_timeline_rows AS closed \
     JOIN agent_timeline_rows AS said \
@@ -4678,18 +4601,68 @@ async fn read_on(
 }
 
 /// Current turn ownership is independent of pagination and failure classification.
+/// An end its provider told late is not the latest ([`ended_behind_another_on`]).
 pub(crate) async fn latest_turn_boundary_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
 ) -> Result<Option<AgentTimelineRowV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(LATEST_TURN_BOUNDARY_SQL)
+    let mut before = i64::MAX;
+    loop {
+        let row = sqlx::query(LATEST_TURN_BOUNDARY_SQL)
+            .bind(binding.interaction_session_id.as_str())
+            .bind(binding.timeline_epoch.as_str())
+            .bind(before)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_agent_latest_failure", error))?;
+        let Some(row) = row.map(timeline_row_from_row).transpose()? else {
+            return Ok(None);
+        };
+        if !ended_behind_another_on(connection, binding, &row).await? {
+            return Ok(Some(row));
+        }
+        before = row.cursor.sequence;
+    }
+}
+
+/// Whether `row` ends a turn after another one began: what a provider's
+/// history tells of a turn the conversation has gone on from (#4817).
+pub(crate) async fn ended_behind_another_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    row: &AgentTimelineRowV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let Some(turn_id) = row
+        .item
+        .turn_id
+        .as_ref()
+        .filter(|_| is_terminal_turn_lifecycle(&row.item.body))
+    else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(ENDED_BEHIND_ANOTHER_SQL)
         .bind(binding.interaction_session_id.as_str())
         .bind(binding.timeline_epoch.as_str())
-        .fetch_optional(&mut *connection)
+        .bind(row.cursor.sequence)
+        .bind(turn_id.as_str())
+        .fetch_one(&mut *connection)
         .await
-        .map_err(|error| map_sqlx("read_agent_latest_failure", error))?;
-    row.map(timeline_row_from_row).transpose()
+        .map_err(|error| map_sqlx("read_agent_late_turn_end", error))
 }
+
+/// Whether the turn that began last before ?3 names another one than ?4, which
+/// had begun before it.
+pub(crate) const ENDED_BEHIND_ANOTHER_SQL: &str = "SELECT COALESCE((\
+    SELECT began.turn_id <> ?4 AND EXISTS(\
+        SELECT 1 FROM agent_timeline_rows AS own \
+        WHERE own.interaction_session_id = ?1 AND own.timeline_epoch = ?2 \
+          AND own.body_type = 'lifecycle' AND own.lifecycle_state = 'turn_started' \
+          AND own.sequence < began.sequence AND own.turn_id = ?4) \
+    FROM agent_timeline_rows AS began \
+    WHERE began.interaction_session_id = ?1 AND began.timeline_epoch = ?2 \
+      AND began.body_type = 'lifecycle' AND began.lifecycle_state = 'turn_started' \
+      AND began.sequence < ?3 \
+    ORDER BY began.sequence DESC LIMIT 1), 0)";
 
 /// Whether turns followed the failure `item_id` names, each begun by the
 /// provider itself: no message anyone sent, and no turn that failed or was

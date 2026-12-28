@@ -2368,26 +2368,25 @@ async fn an_accepted_start_leaves_a_later_turn_running() {
     assert!(said_unconfirmed(&store).await.is_empty());
 }
 
-/// Codex and Pi report no acceptance. What they record of the turn is one,
-/// also when Dure reads it from the runtime that came after.
+/// Codex and Pi write what they recorded of a lost start's turn and then that
+/// they have its message, also from the runtime that came after. A turn whose
+/// end they wrote is not opened again, and nothing but that word confirms a
+/// start.
 #[tokio::test]
-async fn what_a_provider_did_for_a_lost_start_confirms_it() {
-    use dure_app::AgentTimelineLifecycleStateV1::{TurnCanceled, TurnCompleted, TurnStarted};
+async fn an_acceptance_opens_a_lost_start_only_while_its_provider_ended_nothing() {
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnCanceled, TurnCompleted, TurnFailed};
     let answer = AgentTimelineItemBodyV1::Message {
         role: dure_app::AgentTimelineMessageRoleV1::Assistant,
         markdown: "On it.".into(),
     };
-    let ended = |state| AgentTimelineItemBodyV1::Lifecycle {
-        state,
-        detail: None,
-    };
-    for body in [
-        answer,
-        ended(TurnStarted),
-        ended(TurnCompleted),
-        ended(TurnCanceled),
+    for end in [
+        None,
+        Some(TurnCompleted),
+        Some(TurnCanceled),
+        Some(TurnFailed),
     ] {
         for replaced in [false, true] {
+            let case = format!("{end:?}, replaced: {replaced}");
             let root = TempDir::new().unwrap();
             let store = provision(&root.path().join("spoken-start.sqlite")).await;
             let start = start_turn();
@@ -2404,55 +2403,77 @@ async fn what_a_provider_did_for_a_lost_start_confirms_it() {
                     .unwrap()
                     .runtime;
             }
-            let mut said = accept_event(1, runtime, &start.client_message_id, 220);
-            // What Dure or the provider's host notes of a message says nothing
-            // of its delivery.
-            said.mutations = vec![provider_said(
-                &start.client_message_id,
-                AgentTimelineItemBodyV1::ProviderEvidence {
-                    namespace: "provider.pi".into(),
-                    kind: "prompt_anchor".into(),
-                    value: json!({}),
-                },
-                "anchor",
-            )];
+            let id = &start.client_message_id;
+            let mut said = accept_event(1, runtime.clone(), id, 220);
+            said.mutations = vec![provider_said(id, answer.clone(), "spoken")];
+            said.mutations
+                .extend(end.clone().map(|end| provider_row(id, end, "ended")));
             store.apply_agent_provider_event(&said).await.unwrap();
-            assert_eq!(said_unconfirmed(&store).await.len(), 1);
+            assert_eq!(said_unconfirmed(&store).await.len(), 1, "{case}");
 
-            said.event.sequence = 2;
-            said.source_fingerprint = "spoken".into();
-            said.mutations = vec![provider_said(
-                &start.client_message_id,
-                body.clone(),
-                "spoken",
-            )];
-            store.apply_agent_provider_event(&said).await.unwrap();
-            assert!(said_unconfirmed(&store).await.is_empty(), "{body:?}");
-            let effect = store
-                .agent_input_effect(&start.interaction_session_id, &start.client_message_id)
+            for sequence in [2, 3] {
+                store
+                    .apply_agent_provider_event(&accept_event(sequence, runtime.clone(), id, 230))
+                    .await
+                    .unwrap();
+                assert!(said_unconfirmed(&store).await.is_empty(), "{case}");
+                let effect = store
+                    .agent_input_effect(&start.interaction_session_id, id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted);
+                let page = tail(&store).await;
+                assert_eq!(page.active_turn.is_some(), end.is_none(), "{case}");
+                let failed = page
+                    .latest_failure
+                    .map(|failure| failure.item_id.to_string());
+                let ended = (end == Some(TurnFailed)).then(|| "ended".to_owned());
+                assert_eq!(failed, ended, "{case}");
+            }
+        }
+    }
+}
+
+/// The end of a turn that another one followed tells nothing of the latest
+/// turn, whichever way either ended.
+#[tokio::test]
+async fn an_end_learned_after_a_later_turn_began_is_not_the_latest() {
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnCompleted, TurnFailed};
+    for late in [TurnFailed, TurnCompleted] {
+        for next_end in [None, Some(TurnCompleted), Some(TurnFailed)] {
+            let case = format!("{late:?} after {next_end:?}");
+            let root = TempDir::new().unwrap();
+            let store = provision(&root.path().join("late-end.sqlite")).await;
+            let start = start_turn();
+            prepared_start(&store).await;
+            store
+                .complete_agent_turn_effect(&left_unconfirmed(&start))
                 .await
-                .unwrap()
                 .unwrap();
-            assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted);
+            let next = queued_input(1);
+            store.record_agent_turn_intent(&next, None).await.unwrap();
+            if let Some(end) = &next_end {
+                let mut ended =
+                    accept_event(1, start.runtime.clone(), &next.client_message_id, 210);
+                let mut row = provider_row(&next.client_message_id, end.clone(), "next-ended");
+                if let dure_app::AgentTimelineMutationV1::Append { item } = &mut row {
+                    item.turn_id = Some(next.turn_id.clone());
+                }
+                ended.mutations = vec![row];
+                store.apply_agent_provider_event(&ended).await.unwrap();
+            }
+            let before = tail(&store).await;
+            let id = &start.client_message_id;
+            let sequence = if next_end.is_some() { 2 } else { 1 };
+            let mut told = accept_event(sequence, start.runtime.clone(), id, 220);
+            told.mutations
+                .insert(0, provider_row(id, late.clone(), "late-ended"));
+            store.apply_agent_provider_event(&told).await.unwrap();
             let page = tail(&store).await;
-            assert_eq!(page.latest_failure, None, "{body:?}");
-            let ends = matches!(
-                &body,
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: TurnCompleted | TurnCanceled,
-                    ..
-                }
-            );
-            // An answer read from the runtime that came after is no work of
-            // that one: the provider that took the message is gone.
-            let runs = matches!(
-                &body,
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: TurnStarted,
-                    ..
-                }
-            ) || (!ends && !replaced);
-            assert_eq!(page.active_turn.is_some(), runs, "{body:?} {replaced}");
+            assert!(said_unconfirmed(&store).await.is_empty(), "{case}");
+            assert_eq!(page.active_turn, before.active_turn, "{case}");
+            assert_eq!(page.latest_failure, before.latest_failure, "{case}");
         }
     }
 }

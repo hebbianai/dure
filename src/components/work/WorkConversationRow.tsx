@@ -17,6 +17,7 @@ import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
 import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -108,9 +109,9 @@ function useAgentWords(
 	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") {
-		// Its turn ended without an answer: `unconfirmed` is all there is to say
-		// of it, and nothing failed for certain (#4817).
-		if (unconfirmed && now.reason === "provider_error" && !now.cause) return { stopped: true, mark: "waiting" };
+		// The turn that ended is the unconfirmed message's own: `unconfirmed` is
+		// all there is to say of it, and nothing failed for certain (#4817).
+		if (unconfirmed && now.cause?.error === DELIVERY_UNCONFIRMED_CODE) return { stopped: true, mark: "waiting" };
 		const { row: short, text, atLimit } = stopWords(now, undefined, now.atLimit);
 		return { words: short ?? text, stopped: true, mark: atLimit && "limit" };
 	}

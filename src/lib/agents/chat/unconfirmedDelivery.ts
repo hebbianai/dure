@@ -11,8 +11,9 @@ interface Row {
 type Block = { kind: "turn"; rows: Row[] } | { kind: "row"; row: Row };
 
 /** The code of the row in which Dure says that a message's delivery could
- * not be confirmed (`AGENT_INPUT_UNCONFIRMED_ERROR_CODE` in the backend). */
-const DELIVERY_UNCONFIRMED_CODE = "agent_conversation_turn_unconfirmed";
+ * not be confirmed (`AGENT_INPUT_UNCONFIRMED_ERROR_CODE` in the backend). The
+ * activity feed names it as the cause of the turn that ended so. */
+export const DELIVERY_UNCONFIRMED_CODE = "agent_conversation_turn_unconfirmed";
 
 /** What the backend writes there when a local agent never answered the
  * hand-over (`AGENT_INPUT_UNCONFIRMED_WORDS` in
@@ -92,7 +93,11 @@ function isFailedTurnRow({ item }: AgentTimelineRowV1): boolean {
 }
 
 /** Whether `row` closed the turn of a start that `before`, the row above it,
- * says nobody answered: the store writes the two together (#4817). */
+ * says nobody answered, or says was confirmed since: the store writes the two
+ * together (#4817). The store reads its own rows by the same rule
+ * (`CLOSED_UNCONFIRMED_SQL` in `crates/dure-app/sqlite/src/agent_timeline.rs`):
+ * a live delta brings only the confirmation, so a page read before it settles
+ * its rows here. */
 function closesUnconfirmedStart(
 	row: AgentTimelineRowV1,
 	before: AgentTimelineRowV1 | undefined,
@@ -100,7 +105,7 @@ function closesUnconfirmedStart(
 	return (
 		before !== undefined &&
 		isFailedTurnRow(row) &&
-		isDeliveryUnconfirmedRow(before) &&
+		(isDeliveryUnconfirmedRow(before) || isDeliveryConfirmedRow(before)) &&
 		before.cursor.sequence === row.cursor.sequence - 1 &&
 		before.item.clientMessageId === row.item.clientMessageId
 	);
@@ -130,15 +135,27 @@ function confirmedRowBody(row: AgentTimelineRowV1): AgentTimelineRowV1["item"]["
 	return undefined;
 }
 
-/** Whether a live `after` delta took back a fallback whose original notice was
- * already projected away as `dure.delivery` / `refused_steer` on an earlier
- * read: only a fresh `Tail` read can restore that notice's markdown. */
-export function needsResetForConfirmedRefusedSteer(
+/** Whether only a fresh `Tail` read can settle what a live `after` delta
+ * confirmed: it took back a fallback whose original notice was already
+ * projected away as `dure.delivery` / `refused_steer` on an earlier read, and
+ * that read restores the notice's markdown; or the page begins with a failed
+ * turn's end of the confirmed message, and the row above, which says whose end
+ * it is (`closesUnconfirmedStart`), is not loaded. */
+export function needsResetForConfirmedDelivery(
 	rows: readonly AgentTimelineRowV1[],
 	deltaRows: readonly AgentTimelineRowV1[],
 ): boolean {
 	const sets = confirmedSets(deltaRows);
-	if (!sets || sets.tookBack.size === 0) return false;
+	if (!sets) return false;
+	const first = rows[0];
+	if (
+		first &&
+		isFailedTurnRow(first) &&
+		first.cursor.sequence < (sets.confirmed.get(first.item.clientMessageId ?? "") ?? 0)
+	) {
+		return true;
+	}
+	if (sets.tookBack.size === 0) return false;
 	return rows.some(({ cursor, item }) => {
 		const id = item.clientMessageId;
 		if (id === null) return false;

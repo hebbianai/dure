@@ -32,7 +32,7 @@ use crate::json_rpc_socket_client::{
     ConnectionEnd, HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError,
     JsonRpcSocketIncomingV1,
 };
-use crate::provider_timeline_journal::session_start;
+use crate::provider_timeline_journal::{LostStarts, accept_input, session_start};
 use crate::provider_turn_settings::ProviderTurnSettings;
 
 mod commands;
@@ -2229,18 +2229,196 @@ mod tests {
         }
     }
 
+    /// Leaves the start of `dure-message` in `dure-turn` with its answer lost:
+    /// nobody knows whether Codex has it.
+    async fn lose_a_start(
+        temporary: &tempfile::TempDir,
+        service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
+        binding: &AgentInteractionBindingV1,
+    ) {
+        let intent = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new("dure-turn").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("dure-message").unwrap(),
+            input: "Prompt 1".into(),
+            requested_at_ms: now_ms().unwrap(),
+        };
+        let (first, _incoming, _server) =
+            refusing_codex(&temporary.path().join("first.sock"), service, binding).await;
+        let error = service.start_turn(&first, &intent, None).await.unwrap_err();
+        let page = newest_page(service, binding).await;
+        assert!(says_unconfirmed(&page), "{error:?} {:?}", page.rows);
+        assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+    }
+
+    fn says_unconfirmed(page: &dure_app::AgentTimelinePageV1) -> bool {
+        page.rows.iter().any(|row| {
+            matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        })
+    }
+
+    /// Codex's turn 1 as its history names Dure's message in it.
+    fn dure_turn(status: &str, answer: Option<&str>) -> Value {
+        let mut turn = answering_turn(status, answer);
+        turn["items"][0]["clientId"] = json!("dure-message");
+        turn
+    }
+
+    fn turn_one_of(turn: &Value) -> Value {
+        json!({ "thread": { "id": "thread-history", "turns": [turn] } })
+    }
+
     /// Codex took the prompt and its answer was lost with the connection:
-    /// nobody knows whether it has the message. The history the next runtime
-    /// reads says what Codex did with it, and the turn reads as that one turn
+    /// nobody knows whether it has the message. The history the next
+    /// attachment reads says what Codex did with it, and the turn reads as
+    /// that one turn: ended as Codex ended it, or running until it does
     /// (#4817).
     #[tokio::test]
     async fn a_prompt_whose_answer_was_lost_goes_on_with_what_codex_recorded() {
-        for (status, end) in [
-            ("completed", "TurnCompleted"),
-            ("interrupted", "TurnCanceled"),
+        let failed = |error: Value| {
+            let mut turn = dure_turn("failed", None);
+            turn["error"] = error;
+            turn
+        };
+        let mut tool = dure_turn("inProgress", None);
+        tool["items"].as_array_mut().unwrap().push(json!({
+            "type": "commandExecution", "id": "history-tool-1", "command": "ls",
+            "status": "inProgress",
+        }));
+        let limit = json!({ "message": "limit", "codexErrorInfo": "usageLimitExceeded" });
+        for (case, turn, end) in [
+            (
+                "completed",
+                dure_turn("completed", Some("Answer 1")),
+                Some("TurnCompleted"),
+            ),
+            (
+                "interrupted",
+                dure_turn("interrupted", None),
+                Some("TurnCanceled"),
+            ),
+            ("limited", failed(limit), Some("TurnFailed usage_limit")),
+            (
+                "failed",
+                failed(Value::Null),
+                Some("TurnFailed provider_error"),
+            ),
+            ("text", dure_turn("inProgress", Some("Ans")), None),
+            ("tool", tool, None),
+            ("message", dure_turn("inProgress", None), None),
         ] {
+            for replaced in [false, true] {
+                let case = format!("{case}, replaced: {replaced}");
+                let (temporary, service, binding) =
+                    conversation_fixture("codex", "thread-history").await;
+                lose_a_start(&temporary, &service, &binding).await;
+                let binding = if replaced {
+                    replace_runtime(&service, &binding, "codex-relaunched").await
+                } else {
+                    binding
+                };
+                let (codex, _incoming, _server) =
+                    refusing_codex(&temporary.path().join("next.sock"), &service, &binding).await;
+                let window = codex
+                    .reconcile_history(turn_one_of(&turn), 0)
+                    .await
+                    .unwrap();
+                codex
+                    .hydrate_active_turn(window.newest_turn())
+                    .await
+                    .unwrap();
+                codex.record_session_ready(None).await.unwrap();
+
+                let page = newest_page(&service, &binding).await;
+                assert!(!says_unconfirmed(&page), "{case}: {:?}", page.rows);
+                assert_eq!(turn_ends(&page), Vec::from_iter(end), "{case}");
+                let prompts = page.rows.iter().filter(|row| {
+                    matches!(&row.item.body, AgentTimelineItemBodyV1::Message { role, .. }
+                        if *role == AgentTimelineMessageRoleV1::User)
+                });
+                assert_eq!(prompts.count(), 1, "{case}");
+                let reason = |page: &dure_app::AgentTimelinePageV1| {
+                    page.latest_failure
+                        .as_ref()
+                        .map(|failure| format!("TurnFailed {}", failure.reason.as_token()))
+                };
+                let running = page.active_turn.as_ref().map(|turn| turn.turn_id.as_str());
+                match end {
+                    Some(end) => {
+                        assert_eq!(running, None, "{case}");
+                        let failure = end.starts_with("TurnFailed").then(|| end.to_owned());
+                        assert_eq!(reason(&page), failure, "{case}");
+                        assert_eq!(told_failure(&page).is_some(), failure.is_some(), "{case}");
+                    }
+                    None => {
+                        assert_eq!(running, Some("dure-turn"), "{case}");
+                        assert_eq!(reason(&page), None, "{case}");
+                        let mut done = turn.clone();
+                        done["status"] = json!("failed");
+                        done["error"] = json!({ "message": "limit",
+                            "codexErrorInfo": "usageLimitExceeded" });
+                        for item in done["items"].as_array_mut().unwrap() {
+                            if item["type"] == "commandExecution" {
+                                item["status"] = json!("completed");
+                            }
+                        }
+                        codex
+                            .handle_incoming(answer_event(
+                                "turn/completed",
+                                json!({ "turn": done }),
+                            ))
+                            .await
+                            .unwrap();
+                        let page = newest_page(&service, &binding).await;
+                        assert_eq!(page.active_turn, None, "{case}");
+                        assert_eq!(turn_ends(&page), ["TurnFailed usage_limit"], "{case}");
+                        assert_eq!(
+                            reason(&page).as_deref(),
+                            Some("TurnFailed usage_limit"),
+                            "{case}"
+                        );
+                        continue;
+                    }
+                }
+
+                // Reading it again tells nothing twice: the one event that
+                // says the history was read, and no other.
+                let before = codex_cursor(&service, &binding).await;
+                codex
+                    .reconcile_history(turn_one_of(&turn), 0)
+                    .await
+                    .unwrap();
+                assert_eq!(codex_cursor(&service, &binding).await, before + 1, "{case}");
+                let again = newest_page(&service, &binding).await;
+                assert_eq!(again.rows, page.rows, "{case}");
+            }
+        }
+    }
+
+    async fn codex_cursor(
+        service: &AgentConversationService<crate::SqliteDomainStore>,
+        binding: &AgentInteractionBindingV1,
+    ) -> i64 {
+        service
+            .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+            .await
+            .unwrap()
+            .committed_through_sequence
+    }
+
+    /// The backend ended while it waited for Codex's answer to a start. The
+    /// history its successor reads names the message, so nothing says that
+    /// its delivery is not confirmed; a history without it changes nothing.
+    #[tokio::test]
+    async fn a_start_no_one_heard_of_is_confirmed_by_the_history_that_names_it() {
+        for named in [true, false] {
             let (temporary, service, binding) =
                 conversation_fixture("codex", "thread-history").await;
+            let path = temporary.path().join("domain.sqlite");
+            let store = crate::SqliteDomainStore::open(&path).await.unwrap();
             let intent = AgentStartTurnIntentV1 {
                 schema_version: 1,
                 interaction_session_id: binding.interaction_session_id.clone(),
@@ -2250,41 +2428,78 @@ mod tests {
                 input: "Prompt 1".into(),
                 requested_at_ms: now_ms().unwrap(),
             };
-            let (first, _first_incoming, _first_server) =
-                refusing_codex(&temporary.path().join("first.sock"), &service, &binding).await;
-            let error = service.start_turn(&first, &intent, None).await.unwrap_err();
-            let page = newest_page(&service, &binding).await;
-            let unconfirmed = |page: &dure_app::AgentTimelinePageV1| {
-                page.rows.iter().any(|row| {
-                    matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
-                        if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                })
+            store.record_agent_turn_intent(&intent, None).await.unwrap();
+            let (codex, _incoming, _server) =
+                refusing_codex(&temporary.path().join("next.sock"), &service, &binding).await;
+            let turn = if named {
+                dure_turn("inProgress", None)
+            } else {
+                answering_turn("completed", None)
             };
-            assert!(unconfirmed(&page), "{error:?} {:?}", page.rows);
-            assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
-
-            let replacement = replace_runtime(&service, &binding, "codex-relaunched").await;
-            let (relaunched, _incoming, _server) = refusing_codex(
-                &temporary.path().join("relaunched.sock"),
-                &service,
-                &replacement,
-            )
-            .await;
-            let mut turn = answering_turn(status, None);
-            turn["items"][0]["clientId"] = json!("dure-message");
-            relaunched
-                .reconcile_history(
-                    json!({ "thread": { "id": "thread-history", "turns": [turn] } }),
-                    0,
-                )
+            codex
+                .reconcile_history(turn_one_of(&turn), 0)
                 .await
                 .unwrap();
-
-            let page = newest_page(&service, &replacement).await;
-            assert!(!unconfirmed(&page), "{:?}", page.rows);
-            assert_eq!(turn_ends(&page), [end]);
-            assert!(told_failure(&page).is_none());
+            let effect = store
+                .agent_input_effect(&binding.interaction_session_id, &intent.client_message_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                effect.state == dure_app::AgentTurnEffectStateV1::Accepted,
+                named
+            );
         }
+    }
+
+    /// Codex names the message in an event before it answers the start.
+    #[tokio::test]
+    async fn an_event_that_names_an_unanswered_start_confirms_it() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let store = crate::SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
+            .await
+            .unwrap();
+        let intent = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new("dure-turn").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("dure-message").unwrap(),
+            input: "Prompt 1".into(),
+            requested_at_ms: now_ms().unwrap(),
+        };
+        store.record_agent_turn_intent(&intent, None).await.unwrap();
+        let (codex, _incoming, _server) =
+            refusing_codex(&temporary.path().join("codex.sock"), &service, &binding).await;
+        codex
+            .timeline_projection
+            .lock()
+            .await
+            .unanswered
+            .insert(intent.client_message_id.clone());
+        *codex.active_turn.lock().await = Some(ActiveTurn {
+            turn_id: intent.turn_id.clone(),
+            client_message_id: intent.client_message_id.clone(),
+            provider_turn_id: None,
+            limit_resets_at_ms: None,
+        });
+        let before = codex_cursor(&service, &binding).await;
+        for _ in 0..2 {
+            codex
+                .handle_incoming(answer_event(
+                    "item/started",
+                    json!({ "item": dure_turn("inProgress", None)["items"][0] }),
+                ))
+                .await
+                .unwrap();
+        }
+        assert_eq!(codex_cursor(&service, &binding).await, before + 1);
+        let effect = store
+            .agent_input_effect(&binding.interaction_session_id, &intent.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
     }
 
     /// What a reattach in the middle of turn 1's answer stored (#2467): the

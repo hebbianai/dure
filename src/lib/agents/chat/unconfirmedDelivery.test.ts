@@ -236,6 +236,53 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 		expect(reconcileSettledDeliveryRow(lost[3]!, settled[3]!, equal)).toBe(settled[3]);
 	});
 
+	it("settles that end also where the page began with it when the event came (#4817)", () => {
+		const pageOf = (rows: AgentTimelineRowV1[], final = rows[rows.length - 1]!.cursor.sequence) =>
+			({
+				binding: {
+					interactionSessionId: "interaction-1",
+					agentId: "agent-1",
+					providerId: "codex",
+					executionProfile: { kind: "provider_default" },
+					providerConversationRef: null,
+					runtime: { runtimeGeneration: "runtime-1", providerEpoch: "query-1" },
+					timelineEpoch: "timeline-1",
+					bindingRevision: 1,
+				},
+				rows,
+				liveText: [],
+				pendingRequests: [],
+				activeTurn: null,
+				latestFailure: null,
+				recovery: null,
+				goal: null,
+				finalCursor: { epoch: "timeline-1", sequence: final },
+				hasMore: false,
+			}) as unknown as AgentTimelinePageV1;
+		const expected = { agentId: "agent-1", interactionSessionId: "interaction-1" };
+		const evidence: Body = { type: "provider_evidence", namespace: "dure.delivery", kind: "confirmed", value: {} };
+		const [begun, message, word, end] = [
+			started(),
+			said("fix the build", "first"),
+			unconfirmed("first"),
+			row({ type: "lifecycle", state: "turn_failed", detail: "provider_error" }, "first"),
+		];
+		const delta = pageOf([row(evidence, "first"), started()]);
+		// Only a new read knows whose end that is.
+		expect(() => convergeAgentChatDelta(pageOf([end]), delta, expected)).toThrow("agent_chat_timeline_reset_required");
+		// Another message's end needs none.
+		const other = { ...end, item: { ...end.item, clientMessageId: "second" } };
+		expect(convergeAgentChatDelta(pageOf([other]), delta, expected).rows[0]).toBe(other);
+		// The rows above were read once the store had settled them, before the
+		// event reached this page.
+		const older = pageOf([begun, message, { ...word, item: { ...word.item, body: evidence } }], 1);
+		const whole = convergeAgentChatHistory(pageOf([end]), pageOf([end]), older, expected);
+		const settled = convergeAgentChatDelta(whole, delta, expected).rows.map(({ item: { body } }) =>
+			body.type === "lifecycle" ? body.state : body.type === "provider_evidence" ? body.kind : body.type,
+		);
+		expect(settled).toEqual(["turn_started", "message", "confirmed", "confirmed", "confirmed", "turn_started"]);
+	});
+
 	it("clears the unconfirmed line and waiting fallback when a live delta confirms delivery", () => {
 		const initialRows = [
 			started(),
