@@ -4,7 +4,14 @@
 // src/lib/dictation, behind a provider it can be handed another of.
 import { invoke } from "@tauri-apps/api/core";
 
+export interface DictationWords {
+	settled: string;
+	provisional: string;
+}
+
 export interface DictationStatusWire {
+	/** Only the window and turn following this recording receive its words. */
+	words?: DictationWords | null;
 	model: "missing" | "downloading" | "ready";
 	/** How long the model's file is. */
 	modelBytes: number;
@@ -28,7 +35,7 @@ export interface DictationTranscriptWire {
 	language: string | null;
 }
 
-export const dictationStatus = () => invoke<DictationStatusWire>("dictation_status");
+export const dictationStatus = (turn?: number) => invoke<DictationStatusWire>("dictation_status", { turn });
 
 /** Starts the download and returns at once; `dictationStatus` says how far it is. */
 export const dictationModelDownload = () => invoke<void>("dictation_model_download");
