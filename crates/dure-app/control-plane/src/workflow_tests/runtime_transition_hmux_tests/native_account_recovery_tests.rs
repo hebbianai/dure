@@ -2843,6 +2843,199 @@ fn asked_for_semicolons() -> serde_json::Value {
         "message": { "role": "user", "content": "Export as CSV with semicolons." } })
 }
 
+/// Allows the fixture's terminals to go on by themselves with the Codex login
+/// of `ask`, or takes that back.
+async fn terminals_go_on(
+    fixture: &ClaudeAtALimit,
+    ask: &agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1,
+    allowed: bool,
+) {
+    let Some(AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation: Some(credential_generation),
+    }) = ask.target_execution_profile.clone()
+    else {
+        unreachable!("a registered login")
+    };
+    let store = &fixture.state.store;
+    let provider_id = ProviderIdV1::new("claude").unwrap();
+    let now = store
+        .provider_recovery_policy(&provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let account = ProviderRecoveryAccountV1 {
+        profile: ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            reference_id,
+            credential_generation,
+        },
+        name: "Codex".into(),
+    };
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id,
+                expected_revision: now.revision,
+                idempotency_key: format!("terminals-{}", now.revision),
+                enabled: false,
+                accounts: Vec::new(),
+                continue_after_reset: false,
+                groups: Vec::new(),
+                go_on_with: None,
+                terminals_go_on_with: Some(allowed.then_some(account).into_iter().collect()),
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+}
+
+/// The Agent's next turn stops at the limit too: a new failure of its Host.
+async fn stops_at_the_limit_again(fixture: &ClaudeAtALimit) {
+    // The Host's clock says when, to the millisecond.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    state_reporter::report_conversation(
+        &fixture.hmux,
+        &fixture.source,
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        true,
+        Some(CONVERSATION),
+    );
+    state_reporter::report_turn_failure(
+        &fixture.hmux,
+        &fixture.source,
+        Some(AgentTurnFailure::UsageLimit),
+    );
+}
+
+/// What `agent_recovery.waits` says holds the Agent.
+async fn held(state: &ServiceState, agent_id: &AgentIdV1) -> Option<String> {
+    let waits = crate::provider_recovery_api::invoke(
+        state,
+        "agent_recovery.waits",
+        &json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    waits["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["agentId"] == agent_id.as_str())
+        .map(|entry| entry["held"].as_str().unwrap().to_owned())
+}
+
+/// Once its person allowed it, a Claude terminal at its limit goes on in a
+/// Codex terminal by itself (#2857): not for a stop from before that, and not
+/// while text stands unsent in it, which says why it waits.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_goes_on_in_codexs_terminal_by_itself_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("provider-by-itself", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let (state, agent_id) = (&fixture.state, &fixture.agent_id);
+    let original = fixture.hmux.session(&fixture.source);
+    let stays = || {
+        let running = fixture.hmux.session(&fixture.source);
+        assert!(running.same_generation(&original));
+        assert_eq!(fixture.hmux.requests().len(), 1);
+    };
+    fixture.write_records(&[
+        asked_for_semicolons(),
+        json!({ "type": "assistant", "sessionId": CONVERSATION, "isApiErrorMessage": true,
+            "error": "rate_limit",
+            "message": { "role": "assistant", "stop_reason": "stop_sequence", "content": [
+                { "type": "text", "text": "You've hit your session limit · resets 4pm" }] } }),
+    ]);
+    // It stopped before its person allowed that.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    terminals_go_on(&fixture, &ask(), true).await;
+    let _ = agent_recovery::advance(state, agent_id).await;
+    stays();
+
+    stops_at_the_limit_again(&fixture).await;
+    let controller = hmux_client::LocalSessionCatalog::new(&fixture.hmux.discovery)
+        .open(&hmux_client::SessionSelector::new(
+            &fixture.source.session_id,
+            Some(fixture.source.workspace_id.clone()),
+        ))
+        .unwrap();
+    controller.send_input(b"ab".to_vec()).unwrap();
+    for _ in 0..2 {
+        let waits = agent_recovery::advance(state, agent_id).await;
+        assert!(
+            matches!(waits, Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_))),
+            "{waits:?}"
+        );
+        assert_eq!(held(state, agent_id).await.as_deref(), Some("unsent_text"));
+        stays();
+    }
+
+    controller.send_input(b"\x7f\x7f".to_vec()).unwrap();
+    let moved = agent_recovery::advance(state, agent_id).await;
+    assert_eq!(held(state, agent_id).await, None, "{moved:?}");
+    RealHmux::assert_exited(&original).await;
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.len(), 2, "{moved:?}");
+    assert_eq!(requests[1].provider_id.as_str(), "codex");
+    let typed = fixture.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    typed[0].validate().unwrap();
+    assert!(typed[0].handoff.contains("Export as CSV with semicolons."));
+    assert!(!typed[0].handoff.contains("the person moved it to Codex"));
+    let receipt = &inspect(state, agent_id).await["receipt"];
+    assert_eq!(receipt["movedFromProvider"], "claude");
+    assert_eq!(receipt["continuesTurnStoppedBy"], "usage_limit");
+    assert!(receipt["scheduleNotice"].is_null());
+
+    // Nothing more happens for the same stop.
+    let _ = agent_recovery::advance(state, agent_id).await;
+    assert_eq!(fixture.hmux.requests().len(), 2);
+    assert_eq!(fixture.prompts.requests().len(), 1);
+    fixture.close("provider-by-itself").await;
+}
+
+/// The permission taken back while the move waits for unsent text ends the
+/// move: once the text is gone, the terminal is as it was.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_permission_taken_back_ends_a_waiting_move_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("provider-taken-back", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let (state, agent_id) = (&fixture.state, &fixture.agent_id);
+    let original = fixture.hmux.session(&fixture.source);
+    fixture.write_records(&[asked_for_semicolons()]);
+    terminals_go_on(&fixture, &ask(), true).await;
+    stops_at_the_limit_again(&fixture).await;
+    let controller = hmux_client::LocalSessionCatalog::new(&fixture.hmux.discovery)
+        .open(&hmux_client::SessionSelector::new(
+            &fixture.source.session_id,
+            Some(fixture.source.workspace_id.clone()),
+        ))
+        .unwrap();
+    controller.send_input(b"ab".to_vec()).unwrap();
+    let _ = agent_recovery::advance(state, agent_id).await;
+    assert_eq!(held(state, agent_id).await.as_deref(), Some("unsent_text"));
+
+    terminals_go_on(&fixture, &ask(), false).await;
+    controller.send_input(b"\x7f\x7f".to_vec()).unwrap();
+    let _ = agent_recovery::advance(state, agent_id).await;
+    assert_eq!(held(state, agent_id).await, None);
+    assert!(
+        fixture
+            .hmux
+            .session(&fixture.source)
+            .same_generation(&original)
+    );
+    assert_eq!(fixture.hmux.requests().len(), 1);
+    assert!(fixture.prompts.requests().is_empty());
+    fixture.close("provider-taken-back").await;
+}
+
 /// A Claude terminal at its limit goes on in a Codex terminal by its person's
 /// own act (#2857): refused, with nothing stopped, while its conversation
 /// can't be read, and else handed over once from the transcript.

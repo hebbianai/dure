@@ -2677,6 +2677,141 @@ mod native {
         assert_eq!(rows(&store, "1").await, 0);
     }
 
+    fn allowed_elsewhere() -> Vec<ProviderRecoveryAccountV1> {
+        going_on(policy()).go_on_with.unwrap()
+    }
+
+    /// With both switches off, a terminal Agent goes on elsewhere by the
+    /// terminals' own list alone (#2857): at a limit, and only one it stopped
+    /// at since that list was allowed, whenever that is observed.
+    #[tokio::test]
+    async fn a_terminal_goes_on_elsewhere_by_its_own_list_from_its_own_start() {
+        let limit = AgentTurnFailureReasonV1::UsageLimit;
+        let signed_out = AgentTurnFailureReasonV1::AuthenticationFailed;
+        // The policy is saved at 100, the failure observed at 200.
+        for (name, chats, terminals, reason, stopped_at_ms, moves) in [
+            ("allowed", false, true, limit, Some(150), true),
+            ("chats", true, false, limit, Some(150), false),
+            ("signed-out", false, true, signed_out, Some(150), false),
+            ("earlier", false, true, limit, Some(99), false),
+            ("unknown", false, true, limit, None, false),
+        ] {
+            let root = TempDir::new().unwrap();
+            let store = native_store(
+                &root.path().join("store.sqlite"),
+                AgentInteractionProfileV1::NativeCli,
+                ProviderRecoveryPolicyPutV1 {
+                    enabled: false,
+                    accounts: Vec::new(),
+                    go_on_with: chats.then(allowed_elsewhere),
+                    terminals_go_on_with: terminals.then(allowed_elsewhere),
+                    ..policy()
+                },
+            )
+            .await;
+            let candidates = store.agent_native_recovery_candidates(None, 10).await;
+            assert_eq!(candidates.unwrap().len(), usize::from(terminals), "{name}");
+            let native = AgentNativeTurnFailureV1 {
+                stopped_at_ms,
+                ..failure(reason, "attention-3")
+            };
+            let attempt = prepare_native(&store, &native).await;
+            assert_eq!(attempt.is_some(), moves, "{name}");
+            let target = attempt.and_then(|attempt| attempt.target);
+            assert_eq!(
+                target.map(|target| target.profile.provider_id),
+                moves.then(other_provider),
+                "{name}"
+            );
+        }
+    }
+
+    /// Terminals allowed long after Chats: one that stopped in between stays
+    /// on its own provider and waits for its reset, and no other start moves.
+    #[tokio::test]
+    async fn a_terminal_that_stopped_before_terminals_were_allowed_stays() {
+        let root = TempDir::new().unwrap();
+        let chats = ProviderRecoveryPolicyPutV1 {
+            enabled: false,
+            continue_after_reset: true,
+            go_on_with: Some(allowed_elsewhere()),
+            ..only_the_source_account()
+        };
+        let store = native_store(
+            &root.path().join("store.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            chats.clone(),
+        )
+        .await;
+        let both = store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    expected_revision: 1,
+                    idempotency_key: "terminals-too".into(),
+                    terminals_go_on_with: Some(allowed_elsewhere()),
+                    ..chats
+                },
+                180,
+            )
+            .await
+            .unwrap();
+        assert_eq!(both.activated_at_ms, Some(100));
+        assert_eq!(both.terminals_go_on_since_ms, Some(180));
+        let at = |stopped_at_ms, attention: &str| AgentNativeTurnFailureV1 {
+            stopped_at_ms: Some(stopped_at_ms),
+            limit_resets_at_ms: Some(5 * 60 * 60 * 1000),
+            ..failure(AgentTurnFailureReasonV1::UsageLimit, attention)
+        };
+        let earlier = prepare_native(&store, &at(150, "attention-3")).await.unwrap();
+        assert_eq!(earlier.target, None);
+        assert!(earlier.resume_at_ms.is_some());
+        let later = prepare_native(&store, &at(190, "attention-4")).await.unwrap();
+        assert_eq!(later.target.unwrap().profile.provider_id, other_provider());
+    }
+
+    /// A move that waited until the limit had reset is none any more: the
+    /// Agent goes on with its own provider.
+    #[tokio::test]
+    async fn a_terminal_stays_once_its_limit_has_reset() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("store.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            ProviderRecoveryPolicyPutV1 {
+                enabled: false,
+                continue_after_reset: true,
+                terminals_go_on_with: Some(allowed_elsewhere()),
+                ..only_the_source_account()
+            },
+        )
+        .await;
+        let resets_at_ms = 60 * 60 * 1000;
+        let native = AgentNativeTurnFailureV1 {
+            stopped_at_ms: Some(150),
+            limit_resets_at_ms: Some(resets_at_ms),
+            ..failure(AgentTurnFailureReasonV1::UsageLimit, "attention-3")
+        };
+        let attempt = prepare_native(&store, &native).await.unwrap();
+        assert!(attempt.target.is_some());
+        let look = async |at_ms| {
+            store
+                .reselect_agent_recovery_target(
+                    &attempt.attempt_id,
+                    &AgentRecoverySetAsideV1::default(),
+                    &[],
+                    None,
+                    at_ms,
+                    None,
+                )
+                .await
+                .unwrap()
+        };
+        assert!(look(resets_at_ms - 1).await.other_provider().is_some());
+        let over = look(resets_at_ms).await;
+        assert!(over.target().is_none() && over.stopped().is_none());
+        assert!(over.resume_at_ms().is_some());
+    }
+
     #[tokio::test]
     async fn a_native_limit_without_another_account_is_saved_exhausted() {
         let root = TempDir::new().unwrap();

@@ -61,10 +61,23 @@ export interface ScheduleNotice {
 	readonly handover?: true;
 }
 
+/** The move of a terminal agent to the provider it runs on now (#2857), while
+ * its new session misses nothing. A Chat's timeline says its own. */
+export interface ProviderMoveNotice {
+	readonly state: "moved";
+	/** There is nothing to tell again. */
+	readonly revision: 0;
+	readonly from: Provider;
+	readonly to: Provider;
+	/** Why the turn it goes on with had stopped. */
+	readonly stoppedBy?: TurnFailureReason;
+	readonly executionProfile: AgentExecutionProfileV1;
+}
+
 export interface NativeRuntimeTransitionProjectionV1
 	extends RuntimeTransitionProjectionV1 {
 	interactionProfile: "native_cli";
-	scheduleNotice?: ScheduleNotice;
+	scheduleNotice?: ScheduleNotice | ProviderMoveNotice;
 	sessionId: string;
 	workspaceId: string;
 	launchIdempotencyKey: string | null;

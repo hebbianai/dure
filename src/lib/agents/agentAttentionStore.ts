@@ -60,6 +60,9 @@ export interface AgentRecoveryFacts {
   readonly unknown: Record<string, true>;
   /** agentId → why recovery keeps a waiting Agent on its own account. */
   readonly held?: Record<string, RecoveryHold>;
+  /** The terminal Agents whose move to another provider waits until their
+   *  person sent or cleared the text typed there (#2857). */
+  readonly movesHeldForText?: Record<string, true>;
   /** agentId → whether recovery keeps the Agent on its account at its next
    *  limit (a person's pin, or an account not on the recovery list), for
    *  each Agent whose backend lists it. Absent for the rest: not known. */
@@ -144,6 +147,7 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → why its backend's recovery keeps the waiting Agent on its
    *  own account, as that backend last reported. */
   recoveryHeld: Record<string, RecoveryHold>;
+  movesHeldForText: Record<string, true>;
   /** agentId → whether recovery keeps the Agent on its account, as its
    *  backend last listed; absent while that is not known. */
   recoveryKept: Record<string, boolean>;
@@ -285,6 +289,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   signedOutSwitches: {},
   recoveryUnknown: {},
   recoveryHeld: {},
+  movesHeldForText: {},
   recoveryKept: {},
   limitMoves: [],
   limitRecovery: {},
@@ -298,6 +303,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     signedOutSwitches,
     unknown,
     held = {},
+    movesHeldForText = {},
     kept = {},
     limitsReached = {},
     chatLimits = {},
@@ -323,6 +329,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       }
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
+      if (!sameRecord(s.movesHeldForText, movesHeldForText)) next.movesHeldForText = movesHeldForText;
       if (!sameRecord(s.recoveryKept, kept)) next.recoveryKept = kept;
       const nextLimits = stabilizeLimitsReached(s.recoveryLimits, limitsReached);
       if (nextLimits) {
@@ -480,6 +487,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
         recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
+        movesHeldForText: filterKeys(s.movesHeldForText, aliveAgentIds),
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
         chatLimits: filterKeys(s.chatLimits, aliveAgentIds),

@@ -23,7 +23,7 @@ export type BackendLoginRegistry = Pick<
 	"profiles" | "policy" | "logins" | "names"
 > &
 	Partial<
-		Pick<RecoverySettingsSnapshot, "agentRan" | "blockedProfiles" | "goOnWith">
+		Pick<RecoverySettingsSnapshot, "agentRan" | "blockedProfiles" | "goOnWith" | "terminalsGoOnWith">
 	>;
 
 interface Entry {

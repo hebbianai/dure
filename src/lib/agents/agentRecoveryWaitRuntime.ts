@@ -9,12 +9,13 @@
 // the store says which. Panes never poll, and nothing here starts, stops or
 // answers a recovery; a change made from here, such as a pin, asks for a
 // read now (`refreshAgentRecovery`) instead of waiting for the backstop.
-import type {
-	RecoveryFault,
-	RecoveryFaultOver,
-	RecoveryHold,
-	RecoveryLimitReached,
-	SignedOutSwitch,
+import {
+	HELD_FOR_UNSENT_TEXT,
+	type RecoveryFault,
+	type RecoveryFaultOver,
+	type RecoveryHold,
+	type RecoveryLimitReached,
+	type SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentRecoveryFacts,
@@ -213,6 +214,7 @@ export function mergeRecoveryWaits(
 	} satisfies AgentRecoveryFacts;
 	const limitRecovery: NonNullable<AgentRecoveryFacts["limitRecovery"]> = {};
 	const held: Record<string, RecoveryHold> = {};
+	const movesHeldForText: Record<string, true> = {};
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, RecoveryLimitReached> = {};
 	const chatLimits: Record<string, RecoveryLimitReached> = {};
@@ -253,7 +255,8 @@ export function mergeRecoveryWaits(
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
 		if (wait && fault) faults[agentId] = fault;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
-		if (wait && hold) held[agentId] = hold.held;
+		if (hold?.held === HELD_FOR_UNSENT_TEXT) movesHeldForText[agentId] = true;
+		else if (wait && hold) held[agentId] = hold.held;
 		// A backend that predates `kept` keeps only the Agents it pinned.
 		const keeps = report.lists.kept ?? report.lists.pinned;
 		// Passing-fault classification (`faultProviders` / `faultsOver`) covers
@@ -288,6 +291,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(limitRecovery).length ? { limitRecovery } : {}),
 		...(limitMoves.length ? { limitMoves } : {}),
 		...(Object.keys(held).length ? { held } : {}),
+		...(Object.keys(movesHeldForText).length ? { movesHeldForText } : {}),
 		...(Object.keys(kept).length ? { kept } : {}),
 		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
 		...(Object.keys(chatLimits).length ? { chatLimits } : {}),

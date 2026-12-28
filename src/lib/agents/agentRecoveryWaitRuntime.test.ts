@@ -195,6 +195,17 @@ describe("recovery waits", () => {
 		});
 	});
 
+	it("says that a move waits for unsent text, which is no wait of the Agent's (#2857)", () => {
+		const facts = mergeRecoveryWaits(
+			{ agents: [terminal("a")], projects: [project] },
+			new Map([
+				["local", report({ ...lists([]), held: [{ agentId: "a", held: "unsent_text" }] }, ["a"])],
+			]),
+		);
+		expect(facts.movesHeldForText).toEqual({ a: true });
+		expect(facts.held).toBeUndefined();
+	});
+
 	it("knows each Agent's pin only from a backend that lists them", () => {
 		const state = {
 			agents: [terminal("a"), terminal("b"), chat("c", "team")],

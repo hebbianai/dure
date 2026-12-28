@@ -16,7 +16,9 @@ const NOTICE_TEXT = {
 // dismissed session per agent, never the message or its delivery state.
 const useDismissed = create<Record<string, string>>(() => ({}));
 
-export function useScheduleNotice(agent: Agent | undefined, name: string) {
+/** What `agent`'s last move left to say on its current session, until its
+ * person closed it. */
+function useMoveNotice(agent: Agent | undefined) {
 	const profile = agent && managedBackendProfileId(agent);
 	const notice = useStore((state) => agent && profile ? state.sessionScheduleNotices[agent.sessionId]?.[profile] : undefined);
 	const key = JSON.stringify(["work-schedule-dismissed", profile, agent?.id]);
@@ -29,18 +31,38 @@ export function useScheduleNotice(agent: Agent | undefined, name: string) {
 		(dismissed ?? readPresentationItem(browserLocalStorage(), key)) === binding.sessionId
 	) return undefined;
 
-	const expectedTerminalEpoch = binding.stopFence.terminalEpoch;
 	return {
-		owner: notice.ownerKey,
-		message: t(NOTICE_TEXT[notice.handover ? "handover" : "schedule"][notice.state], { name }),
+		profile,
+		notice,
+		expectedTerminalEpoch: binding.stopFence.terminalEpoch,
 		dismiss() {
 			useDismissed.setState({ [key]: binding.sessionId });
 			const storage = browserLocalStorage();
 			if (storage) writePresentationItem(storage, key, binding.sessionId);
 		},
+	};
+}
+
+/** Its new session wasn't told something it needs. */
+export function useScheduleNotice(agent: Agent | undefined, name: string) {
+	const shown = useMoveNotice(agent);
+	if (!agent || !shown || shown.notice.state === "moved") return undefined;
+	const { profile, notice, expectedTerminalEpoch, dismiss } = shown;
+	return {
+		owner: notice.ownerKey,
+		message: t(NOTICE_TEXT[notice.handover ? "handover" : "schedule"][notice.state], { name }),
+		dismiss,
 		retry: () => sendNativeAgentPrompt(
 			{ agentId: agent.id, backendProfileId: profile, expectedTerminalEpoch },
 			{ retryScheduleNoticeRevision: notice.revision, selectionRevision: notice.selectionRevision, routeAuthority: notice.routeAuthority },
 		),
 	};
+}
+
+/** It goes on with another provider, and its new session knows with what. */
+export function useProviderMoveNotice(agent: Agent | undefined) {
+	const shown = useMoveNotice(agent);
+	return shown?.notice.state === "moved"
+		? { profile: shown.profile, move: shown.notice, dismiss: shown.dismiss }
+		: undefined;
 }
