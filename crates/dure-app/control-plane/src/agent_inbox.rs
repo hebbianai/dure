@@ -545,10 +545,10 @@ pub(crate) async fn withdraw_all(
                 continue;
             }
             if again.is_some() {
-                let given = store.agent_input_effect(&session, &input.client_message_id);
-                let given = given.await.map_err(|_| "agent_queue_store_failed")?;
-                let alone = given.is_some_and(|given| {
-                    dure_app::cut_notice_messages(&given.intent.input).len() < 2
+                let kept = store.inspect_agent_input(&session, &input.client_message_id);
+                let kept = kept.await.map_err(|_| "agent_queue_store_failed")?;
+                let alone = kept.is_some_and(|kept| {
+                    dure_app::cut_notice_messages(&kept.intent().input).len() < 2
                 });
                 if !alone {
                     continue;
