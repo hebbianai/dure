@@ -267,6 +267,32 @@ impl Listed {
         ]
         .map(|fact| row.get(fact).is_some())
     }
+
+    /// The person deletes their message `seq`, and the route passes.
+    async fn delete(&self, seq: u64) {
+        let delete = dure_team::host::Command::Delete {
+            conversation: self.dm.clone(),
+            seq,
+            signed: None,
+        };
+        let done = personal::command(&self.chat.state, None, &delete)
+            .await
+            .unwrap();
+        assert_eq!(done["reply"]["reply"], "done", "{done}");
+        pass(
+            &self.chat.state,
+            &self.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The number of the conversation's newest message.
+    async fn newest(&self) -> u64 {
+        self.row().await["newest"]["seq"].as_u64().unwrap()
+    }
 }
 
 /// The Work list's row says so where nobody knows whether the agent has
@@ -345,6 +371,41 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
     let runtimes = &chat.state.agent_conversation_runtimes;
     assert!(runtimes.retire(session, &binding.runtime).unwrap());
     assert_eq!(listed.says().await, [true, false, false]);
+}
+
+/// What the person deleted says nothing in the list, as the conversation
+/// says nothing under it. The row read the delivery of the conversation's
+/// newest message whatever had become of that message, and kept saying that
+/// it waits, or that nobody knows whether it arrived, of one that was gone
+/// (#3633). What they wrote before it still counts.
+#[tokio::test]
+async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    // One that waits in the agent's queue, taken back.
+    listed.write("waits").await;
+    assert_eq!(listed.says().await, [false; 3]);
+    listed.delete(listed.newest().await).await;
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One whose hand-over got no answer.
+    listed.write("first").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    let first = listed.newest().await;
+    assert_eq!(listed.says().await, [true, false, false]);
+    // A later one that waits, taken back: the first one's word stays.
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("second").await;
+    listed.delete(listed.newest().await).await;
+    assert_eq!(listed.says().await, [true, false, false]);
+    // The first one deleted too: nothing of theirs is left to speak of.
+    listed.delete(first).await;
+    assert_eq!(listed.says().await, [false, false, true]);
 }
 
 /// The row says it too of a message its provider took and ended without
