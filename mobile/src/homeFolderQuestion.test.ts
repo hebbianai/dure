@@ -67,6 +67,14 @@ describe("the folder card", () => {
 		expect(buttonsOf(card)).toEqual([t("home.folderAsk.dontTrust"), t("home.folderAsk.trust")]);
 	});
 
+	it("says for a move that it waits for the answer, not that an agent starts", () => {
+		const { asked_by: _, ...own } = asked;
+		const said = draw([{ ...own, provider_id: "codex", provider_name: "Codex", moves: true }]).textContent;
+		const agent = asked.agent_name;
+		expect(said).toContain(t("home.folderAsk.forMove", { agent, provider: "Codex" }));
+		expect(said).not.toContain(t("home.folderAsk.forAgent", { agent }));
+	});
+
 	it("says a Codex answer reaches the accounts only for the person's own login", () => {
 		const codex = { ...asked, provider_id: "codex", provider_name: "Codex" };
 		const said = (question: HubFolderQuestion) =>

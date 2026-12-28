@@ -572,6 +572,8 @@ export const ko: Record<string, string> = {
   "home.folderAsk.dontTrust": "신뢰 안 함",
   "home.folderAsk.pausesSchedule": "신뢰하지 않으면 이 일정도 일시정지됩니다.",
   "home.folderAsk.notStarted": "{folder} 폴더를 신뢰하지 않아 {agent} 에이전트를 시작하지 않았습니다.",
+  "home.folderAsk.forMove": "{agent} 에이전트를 {provider}(으)로 옮기려면 답이 필요합니다",
+  "home.folderAsk.notMoved": "{folder} 폴더를 신뢰하지 않아 {agent} 에이전트를 {provider}(으)로 옮기지 않았습니다.",
   "home.folderAsk.schedulePaused": "{folder} 폴더를 신뢰하지 않아 {schedule} 일정을 일시정지했습니다.",
   "home.folderAsk.notTrusted": "Dure가 이 폴더를 신뢰하도록 하지 못해 에이전트가 계속 기다립니다. 컴퓨터에서 답하세요.",
   "home.folderAsk.unconfirmed": "제때 답을 확인하지 못했습니다. 이 질문이 남아 있으면 다시 답하세요.",

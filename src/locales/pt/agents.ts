@@ -811,6 +811,7 @@ export const agents: Record<string, string> = {
 		"Onde o agente é executado, o Codex não usa a pasta da conta “{account}”, então nada foi alterado.",
 	"agents.move.unsentText": "Há texto não enviado no terminal de {name}. Envie ou apague o texto e depois continue com {to}.",
 	"agents.move.conversationUnread": "O Dure não consegue ler a conversa do {from} deste agente, então o {to} começaria sem ela.",
+	"agents.move.asksFolder": "O Dure pergunta primeiro se {to} pode confiar nesta pasta. {name} continua no {from} até você responder.",
 	"agents.move.stays": "{name} continua no {from}.",
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
 	"agents.accountSwitch.accountFolder":
@@ -1013,6 +1014,10 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.startedFromPhone": "{agent} foi iniciado porque você confiou em {folder} pelo {phone}.",
 	"agents.folderTrust.stillUntrusted": "{provider} ainda não confia em {folder}, então o agente continua aguardando.",
 	"agents.folderTrust.startFailed": "Você confiou na pasta, mas {agent} não pôde ser iniciado.",
+	"agents.folderTrust.forMove": "A mudança de {agent} para {provider} aguarda sua resposta",
+	"agents.folderTrust.notMoved": "{agent} não mudou para {provider} porque você não confiou em {folder}.",
+	"agents.folderTrust.movedFromPhone": "{agent} mudou para {provider} porque você confiou em {folder} pelo {phone}.",
+	"agents.folderTrust.moveFailed": "Você confiou na pasta, mas {agent} não pôde mudar para {provider}.",
 	"agents.folderTrust.failed": "O Dure não conseguiu aplicar sua resposta. {error}",
 	"agents.folderTrust.folderChanged": "A pasta mudou depois que o Dure perguntou, então nada foi marcado como confiável. Confira a pasta e responda de novo.",
 	"agents.earlierProjects.title.one": "Confiar neste projeto em {server}?",

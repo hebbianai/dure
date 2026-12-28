@@ -1049,6 +1049,8 @@ export const en: Record<string, string> = {
   "home.folderAsk.dontTrust": "Don't trust",
   "home.folderAsk.pausesSchedule": "Don't trust also pauses this schedule.",
   "home.folderAsk.notStarted": "{agent} didn't start, because you didn't trust {folder}.",
+  "home.folderAsk.forMove": "{agent}'s move to {provider} waits for your answer",
+  "home.folderAsk.notMoved": "{agent} didn't move to {provider}, because you didn't trust {folder}.",
   "home.folderAsk.schedulePaused": "The schedule {schedule} is paused, because you didn't trust {folder}.",
   "home.folderAsk.notTrusted": "Dure couldn't trust this folder, so the agent still waits. Answer on the computer.",
   "home.folderAsk.unconfirmed": "Dure couldn't confirm your answer in time. If this question stays, answer again.",

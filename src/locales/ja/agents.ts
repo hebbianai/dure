@@ -812,6 +812,7 @@ export const agents: Record<string, string> = {
 		"エージェントの実行場所で Codex がアカウント「{account}」のフォルダーを使っていないため、何も変更していません。",
 	"agents.move.unsentText": "{name} のターミナルに未送信のテキストがあります。送信するか消去してから、{to} で続けてください。",
 	"agents.move.conversationUnread": "Dure はこのエージェントの {from} の会話を読み取れないため、{to} はその会話なしで始まることになります。",
+	"agents.move.asksFolder": "{to} がこのフォルダーを信頼してよいか、Dure が先に確認します。回答するまで {name} は {from} のままです。",
 	"agents.move.stays": "{name} は {from} に残ります。",
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
 	"agents.accountSwitch.accountFolder":
@@ -1014,6 +1015,10 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.startedFromPhone": "{phone} で {folder} を信頼したため、{agent} を開始しました。",
 	"agents.folderTrust.stillUntrusted": "{provider} はまだ {folder} を信頼していないため、エージェントは待機を続けます。",
 	"agents.folderTrust.startFailed": "フォルダーは信頼されましたが、{agent} を開始できませんでした。",
+	"agents.folderTrust.forMove": "{agent} の {provider} への移動は、あなたの回答を待っています",
+	"agents.folderTrust.notMoved": "{folder} を信頼しなかったため、{agent} は {provider} に移動しませんでした。",
+	"agents.folderTrust.movedFromPhone": "{phone} で {folder} を信頼したため、{agent} は {provider} に移動しました。",
+	"agents.folderTrust.moveFailed": "フォルダーは信頼されましたが、{agent} を {provider} に移動できませんでした。",
 	"agents.folderTrust.failed": "回答を処理できませんでした。{error}",
 	"agents.folderTrust.folderChanged": "Dure が確認したあとにフォルダーが変わったため、何も信頼していません。フォルダーを確認してから、もう一度答えてください。",
 	"agents.earlierProjects.title.one": "{server} のこのプロジェクトを信頼しますか？",

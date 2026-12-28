@@ -816,6 +816,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 		"Where the agent runs, Codex doesn't use the folder of “{account}”, so nothing was changed.",
 	"agents.move.unsentText": "You have unsent text in {name}'s terminal. Send or clear it, then go on with {to}.",
 	"agents.move.conversationUnread": "Dure can't read this agent's {from} conversation, so {to} would start without it.",
+	"agents.move.asksFolder": "Dure first asks you whether {to} may trust this folder. {name} stays on {from} until you answer.",
 	"agents.move.stays": "{name} stays on {from}.",
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.accountFolder":
@@ -1037,6 +1038,10 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.folderTrust.startedFromPhone": "{agent} started, because you trusted {folder} on {phone}.",
 	"agents.folderTrust.stillUntrusted": "{provider} still doesn't trust {folder}, so the agent keeps waiting.",
 	"agents.folderTrust.startFailed": "You trusted the folder, but {agent} couldn't start.",
+	"agents.folderTrust.forMove": "{agent}'s move to {provider} waits for your answer",
+	"agents.folderTrust.notMoved": "{agent} didn't move to {provider}, because you didn't trust {folder}.",
+	"agents.folderTrust.movedFromPhone": "{agent} moved to {provider}, because you trusted {folder} on {phone}.",
+	"agents.folderTrust.moveFailed": "You trusted the folder, but {agent} couldn't move to {provider}.",
 	"agents.folderTrust.failed": "Dure couldn't carry out your answer. {error}",
 	"agents.folderTrust.folderChanged": "The folder changed after Dure asked you, so nothing was trusted. Check the folder, then answer again.",
 	"agents.earlierProjects.title.one": "Trust this project on {server}?",

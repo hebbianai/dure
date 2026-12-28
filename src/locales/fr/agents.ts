@@ -811,6 +811,7 @@ export const agents: Record<string, string> = {
 		"Là où l’agent s’exécute, Codex n’utilise pas le dossier du compte «\u00a0{account}\u00a0», donc rien n’a été modifié.",
 	"agents.move.unsentText": "Du texte non envoyé se trouve dans le terminal de {name}. Envoyez-le ou effacez-le, puis continuez avec {to}.",
 	"agents.move.conversationUnread": "Dure ne peut pas lire la conversation {from} de cet agent, donc {to} commencerait sans elle.",
+	"agents.move.asksFolder": "Dure vous demande d'abord si {to} peut faire confiance à ce dossier. {name} reste sur {from} jusqu'à votre réponse.",
 	"agents.move.stays": "{name} reste sur {from}.",
 	"agents.accountSwitch.stateUnknown": "Dure ne peut pas encore savoir si l'agent est inactif, car il n'a rien signalé depuis son démarrage. Envoyez-lui un message, puis changez de compte quand il aura répondu.",
 	"agents.accountSwitch.accountFolder":
@@ -1013,6 +1014,10 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.startedFromPhone": "{agent} a démarré, car vous avez fait confiance à {folder} depuis {phone}.",
 	"agents.folderTrust.stillUntrusted": "{provider} ne fait toujours pas confiance à {folder} ; l'agent continue donc d'attendre.",
 	"agents.folderTrust.startFailed": "Vous avez fait confiance au dossier, mais {agent} n'a pas pu démarrer.",
+	"agents.folderTrust.forMove": "Le passage de {agent} à {provider} attend votre réponse",
+	"agents.folderTrust.notMoved": "{agent} n'est pas passé à {provider}, car vous n'avez pas fait confiance à {folder}.",
+	"agents.folderTrust.movedFromPhone": "{agent} est passé à {provider}, car vous avez fait confiance à {folder} depuis {phone}.",
+	"agents.folderTrust.moveFailed": "Vous avez fait confiance au dossier, mais {agent} n'a pas pu passer à {provider}.",
 	"agents.folderTrust.failed": "Dure n'a pas pu appliquer votre réponse. {error}",
 	"agents.folderTrust.folderChanged": "Le dossier a changé après la question de Dure : rien n'a été approuvé. Vérifiez le dossier, puis répondez à nouveau.",
 	"agents.earlierProjects.title.one": "Faire confiance à ce projet sur {server} ?",

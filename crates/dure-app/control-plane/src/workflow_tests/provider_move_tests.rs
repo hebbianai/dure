@@ -156,8 +156,8 @@ impl StructuredProviderRuntime for ChatRuntime {
 }
 
 /// What Codex's record says of the agent's folder.
-struct Trust {
-    given: AtomicBool,
+pub(super) struct Trust {
+    pub(super) given: AtomicBool,
     /// Whether Codex has a record that takes an answer.
     kept: AtomicBool,
 }
@@ -252,20 +252,22 @@ fn company(id: &str) -> Option<ProviderOrganizationV1> {
 /// Has `state` read both providers' logins as one person's own, from the
 /// account folders under `root`.
 #[cfg(unix)]
-pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) {
+pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) -> Arc<Trust> {
+    let trust = Trust::given();
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.to_path_buf(),
         Arc::clone(&state.store),
         Arc::new(Logins {
             claude: personal("user-claude"),
             codex: personal("user-codex"),
-            trust: Trust::given(),
+            trust: Arc::clone(&trust),
             delegate: NativeProviderCredentialProfileLaunchPreparer::new(
                 root.to_path_buf(),
                 Some(root.to_path_buf()),
             ),
         }),
     ));
+    trust
 }
 
 struct Fixture {
@@ -1418,7 +1420,7 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
     assert!(!takes(&selection));
 }
 
-async fn folder_questions(state: &ServiceState) -> Vec<Value> {
+pub(super) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
     let listed = crate::folder_questions::list(state, &json!({ "schemaVersion": 1 }));
     listed.await.unwrap()["questions"]
         .as_array()
@@ -1426,12 +1428,20 @@ async fn folder_questions(state: &ServiceState) -> Vec<Value> {
         .clone()
 }
 
-async fn answer(state: &ServiceState, question: &Value, outcome: &str) -> Value {
+async fn answered(
+    state: &ServiceState,
+    question: &Value,
+    outcome: &str,
+) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "folder-answer", "", Value::Null);
     wire.operation = crate::folder_questions::SETTLE.into();
     wire.body = json!({ "schemaVersion": 1, "operationId": question["operationId"],
         "outcome": outcome });
-    dispatch(state, &wire).await.unwrap()["receipt"]["status"].clone()
+    dispatch(state, &wire).await
+}
+
+pub(super) async fn answer(state: &ServiceState, question: &Value, outcome: &str) -> Value {
+    answered(state, question, outcome).await.unwrap()["receipt"]["status"].clone()
 }
 
 /// Trust in the folder given to Claude is none for Codex: the move asks what a
@@ -1455,7 +1465,10 @@ async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
     // Where no answer can be written there is nothing to ask.
     fixture.trust.kept.store(false, Ordering::SeqCst);
     let refused = ask("move-unread").await.unwrap_err();
-    assert_eq!(refused.code, crate::folder_questions::WAITING);
+    assert_eq!(
+        refused.code, "agent_runtime_transition_request_invalid",
+        "{refused:?}"
+    );
     assert!(folder_questions(state).await.is_empty());
     unmoved().await;
     fixture.trust.kept.store(true, Ordering::SeqCst);
@@ -1471,7 +1484,7 @@ async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
         assert_eq!(asked[0]["providerId"], "codex");
         assert_eq!(asked[0]["account"], "codex-work");
         assert_eq!(asked[0]["agentId"], "coordinator-1");
-        assert_eq!(asked[0]["movesFrom"], "claude");
+        assert_eq!(asked[0]["moves"], true);
         assert!(Path::new(asked[0]["folder"].as_str().unwrap()).is_dir());
         // A backend that starts anew still asks it.
         crate::folder_questions::forget_ended(state).await.unwrap();
@@ -1485,7 +1498,7 @@ async fn a_move_asks_whether_the_other_provider_may_trust_the_folder() {
             unmoved().await;
             assert_eq!(folder_questions(state).await.len(), 1);
             fixture.trust.given.store(true, Ordering::SeqCst);
-            assert_eq!(answer(state, &asked[0], "go_on").await, "moved");
+            assert_eq!(answer(state, &asked[0], "go_on").await, "completed");
             assert_eq!(selected_provider(state).await, "codex");
             assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 1);
         }
@@ -1517,7 +1530,7 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
         assert_eq!(asked.len(), 1, "{asked:?}");
         fixture.trust.given.store(true, Ordering::SeqCst);
         if answered {
-            assert_eq!(answer(&state, &asked[0], "go_on").await, "moved");
+            assert_eq!(answer(&state, &asked[0], "go_on").await, "completed");
             assert_eq!(selected_provider(&state).await, "codex");
             let _ = crate::agent_recovery::advance(&state, &agent()).await;
             assert_eq!(fixture.codex.opens.lock().unwrap().len(), 1);
@@ -1529,7 +1542,8 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
                  record_json = json_set(record_json, '$.attempt_id', 'later')",
             )
             .await;
-            assert_eq!(answer(&state, &asked[0], "go_on").await, "ended");
+            let late = answered(&state, &asked[0], "go_on").await;
+            assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
             assert_eq!(selected_provider(&state).await, "claude");
         }
         assert!(folder_questions(&state).await.is_empty());

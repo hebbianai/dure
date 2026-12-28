@@ -3258,6 +3258,65 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
     fixture.close("provider-move").await;
 }
 
+/// Codex may not know the folder that Claude's terminal runs in (#2857). A move,
+/// the person's own or one at a limit, asks first and leaves the terminal
+/// running; Trust alone moves it, with its handover told once.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_whose_folder_codex_may_not_trust_stays_until_answered_uses_real_hmux() {
+    use super::super::provider_move_tests::{answer, folder_questions, use_personal_logins};
+
+    let mut fixture = claude_at_a_limit("provider-folder", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let root = fixture
+        .account
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let trust = use_personal_logins(&mut fixture.state, &root);
+    trust.given.store(false, Ordering::SeqCst);
+    let (state, agent_id) = (&fixture.state, &fixture.agent_id);
+    let original = fixture.hmux.session(&fixture.source);
+    let stays = || {
+        let running = fixture.hmux.session(&fixture.source);
+        assert!(running.same_generation(&original));
+        assert_eq!(fixture.hmux.requests().len(), 1);
+    };
+    fixture.write_records(&[asked_for_semicolons()]);
+
+    let refused = agent_runtime_transition_apply::apply(state, "move-untrusted", ask())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, crate::folder_questions::WAITING);
+    let asked = folder_questions(state).await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["providerId"], "codex");
+    assert_eq!(answer(state, &asked[0], "end").await, "ended");
+    assert!(folder_questions(state).await.is_empty());
+    stays();
+
+    terminals_go_on(&fixture, &ask(), true, Vec::new()).await;
+    stops_at_the_limit_again(&fixture).await;
+    for _ in 0..3 {
+        let _ = agent_recovery::advance(state, agent_id).await;
+        assert_eq!(folder_questions(state).await.len(), 1);
+        stays();
+    }
+    trust.given.store(true, Ordering::SeqCst);
+    let asked = folder_questions(state).await;
+    assert_eq!(answer(state, &asked[0], "go_on").await, "completed");
+    RealHmux::assert_exited(&original).await;
+    let _ = agent_recovery::advance(state, agent_id).await;
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].provider_id.as_str(), "codex");
+    assert_eq!(fixture.prompts.requests().len(), 1);
+    assert!(folder_questions(state).await.is_empty());
+    fixture.close("provider-folder").await;
+}
+
 /// After a change whose new session didn't start, a move to Codex (#2857) is
 /// refused while the conversation can't be read, and goes on once it can.
 #[tokio::test]

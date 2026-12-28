@@ -98,10 +98,12 @@ pub(crate) async fn admit(
     let name = dure_app::provider_display_name(provider.as_str());
     let profiles = &state.credential_profiles;
     let unread = || {
-        BackendDispatchError::terminal(WAITING).with_message(&format!(
-            "Dure can't read whether {name} trusts this agent's folder. Nothing was stopped or \
+        BackendDispatchError::from("agent_runtime_transition_request_invalid").with_message(
+            &format!(
+                "Dure can't read whether {name} trusts this agent's folder. Nothing was stopped or \
              changed."
-        ))
+            ),
+        )
     };
     let own = workspace.to_str().and_then(whole_path).ok_or_else(unread)?;
     let _ = profiles
@@ -164,6 +166,15 @@ async fn keep(
     worktree: Option<MadeWorktree>,
 ) -> Result<(), String> {
     let row = row_of(agent_id)?;
+    // Recovery, which goes through the accounts it may use, asks about the
+    // first, and never in place of what the person asked for.
+    if waiting.attempt.is_some()
+        && let Some(asked) = held(state, &row).await?.as_ref().and_then(WaitingMove::of)
+        && (asked.attempt.is_none() || asked.attempt == waiting.attempt)
+        && asked.stands(state).await?
+    {
+        return Ok(());
+    }
     if let Some(asked) = AskedFolder::read(Path::new(&folder), worktree, &SystemAccounts) {
         let folders = &state.folder_questions.folders;
         folders.keep(&state.home, &row, asked)?;
@@ -223,20 +234,22 @@ pub(super) async fn question(
         settled(state, agent_id).await?;
         return Ok(None);
     };
-    let account = account(state, &waiting).await;
+    // Without its account there is no move left to ask about.
+    let Ok(account) = account(state, &waiting).await else {
+        return Ok(None);
+    };
     Ok(Some(json!({
         "operationId": row.operation_id,
         "folder": row.folder,
         "providerId": waiting.provider(),
-        "account": account.as_ref().ok(),
-        "accountGone": account.is_err(),
+        "account": account,
+        "accountGone": false,
         "agentId": agent_id,
         "agentName": agent.display_name,
         "parent": null,
         "schedule": null,
-        // The Agent runs already: nothing starts or ends with the answer but
-        // its move.
-        "movesFrom": agent.provider_id,
+        // The Agent runs already: only its move waits for the answer.
+        "moves": true,
         "askedAtMs": row.held_at_ms,
     })))
 }
@@ -294,9 +307,13 @@ pub(super) async fn settle(
     let Some(waiting) = WaitingMove::of(row) else {
         return Err("agent_spawn_operation_not_found".into());
     };
-    if outcome == Outcome::End || !waiting.stands(state).await? {
+    if outcome == Outcome::End {
         settled(state, agent_id).await?;
         return Ok(answer("ended"));
+    }
+    if !waiting.stands(state).await? {
+        settled(state, agent_id).await?;
+        return Err("agent_spawn_operation_not_found".into());
     }
     // A key of its own: the one of recovery names its attempt's own move.
     let key = format!("trusted-{}", waiting.key);
@@ -307,7 +324,8 @@ pub(super) async fn settle(
     ))
     .await;
     match moved {
-        Ok(_) => Ok(answer("moved")),
+        // In the words the app and the phones have for work that goes on.
+        Ok(_) => Ok(answer("completed")),
         // As the app reads it of any start that still waits.
         Err(error) if error.code == WAITING => Ok(answer("starting")),
         Err(error) => {
