@@ -369,7 +369,8 @@ it("leaves the keyboard with a person who types elsewhere, or only comes back to
 		expect(line()).toBeNull();
 		expect(document.activeElement).toBe(elsewhere);
 		cleanup();
-		await show();
+		render(<WorkNewComposer launch={launch} autoFocus={false} />);
+		await act(async () => {});
 		expect(line()).toBeNull();
 		expect(document.activeElement).toBe(elsewhere);
 	} finally {
