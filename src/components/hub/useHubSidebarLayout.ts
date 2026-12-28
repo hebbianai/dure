@@ -42,7 +42,7 @@ import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessio
 import { readerMessageUnanswered } from "@/lib/team/recentConversations";
 import { agentNow } from "@/lib/work/agentNow";
 import { directOfAgent } from "@/lib/work/conversationList";
-import { missedNotice } from "@/lib/work/scheduleNotice";
+import { missedNotice, useDismissedNotices } from "@/lib/work/scheduleNotice";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import { agentPinOrder } from "@/lib/agents/agentPin";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -159,6 +159,7 @@ export function useHubSidebarLayoutForSpaces(
 	const modelOffers = useModelOffers();
 	const untoldAgents = useUntoldAgents();
 	const scheduleNotices = useStore((state) => state.sessionScheduleNotices);
+	const dismissedNotices = useDismissedNotices();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -298,7 +299,7 @@ export function useHubSidebarLayoutForSpaces(
 				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
 				modelChangeWaits: failed ? modelOffers[agent.id]?.waits : undefined,
 				// One that ended is told nothing any more; one that rests wakes.
-				goOnUntold: (untoldAgents[agent.id] || missedNotice({ sessionScheduleNotices: scheduleNotices, sessionAgentRuntimeState: runtimeStates }, agent)?.turn) && (displayState !== "exited" || restingSince[agent.id] !== undefined),
+				goOnUntold: (untoldAgents[agent.id] || missedNotice({ sessionScheduleNotices: scheduleNotices, sessionAgentRuntimeState: runtimeStates }, dismissedNotices, agent)?.turn) && (displayState !== "exited" || restingSince[agent.id] !== undefined),
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],
@@ -307,7 +308,7 @@ export function useHubSidebarLayoutForSpaces(
 				recoveryPinned: recoveryKept[agent.id],
 			};
 		},
-		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, untoldAgents, scheduleNotices, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, untoldAgents, scheduleNotices, dismissedNotices, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

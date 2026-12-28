@@ -112,13 +112,64 @@ fn successor_notice(
     )
 }
 
-/// What a terminal is told again of the stopped turn `intent` continues.
-pub(super) fn stopped_turn_again(
-    intent: &AgentRuntimeTransitionIntentV1,
+/// What a terminal is told again of the stopped turn `committed` continues:
+/// what it was told first, with the wakeup and workflows the change dropped.
+pub(super) async fn stopped_turn_again(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
     gap: Option<RestartGap>,
 ) -> Option<String> {
-    // The resumed transcript may already describe a later wakeup.
-    successor_notice(intent, false, gap, None, &[], 0).map(|notice| notice.text)
+    let (wakeup, workflows) = dropped_work(state, committed, gap).await;
+    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    successor_notice(
+        &committed.intent,
+        false,
+        gap,
+        now_unix_ms.and(wakeup).as_ref(),
+        &workflows,
+        now_unix_ms.unwrap_or_default(),
+    )
+    .map(|notice| notice.text)
+}
+
+/// The wakeup and the workflows `committed` ended with its source, by the
+/// records as they were when it was asked for.
+async fn dropped_work(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
+    gap: Option<RestartGap>,
+) -> (Option<PendingWakeup>, Vec<CutOffWorkflow>) {
+    let intent = &committed.intent;
+    let Some(conversation) = intent.provider_conversation_ref.as_option() else {
+        return (None, Vec::new());
+    };
+    // A wakeup due since that first request never fired.
+    let asked = gap.map_or(intent.requested_at_ms, |gap| gap.from_unix_ms);
+    let as_of = u64::try_from(asked).unwrap_or_default();
+    let started_at = u64::try_from(committed.updated_at_ms).unwrap_or(as_of);
+    let target_selection = AgentRuntimeSelectionV1 {
+        provider_id: intent.target_provider_id().clone(),
+        execution_profile: intent.target_execution_profile.clone(),
+        ..intent.source.clone()
+    };
+    let wakeup = dropped_wakeup(
+        state,
+        &intent.source,
+        Some(&target_selection),
+        conversation,
+        as_of,
+    )
+    .await;
+    let workflows = cut_off_workflows(
+        state,
+        &intent.source,
+        Some(&target_selection),
+        conversation,
+        as_of,
+        started_at,
+    )
+    .await;
+    (wakeup, workflows)
 }
 
 /// The notice a `target` of this kind is told. Cron jobs carry over only to
@@ -302,37 +353,10 @@ pub(super) async fn tell_committed_target(
     } else {
         None
     };
-    let (wakeup, workflows) = match intent.provider_conversation_ref.as_option() {
-        Some(conversation) if told_wakeup => {
-            // A wakeup due since that first request never fired.
-            let asked = gap.map_or(intent.requested_at_ms, |gap| gap.from_unix_ms);
-            let as_of = u64::try_from(asked).unwrap_or_default();
-            let started_at = u64::try_from(committed.updated_at_ms).unwrap_or(as_of);
-            let target_selection = AgentRuntimeSelectionV1 {
-                provider_id: intent.target_provider_id().clone(),
-                execution_profile: intent.target_execution_profile.clone(),
-                ..intent.source.clone()
-            };
-            let wakeup = dropped_wakeup(
-                state,
-                &intent.source,
-                Some(&target_selection),
-                conversation,
-                as_of,
-            )
-            .await;
-            let workflows = cut_off_workflows(
-                state,
-                &intent.source,
-                Some(&target_selection),
-                conversation,
-                as_of,
-                started_at,
-            )
-            .await;
-            (wakeup, workflows)
-        }
-        _ => (None, Vec::new()),
+    let (wakeup, workflows) = if told_wakeup {
+        dropped_work(state, committed, gap).await
+    } else {
+        (None, Vec::new())
     };
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
     // Without the time, a wakeup is covered as one the records don't name.

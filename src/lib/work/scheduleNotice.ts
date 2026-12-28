@@ -9,13 +9,27 @@ import type { Agent } from "@/types";
 
 // Dismissing changes only this desktop's presentation. Keep the last
 // dismissed session per agent, never the message or its delivery state.
-const useDismissed = create<Record<string, string>>(() => ({}));
+export const useDismissedNotices = create<Readonly<Record<string, string>>>(() => ({}));
 
-type NoticeState = Pick<ReturnType<typeof useStore.getState>, "sessionScheduleNotices" | "sessionAgentRuntimeState">;
+type StoreState = ReturnType<typeof useStore.getState>;
+type NoticeState = Pick<StoreState, "sessionScheduleNotices" | "sessionAgentRuntimeState">;
+
+const dismissedKey = (agent: Agent) => JSON.stringify(["work-schedule-dismissed", managedBackendProfileId(agent), agent.id]);
+
+function dismissNotice(agent: Agent): void {
+	const key = dismissedKey(agent);
+	useDismissedNotices.setState({ [key]: agent.sessionId });
+	const storage = browserLocalStorage();
+	if (storage) writePresentationItem(storage, key, agent.sessionId);
+}
 
 /** The notice `agent`'s session missed. The word to continue a stopped turn
  * stands only until the session has worked: whoever wrote to it told it. */
-export function missedNotice({ sessionScheduleNotices, sessionAgentRuntimeState }: NoticeState, agent: Agent) {
+export function missedNotice(
+	{ sessionScheduleNotices, sessionAgentRuntimeState }: NoticeState,
+	dismissed: Readonly<Record<string, string>>,
+	agent: Agent,
+) {
 	const profile = managedBackendProfileId(agent);
 	const notice = profile && sessionScheduleNotices[agent.sessionId]?.[profile];
 	const binding = agent.runtimeBinding;
@@ -23,33 +37,47 @@ export function missedNotice({ sessionScheduleNotices, sessionAgentRuntimeState 
 		notice.routeAuthority.profileId !== profile ||
 		notice.ownerKey !== agentRuntimePresentationOwnerKey(agent)
 	) return undefined;
+	const key = dismissedKey(agent);
+	if ((dismissed[key] ?? readPresentationItem(browserLocalStorage(), key)) === agent.sessionId) return undefined;
 	if (!notice.turn) return notice;
 	const now = sessionAgentRuntimeState[agent.sessionId];
+	// A turn that failed is not counted as completed.
 	const quiet = now?.terminalEpoch === binding.stopFence.terminalEpoch &&
-		now.activity !== "working" && (now.turnCompletedCount ?? "0") === "0";
+		now.activity !== "working" && now.attention !== "error" && (now.turnCompletedCount ?? "0") === "0";
 	return quiet ? notice : undefined;
 }
 
+/** Ends the word to continue for each session that works now, also where its
+ * turn then fails or is interrupted, which the Host counts nowhere. */
+function endToldNotices(state: Pick<StoreState, "agents"> & NoticeState): void {
+	for (const [sessionId, notices] of Object.entries(state.sessionScheduleNotices)) {
+		const now = state.sessionAgentRuntimeState[sessionId];
+		if (now?.activity !== "working" || !Object.values(notices).some(({ turn }) => turn)) continue;
+		for (const agent of state.agents) {
+			const binding = agent.runtimeBinding;
+			if (agent.sessionId !== sessionId || binding?.runtime !== "hmux_managed_v1" ||
+				binding.stopFence?.terminalEpoch !== now.terminalEpoch ||
+				useDismissedNotices.getState()[dismissedKey(agent)] === sessionId
+			) continue;
+			if (notices[managedBackendProfileId(agent) ?? ""]?.turn) dismissNotice(agent);
+		}
+	}
+}
+
+export const watchToldNotices = () => useStore.subscribe(endToldNotices);
+
 export function useScheduleNotice(agent: Agent | undefined, name: string) {
 	const profile = agent && managedBackendProfileId(agent);
-	const notice = useStore((state) => agent && missedNotice(state, agent));
-	const key = JSON.stringify(["work-schedule-dismissed", profile, agent?.id]);
-	const dismissed = useDismissed((state) => state[key]);
+	const dismissed = useDismissedNotices();
+	const notice = useStore((state) => agent && missedNotice(state, dismissed, agent));
 	const binding = agent?.runtimeBinding;
-	if (!agent || !profile || !notice ||
-		binding?.runtime !== "hmux_managed_v1" || !binding.stopFence ||
-		(dismissed ?? readPresentationItem(browserLocalStorage(), key)) === binding.sessionId
-	) return undefined;
+	if (!agent || !profile || !notice || binding?.runtime !== "hmux_managed_v1" || !binding.stopFence) return undefined;
 
 	const expectedTerminalEpoch = binding.stopFence.terminalEpoch;
 	return {
 		owner: notice.ownerKey,
 		message: t(`work.${notice.turn ? "turnNotice" : "scheduleNotice"}.${notice.state}`, { name }),
-		dismiss() {
-			useDismissed.setState({ [key]: binding.sessionId });
-			const storage = browserLocalStorage();
-			if (storage) writePresentationItem(storage, key, binding.sessionId);
-		},
+		dismiss: () => dismissNotice(agent),
 		retry: () => sendNativeAgentPrompt(
 			{ agentId: agent.id, backendProfileId: profile, expectedTerminalEpoch },
 			{ retryScheduleNoticeRevision: notice.revision, selectionRevision: notice.selectionRevision, routeAuthority: notice.routeAuthority },

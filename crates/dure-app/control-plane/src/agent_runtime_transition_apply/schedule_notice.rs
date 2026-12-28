@@ -155,7 +155,9 @@ pub(crate) async fn retry(
         Some(prompts) => {
             source_background_work::scheduled_prompts_notice(prompts, gap, None, &[], 0)
         }
-        None => successor_prompt::stopped_turn_again(intent, gap).ok_or(CHANGED)?,
+        None => successor_prompt::stopped_turn_again(state, &transition, gap)
+            .await
+            .ok_or(CHANGED)?,
     };
     let id = delivery_id(native::target_attempt_operation_id(&transition));
     // What runs now, not what ran when the notice was first sent (#4681).

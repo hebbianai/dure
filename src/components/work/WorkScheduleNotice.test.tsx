@@ -9,6 +9,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { watchToldNotices } from "@/lib/work/scheduleNotice";
 import { WorkScheduleNotice } from "./WorkScheduleNotice";
 
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({ sendNativeAgentPrompt: vi.fn() }));
@@ -59,11 +60,17 @@ it("says that the word to go on was missed only until the agent has worked (#462
 	expect(shown()).toBeUndefined();
 	now({});
 	expect(shown()).toContain(t("work.turnNotice.failed", { name: "Deployer" }));
+	for (const worked of [{ activity: "working" }, { attention: "error" }, { turnCompletedCount: "1" }, { terminalEpoch: "another" }] as const) {
+		now(worked);
+		expect(shown()).toBeUndefined();
+	}
+	// An interrupted turn leaves no trace on the Host: it stays told.
+	now({});
+	expect(shown()).toBeDefined();
+	const unwatch = watchToldNotices();
 	now({ activity: "working" });
-	expect(shown()).toBeUndefined();
-	now({ turnCompletedCount: "1" });
-	expect(shown()).toBeUndefined();
-	now({ terminalEpoch: "another" });
+	unwatch();
+	now({});
 	expect(shown()).toBeUndefined();
 });
 

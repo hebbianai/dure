@@ -124,9 +124,9 @@ async fn missed_word_to_continue_shows_and_can_be_sent_again() {
             "uncertain",
         ),
     ] {
-        let (_root, _destination, mut state, _launcher) =
-            setup_provider(Vec::new(), "claude").await;
+        let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
         make_fixture_mutation_authority(&mut state);
+        record_wakeup(root.path(), 12 * 60_000);
         let deliverer = FakePromptDeliverer::new([outcome, DeliveryOutcome::Succeed]);
         state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
         write_restart_inspection(&mut state, "claude", settled_on("usage_limit"), false, None);
@@ -150,7 +150,18 @@ async fn missed_word_to_continue_shows_and_can_be_sent_again() {
         );
         let told = deliverer.requests();
         assert_eq!(told.len(), 2, "{expected}");
-        assert_eq!(told[1].handoff, told[0].handoff);
+        // The wakeup the move dropped is named again; its minutes may differ.
+        for told in &told {
+            let handoff = &told.handoff;
+            assert!(
+                handoff.starts_with("Your previous turn stopped at a usage limit."),
+                "{handoff}"
+            );
+            assert!(
+                handoff.contains(r#""prompt":"Check the deploy""#),
+                "{handoff}"
+            );
+        }
         let value = serde_json::to_value(
             agent_runtime_transition_apply::inspect(
                 &state,
