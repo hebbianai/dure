@@ -135,6 +135,7 @@
       "agent_spawn.send_delivery.v1",
       "agent_spawn.status",
       "agent_spawn.start.v1",
+      "agent_spawn.start_folder.v1",
       "agent_spawn.started_by_agent.v1",
       "agent_spawn.suggest_provider.v1",
       "agent_spawn.unattended.v1",
