@@ -186,6 +186,7 @@ impl LimitedChild {
                     accounts: Vec::new(),
                     continue_after_reset: true,
                     groups: Vec::new(),
+                    go_on_with: None,
                 },
                 1,
             )

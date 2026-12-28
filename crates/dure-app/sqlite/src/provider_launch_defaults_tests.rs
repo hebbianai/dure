@@ -520,24 +520,17 @@ async fn the_planned_event_keeps_agent_origin_outside_the_version_one_plan() {
             )
             .await
             .unwrap();
-        // Main's step 113 added review starts. The earlier branch build
-        // used that number for origin instead. Keep plans from both.
-        for statement in [
-            if marked {
-                "DROP TABLE pull_request_review_starts"
-            } else {
-                "ALTER TABLE agent_spawn_events DROP COLUMN started_by_agent"
-            },
-            "UPDATE store_metadata SET schema_version = 113",
-        ] {
-            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        // A plan written before the store knew the origin.
+        if !marked {
+            for statement in [
+                "ALTER TABLE agent_spawn_events DROP COLUMN started_by_agent",
+                "UPDATE store_metadata SET schema_version = 114",
+            ] {
+                sqlx::query(statement).execute(&store.pool).await.unwrap();
+            }
         }
         store.close().await;
         let reopened = SqliteDomainStore::open(&path).await.unwrap();
-        sqlx::query("SELECT since_ms FROM pull_request_review_starts LIMIT 0")
-            .execute(&reopened.pool)
-            .await
-            .unwrap();
         let row = sqlx::query(
             "SELECT started_by_agent, body_json FROM agent_spawn_events WHERE operation_id = ?1 AND sequence = 1",
         )

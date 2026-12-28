@@ -2130,6 +2130,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
+    crate::agent_hand_offs::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -4311,22 +4312,26 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             113 => {
-                // A pre-merge build used 113 for origin instead of review
-                // starts. Complete either store without replacing its rows.
-                let statement =
-                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
-                        crate::pull_request_events::CREATE_REVIEW_STARTS
-                    } else {
-                        crate::agent_spawn::ADD_STARTED_BY_AGENT
-                    };
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     113,
                     114,
-                    &[statement],
+                    &[crate::agent_hand_offs::CREATE],
                     "migrate_v113_to_v114",
+                )
+                .await?;
+            }
+            114 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    114,
+                    115,
+                    &[crate::agent_spawn::ADD_STARTED_BY_AGENT],
+                    "migrate_v114_to_v115",
                 )
                 .await?;
             }
