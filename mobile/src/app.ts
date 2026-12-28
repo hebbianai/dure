@@ -1066,8 +1066,8 @@ export function startApp(root: HTMLElement): () => void {
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
     const home = toList(state.screen);
     const full = home && (!background || !!state.failedStartKey);
-    if ((full || visible) && listingRedraw.defer(full ? "screen" : "list")) return writeState(patch);
-    if (full) return setState(patch);
+    if ((full || visible) && listingRedraw.defer(full ? "screen" : "list")) { writeState(patch); return; }
+    if (full) { setState(patch); return; }
     writeState(patch);
     const backWaiting = home && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
