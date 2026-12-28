@@ -898,6 +898,7 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 	const project = { kind: "project" as const, projectId: "demo-project" };
 	const cloudResult = (state: string, code?: string): NewResult => ({
 		...newFailed("structured_prompt_delivery", code ?? "cloud_turn_failed"),
+		conversation: { conversation: "conversation-demo", seq: 1 },
 		receipt: {
 			...newFailed("structured_prompt_delivery", code ?? "cloud_turn_failed").receipt!,
 			state,
@@ -911,8 +912,8 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		keepNew(localStorage, { version: 1, draft: { hubId: "computer", note: "Tidy up", place: project, ...draft } });
 		const view = setup({
 			computers: () => [
-				{ id: "computer", label: "Laptop", reachable: true, offered: true },
 				{ id: "other", label: "Studio", reachable: true, offered: true },
+				{ id: "computer", label: "Laptop", reachable: true, offered: true },
 			],
 			offer: async () => answered(offered),
 			...overrides,
@@ -932,7 +933,7 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		openPlaces(view.root);
 		const rows = [...view.root.querySelectorAll(".new-agent-sheet .new-agent__choice")];
 		expect(rows.map((row) => row.textContent)).toEqual([
-			"Codex Cloud if possibleOtherwise Laptop", "Laptop", "Studio",
+			"Studio", "Codex Cloud if possibleOtherwise Laptop", "Laptop",
 		]);
 		view.send().click();
 		await settle();
@@ -986,6 +987,7 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		view.send().click();
 		await settle();
 		expect(view.root.textContent).toContain("Codex Cloud refused the task, because account “Work” reached its limit.");
+		expect(view.root.textContent).not.toContain(t("new.checkAgain"));
 		const key = readNew(localStorage)?.attempt?.input.idempotencyKey;
 		choose(view.root, t("new.changeSettings"));
 		await settle();
@@ -1041,7 +1043,18 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		expect(view.root.textContent).not.toContain(t("new.changeSettings"));
 		choose(view.root, t("new.cloud.newNote"));
 		await settle();
-		expect(readNew(localStorage)?.draft).toEqual({ hubId: "computer", note: "", place: project });
+		expect(readNew(localStorage)?.draft).toEqual({ hubId: "computer", note: "Tidy up", place: project });
+	});
+
+	it("keeps the words where no conversation holds them", async () => {
+		const lost = { ...cloudResult("retry_required"), conversation: null };
+		const view = await shown({ start: vi.fn(async () => answered<NewResult>(lost)) });
+		view.send().click();
+		await settle();
+		choose(view.root, t("new.cloud.newNote"));
+		await settle();
+		expect(view.input().value).toBe("Tidy up");
+		expect(readNew(localStorage)?.attempt).toBeUndefined();
 	});
 
 	it("forgets the refused start on another computer", async () => {

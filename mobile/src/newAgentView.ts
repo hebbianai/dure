@@ -11,6 +11,7 @@ import {
 	type FolderBrowserScreen,
 } from "./folderBrowserFlow";
 import { folderName } from "./folderBrowser";
+import { keptNote } from "@/lib/work/startOutcome";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
@@ -368,7 +369,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					ports.showQuestion(kept.draft.hubId, question),
 				),
 			);
-		} else if (!busy && (frozen() || !hub?.reachable)) {
+		} else if (!busy && (frozen() || !hub?.reachable) && kept.attempt?.result?.cloudRefused === undefined) {
 			feedback.append(
 				button(
 					t(frozen() ? "new.checkAgain" : "new.reconnect"),
@@ -382,11 +383,13 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		if (letsGo() && !busy) {
 			feedback.append(
 				button(t("new.cloud.newNote"), () => {
-					const { hubId, place, placeLabel } = kept.draft;
+					const { hubId, place, placeLabel, note } = kept.draft;
+					// Emptied only where the agent's conversation holds the words.
+					const held = kept.attempt?.result && keptNote(kept.attempt.result);
 					kept = emptyNew(hubId);
 					failure = undefined;
 					notice = undefined;
-					edit({ place, placeLabel });
+					edit({ place, placeLabel, note: held ? "" : note });
 					redraw();
 				}),
 			);
@@ -766,16 +769,15 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			}
 		} else if (active === "computer") {
 			const name = cloud();
-			const label = computer()?.label ?? "";
-			if (name) {
-				const blocked = cloudBlocked(kept.draft, name);
-				choose(t("new.cloud.ifPossible", { cloud: name }), () => selected({ here: undefined }));
-				const entry = panel.lastElementChild as HTMLButtonElement;
-				entry.classList.add("new-agent__choice--two");
-				entry.disabled ||= blocked !== undefined;
-				entry.append(element("span", "new-agent__value", blocked ?? t("new.cloud.otherwise", { computer: label })));
-			}
-			for (const hub of ports.computers())
+			const blocked = name && cloudBlocked(kept.draft, name);
+			for (const hub of ports.computers()) {
+				if (name && hub.id === kept.draft.hubId) {
+					choose(t("new.cloud.ifPossible", { cloud: name }), () => selected({ here: undefined }));
+					const entry = panel.lastElementChild as HTMLButtonElement;
+					entry.classList.add("new-agent__choice--two");
+					entry.disabled ||= blocked !== undefined;
+					entry.append(element("span", "new-agent__value", blocked ?? t("new.cloud.otherwise", { computer: hub.label })));
+				}
 				choose(hub.label, () => {
 					// The computer it is on already: only the place can change.
 					if (hub.id === kept.draft.hubId) return selected({ here: name ? true : undefined });
@@ -796,6 +798,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						true,
 					);
 				});
+			}
 		} else if (active === "provider") {
 			if (offer?.defaults.providerId)
 				choose(inherit(), () =>

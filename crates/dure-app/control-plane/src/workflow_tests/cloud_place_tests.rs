@@ -212,12 +212,15 @@ async fn a_start_from_the_phone_follows_the_choice() {
     let (root, mut state, _, _) = backend().await;
     let repository = register_child_project(&state).await;
     let folder = repository.path();
-    install_codex_chat(&root, &mut state, CODEX);
+    // Without an answer from the cloud, nobody knows whether it has the task.
+    let silent = "cat > /dev/null\nif [ -e \"$0.silent\" ]; then exit 0; fi\n";
+    let codex = CODEX.replacen("cat > /dev/null\n", silent, 1);
+    install_codex_chat(&root, &mut state, &codex);
     register_legacy_test_credential(&root, &state).await;
-    let codex = ProviderIdV1::new("codex").unwrap();
+    let provider = ProviderIdV1::new("codex").unwrap();
     let account = state
         .credential_profiles
-        .registered_reference(&codex, "acc-test")
+        .registered_reference(&provider, "acc-test")
         .await
         .unwrap();
     let login = json!({ "kind": "credential_reference",
@@ -274,6 +277,7 @@ async fn a_start_from_the_phone_follows_the_choice() {
     assert_eq!(follow(body.clone()).await, (Some(here), None));
     fs::remove_file(folder.join("changed")).unwrap();
 
+    let mut next = body.clone();
     let started = ask(Ask::Start, body).await.unwrap();
     let worktree = &started["receipt"]["plan"]["request"]["worktree"];
     assert_eq!(worktree["environmentId"], "ws~asenvcfg_saved", "{started}");
@@ -282,6 +286,17 @@ async fn a_start_from_the_phone_follows_the_choice() {
     assert_eq!(told["account"], "acc-test");
     assert_eq!(told["setFor"], "owner/name");
     assert_eq!(told["leftPercent"], 60);
+
+    // New lets go of that note, so the agent's conversation has to hold it.
+    let mark = root.path().canonicalize().unwrap().join("codex.silent");
+    fs::write(mark, "").unwrap();
+    next["idempotencyKey"] = json!("press-silent");
+    next["note"] = json!("Second");
+    let silent = ask(Ask::Start, next).await.unwrap();
+    assert_eq!(silent["placeNotice"]["kind"], "cloud", "{silent}");
+    assert_eq!(silent["receipt"]["state"], "retry_required");
+    assert_eq!(silent.get("cloudRefused"), None);
+    super::personal_replies::assert_words_kept(&state, &silent, "Second").await;
 }
 
 /// The phone may start a task here only when the cloud surely has nothing of
