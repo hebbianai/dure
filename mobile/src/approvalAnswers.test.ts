@@ -419,7 +419,7 @@ describe("a chat-owned agent's own card", () => {
 			return () => {};
 		});
 		// The list stands beside the conversation, as in a wide window, and is read on.
-		const beside = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+		vi.stubGlobal("innerWidth", 840);
 		try {
 			dispose = startApp(root);
 			await settle();
@@ -441,7 +441,8 @@ describe("a chat-owned agent's own card", () => {
 		} finally {
 			dispose?.();
 			dispose = undefined;
-			for (const mock of [query, watch, beside]) mock.mockRestore();
+			vi.unstubAllGlobals();
+			for (const mock of [query, watch]) mock.mockRestore();
 		}
 	}
 

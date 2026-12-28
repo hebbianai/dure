@@ -26,6 +26,7 @@ import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	isSwitchReplaceable,
 	isSwitchUnderWay,
+	occupiedFolderAlternative,
 } from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
@@ -189,9 +190,11 @@ export function StructuredAgentPanel({
 		keepsCurrent?: boolean;
 	}>(runtimeOwnerKey);
 	// The account a switch that failed was moving to, which the switcher
-	// offers to sign in when that switch found it signed out (#2662).
+	// offers to sign in when that switch found it signed out (#2662), plus
+	// any backend-suggested alternative on an occupied-folder refusal (#3530).
 	const [failedAccount, setFailedAccount] = useRuntimeOwnedValue<{
 		accountId: string | null;
+		alternativeId?: string;
 	}>(runtimeOwnerKey);
 	const [ownedAccountBusy, setAccountBusy] =
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
@@ -421,8 +424,14 @@ export function StructuredAgentPanel({
 						? { accountId, ...(keepsCurrent !== undefined && { keepsCurrent }) }
 						: undefined,
 				);
+				const alternativeId = occupiedFolderAlternative(error);
 				setFailedAccount(
-					underWay || targetProviderId ? undefined : { accountId },
+					underWay || targetProviderId
+						? undefined
+						: {
+								accountId,
+								...(alternativeId ? { alternativeId } : {}),
+							},
 				);
 				setAccountFailure(
 					error instanceof Error ? error.message : String(error),
@@ -613,7 +622,12 @@ export function StructuredAgentPanel({
 			accountBusy,
 			accountFailure: boundedPaneText(presentedAccountFailure),
 			...(failedAccount && accountFailure !== undefined
-				? { failedAccountId: failedAccount.accountId }
+				? {
+						failedAccountId: failedAccount.accountId,
+						...(failedAccount.alternativeId
+							? { failedAlternativeAccountId: failedAccount.alternativeId }
+							: {}),
+					}
 				: {}),
 			...(waitingAccount && isSwitchUnderWay(presentedAccountFailure)
 				? {
