@@ -1,7 +1,7 @@
 //! What the driver remembers between the control plane and the agent: the
 //! routes of the requests in flight, a receipt for each prompt, the agent's
-//! own open requests, and its `initialize` answer. The agent keeps the
-//! conversation, so nothing here is written down.
+//! own open requests, the message it is writing, and its `initialize` answer.
+//! The agent keeps the conversation, so nothing here is written down.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,8 @@ use crate::stdio_connection_driver::{
 const MAX_ROUTES: usize = 256;
 const MAX_OPEN_REQUESTS: usize = 256;
 const MAX_OPEN_BYTES: usize = MAX_BYTES;
+/// The longest message kept while the agent writes it.
+const MAX_WRITING: usize = 4 * 1024 * 1024;
 
 /// The driver's own methods. ACP leaves names that start with `_` to
 /// extensions, so none can collide with one of the protocol's.
@@ -26,7 +28,6 @@ pub(crate) const OPEN_REQUESTS_METHOD: &str = "_dure/open_requests";
 /// stay with Dure's own account flows, so `authenticate` is not among them.
 const FORWARDED_REQUESTS: &[&str] = &[
     "session/new",
-    "session/load",
     "session/resume",
     "session/set_mode",
     "session/set_model",
@@ -37,6 +38,7 @@ const FORWARDED_REQUESTS: &[&str] = &[
 enum RouteKind {
     Forward,
     Initialize,
+    Load,
     Prompt(String),
 }
 
@@ -50,6 +52,26 @@ struct OpenRequest {
     key: String,
     request: Value,
     bytes: usize,
+}
+
+/// The message the agent is writing, as it has told it so far.
+struct Writing {
+    /// Its session, kind and ID.
+    name: [String; 3],
+    /// Its first chunk.
+    chunk: Value,
+    text: String,
+    /// Whether the agent still writes it. A tool call or plan ends a text,
+    /// and the agent's replay then holds it.
+    open: bool,
+}
+
+/// A `session/load` the agent has not answered.
+struct Loading {
+    route: String,
+    /// What came for the message the agent is writing, kept until the answer:
+    /// its replay's text, or new text.
+    text: String,
 }
 
 /// The approvals the launch's permission mode already gave. The driver answers
@@ -100,6 +122,10 @@ pub(super) struct AcpRelay {
     open: Vec<OpenRequest>,
     /// The agent's answer to the one `initialize` it took.
     initialized: Option<Value>,
+    /// OpenCode's replay leaves out the message it is writing (measured on
+    /// 1.19.6), so what it wrote while no client was connected is added here.
+    writing: Option<Writing>,
+    loading: Option<Loading>,
 }
 
 impl Relay for AcpRelay {
@@ -130,6 +156,7 @@ impl Relay for AcpRelay {
             ))],
             "initialize" => self.initialize(id, params),
             "session/prompt" => self.prompt(id, params),
+            "session/load" => self.load(id, params),
             method if FORWARDED_REQUESTS.contains(&method) => {
                 self.forward(id, method, params, RouteKind::Forward)
             }
@@ -149,7 +176,11 @@ impl Relay for AcpRelay {
                     let key = cancelled.to_string();
                     self.open.retain(|open| open.key != key);
                 }
-                vec![Output::Client(message)]
+                if method == "session/update" {
+                    self.agent_update(message).into_iter().collect()
+                } else {
+                    vec![Output::Client(message)]
+                }
             }
             (None, None) => Vec::new(),
         })
@@ -202,11 +233,87 @@ impl AcpRelay {
         vec![Output::Client(request)]
     }
 
+    fn load(&mut self, id: Value, params: Value) -> Vec<Output> {
+        let outputs = self.forward(id, "session/load", params, RouteKind::Load);
+        if matches!(outputs.as_slice(), [Output::Agent(_)]) {
+            self.loading = Some(Loading {
+                route: format!("dure-{}", self.serial),
+                text: self
+                    .loading
+                    .take()
+                    .map_or_else(String::new, |load| load.text),
+            });
+        }
+        outputs
+    }
+
+    /// Passes on what the agent tells, and keeps the message it is writing.
+    fn agent_update(&mut self, message: Value) -> Option<Output> {
+        let update = &message["params"]["update"];
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let text = update["content"]["text"].as_str();
+        let of_message = (update["messageId"].as_str(), text);
+        let ("agent_message_chunk" | "agent_thought_chunk", (Some(id), Some(text))) =
+            (kind, of_message)
+        else {
+            if self.loading.is_none()
+                && matches!(kind, "tool_call" | "tool_call_update" | "plan")
+                && let Some(writing) = &mut self.writing
+            {
+                writing.open = false;
+            }
+            return Some(Output::Client(message));
+        };
+        let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+        let name = [session, kind, id].map(str::to_owned);
+        match (&mut self.writing, &mut self.loading) {
+            (Some(writing), Some(loading)) if writing.open && writing.name == name => {
+                loading.text.push_str(text);
+                return None;
+            }
+            (_, Some(_)) => {}
+            (Some(writing), None) if writing.name == name => {
+                writing.open &= writing.text.len() + text.len() <= MAX_WRITING;
+                if writing.open {
+                    writing.text.push_str(text);
+                }
+            }
+            (writing, None) if self.prompts.pending() => {
+                *writing = Some(Writing {
+                    name,
+                    text: text.to_owned(),
+                    chunk: message.clone(),
+                    open: true,
+                });
+            }
+            (_, None) => {}
+        }
+        Some(Output::Client(message))
+    }
+
+    /// The message the agent is writing, whole, for the end of a replay.
+    fn written(&mut self) -> Option<Output> {
+        let text = std::mem::take(&mut self.loading.as_mut()?.text);
+        let writing = self.writing.as_mut().filter(|writing| writing.open)?;
+        if text.starts_with(&writing.text) {
+            writing.text = text;
+        } else {
+            writing.text.push_str(&text);
+        }
+        let mut chunk = writing.chunk.clone();
+        chunk["params"]["update"]["content"]["text"] = json!(writing.text);
+        Some(Output::Client(chunk))
+    }
+
     fn agent_answer(&mut self, id: &Value, message: &Value) -> Vec<Output> {
-        let Some(route) = id.as_str().and_then(|id| self.routes.remove(id)) else {
+        let Some((route, id)) = id
+            .as_str()
+            .and_then(|id| Some((self.routes.remove(id)?, id)))
+        else {
             return Vec::new();
         };
         let answer = answer(message);
+        let mut outputs = Vec::new();
         match &route.kind {
             RouteKind::Forward => {}
             // A failed initialize is not kept: the next one reaches the agent.
@@ -218,12 +325,26 @@ impl AcpRelay {
             RouteKind::Prompt(key) => {
                 self.prompts.answer(key, answer.clone());
                 self.open.clear();
+                if self.loading.is_none() {
+                    self.writing = None;
+                }
+            }
+            RouteKind::Load => {
+                let written = self.written();
+                // An earlier connection's load leaves the newer one open.
+                if self.loading.take_if(|load| load.route == id).is_some() {
+                    outputs.extend(written);
+                    if !self.prompts.pending() {
+                        self.writing = None;
+                    }
+                }
             }
         }
         if route.connection != self.connection {
             return Vec::new();
         }
-        vec![Output::Client(answered(route.id, &answer))]
+        outputs.push(Output::Client(answered(route.id, &answer)));
+        outputs
     }
 
     /// The agent is initialized once per process. A later connection reads

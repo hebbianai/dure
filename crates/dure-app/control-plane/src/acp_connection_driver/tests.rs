@@ -316,6 +316,52 @@ fn approvals_the_mode_gave_are_answered_without_the_person() {
     }
 }
 
+/// What the agent wrote while no client was connected is whole after a load,
+/// whether its replay leaves out the message it is writing or not.
+#[test]
+fn a_load_ends_with_the_message_the_agent_is_writing() {
+    let chunk = |kind: &str, id: &str, text: &str| {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+            "sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": text},
+        }}})
+    };
+    let reply = |id: &str, text: &str| chunk("agent_message_chunk", id, text);
+    let done = |id: u64| json!({"jsonrpc": "2.0", "id": format!("dure-{id}"), "result": {}});
+    for (replayed, after) in [
+        (vec![], "one two"),
+        (vec![" three"], "one two three"),
+        (vec!["one ", "two"], "one two"),
+    ] {
+        let mut relay = connected();
+        agent(relay.on_client(prompt(1, "m1", "Go")));
+        client(relay.on_agent(chunk("agent_thought_chunk", "a", "Hmm")));
+        client(relay.on_agent(reply("a", "one ")));
+        // The client goes here.
+        client(relay.on_agent(reply("a", "two")));
+        relay.connect();
+        let load = json!({"id": 2, "method": "session/load", "params": {"sessionId": "s"}});
+        agent(relay.on_client(load));
+        client(relay.on_agent(chunk("agent_thought_chunk", "a", "Hmm")));
+        for text in &replayed {
+            none(relay.on_agent(reply("a", text)));
+        }
+        let ended = outputs(relay.on_agent(done(2)));
+        let answer = json!({"jsonrpc": "2.0", "id": 2, "result": {}});
+        assert_eq!(
+            ended,
+            [Output::Client(reply("a", after)), Output::Client(answer)]
+        );
+        // What it writes then goes on as before.
+        client(relay.on_agent(reply("a", " more")));
+        client(relay.on_agent(done(1)));
+
+        // A finished message is the replay's alone.
+        agent(relay.on_client(json!({"id": 3, "method": "session/load", "params": {}})));
+        client(relay.on_agent(reply("a", "one two more")));
+        client(relay.on_agent(done(3)));
+    }
+}
+
 #[test]
 fn an_agent_with_too_many_open_requests_is_told_so() {
     let mut relay = AcpRelay::default();

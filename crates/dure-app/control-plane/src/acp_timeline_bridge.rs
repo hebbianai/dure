@@ -1,6 +1,7 @@
 //! Chat with an agent that speaks the Agent Client Protocol (#1925), today
-//! Antigravity's `agy acp` and OpenCode's `opencode acp`, behind the `acp-connection-driver` that Hmux owns
-//! and that keeps the agent running across backend restarts.
+//! Antigravity's `agy acp` and OpenCode's `opencode acp`, behind the
+//! `acp-connection-driver` that Hmux owns and that keeps the agent running
+//! across backend restarts.
 //!
 //! The agent keeps the conversation. An attach opens it (`session/new`) or
 //! loads it again (`session/load`), and a Dure turn is one `session/prompt`,
@@ -207,7 +208,7 @@ where
             (session, opened, 0)
         }
     };
-    let reported = apply_settings(&client, &session, &opened, settings).await?;
+    let (reported, options) = apply_settings(&client, &session, &opened, settings).await?;
     let journal = ProviderTimelineJournal::new(Arc::clone(&service), binding).await?;
     let existing = journal.existing_rows().await?;
     let active = existing.active_turn.as_ref();
@@ -216,7 +217,7 @@ where
         turn_id: turn.turn_id.clone(),
         client_message_id: turn.client_message_id.clone(),
     });
-    let receipt = match &active {
+    let mut receipt = match &active {
         Some(turn) => Some(prompt_status(&client, &turn.client_message_id).await?),
         None => None,
     };
@@ -257,26 +258,37 @@ where
     let mut projected = 0;
     {
         let mut state = bridge.state.lock().await;
+        let (places, replay): (Vec<u64>, Vec<&Value>) = handed
+            .early
+            .iter()
+            .filter(|event| event.sequence <= replayed_through && event.method == "session/update")
+            .map(|event| (event.sequence, &event.params))
+            .unzip();
         if active.is_none() {
-            let replay = handed.early.iter().filter(|event| {
-                event.sequence <= replayed_through && event.method == "session/update"
-            });
-            let replay = replay.map(|event| &event.params);
             let rows = history::missing_rows(
                 &session,
                 &binding.timeline_epoch,
-                replay,
+                replay.iter().copied(),
                 &existing,
                 now_ms()?,
             )?;
             bridge.journal.append_once(rows).await?;
         }
         // Only a turn that reached the agent ran while nobody listened.
-        let newest = if matches!(receipt, Some(Receipt::Pending | Receipt::Answered(_))) {
-            newest_turn(&handed.early, &session, replayed_through)
-        } else {
-            u64::MAX
+        let newest = match receipt {
+            Some(Receipt::Pending | Receipt::Answered(_)) => {
+                history::newest_turn(&session, replay.iter().copied())
+            }
+            Some(Receipt::Missing) => {
+                let goes_on = history::older_turn_goes_on(&session, &replay, &existing);
+                if goes_on.is_some() {
+                    receipt = Some(Receipt::Answered(Ok(json!({"stopReason": "end_turn"}))));
+                }
+                goes_on
+            }
+            None => None,
         };
+        let newest = newest.map_or(u64::MAX, |newest| places[newest]);
         for event in handed.early {
             projected = event.sequence;
             let replayed = event.sequence <= replayed_through;
@@ -324,18 +336,28 @@ where
     }
     bridge.journal.settle_history().await?;
     bridge.journal.start_session().await?;
-    let initialized = item(
-        &session,
-        &format!("initialized:{}", binding.runtime.runtime_generation),
-        None,
-        AgentTimelineItemBodyV1::ProviderEvidence {
-            namespace: format!("provider.{}", binding.provider_id.as_str()),
-            kind: "provider_session_initialized".into(),
-            value: reported,
-        },
-        now_ms()?,
-    )?;
+    let evidence = |name: &str, kind: &str, value| {
+        item(
+            &session,
+            &format!("{name}:{}", binding.runtime.runtime_generation),
+            None,
+            AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: format!("provider.{}", binding.provider_id.as_str()),
+                kind: kind.into(),
+                value,
+            },
+            now_ms()?,
+        )
+    };
+    let initialized = evidence("initialized", "provider_session_initialized", reported)?;
     bridge.journal.append_once(vec![initialized]).await?;
+    // Dure lists agy's thinking levels itself.
+    if binding.provider_id.as_str() == "opencode"
+        && let Some(catalog) = catalog(&options)
+    {
+        let row = evidence("catalog", "provider_catalog", catalog)?;
+        let _ = bridge.journal.append_once(vec![row]).await;
+    }
     if let Some(turn) = active {
         match receipt {
             Some(Receipt::Answered(answer)) => bridge.end_turn(&turn, answer).await?,
@@ -367,7 +389,7 @@ async fn apply_settings(
     session: &str,
     opened: &Value,
     settings: &ProviderTurnSettings,
-) -> Result<Value, Error> {
+) -> Result<(Value, Value), Error> {
     let mut options = opened["configOptions"].clone();
     let mut mode = opened
         .pointer("/modes/currentModeId")
@@ -422,7 +444,38 @@ async fn apply_settings(
     let model = set_option(client, session, &mut options, "model", model).await;
     let effort = settings.effort.as_ref().map(|effort| effort.as_str());
     let effort = set_option(client, session, &mut options, "thought_level", effort).await;
-    Ok(json!({"model": model, "permissionMode": mode, "effort": effort}))
+    let reported = json!({"model": model, "permissionMode": mode, "effort": effort});
+    Ok((reported, options))
+}
+
+/// The models that OpenCode's session `options` list, as `provider_catalog`
+/// has them. They tell the thinking levels of the current model alone.
+fn catalog(options: &Value) -> Option<Value> {
+    let of = |category: &str| {
+        let mut options = options.as_array()?.iter();
+        options.find(|option| option["category"] == category)
+    };
+    let models = of("model")?;
+    let efforts = of("thought_level").and_then(|option| option["options"].as_array());
+    let efforts: Vec<_> = efforts
+        .into_iter()
+        .flatten()
+        .map(|effort| &effort["value"])
+        .filter(|effort| *effort != "default")
+        .collect();
+    let listed = models["options"].as_array()?.iter().map(|model| {
+        let name = model["name"].as_str().unwrap_or_default();
+        let current = model["value"] == models["currentValue"];
+        let efforts = if current { &efforts[..] } else { &[] };
+        json!({
+            "value": model["value"],
+            // The provider, which the value names too, comes first.
+            "displayName": name.split_once('/').map_or(name, |(_, name)| name),
+            "supportsEffort": !efforts.is_empty(),
+            "supportedEffortLevels": efforts,
+        })
+    });
+    Some(json!({"models": listed.collect::<Vec<_>>()}))
 }
 
 /// Sets `session`'s option of `category` to `wanted`, and returns its value
@@ -495,22 +548,6 @@ fn receipt_answer(answer: &Value) -> Result<Value, JsonRpcSocketClientError> {
             .unwrap_or("The agent ended the turn with an error.")
             .into(),
     })
-}
-
-/// The sequence of the replay's newest prompt to `session`: the start of the
-/// turn the agent may have gone on with while nobody listened.
-fn newest_turn(events: &[JsonRpcSocketIncomingV1], session: &str, through: u64) -> u64 {
-    events
-        .iter()
-        .filter(|event| {
-            event.sequence <= through
-                && event.method == "session/update"
-                && event.params["sessionId"] == session
-                && history::is_prompt(&event.params["update"])
-        })
-        .map(|event| event.sequence)
-        .max()
-        .unwrap_or(u64::MAX)
 }
 
 fn agent_error(error: JsonRpcSocketClientError) -> Error {
@@ -663,7 +700,11 @@ where
         // OpenCode ends a turn that is stopped while it waits to ask the model
         // again as if it had finished.
         let answer = match answer {
-            Ok(result) if state.stopping && result["stopReason"] == "end_turn" => {
+            Ok(result)
+                if state.stopping
+                    && self.binding.provider_id.as_str() == "opencode"
+                    && result["stopReason"] == "end_turn" =>
+            {
                 Ok(json!({"stopReason": "cancelled"}))
             }
             answer => answer,
