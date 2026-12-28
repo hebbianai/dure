@@ -220,7 +220,7 @@ function renderUntold({ view }: WorkItem): HTMLElement | undefined {
 	if (!view?.goOnUntold) return undefined;
 	const line = element("p", undefined, t("talk.goOnUntold"));
 	line.setAttribute("role", "status");
-	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
+	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on talk-ask--untold");
 	item.append(line);
 	return item;
 }
