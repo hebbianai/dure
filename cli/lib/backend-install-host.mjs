@@ -10,6 +10,8 @@ import {
   LOGOUT_FACTS_SCRIPT,
   stopsAtLogout,
 } from "./host-lingering.mjs";
+import { integrationCommand } from "./integration-commands-help.mjs";
+import { INSTALLABLE_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 
 // What `dure backend install` runs on the host and how it reads the answers.
@@ -708,6 +710,25 @@ const NO_CLEANUP = Object.freeze({
   incomplete: null,
 });
 
+// Keep the doctor's per-provider finding, without copying paths or commands
+// from its details. The host may run an older doctor with no details.
+function readinessAdvice(dependency) {
+  if (dependency.id === "orchestration-integration") {
+    const details = records(dependency.details);
+    const missing = INSTALLABLE_PROVIDERS.filter((id) =>
+      details.some(({ provider, status }) => provider === id && status === "missing"));
+    if (missing.length) {
+      const commands = missing.map((id) => integrationCommand("install", id));
+      return {
+        fixCommand: commands.length === 1 ? commands[0] : null,
+        guidance: "dure send --backend needs a terminal inbox. Before starting the agent, a person can install " +
+          "the missing integration globally for the provider in use with " + commands.join(" or "),
+      };
+    }
+  }
+  return { fixCommand: hostText(dependency.fixCommand), guidance: hostText(dependency.guidance) };
+}
+
 /** Every dependency the host still misses, from `dure doctor` with the fresher
  * entry `dure backend prepare` reported in place of doctor's, and the start at
  * boot. A chat runtime that the first Claude chat can download isn't missing. */
@@ -726,7 +747,6 @@ export function hostReadiness(steps) {
       id: hostText(dependency.id),
       label: hostText(dependency.label) ?? hostText(dependency.id),
       state: hostText(dependency.state),
-      fixCommand: hostText(dependency.fixCommand),
-      guidance: hostText(dependency.guidance),
+      ...readinessAdvice(dependency),
     }));
 }
