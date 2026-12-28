@@ -4,7 +4,6 @@ use std::io;
 use super::*;
 use crate::controller_input::{SubmitScanner, WrittenPrefix, fold_written_input_prefix};
 use crate::controller_input_effect::DraftFold;
-use hmux_host::local_protocol::AgentProvider;
 use hmux_host::terminal_replay::SenderEditor;
 use std::time::Instant;
 
@@ -195,10 +194,8 @@ impl<'a> PreparedInput<'a> {
             .flatten();
         let paste = framed.and_then(|text| host.deferred_paste(text));
         let invalid_submit = (defer_text && paste.is_none())
-            || (matches!(
-                editor,
-                Some(SenderEditor::Bracketed | SenderEditor::DeferredText)
-            ) && self.encoded.len() > 1
+            || (needs_editor
+                && self.encoded.len() > 1
                 && self.encoded.ends_with(b"\r")
                 && framed.is_none());
         if invalid_submit
@@ -238,13 +235,6 @@ impl<'a> PreparedInput<'a> {
             }
         }
         let body = !enter && (paste.is_some() || matches!(self.submit, SubmitTiming::Deferred(_)));
-        let original = if editor == Some(SenderEditor::Startup(AgentProvider::OhMyPi)) {
-            framed
-                .and_then(WrittenPrefix::omp_paste)
-                .map(|bytes| std::mem::replace(&mut self.encoded, Cow::Owned(bytes)))
-        } else {
-            None
-        };
         let padding = paste
             .as_ref()
             .and_then(|p| p.padding)
@@ -253,12 +243,10 @@ impl<'a> PreparedInput<'a> {
         let progress = write(&self.encoded[self.written..end]);
         // A WouldBlock retry rechecks admission against the original paste.
         // Once any prefix is written the padded frame is fixed.
-        if progress.bytes_written == 0 {
-            if let Some(bytes) = original {
-                self.encoded = bytes;
-            } else if let Some(range) = padding {
-                self.encoded.to_mut().drain(range);
-            }
+        if progress.bytes_written == 0
+            && let Some(range) = padding
+        {
+            self.encoded.to_mut().drain(range);
         }
         let start = self.written;
         self.written += progress.bytes_written;

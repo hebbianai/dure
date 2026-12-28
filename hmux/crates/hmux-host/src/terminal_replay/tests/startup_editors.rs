@@ -12,9 +12,8 @@ fn draw(replay: &mut TerminalReplay, rows: &str, cursor: (u16, u16), now: Instan
 fn pending(replay: &TerminalReplay) {
     assert!(replay.sender_editor_pending());
     assert!(replay.startup_editor_pending());
-    for scope in [DraftGuardScope::Whole, DraftGuardScope::OverDraft] {
-        assert!(replay.input_reserved_within(scope));
-    }
+    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+    assert!(!replay.input_reserved_within(DraftGuardScope::OverDraft));
     assert!(!replay.input_reserved_for_person());
     assert_eq!(
         replay.agent_prompt_admission(&AgentPromptTarget::FreshAgent),
@@ -45,53 +44,184 @@ fn accepts(replay: &mut TerminalReplay) {
     assert!(replay.sender_editor().is_none());
 }
 
+const PROGRAMS: [&str; 4] = ["kimi", "oh-my-pi", "copilot", "pi"];
+
 #[test]
-fn an_unfamiliar_layout_gets_a_bounded_wait_but_a_question_never_does() {
-    for provider in ["kimi", "oh-my-pi", "copilot", "pi"] {
-        let mut replay = ready_in_pane(provider, 80, 24, false);
-        let now = Instant::now();
-        for screen in [
-            "⠙ Resuming session…",
-            "Allow?\n❯ 1. Yes\n  2. No",
-            "Sign in\n>  Allow?",
-        ] {
-            draw(&mut replay, screen, (1, 1), now);
+fn a_persons_first_submit_ends_startup_even_without_provider_events() {
+    for provider in PROGRAMS {
+        for write in [SubmitWrite::OrdinaryText, SubmitWrite::OrdinaryEnter] {
+            let mut replay = replay_with_limits(TerminalReplayLimits::default());
             replay
-                .expire_agent_runtime_state(now + Duration::from_secs(60))
+                .observe_agent_identity(AgentIdentityObservation::managed_launch(
+                    AgentProvider::from_id(provider).unwrap(),
+                ))
                 .unwrap();
-            assert!(replay.sender_editor_pending(), "{provider} {screen}");
+            replay
+                .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                    AgentRuntimeStateSource::ProcessLifecycle,
+                ))
+                .unwrap();
+            if write == SubmitWrite::OrdinaryEnter {
+                super::line_steps::types(&mut replay, "first");
+                let now = Instant::now();
+                draw(&mut replay, "first", (1, 6), now);
+                replay.follow_startup_editor(now + Duration::from_secs(60));
+                assert!(replay.sender_editor_pending());
+                assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+                assert!(!replay.input_reserved_within(DraftGuardScope::OverDraft));
+            }
+            replay
+                .record_controller_submit(write, ProgramStatusRead::Settled)
+                .unwrap();
+            draw(&mut replay, "different layout", (1, 1), Instant::now());
+            assert!(!replay.sender_editor_pending(), "{provider}");
+            assert!(replay.sender_editor().is_none());
+            assert!(
+                !replay.input_reserved_within(DraftGuardScope::Whole),
+                "{provider}"
+            );
         }
-        draw(&mut replay, "custom theme\n❯ ", (2, 3), now);
+    }
+}
+
+#[test]
+fn a_provider_turn_ends_startup_even_after_it_returns_to_idle() {
+    for provider in PROGRAMS {
+        let mut replay = ready_in_pane(provider, 80, 24, true);
+        assert!(!replay.sender_editor_pending());
+        assert!(replay.sender_editor().is_none());
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        assert!(replay.sender_editor().is_none());
+        assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+            .unwrap();
+        let now = Instant::now();
+        replay.expire_agent_runtime_state(now).unwrap();
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(10))
+            .unwrap();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        assert!(replay.sender_editor_pending());
+    }
+}
+
+#[test]
+fn a_turn_report_need_not_acknowledge_an_input_to_end_startup() {
+    for completed in [true, false] {
+        let mut replay = ready_in_pane("pi", 40, 15, false);
+        let mut report = state_report(
+            if completed {
+                AgentRuntimeActivity::Waiting
+            } else {
+                AgentRuntimeActivity::Working
+            },
+            AgentRuntimeAttention::None,
+            completed,
+        );
+        report.background_work = !completed;
+        replay.apply_agent_state_report(report).unwrap();
+        assert!(!replay.sender_editor_pending());
+    }
+}
+
+#[test]
+fn a_resumed_transcript_is_not_a_dialog_and_the_grace_only_runs_once() {
+    let rule = "─".repeat(40);
+    for provider in PROGRAMS {
+        let mut replay = ready_in_pane(provider, 40, 15, false);
+        let now = Instant::now();
+        let rows = format!("What next?\n❯ 1. item\n{rule}\n\n{rule}\n~/project\ncustom footer");
+        draw(&mut replay, &rows, (4, 1), now);
+        replay
+            .expire_agent_runtime_state(now + Duration::from_millis(2999))
+            .unwrap();
         assert!(replay.sender_editor_pending());
         replay
-            .expire_agent_runtime_state(now + Duration::from_secs(4))
+            .expire_agent_runtime_state(now + Duration::from_secs(3))
             .unwrap();
+        assert!(!replay.sender_editor_pending());
+        assert!(replay.sender_editor().is_none());
+        draw(
+            &mut replay,
+            "another theme",
+            (1, 1),
+            now + Duration::from_secs(4),
+        );
         accepts(&mut replay);
     }
 }
 
 #[test]
-fn a_provider_already_working_does_not_need_an_idle_startup_frame() {
-    for provider in ["kimi", "oh-my-pi", "copilot", "pi"] {
-        let replay = ready_in_pane(provider, 80, 24, true);
-        assert!(!replay.sender_editor_pending());
-        assert!(replay.sender_editor().is_none());
-    }
-}
-
-#[test]
-fn a_choice_above_a_live_composer_owns_the_keys() {
+fn pi_keeps_a_brief_behind_a_reported_trust_question() {
     let mut replay = ready_in_pane("pi", 40, 15, false);
+    replay.observe_direct_agent_launch();
     let now = Instant::now();
     let rule = "─".repeat(40);
     let rows = format!(
-        "\x1b[?25lTrust this folder?\n❯ 1. Yes\n  2. No\n{rule}\n\n{rule}\n~/project\n0.0%/128k (auto)                 model-a"
+        "\x1b]7501;state=blocked:kind=auth\x07Trust this folder?\n❯ 1. Yes\n  2. No\n{rule}\n\n{rule}\n~/project\n0.0%/128k (auto)                 model-a"
     );
     draw(&mut replay, &rows, (5, 1), now);
     replay
         .expire_agent_runtime_state(now + Duration::from_secs(10))
         .unwrap();
     assert!(replay.sender_editor_pending());
+    assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+    let key = AgentPromptKey::of(b"brief");
+    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Started);
+    assert_eq!(
+        replay.agent_prompt_admission(&AgentPromptTarget::FreshAgent),
+        AgentPromptAdmission::Pending
+    );
+    let ready = now + Duration::from_secs(11);
+    draw(
+        &mut replay,
+        &format!(
+            "\x1b]7501;state=idle\x07Welcome\n{rule}\n\n{rule}\n~/project\n0.0%/128k (auto)                 model-a"
+        ),
+        (3, 1),
+        ready,
+    );
+    replay
+        .expire_agent_runtime_state(ready + Duration::from_secs(2))
+        .unwrap();
+    assert!(
+        replay
+            .prepare_agent_prompt(&AgentPromptTarget::FreshAgent)
+            .is_some()
+    );
+}
+
+#[test]
+fn pi_keeps_a_slow_brief_but_refuses_a_zero_context_window() {
+    let key = AgentPromptKey::of(b"brief");
+    let mut slow = ready_in_pane("pi", 40, 15, false);
+    let now = Instant::now();
+    slow.expire_agent_runtime_state(now).unwrap();
+    slow.expire_agent_runtime_state(now + Duration::from_secs(10))
+        .unwrap();
+    assert!(slow.startup_editor_pending());
+    assert_eq!(slow.hold_fresh_prompt(key), FreshPromptHold::Started);
+    let mut missing = ready_in_pane("pi", 40, 15, false);
+    let rule = "─".repeat(40);
+    draw(
+        &mut missing,
+        &format!("{rule}\n\n{rule}\n~/project\n0.0%/0 (auto)                    unknown"),
+        (2, 1),
+        now,
+    );
+    missing
+        .expire_agent_runtime_state(now + Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(missing.hold_fresh_prompt(key), FreshPromptHold::Unavailable);
 }
 
 #[test]
@@ -114,6 +244,8 @@ fn kimi_needs_a_model_before_the_first_byte() {
         let screen =
             |footer: &str| format!("{}{}\n{footer}", "\n".repeat(usize::from(h - 5)), box_rows);
         let cursor = (h - 3, 6);
+        draw(&mut replay, &screen(""), cursor, now);
+        pending(&replay);
         let missing = format!(
             " ~/project\n{:>width$}",
             "context: 0%",
@@ -148,6 +280,10 @@ fn kimi_needs_a_model_before_the_first_byte() {
         pending(&replay);
         draw(&mut replay, &screen(" model-a  ~/project"), cursor, now);
         assert!(!replay.sender_editor_pending());
+        draw(&mut replay, &screen(&missing), cursor, now);
+        assert!(replay.sender_editor().is_none());
+        assert!(!replay.sender_editor_pending());
+        let mut replay = ready_in_pane("kimi", w, h, false);
         let ready = format!(
             " model-a  ~/project\n{:>width$}",
             "context: 0% (0/125k)",
@@ -194,7 +330,6 @@ fn omp_waits_for_live_usage_even_if_the_first_bar_names_the_model() {
         );
         pending(&replay);
         draw(&mut replay, &format!("{live}\n╰─   person"), (2, 4), now);
-        replay.follow_startup_editor(now + Duration::from_secs(60));
         pending(&replay);
         let ready = now + Duration::from_secs(2);
         draw(&mut replay, &format!("{live}\n{empty}"), (2, 4), ready);
@@ -214,8 +349,11 @@ fn omp_resumed_suggestion_is_not_a_draft_at_the_start_of_the_line() {
         (2, 4),
         now,
     );
-    replay.follow_startup_editor(now + Duration::from_secs(10));
+    replay.follow_startup_editor(now + Duration::from_secs(2));
     pending(&replay);
+    replay.follow_startup_editor(now + Duration::from_secs(3));
+    accepts(&mut replay);
+    let mut replay = ready_in_pane("oh-my-pi", 80, 24, false);
     draw(
         &mut replay,
         &format!("{bar}\n╰─ \x1b[38;2;141;148;163mProbe complete.\x1b[39m"),
@@ -262,9 +400,11 @@ fn copilot_needs_the_model_beside_the_mode_instead_of_the_loading_spinner() {
         pending(&replay);
         for footer in [loading, signed_out] {
             draw(&mut replay, &rows("", footer), (h - 2, 3), now);
-            replay.follow_startup_editor(now + Duration::from_secs(60));
             pending(&replay);
         }
+        replay.follow_startup_editor(now + Duration::from_secs(3));
+        accepts(&mut replay);
+        let mut replay = ready_in_pane("copilot", w, h, false);
         let notice = if w == 80 {
             " ! Managed account policy is still loading. Please wait a moment and try\n   again."
         } else {
@@ -278,6 +418,7 @@ fn copilot_needs_the_model_beside_the_mode_instead_of_the_loading_spinner() {
         );
         pending(&replay);
         draw(&mut replay, &rows("", mode), (h - 2, 3), now);
+        draw(&mut replay, &rows(" [file]", loading), (h - 2, 3), now);
         accepts(&mut replay);
     }
 }
@@ -324,7 +465,6 @@ fn pi_first_paint_has_the_editor_and_model_before_the_submit_handler() {
             (h - 3, 15),
             now,
         );
-        replay.follow_startup_editor(now + Duration::from_secs(60));
         pending(&replay);
         draw(&mut replay, &configured(header, ""), cursor, now);
         replay.follow_startup_editor(now + Duration::from_secs(2));

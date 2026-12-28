@@ -336,40 +336,6 @@ impl<'a> WrittenPrefix<'a> {
         ((allow_plain || bytes.starts_with(PASTE_START)) && !text.contains('\x1b')).then_some(text)
     }
 
-    /// omp 19.8.15 appends a space when it expands a paste chip. Keep the
-    /// first submission in one write with one Enter, below the chip limits
-    /// (1,000 JS string units or ten lines) in each bracketed segment.
-    pub(crate) fn omp_paste(text: &str) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
-        let (mut start, mut units, mut lines) = (0, 0, 1);
-        for (i, ch) in text.char_indices() {
-            let newline = usize::from(ch == '\n' || (ch == '\r' && !text[i..].starts_with("\r\n")));
-            if units + ch.len_utf16() > 1000 || lines + newline > 10 {
-                let end = if ch == '\n' && text[..i].ends_with('\r') {
-                    i - 1
-                } else {
-                    i
-                };
-                bytes.extend_from_slice(PASTE_START);
-                bytes.extend_from_slice(&text.as_bytes()[start..end]);
-                bytes.extend_from_slice(PASTE_END);
-                start = end;
-                units = i - end;
-                lines = 1;
-            }
-            units += ch.len_utf16();
-            lines += newline;
-        }
-        if start == 0 {
-            return None;
-        }
-        bytes.extend_from_slice(PASTE_START);
-        bytes.extend_from_slice(&text.as_bytes()[start..]);
-        bytes.extend_from_slice(PASTE_END);
-        bytes.push(b'\r');
-        Some(bytes)
-    }
-
     /// Apply padding to a validated submitted paste, keeping the final
     /// Enter separate. Return the inserted range for a zero-byte retry.
     pub(crate) fn pad_paste(bytes: &mut Vec<u8>, padding: PastePadding) -> std::ops::Range<usize> {

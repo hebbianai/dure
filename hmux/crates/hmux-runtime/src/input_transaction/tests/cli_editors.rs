@@ -438,73 +438,78 @@ fn kimi_without_a_model_refuses_the_sender_and_still_takes_personal_input() {
     ));
 }
 
-#[test]
-fn omp_segments_count_utf16_and_preserve_newlines() {
-    use crate::controller_input::WrittenPrefix;
-    let first = "x".repeat(999);
-    for next in ["🦀", "\r\n"] {
-        let text = format!("{first}{next}last");
-        assert_eq!(
-            WrittenPrefix::omp_paste(&text).unwrap(),
-            format!("\x1b[200~{first}\x1b[201~\x1b[200~{next}last\x1b[201~\r").as_bytes()
-        );
-    }
-    let ten = "a\n".repeat(9) + "a";
-    assert!(WrittenPrefix::omp_paste(&ten).is_none());
-    assert_eq!(
-        WrittenPrefix::omp_paste(&format!("{ten}\nlast")).unwrap(),
-        format!("\x1b[200~{ten}\x1b[201~\x1b[200~\nlast\x1b[201~\r").as_bytes()
-    );
+fn check_guarded_write(
+    host: &mut SessionHost,
+    input: &InputIntent,
+    read: ProgramStatusRead,
+    expected: Option<&[u8]>,
+) {
+    let mut writer = PreparedInput::new(
+        host,
+        &fence(),
+        PtyInput::Structured(input),
+        ControllerInputEffect::DraftCapable,
+        guarded_admission(input),
+    )
+    .unwrap();
+    let mut written = None;
+    let step = writer
+        .advance(
+            host,
+            &fence(),
+            &mut SubmitScanner::default(),
+            read,
+            |bytes| {
+                written = Some(bytes.to_vec());
+                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+            },
+        )
+        .unwrap();
+    let InputStep::Complete(transaction) = step else {
+        panic!("a startup check must not defer the Enter");
+    };
+    assert_eq!(written.as_deref(), expected);
+    let outcome = match expected {
+        Some(_) => InputTransactionOutcome::Written,
+        None => InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft),
+    };
+    assert_eq!(transaction.outcome, outcome);
 }
 
 #[test]
-fn omp_first_long_message_avoids_the_chips_extra_space_in_one_write() {
-    let mut host = session("oh-my-pi");
-    let text = "x".repeat(3000);
-    let input = draft_guarded(text.as_bytes(), true);
-    let mut writer = PreparedInput::new(
-        &mut host,
-        &fence(),
-        PtyInput::Structured(&input),
-        ControllerInputEffect::DraftCapable,
-        guarded_admission(&input),
-    )
-    .unwrap();
-    let mut scanner = SubmitScanner::default();
-    let mut writes = Vec::new();
-    let mut advance = |host: &mut SessionHost, read| {
-        writer
-            .advance(host, &fence(), &mut scanner, read, |bytes| {
-                writes.push(bytes.to_vec());
-                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
-            })
-            .unwrap()
-    };
-    assert!(matches!(
-        advance(&mut host, ProgramStatusRead::Settled),
-        InputStep::Complete(InputTransaction {
-            outcome: InputTransactionOutcome::NotWritten(_),
-            ..
-        })
-    ));
-    host.ingest_output(&fence()," π > ⦸ model-a > 📁 ~/project ▶────8%───────────────────────────╎───┃──────128K─\r\n╰─   \x1b[4G".as_bytes()).unwrap();
-    host.expire_agent_runtime_state(&fence(), Instant::now() + Duration::from_secs(2))
-        .unwrap();
-    assert!(matches!(
-        advance(&mut host, ProgramStatusRead::Unsettled),
-        InputStep::Complete(InputTransaction {
-            outcome: InputTransactionOutcome::NotWritten(_),
-            ..
-        })
-    ));
-    assert!(matches!(
-        advance(&mut host, ProgramStatusRead::Settled),
-        InputStep::Complete(InputTransaction {
-            outcome: InputTransactionOutcome::Written,
-            ..
-        })
-    ));
-    let segment = format!("\x1b[200~{}\x1b[201~", "x".repeat(1000));
-    assert_eq!(writes, [(segment.repeat(3) + "\r").into_bytes()]);
-    assert!(host.sender_editor().is_none());
+fn ignore_draft_can_join_a_persons_text_before_the_first_submit() {
+    for provider in ["kimi", "oh-my-pi", "copilot", "pi"] {
+        let mut host = session(provider);
+        host.record_controller_input(&fence()).unwrap();
+        assert!(host.unsent_text_holds_prompts(&fence()).unwrap());
+        check_guarded_write(
+            &mut host,
+            &over_draft(b"more", true),
+            ProgramStatusRead::Settled,
+            Some(b"\x1b[200~more\x1b[201~\r"),
+        );
+    }
+}
+
+#[test]
+fn a_custom_footer_over_a_resumed_question_allows_one_whole_write_after_the_grace() {
+    for provider in ["kimi", "oh-my-pi", "copilot", "pi"] {
+        let mut host = session(provider);
+        let rule = "─".repeat(80);
+        let rows =
+            format!("What next?\r\n❯ 1. item\r\n{rule}\r\n❯\r\n{rule}\r\ncustom footer\x1b[4;3H");
+        host.ingest_output(&fence(), rows.as_bytes()).unwrap();
+        let text = "x".repeat(3000);
+        let input = draft_guarded(text.as_bytes(), true);
+        check_guarded_write(&mut host, &input, ProgramStatusRead::Settled, None);
+        host.expire_agent_runtime_state(&fence(), Instant::now() + Duration::from_secs(3))
+            .unwrap();
+        check_guarded_write(
+            &mut host,
+            &input,
+            ProgramStatusRead::Unsettled,
+            Some(format!("\x1b[200~{text}\x1b[201~\r").as_bytes()),
+        );
+        assert!(host.sender_editor().is_none());
+    }
 }

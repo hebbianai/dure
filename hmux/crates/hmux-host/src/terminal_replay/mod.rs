@@ -2004,6 +2004,7 @@ impl TerminalReplay {
                 }
                 let queued = self.take_queued_prompts(&report);
                 self.settle_turn_end(report, counts_turn, queued, now);
+                self.line_view.startup.started = true;
                 let released = acknowledges_input && self.acknowledge_provider_report(true, true);
                 // A completed turn is past any question or approval it
                 // asked, and any confirmation. Its projected gate ends when
@@ -2198,6 +2199,9 @@ impl TerminalReplay {
         }
         if delivered {
             self.remember_report_causality(&report);
+            // Even a turn that cannot acknowledge newer input proves the
+            // provider is past startup.
+            self.line_view.startup.started |= reports_turn;
         }
         self.remember_turn_end(&report);
         // Where the program shows the provider's prompts, it decides. Else a
@@ -2308,7 +2312,7 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
-        if self.is_gemini() || matches!(self.sender_editor(), Some(SenderEditor::Startup(_))) {
+        if self.is_gemini() || self.starting_editor().is_some() {
             self.follow_startup_editor(now);
         }
         self.settle_sent_message(now);

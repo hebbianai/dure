@@ -195,7 +195,6 @@ pub enum PastePadding {
 /// Which submissions require a live, empty editor at the first byte.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SenderEditor {
-    Startup(AgentProvider),
     Bracketed,
     DeferredText,
 }
@@ -216,9 +215,12 @@ impl PasteEditor {
         }
     }
 
+    pub(super) fn requires_editor(self) -> bool {
+        matches!(self, Self::Startup(_)) || self.sender_editor().is_some()
+    }
+
     pub(super) fn sender_editor(self) -> Option<SenderEditor> {
         match self {
-            Self::Startup(agent) => Some(SenderEditor::Startup(agent)),
             Self::Goose | Self::Hermes => Some(SenderEditor::Bracketed),
             Self::Cli(_) => Some(SenderEditor::DeferredText),
             _ => None,
@@ -379,7 +381,7 @@ impl TerminalReplay {
             let editor = PasteEditor::for_provider(AgentProvider::from_id(&identity.provider_id)?)?;
             // A sender's editor belongs to the running program. Its old
             // conversation can stay attached after a return to the shell.
-            if current.is_none() || editor.sender_editor().is_none() {
+            if current.is_none() || !editor.requires_editor() {
                 return Some(editor);
             }
         }
@@ -387,7 +389,7 @@ impl TerminalReplay {
             return PasteEditor::for_provider(provider);
         }
         let launch = PasteEditor::for_provider(self.launch_provider?)?;
-        (self.start_held() || launch.sender_editor().is_some()).then_some(launch)
+        (self.start_held() || launch.requires_editor()).then_some(launch)
     }
 
     pub(crate) fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
@@ -443,14 +445,9 @@ impl TerminalReplay {
         let provider = self.paste_editor();
         // These programs take text and Enter together once started. Tracking
         // an unseen paste here would stall the next sender for three seconds.
-        if let Some(PasteEditor::Startup(agent)) = provider {
+        if matches!(provider, Some(PasteEditor::Startup(_))) {
             self.sent_message = None;
-            if matches!(
-                write,
-                SubmitWrite::Brief | SubmitWrite::Admitted | SubmitWrite::Queueable
-            ) {
-                self.line_view.startup.submitted = Some(agent);
-            }
+            self.line_view.startup.started = true;
             return;
         }
         if provider.is_some()

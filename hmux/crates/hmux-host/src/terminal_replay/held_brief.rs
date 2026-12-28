@@ -90,11 +90,7 @@ impl TerminalReplay {
         match self.held_fresh_prompt {
             // This is the sender's deadline. A missing model can leave a
             // perfectly drawn editor up forever. Do not promise a late write.
-            None if matches!(self.sender_editor(), Some(super::SenderEditor::Startup(_)))
-                && self.sender_editor_pending() =>
-            {
-                FreshPromptHold::Unavailable
-            }
+            None if self.startup_without_model() => FreshPromptHold::Unavailable,
             // A launcher can have a private state before its first report.
             // Only a published projection can tell the sender we let go.
             None if self.agent_runtime_state().is_none()

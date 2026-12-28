@@ -686,6 +686,7 @@ impl TerminalReplay {
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
+        self.line_view.startup.started |= acknowledges_input && working_observation;
         let released =
             acknowledges_input && self.acknowledge_provider_report(working_observation, true);
         // A repeated controller-submit remains a fresh acknowledgement even
@@ -1203,10 +1204,11 @@ impl TerminalReplay {
             // for recovery. Hermes needs its paste token and Goose needs a
             // live readline prompt. Qwen accepts short messages, while a collapsed
             // paste still requires its own empty editor before the first byte.
-            // Startup-only editors resume this behavior after the first submit.
             DraftGuardScope::OverDraft
-                if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen))
-                    || matches!(self.paste_editor(), Some(PasteEditor::Startup(agent)) if self.startup_finished(agent)) =>
+                if matches!(
+                    self.paste_editor(),
+                    None | Some(PasteEditor::Qwen | PasteEditor::Startup(_))
+                ) =>
             {
                 self.keys_held_for_person_at(now)
             }
@@ -1944,9 +1946,7 @@ impl TerminalReplay {
     /// A launcher starts before its child can take input. Check the editor
     /// both while waiting and immediately before writing the first byte.
     pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
-        if let Some(editor) =
-            PasteEditor::for_provider(agent).filter(|e| e.sender_editor().is_some())
-        {
+        if let Some(editor) = PasteEditor::for_provider(agent).filter(|e| e.requires_editor()) {
             return matches!(editor.read(self), Some(Editor::Empty));
         }
         !self.synchronized_update.is_open()
@@ -1982,8 +1982,7 @@ impl TerminalReplay {
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {
-        if let Some(PasteEditor::Startup(agent)) = self.paste_editor()
-            && !self.startup_finished(agent)
+        if let Some(agent) = self.starting_editor()
             && !self.synchronized_update.is_open()
         {
             self.observe_startup_frame(agent, now);

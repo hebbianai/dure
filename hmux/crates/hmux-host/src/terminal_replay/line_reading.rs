@@ -550,6 +550,7 @@ impl LineView {
     /// its next draw shows what became of it.
     pub(super) fn clear(&mut self) {
         *self = Self {
+            startup: std::mem::take(&mut self.startup),
             prompt: std::mem::take(&mut self.prompt),
             text_undrawn: self.text_undrawn,
             drew_since_submit: self.drew_since_submit,
@@ -977,7 +978,7 @@ impl PasteEditor {
             Self::Hermes => replay.hermes_editor(),
             Self::Goose => replay.goose_editor(),
             Self::Cli(editor) => editor.read(replay),
-            Self::Startup(agent) => replay.startup_ready(agent).then_some(Editor::Empty),
+            Self::Startup(_) => replay.line_view.startup.started.then_some(Editor::Empty),
         }
     }
 }
@@ -1280,7 +1281,8 @@ impl super::TerminalReplay {
     /// Waiting for an editor is a sender restriction, never evidence of
     /// a person's unsent text or a reason to display a held prompt.
     pub(super) fn sender_editor_pending(&self) -> bool {
-        self.sender_editor().is_some() && !self.deferred_paste_ready()
+        self.starting_editor().is_some()
+            || (self.sender_editor().is_some() && !self.deferred_paste_ready())
     }
 
     // Until the process is identified, another provider's frame cannot
@@ -1293,7 +1295,6 @@ impl super::TerminalReplay {
         [launched, self.paste_editor()]
             .into_iter()
             .flatten()
-            .filter(|editor| !matches!(editor, PasteEditor::Startup(agent) if self.startup_finished(*agent)))
             .find_map(|editor| Some((editor, editor.sender_editor()?)))
     }
 
@@ -1310,7 +1311,7 @@ impl super::TerminalReplay {
         let open = match self.agent_runtime_state.as_ref() {
             Some(state) => self.enter_reaches_agents_line(Some(state.revision)),
             None => {
-                matches!(kind, SenderEditor::Bracketed | SenderEditor::Startup(_))
+                kind == SenderEditor::Bracketed
                     && self.launch_provider.and_then(PasteEditor::for_provider) == Some(required)
                     && self.keys_reach_line_editor()
                     && !self.start_held()
