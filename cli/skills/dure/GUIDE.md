@@ -346,11 +346,12 @@ also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
 into a new Session is not covered yet.
 
-Stopping a child at rest after a turn the parent already heard sends no
-second notice. The stop still appears in `dure runs show` and counts as a
-new outcome for `dure wait --children next`. A stop during work, with an
-open question or approval, or without a confirmed report of that turn
-still reaches the parent under the Run's notification policy.
+Stopping a child at rest after a turn the parent already heard, or when the
+parent itself ordered the stop, sends no second notice. The stop still appears
+in `dure runs show` and counts as a new outcome for `dure wait --children next`.
+A stop during work, with an open question or approval, or by someone else
+before the parent heard that turn still reaches the parent under the Run's
+notification policy.
 
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
@@ -644,6 +645,25 @@ work can go to another agent:
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
+If the conversation itself takes too long to compact, use one of these
+commands with a local Claude agent's ID or name, in Chat or a terminal.
+
+- `dure runs handover AGENT --json` asks it for a handover and starts a fresh
+  conversation from its answer. The same agent continues in the same folder
+  with the same account and model. The old conversation stays in History.
+- `dure runs compact AGENT --json` keeps the goal, decisions, open tasks and
+  changed files. The agent loses the other details.
+
+The command is consent. Both wait for the current turn to end. If you ask
+for yourself, finish your turn so the request can start.
+Input sent straight to the terminal by a person, `dure send` or a phone goes
+to the old conversation, and if it mixes with the handover turn, Dure stops
+the handover and leaves that conversation unchanged.
+
+If the command reports `uncertain`, the new conversation started but the
+handover may not have arrived. Check the conversation before choosing
+**Send it again** in Dure. The × discards the saved copy.
+
 ### How to hand work over
 
 Hand over one part at a time, and see whether it helped before you hand over
@@ -703,8 +723,10 @@ The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account an agent runs on (`provider_default` for the provider's default
 login), or `unknown`.
-Automatic account recovery moves an agent only within its account's organization,
-between personal plans, or within a recovery group (`dure recovery --help`). Add
+Automatic account recovery treats a recovery group as a closed boundary first:
+an account named in any group shares agents only with accounts it stands in a
+group with (`dure recovery --help`). Accounts in no group move only within
+their own organization or between personal plans. Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
 stays there. `dure runs recovery NAME on|off` changes either later. While

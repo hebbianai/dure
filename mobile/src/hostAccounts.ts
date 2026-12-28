@@ -33,10 +33,11 @@ export interface HostAccount {
   readonly host_key_fingerprints: readonly string[];
 }
 
-/** Rust `HubBox`: a box a computer read rows from, and the account it
- *  reached the box as. */
+/** Rust `HubBox`: a box a computer read rows from, its display name in the
+ *  desktop app (#2690), and the account it reached the box as. */
 interface HostBox extends HostAccount {
   readonly box_id: string;
+  readonly box_label?: string;
 }
 
 /** What a computer's listing says of its boxes, beside its sessions

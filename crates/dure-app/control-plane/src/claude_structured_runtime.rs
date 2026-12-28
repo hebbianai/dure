@@ -2941,7 +2941,7 @@ fn replacement_dispatch(
             != AgentInteractionProfileV1::StructuredProtocol
         || transition.intent.target_execution_profile != request.execution_profile
         || request.provider_conversation_ref.as_deref()
-            != transition.intent.provider_conversation_ref.as_option()
+            != transition.intent.target_conversation_plan().as_option()
         || transition.intent.effective_permission_mode() != request.permission_mode
         || launch.model.as_ref() != request.model.as_ref()
         || launch.effort.as_ref() != request.effort.as_ref()
@@ -3562,12 +3562,17 @@ fn is_exact_replacement_target(
             candidate.binding_revision,
         )
         && &candidate.runtime == target_runtime
-        && failed
-            .replacement_timeline_epoch(
+        && (if request.provider_conversation_ref.is_none()
+            && failed.provider_conversation_ref.is_some()
+        {
+            failed.new_timeline_epoch(target_runtime, "")
+        } else {
+            failed.replacement_timeline_epoch(
                 request.provider_conversation_ref.as_deref(),
                 target_runtime,
             )
-            .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
+        })
+        .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
         && candidate.created_at_ms == failed.created_at_ms
         && candidate.updated_at_ms >= failed.updated_at_ms
 }

@@ -1,4 +1,8 @@
 import { useMemo } from "react";
+import {
+	inRecoveryGroup,
+	recoveryGroupAllows,
+} from "@/lib/agents/accountRecoveryContract";
 import type { AgentRuntimeProjectionProjectV1 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
 	agentLoginBackendProfileId,
@@ -30,6 +34,15 @@ export interface AgentAccountChoices {
 	/** This computer's account with the ID, for the actions that need its
 	 * folder (signing in, copying to a Host). Never one on a remote backend. */
 	localAccount(id: string | null | undefined): AccountProfile | undefined;
+	/** Whether the backend's recovery groups permit an automatic move/choice
+	 * from `sourceId` (or default when absent) to `targetId`. */
+	recoveryGroupAllows(
+		sourceId: string | undefined,
+		targetId: string,
+	): boolean;
+	/** Whether `accountId` (or default when absent) is named in any recovery
+	 * group on this backend (which forbids automatic cross-provider moves). */
+	inRecoveryGroup(accountId: string | undefined): boolean;
 	/** Set when the logins are those a remote backend registered (#1432):
 	 * that backend's profile, while they load, when they could not be read,
 	 * and while it observes them. */
@@ -103,6 +116,19 @@ export function useAgentAccountChoices(
 		// checks no row, so every pick is a real switch (#3901).
 		const current = (id: string | null | undefined) =>
 			choiceOf(id) ?? (id ? registeredLoginChoice(provider, id) : undefined);
+		const activeRegistry = !backendProfileId
+			? here
+				? own.registry
+				: undefined
+			: remote.registry;
+		const groups = activeRegistry?.policy?.groups;
+		const profiles = activeRegistry?.profiles;
+		const allowsGroup = (
+			sourceId: string | undefined,
+			targetId: string,
+		) => recoveryGroupAllows(groups, profiles, sourceId, targetId);
+		const isInGroup = (accountId: string | undefined) =>
+			inRecoveryGroup(groups, profiles, accountId);
 		if (!backendProfileId) {
 			return {
 				choices: pool.choices,
@@ -112,6 +138,8 @@ export function useAgentAccountChoices(
 					id
 						? loginAccount(provider, id, accounts, false)
 						: undefined,
+				recoveryGroupAllows: allowsGroup,
+				inRecoveryGroup: isInGroup,
 			};
 		}
 		return {
@@ -119,6 +147,8 @@ export function useAgentAccountChoices(
 			choiceOf,
 			current,
 			localAccount: () => undefined,
+			recoveryGroupAllows: allowsGroup,
+			inRecoveryGroup: isInGroup,
 			backend: {
 				profileId: backendProfileId,
 				loading: remote.loading,
