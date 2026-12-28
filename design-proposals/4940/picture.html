@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wait for a second agent · Dure #4940</title>
+<style>
+/* Values from src/index.css. The installed variable fonts also work offline. */
+@font-face {
+  font-family: "Geist Variable";
+  font-weight: 100 900;
+  src: url("../../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2");
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-weight: 100 900;
+  src: url("../../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2");
+}
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.205 0 0);
+  --muted-foreground: oklch(0.523 0 0);
+  --border: oklch(0 0 0 / 10%);
+  --input: oklch(0 0 0 / 10%);
+  --status-warn: #b45309;
+  --glass-hairline: #09090b12;
+  --glass-chrome: #09090b09;
+  --glass-tint-selected: #09090b14;
+  --glass-pane: #fff;
+  --glass-base: #ebebeb;
+  --glass-pane-border: #09090b14;
+  --glass-shadow-card: 0 8px 18px -12px #09090b24, 0 1px 2px 0 #09090b14;
+  --glass-radius-pane: 12px;
+  --radius: .625rem;
+  --text-xs: .8125rem;
+  --text-meta: .6875rem;
+  --font-sans: "Geist Variable", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.dark {
+  color-scheme: dark;
+  --background: oklch(.145 0 0);
+  --foreground: oklch(.985 0 0);
+  --muted-foreground: oklch(.708 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --status-warn: #f59e0b;
+  --glass-hairline: #ffffff17;
+  --glass-chrome: #ffffff0f;
+  --glass-tint-selected: #ffffff1c;
+  --glass-pane: #242424;
+  --glass-base: #0d0d0d;
+  --glass-pane-border: #ffffff0f;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); font: var(--text-xs)/18px var(--font-sans); }
+article { min-width: 0; padding: 24px 40px 36px; color: var(--foreground); background: var(--glass-base); overflow-wrap: anywhere; }
+.column { max-width: 640px; margin: auto; }
+header, h2, h3, .line, .meta, .job, .tabs, button, .reply, [data-setting]:is(div) { display: flex; align-items: center; gap: 6px; }
+header { justify-content: space-between; margin-bottom: 16px; }
+h1 { font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -.025em; }
+h2, h3, h4, b, .reply { font-size: inherit; font-weight: 500; }
+h2, .tabs { min-height: 40px; padding: 8px 20px; border-bottom: 1px solid var(--glass-hairline); }
+.pane { background: var(--glass-pane); border-radius: var(--glass-radius-pane); box-shadow: 0 0 0 1px var(--glass-pane-border); }
+.pane + .pane { margin-top: 16px; }
+svg { width: 16px; height: 16px; flex: none; }
+button { font: inherit; color: inherit; background: transparent; border: 0; }
+ul, ol { list-style: none; }
+code { font: 400 12px/18px var(--font-mono); }
+small, h3[data-setting], .meta, .note, .tabs small { font: var(--text-meta)/15px var(--font-sans); }
+small, h3[data-setting], p, .meta, .note, .tabs, svg, .muted, ol li > span:first-child { color: var(--muted-foreground); }
+
+/* Static SettingsSection, SettingRow and SelectButton. */
+.settings > section { padding: 16px 24px 20px; }
+h3[data-setting] { font-weight: 500; line-height: 18px; margin-bottom: 12px; }
+div[data-setting] { gap: 12px; justify-content: space-between; }
+div[data-setting] > div:first-child > span { font-size: 14px; font-weight: 500; }
+div[data-setting] p { margin-top: 6px; }
+[data-slot="select-trigger"] { height: 32px; min-width: 128px; padding: 0 8px 0 12px; justify-content: space-between;
+  border-radius: calc(var(--radius) * .8); border: 1px solid var(--input); background: color-mix(in srgb, var(--background) 70%, transparent); }
+.dark [data-slot="select-trigger"] { background: color-mix(in srgb, var(--input) 30%, transparent); }
+.limit { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--glass-hairline); }
+
+/* WorkSide tabs and WorkSideTeam's TeamRow. Only the reply beside the PR is new. */
+.tabs { gap: 4px; padding-inline: 12px; font-weight: 500; }
+.tabs > span { padding: 3px 8px; }
+.tabs .chosen { background: var(--glass-tint-selected); border-radius: calc(var(--radius) * .8); color: var(--foreground); }
+.tabs small { margin-left: 4px; }
+.tabs b { color: var(--foreground); margin: 0 14px 0 8px; }
+[data-slot="work-side-team"] { padding: 12px; }
+.job { align-items: flex-start; gap: 10px; padding: 8px; }
+.job > span { display: flex; margin-top: 2px; height: 16px; align-items: center; }
+[data-provider="claude"] { width: 14px; height: 14px; color: light-dark(#b45d42, #d97757); }
+.meta { flex-wrap: wrap; margin-top: 4px; }
+.chip { display: inline-flex; padding: 1px 6px; border-radius: 4px; font-size: 10px; line-height: 16px; font-variant-numeric: tabular-nums;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent); background: color-mix(in srgb, var(--background) 60%, transparent); }
+.reply { font-size: var(--text-xs); line-height: 18px; gap: 5px; margin-left: 2px; font-weight: 400; color: var(--foreground); }
+.reply svg { width: 14px; height: 14px; }
+.reply code { font-size: 11px; color: var(--muted-foreground); }
+.reason, .reason svg { color: var(--status-warn); }
+
+/* AgentPendingRequestCard's CHAT_GLASS_SURFACE with its read-only PendingQuestionSummary. */
+.chat > section { margin: 16px 20px 20px; padding: 12px; border-radius: calc(var(--radius) * 1.4);
+  border: 1px solid var(--glass-hairline); background: var(--glass-chrome); box-shadow: var(--glass-shadow-card); }
+.chat { display: flow-root; }
+h4 { margin: 12px 0 8px; line-height: 20px; }
+h4 code:first-child { text-decoration: underline; text-underline-offset: 3px; }
+ol li { display: flex; gap: 6px; }
+ol li + li { margin-top: 6px; }
+ol li > span:first-child { width: 16px; text-align: right; font-variant-numeric: tabular-nums; }
+ol li > span + span { font-weight: 500; }
+.note { display: block; margin-top: 2px; line-height: 16px; }
+:lang(ko) { word-break: keep-all; }
+[lang=ko] ul { padding: 12px 20px 16px; }
+[lang=ko] .meta { margin-top: 0; padding: 4px 0; }
+@media (max-width: 1080px) { body { grid-template-columns: 1fr; } article { padding: 24px 16px; } }
+@media (max-width: 540px) { div[data-setting], .reply { flex-wrap: wrap; } .tabs { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<!-- Static React output with utility styles collected above. Shared SVG paths come from ProviderGlyph and Lucide. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="claude" viewBox="0 0 100 100"><path d="m19.6 66.5 19.7-11 .3-1-.3-.5h-1l-3.3-.2-11.2-.3L14 53l-9.5-.5-2.4-.5L0 49l.2-1.5 2-1.3 2.9.2 6.3.5 9.5.6 6.9.4L38 49.1h1.6l.2-.7-.5-.4-.4-.4L29 41l-10.6-7-5.6-4.1-3-2-1.5-2-.6-4.2 2.7-3 3.7.3.9.2 3.7 2.9 8 6.1L37 36l1.5 1.2.6-.4.1-.3-.7-1.1L33 25l-6-10.4-2.7-4.3-.7-2.6c-.3-1-.4-2-.4-3l3-4.2L28 0l4.2.6L33.8 2l2.6 6 4.1 9.3L47 29.9l2 3.8 1 3.4.3 1h.7v-.5l.5-7.2 1-8.7 1-11.2.3-3.2 1.6-3.8 3-2L61 2.6l2 2.9-.3 1.8-1.1 7.7L59 27.1l-1.5 8.2h.9l1-1.1 4.1-5.4 6.9-8.6 3-3.5L77 13l2.3-1.8h4.3l3.1 4.7-1.4 4.9-4.4 5.6-3.7 4.7-5.3 7.1-3.2 5.7.3.4h.7l12-2.6 6.4-1.1 7.6-1.3 3.5 1.6.4 1.6-1.4 3.4-8.2 2-9.6 2-14.3 3.3-.2.1.2.3 6.4.6 2.8.2h6.8l12.6 1 3.3 2 1.9 2.7-.3 2-5.1 2.6-6.8-1.6-16-3.8-5.4-1.3h-.8v.4l4.6 4.5 8.3 7.5L89 80.1l.5 2.4-1.3 2-1.4-.2-9.2-7-3.6-3-8-6.8h-.5v.7l1.8 2.7 9.8 14.7.5 4.5-.7 1.4-2.6 1-2.7-.6-5.8-8-6-9-4.7-8.2-.5.4-2.9 30.2-1.3 1.5-3 1.2-2.5-2-1.4-3 1.4-6.2 1.6-8 1.3-6.4 1.2-7.9.7-2.6v-.2H49L43 72l-9 12.3-7.2 7.6-1.7.7-3-1.5.3-2.8L24 86l10-12.8 6-7.9 4-4.6-.1-.5h-.3L17.2 77.4l-4.7.6-2-2 .2-3 1-1 8-5.5Z"/></symbol>
+  <symbol id="Sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+  <symbol id="Moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></symbol>
+  <symbol id="ChevronRight" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="Clock3" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6h4"/></symbol>
+  <symbol id="Check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="MessageSquareText" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M7 11h10"/><path d="M7 15h6"/><path d="M7 7h8"/></symbol>
+  <symbol id="GitPullRequest" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"></line></symbol>
+</svg>
+
+<article class="light">
+  <div class="column">
+    <header><h1>Wait for a second agent</h1><span class="line muted"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Sun"/></svg>Light</span></header>
+    <div class="pane settings">
+      <h2>Settings <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> Agents</h2>
+      <section><div><h3 data-setting="Before merging">Before merging</h3></div>
+      <div><div data-setting="aurora/ledger"><div><span><span>aurora/ledger</span></span><p><span>Wait for this agent’s yes on changes to <code>db/</code>.</span><br>From <code>CODEOWNERS</code> on <code>main</code></p></div>
+        <div><button type="button" data-slot="select-trigger" aria-label="Reading agent">Finch<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button></div></div></div>
+      <p class="limit">An agent using your GitHub login can merge outside Dure. Requiring Dure’s commit status in a branch rule helps prevent mistakes. The same login can set that status too.</p>
+    </section>
+    </div>
+
+    <div class="pane">
+      <div class="tabs"><b>Work</b><span>Session</span><span class="chosen">Team<small>3</small></span><span>Files</span><span>Details</span></div>
+      <ul data-slot="work-side-team">
+        <li><div class="job"><span><svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" data-provider="claude"><use href="#claude"/></svg></span><div><div><span>Keep payment history</span></div>
+            <div class="meta"><span>Orbit</span><button class="chip" type="button">PR #42</button>
+              <span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Clock3"/></svg>Waits for Finch</span>
+            </div></div></div></li>
+        <li><div class="job"><span><svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" data-provider="claude"><use href="#claude"/></svg></span><div><div><span>Index invoice dates</span></div>
+            <div class="meta"><span>Spruce</span><button class="chip" type="button">PR #41</button>
+              <span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Check"/></svg>Yes from Finch on <code>6ae32d9</code></span>
+            </div></div></div></li>
+        <li><div class="job"><span><svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" data-provider="claude"><use href="#claude"/></svg></span><div><div><span>Move payments to the new table</span></div>
+            <div class="meta"><span>Wren</span><button class="chip" type="button">PR #40</button>
+              <span class="reply reason"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#MessageSquareText"/></svg>Not yet from Finch because the migration drops old payments.</span>
+            </div></div></div></li>
+      </ul>
+    </div>
+
+    <div class="pane chat">
+      <h2>Work <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> Finch <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> Chat</h2>
+      <section>
+        <h3 id="light-reader"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#GitPullRequest"/></svg>Question for Finch</h3>
+        <div role="group" aria-labelledby="light-reader"><section><h4><span lang="en">Can Orbit merge PR #42 at <code>7ac412e</code>? Check <code>db/payments.sql</code>.</span></h4><ol>
+          <li><span>1.</span><span><span lang="en">Yes</span></span></li>
+          <li><span>2.</span><span><span lang="en">Not yet</span><span lang="en" class="note">Say what needs to change.</span></span></li>
+        </ol></section></div>
+      </section>
+    </div>
+
+    <div class="pane" lang="ko">
+      <h2>작업 <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> 팀</h2>
+      <ul>
+        <li class="meta"><span class="chip">PR #42</span><span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Clock3"/></svg>Finch의 승인을 기다리는 중</span></li>
+        <li class="meta"><span class="chip">PR #41</span><span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Check"/></svg>Finch가 <code>6ae32d9</code> 승인</span></li>
+        <li class="meta"><span class="chip">PR #40</span><span class="reply reason"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#MessageSquareText"/></svg>Finch가 승인을 보류했습니다. 이전 결제 내역이 삭제됩니다.</span></li>
+      </ul>
+    </div>
+  </div>
+</article>
+
+<article class="dark">
+  <div class="column">
+    <header><h1>Wait for a second agent</h1><span class="line muted"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Moon"/></svg>Dark</span></header>
+    <div class="pane settings">
+      <h2>Settings <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> Agents</h2>
+      <section><div><h3 data-setting="Before merging">Before merging</h3></div>
+      <div><div data-setting="aurora/ledger"><div><span><span>aurora/ledger</span></span><p><span>Wait for this agent’s yes on changes to <code>db/</code>.</span><br>From <code>CODEOWNERS</code> on <code>main</code></p></div>
+        <div><button type="button" data-slot="select-trigger" aria-label="Reading agent">Finch<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button></div></div></div>
+      <p class="limit">An agent using your GitHub login can merge outside Dure. Requiring Dure’s commit status in a branch rule helps prevent mistakes. The same login can set that status too.</p>
+    </section>
+    </div>
+
+    <div class="pane">
+      <div class="tabs"><b>Work</b><span>Session</span><span class="chosen">Team<small>3</small></span><span>Files</span><span>Details</span></div>
+      <ul data-slot="work-side-team">
+        <li><div class="job"><span><svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" data-provider="claude"><use href="#claude"/></svg></span><div><div><span>Keep payment history</span></div>
+            <div class="meta"><span>Orbit</span><button class="chip" type="button">PR #42</button>
+              <span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Clock3"/></svg>Waits for Finch</span>
+            </div></div></div></li>
+        <li><div class="job"><span><svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" data-provider="claude"><use href="#claude"/></svg></span><div><div><span>Index invoice dates</span></div>
+            <div class="meta"><span>Spruce</span><button class="chip" type="button">PR #41</button>
+              <span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Check"/></svg>Yes from Finch on <code>6ae32d9</code></span>
+            </div></div></div></li>
+        <li><div class="job"><span><svg aria-hidden="true" fill="currentColor" fill-rule="evenodd" data-provider="claude"><use href="#claude"/></svg></span><div><div><span>Move payments to the new table</span></div>
+            <div class="meta"><span>Wren</span><button class="chip" type="button">PR #40</button>
+              <span class="reply reason"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#MessageSquareText"/></svg>Not yet from Finch because the migration drops old payments.</span>
+            </div></div></div></li>
+      </ul>
+    </div>
+
+    <div class="pane chat">
+      <h2>Work <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> Finch <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> Chat</h2>
+      <section>
+        <h3 id="dark-reader"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#GitPullRequest"/></svg>Question for Finch</h3>
+        <div role="group" aria-labelledby="dark-reader"><section><h4><span lang="en">Can Orbit merge PR #42 at <code>7ac412e</code>? Check <code>db/payments.sql</code>.</span></h4><ol>
+          <li><span>1.</span><span><span lang="en">Yes</span></span></li>
+          <li><span>2.</span><span><span lang="en">Not yet</span><span lang="en" class="note">Say what needs to change.</span></span></li>
+        </ol></section></div>
+      </section>
+    </div>
+
+    <div class="pane" lang="ko">
+      <h2>작업 <svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ChevronRight"/></svg> 팀</h2>
+      <ul>
+        <li class="meta"><span class="chip">PR #42</span><span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Clock3"/></svg>Finch의 승인을 기다리는 중</span></li>
+        <li class="meta"><span class="chip">PR #41</span><span class="reply"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#Check"/></svg>Finch가 <code>6ae32d9</code> 승인</span></li>
+        <li class="meta"><span class="chip">PR #40</span><span class="reply reason"><svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#MessageSquareText"/></svg>Finch가 승인을 보류했습니다. 이전 결제 내역이 삭제됩니다.</span></li>
+      </ul>
+    </div>
+  </div>
+</article>
+</body>
+</html>
