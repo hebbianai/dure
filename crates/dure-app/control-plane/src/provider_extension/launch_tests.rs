@@ -565,7 +565,7 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
         resume_arguments: Some(vec!["DURE_APP_CHANNEL".into()]),
         first_run_prompts: Vec::new(),
     };
-    super::launch::bind_session_channel(&Channel, &mut plan).unwrap();
+    super::launch::bind_session_channel(&Channel, None, &mut plan).unwrap();
     dure_app::WorkflowSessionLaunchRequestV1 {
         runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
         launch_idempotency_key: "test-launch".into(),

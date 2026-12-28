@@ -63,10 +63,16 @@ function persistedConversation({ transcript_path: path, session_id: id }) {
   }
 }
 
+// The Rust launcher checks this folder's ACL on Windows before installation.
+// Keep checking entry types and evidence contents on every platform.
+function privateEntry(stat) {
+  return process.platform === "win32" || (stat.uid === process.getuid() && (stat.mode & 0o077) === 0);
+}
+
 function modelEvidence(input, fence, directory) {
   if (!directory) return { accepted: true, finished: false };
   const owner = fs.lstatSync(directory);
-  if (!owner.isDirectory() || owner.uid !== process.getuid() || (owner.mode & 0o077) !== 0) {
+  if (!owner.isDirectory() || !privateEntry(owner)) {
     throw new Error("Gemini model evidence directory must be private and owned");
   }
   const key = createHash("sha256").update(JSON.stringify([fence, input.session_id])).digest("hex");
@@ -74,7 +80,7 @@ function modelEvidence(input, fence, directory) {
   let state = { observedAt: 0, modelStartedAt: null, finished: false };
   try {
     const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0 || stat.size > 4096) {
+    if (!stat.isFile() || !privateEntry(stat) || stat.size > 4096) {
       throw new Error("Gemini model evidence must be a private regular file");
     }
     state = JSON.parse(fs.readFileSync(file, "utf8"));

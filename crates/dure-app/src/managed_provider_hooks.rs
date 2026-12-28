@@ -2,7 +2,7 @@
 //! scripts: Pi, Gemini, Qwen Code, Antigravity, Cursor, OpenClaude, OpenCode and Kilo
 //! Code. Each
 //! is a set of owner-only files in one directory, whose launcher the
-//! integration document lists as the provider's `CommandWrapper`. The Dure
+//! integration document lists as a Unix wrapper or a Windows launch input. The Dure
 //! app writes them into its channel's directory, and a backend on a host
 //! without an app writes the same files into a directory of its own (#1804).
 //! The scripts import their siblings by these file names, so a directory
@@ -30,13 +30,20 @@ pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
     "kilocode",
 ];
 
+/// Windows publishes only the providers with a native launch step.
+pub fn published_hook_providers_v1() -> impl Iterator<Item = &'static str> {
+    MANAGED_HOOK_PROVIDERS_V1
+        .into_iter()
+        .filter(|provider| !cfg!(windows) || managed_hook_step_v1(provider).is_some())
+}
+
 /// Whether a launch of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`, needs
 /// its managed integration: Pi, Gemini and Qwen Code take their launch
 /// settings from it. The others' integrations only report activity, so a
 /// launch without one still starts. On Windows these three do too: their
-/// launchers are shell scripts, which nobody publishes there.
+/// reports are optional and the native launcher handles the step itself.
 pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
-    cfg!(not(windows)) && matches!(provider, "pi" | "gemini" | "qwen-code")
+    cfg!(not(windows)) && managed_hook_step_v1(provider).is_some()
 }
 
 /// Whether a launch of `provider` must go through its managed launcher:
@@ -94,7 +101,7 @@ pub struct ManagedHookFileV1 {
 }
 
 /// A provider's managed integration: the files to write, in order, the
-/// launcher last, and the entry the integration document lists for it.
+/// Unix launcher last, and the entry the integration document lists for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManagedHookIntegrationV1 {
     pub files: Vec<ManagedHookFileV1>,
@@ -233,6 +240,95 @@ const CURSOR: ExtensionLaunch = ExtensionLaunch {
 
 const EXTENSION_LAUNCHES: [&ExtensionLaunch; 4] = [&GEMINI, &QWEN, &ANTIGRAVITY, &CURSOR];
 
+/// An installer prints the hook path for its variable. A launch-local
+/// extension goes directly after its flag instead. Neither receives the
+/// person's arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedHookStepV1 {
+    pub entry: &'static str,
+    pub reporter: &'static str,
+    pub variable: Option<&'static str>,
+    pub unset: Vec<&'static str>,
+    pub argument: Option<&'static str>,
+}
+
+impl ManagedHookStepV1 {
+    /// A channel can publish many providers. Only accept this step's own
+    /// file, including when reading a document written by another version.
+    pub fn published_path<'a>(
+        &self,
+        integration: &'a ProviderRuntimeIntegrationV1,
+    ) -> Option<&'a str> {
+        let ProviderRuntimeIntegrationV1::SettingsFile { path } = integration else {
+            return None;
+        };
+        let file = Path::new(path);
+        (file.is_absolute() && file.file_name() == Some(self.entry.as_ref())).then_some(path)
+    }
+
+    /// A missing sibling must not leave Pi trying to import a broken
+    /// extension, or a hook enabled without its reporter.
+    pub fn files(&self) -> impl Iterator<Item = &'static str> {
+        [self.entry, REPORT.0].into_iter().chain(
+            self.variable
+                .into_iter()
+                .flat_map(|_| [HOOK_EXTENSION.0, self.reporter]),
+        )
+    }
+}
+
+impl ExtensionLaunch {
+    fn variables(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.variable).chain(self.retired_variables.iter().copied())
+    }
+
+    fn step(&self) -> ManagedHookStepV1 {
+        ManagedHookStepV1 {
+            entry: self.extension.0,
+            reporter: self.hook.0,
+            variable: Some(self.variable),
+            unset: self.variables().chain(orchestration_variables()).collect(),
+            argument: None,
+        }
+    }
+}
+
+fn orchestration_variables() -> impl Iterator<Item = &'static str> {
+    EXTENSION_LAUNCHES.iter().flat_map(|launch| {
+        launch
+            .beside
+            .iter()
+            .flat_map(|step| std::iter::once(step.orchestration).chain(step.legacy_orchestration))
+    })
+}
+
+/// The steps shared by the Unix wrappers and the native Windows launcher.
+pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
+    if provider == "pi" {
+        return Some(ManagedHookStepV1 {
+            entry: PI_EXTENSION_FILE,
+            reporter: PI_EXTENSION_FILE,
+            variable: None,
+            unset: Vec::new(),
+            argument: Some("--extension"),
+        });
+    }
+    [&GEMINI, &QWEN]
+        .into_iter()
+        .find(|launch| launch.provider == provider)
+        .map(ExtensionLaunch::step)
+}
+
+/// Reporter selections belong to just one launch, including when the
+/// provider has no integration or its installer fails.
+pub fn managed_hook_variables_v1() -> impl Iterator<Item = &'static str> {
+    EXTENSION_LAUNCHES
+        .iter()
+        .flat_map(|launch| launch.variables())
+        .chain(orchestration_variables())
+        .chain(["DURE_OPENCODE_REPORTER_PID"])
+}
+
 /// The exit status of an installer (`managed-antigravity-plugin.mjs`) that put
 /// the hooks in but left the inbox's server out: the launch reports activity
 /// and has no inbox.
@@ -270,7 +366,17 @@ pub fn managed_hook_integration_v1(
     directory: &Path,
     hmux_runtime: &Path,
 ) -> Result<Option<ManagedHookIntegrationV1>, ProviderRuntimeIntegrationContractErrorV1> {
-    if !MANAGED_HOOK_PROVIDERS_V1.contains(&provider) {
+    render(provider, directory, hmux_runtime, cfg!(windows))
+}
+
+fn render(
+    provider: &str,
+    directory: &Path,
+    hmux_runtime: &Path,
+    windows: bool,
+) -> Result<Option<ManagedHookIntegrationV1>, ProviderRuntimeIntegrationContractErrorV1> {
+    let step = managed_hook_step_v1(provider);
+    if !MANAGED_HOOK_PROVIDERS_V1.contains(&provider) || (windows && step.is_none()) {
         return Ok(None);
     }
     let directory = directory
@@ -297,7 +403,8 @@ pub fn managed_hook_integration_v1(
         .find(|launch| launch.provider == provider);
     let (mut files, launcher, script) = match (provider, extension_launch) {
         (_, Some(launch)) => {
-            let install = quote(&path(launch.extension.0));
+            let settings = step.clone().unwrap_or_else(|| launch.step());
+            let install = quote(&path(settings.entry));
             // A launch on a Dure account moves onto the account's folder
             // first, and the extension installs there.
             let (account, install) = match crate::provider_account_invocation_v1(provider) {
@@ -320,25 +427,14 @@ pub fn managed_hook_integration_v1(
             };
             // A launch selects only the reporter and the integration it sets
             // itself, never ones it inherited.
-            let unset = std::iter::once(launch.variable)
-                .chain(launch.retired_variables.iter().copied())
-                .chain(EXTENSION_LAUNCHES.iter().flat_map(|other| {
-                    other.beside.iter().flat_map(|step| {
-                        std::iter::once(step.orchestration).chain(step.legacy_orchestration)
-                    })
-                }))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let unset = settings.unset.join(" ");
             // A provider that needs its integration stops when the extension
             // can't be installed; one whose integration only reports activity
             // starts without it, and the installer's refusal stays on screen.
-            let script = match (
-                managed_hook_integration_required_v1(provider),
-                &launch.beside,
-            ) {
+            let script = match (step.is_some(), &launch.beside) {
                 (true, _) => format!(
                     "#!/bin/sh\nset -eu\n{account}unset {unset}\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
-                    variable = launch.variable,
+                    variable = settings.variable.expect("installer variable"),
                 ),
                 (false, None) => format!(
                     "#!/bin/sh\nset -u\n{account}unset {unset}\nif hook=$(node {install}); then\n  export {variable}=\"$hook\"\nfi\nexec \"$@\"\n",
@@ -427,12 +523,14 @@ pub fn managed_hook_integration_v1(
             (files, launch.launcher, script)
         }
         ("pi", None) => {
+            let step = step.as_ref().expect("Pi has a launch step");
             let extension = hook((
-                PI_EXTENSION_FILE,
+                step.entry,
                 include_str!("../resources/managed-pi-extension.mjs"),
             ));
             let script = format!(
-                "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension {} \"$@\"\n",
+                "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" {} {} \"$@\"\n",
+                step.argument.expect("Pi takes an extension argument"),
                 quote(&path(extension.name)),
             );
             (
@@ -495,6 +593,15 @@ pub fn managed_hook_integration_v1(
     // the other way round: a script that starts while an update is written
     // finds siblings at least as new as itself.
     files.reverse();
+    if windows && let Some(step) = step {
+        // The existing launcher's input, never an executable wrapper.
+        return Ok(Some(ManagedHookIntegrationV1 {
+            files,
+            integration: ProviderRuntimeIntegrationV1::SettingsFile {
+                path: path(step.entry),
+            },
+        }));
+    }
     files.push(ManagedHookFileV1 {
         name: launcher,
         contents: script.into_bytes(),
@@ -984,5 +1091,94 @@ mod tests {
             managed_hook_integration_v1("pi", Path::new("/d"), Path::new("r")),
             Err(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
         );
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn the_launch_step_is_data_and_the_unix_launchers_are_byte_exact() {
+        let directory = Path::new(if cfg!(windows) { r"C:\a & b" } else { "/a & b" }).to_owned();
+        let runtime = directory.join("hmux-runtime");
+        let path = |name| directory.join(name).to_str().unwrap().to_owned();
+        for (provider, entry, variable) in [
+            ("pi", "managed-pi-extension.mjs", None),
+            (
+                "gemini",
+                "managed-gemini-extension.mjs",
+                Some("DURE_GEMINI_HOOK_PATH"),
+            ),
+            (
+                "qwen-code",
+                "managed-qwen-extension.mjs",
+                Some("DURE_QWEN_HOOK_PATH"),
+            ),
+        ] {
+            let step = managed_hook_step_v1(provider).unwrap();
+            assert_eq!(step.entry, entry);
+            assert_eq!(step.variable, variable);
+            assert_eq!(step.argument, variable.is_none().then_some("--extension"));
+            let script = if let Some(variable) = variable {
+                let unset = format!(
+                    "{variable} DURE_ANTIGRAVITY_ORCHESTRATION_V2 DURE_ANTIGRAVITY_ORCHESTRATION DURE_CURSOR_ORCHESTRATION"
+                );
+                assert_eq!(step.unset.join(" "), unset);
+                format!(
+                    "#!/bin/sh\nset -eu\nunset {unset}\nhook=$(node '{}')\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
+                    path(entry)
+                )
+            } else {
+                assert!(step.unset.is_empty());
+                format!(
+                    "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension '{}' \"$@\"\n",
+                    path(entry)
+                )
+            };
+            let unix = render(provider, &directory, &runtime, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(unix.files.last().unwrap().contents, script.as_bytes());
+            let windows = render(provider, &directory, &runtime, true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                windows.integration,
+                ProviderRuntimeIntegrationV1::SettingsFile { path: path(entry) }
+            );
+            assert_eq!(
+                step.published_path(&windows.integration),
+                Some(path(entry).as_str())
+            );
+            assert_eq!(step.published_path(&unix.integration), None);
+            assert_eq!(
+                step.published_path(&ProviderRuntimeIntegrationV1::SettingsFile {
+                    path: path("another.mjs")
+                }),
+                None
+            );
+            assert_eq!(
+                step.files().collect::<std::collections::BTreeSet<_>>(),
+                windows.files.iter().map(|file| file.name).collect()
+            );
+            assert_eq!(windows.files, unix.files[..unix.files.len() - 1]);
+            assert!(windows.files.iter().any(|file| file.name == entry));
+            assert!(windows.files.iter().all(|file| file.name.ends_with(".mjs")));
+        }
+        for provider in [
+            "antigravity",
+            "cursor",
+            "openclaude",
+            "opencode",
+            "kilocode",
+        ] {
+            assert!(managed_hook_step_v1(provider).is_none());
+            assert!(
+                render(provider, &directory, &runtime, true)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }

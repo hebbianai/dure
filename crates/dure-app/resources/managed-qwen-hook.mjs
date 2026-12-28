@@ -8,9 +8,12 @@ import { managedFence, managedStateReport, reportManagedHook, stopFailureReason 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-// The extension execs the hook, so its parent is Qwen itself. Qwen replaces
+// On Unix the extension execs the hook, so its parent is Qwen itself. Qwen replaces
 // its session registration on restart, even when it keeps the same PID.
 function editor(input, environment) {
+  // The Windows parent is a shell. Keep activity and completion reports,
+  // but never announce an in-place conversation change on that PID.
+  if (process.platform === "win32") return;
   const home = environment.QWEN_HOME || join(environment.HOME || os.homedir(), ".qwen");
   try {
     const file = join(home, "sessions", process.ppid + ".json");

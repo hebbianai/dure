@@ -1,31 +1,45 @@
 import fs from "node:fs";
 import path from "node:path";
 
+// Dure's Rust launcher checks the channel folder's Windows ACL before
+// starting Node. uid and mode describe access only on Unix.
+function unsafePermissions(stat, mask) {
+  return process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & mask) !== 0);
+}
+
+// The three shells all pass this one quoted argument literally. Dure pins
+// node.exe on PATH and disables cmd's implicit current-directory search.
+// Restore argv[1] so the module's normal entry point reads the hook's stdin.
+export function windowsHookCommand(variable) {
+  return `node.exe -e "const p=process.env.${variable};if(p){process.argv[1]=p;import(require('node:url').pathToFileURL(p).href)}else process.stdout.write('{}')"`;
+}
+
 function ownedDirectory(directory, privateMode = false) {
   const stat = fs.lstatSync(directory);
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & (privateMode ? 0o077 : 0o022)) !== 0) {
+  if (!stat.isDirectory() || unsafePermissions(stat, privateMode ? 0o077 : 0o022)) {
     throw new Error("Provider extension directory must be owned and not writable by other users");
   }
 }
 
 /** The published tree holds exactly `files`, private to its owner. */
 function verifyExtension(directory, files) {
+  // Manifest keys always use forward slashes, including on Windows.
   const listed = new Set(Object.keys(files));
   const folders = new Set(Object.keys(files).flatMap((file) => {
     const parents = [];
-    for (let parent = path.dirname(file); parent !== "."; parent = path.dirname(parent)) parents.push(parent);
+    for (let parent = path.posix.dirname(file); parent !== "."; parent = path.posix.dirname(parent)) parents.push(parent);
     return parents;
   }));
   const visit = (relative) => {
     ownedDirectory(path.join(directory, relative), true);
     for (const name of fs.readdirSync(path.join(directory, relative))) {
-      const entry = relative ? path.join(relative, name) : name;
+      const entry = relative ? path.posix.join(relative, name) : name;
       const stat = fs.lstatSync(path.join(directory, entry));
       if (stat.isDirectory() && folders.has(entry)) visit(entry);
       else if (stat.isDirectory() || !listed.delete(entry)) {
         throw new Error("Existing Dure provider extension contains unrecognized files");
       }
-      else if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
+      else if (!stat.isFile() || unsafePermissions(stat, 0o077)
         || fs.readFileSync(path.join(directory, entry), "utf8") !== files[entry]) {
         throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
       }

@@ -17,7 +17,7 @@ use std::{
 };
 
 use dure_app::{
-    CodexNotifyConfigErrorV1, MANAGED_HOOK_PROVIDERS_V1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
+    CodexNotifyConfigErrorV1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
     PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1, ProviderIdV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, codex_native_launcher_v1, codex_notify_chain_v1,
     codex_user_notify_wrapper_v1, effective_codex_config_root_v1, managed_hook_integration_v1,
@@ -213,7 +213,7 @@ pub(super) fn publish_at(
     {
         for provider in ["claude", "codex"]
             .into_iter()
-            .chain(MANAGED_HOOK_PROVIDERS_V1)
+            .chain(dure_app::published_hook_providers_v1())
         {
             left_out.insert(
                 ProviderIdV1::new(provider).expect("static provider ID is valid"),
@@ -346,20 +346,18 @@ fn write_files(
             path: utf8(&settings)?,
         },
     )]);
-    // The launchers of the others are scripts, which Windows doesn't run.
-    if cfg!(windows) {
-        return Ok(integrations);
-    }
     // Codex's config is the person's own; one the backend cannot read leaves
     // Codex out, and Claude's integration still stands.
-    match publish_codex(control_dir, control_plane, hmux_runtime, codex_config_root) {
-        Ok(path) => {
-            integrations.insert(
-                ProviderIdV1::new("codex").expect("static provider ID is valid"),
-                ProviderRuntimeIntegrationV1::CommandWrapper { path },
-            );
+    if cfg!(unix) {
+        match publish_codex(control_dir, control_plane, hmux_runtime, codex_config_root) {
+            Ok(path) => {
+                integrations.insert(
+                    ProviderIdV1::new("codex").expect("static provider ID is valid"),
+                    ProviderRuntimeIntegrationV1::CommandWrapper { path },
+                );
+            }
+            Err(why) => leave_out("codex", why, left_out),
         }
-        Err(why) => leave_out("codex", why, left_out),
     }
     publish_hooks(control_dir, hmux_runtime, &mut integrations, left_out);
     Ok(integrations)
@@ -436,7 +434,7 @@ fn publish_hooks(
     };
     if let Err(NotWritten { fault, errno }) = created {
         crate::backend_log::record_once_open(provider_left_out(LeftOut::Scripts, errno));
-        for provider in MANAGED_HOOK_PROVIDERS_V1 {
+        for provider in dure_app::published_hook_providers_v1() {
             left_out.extend(fault.clone().map(|fault| {
                 let provider = ProviderIdV1::new(provider).expect("static provider ID is valid");
                 (provider, fault)
@@ -444,7 +442,7 @@ fn publish_hooks(
         }
         return;
     }
-    for provider in MANAGED_HOOK_PROVIDERS_V1 {
+    for provider in dure_app::published_hook_providers_v1() {
         let written = managed_hook_integration_v1(provider, &directory, hmux_runtime)
             .ok()
             .flatten()

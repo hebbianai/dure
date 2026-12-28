@@ -137,7 +137,7 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod managed_launch;
 mod managed_launch_left;
 mod managed_provider_connection;
