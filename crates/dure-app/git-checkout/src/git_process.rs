@@ -157,8 +157,9 @@ pub(super) enum CheckoutCleanliness {
 
 pub(super) fn checkout_cleanliness(
     path: &Path,
+    instance_token: &str,
 ) -> Result<CheckoutCleanliness, GitCheckoutInstanceError> {
-    checkout_cleanliness_with_timeout(path, GIT_TIMEOUT)
+    checkout_cleanliness_with_timeout(path, instance_token, GIT_TIMEOUT)
 }
 
 fn run_status(
@@ -176,6 +177,7 @@ fn run_status(
 
 pub(super) fn checkout_cleanliness_with_timeout(
     path: &Path,
+    instance_token: &str,
     timeout: Duration,
 ) -> Result<CheckoutCleanliness, GitCheckoutInstanceError> {
     let args = [
@@ -201,7 +203,9 @@ pub(super) fn checkout_cleanliness_with_timeout(
             }
         }
         Err(cause) => Err(command_failure(&args, cause)),
-        Ok(output) if output.status.success() => Ok(classify_status_output(path, &output.stdout)),
+        Ok(output) if output.status.success() => {
+            Ok(classify_status_output(path, instance_token, &output.stdout))
+        }
         Ok(_) => Err(GitCheckoutInstanceError::new(
             "worktree_git_failed",
             "git status failed during clean-checkout preflight",
@@ -209,7 +213,11 @@ pub(super) fn checkout_cleanliness_with_timeout(
     }
 }
 
-fn classify_status_output(checkout: &Path, stdout: &[u8]) -> CheckoutCleanliness {
+fn classify_status_output(
+    checkout: &Path,
+    instance_token: &str,
+    stdout: &[u8],
+) -> CheckoutCleanliness {
     let mut kept = Vec::new();
     for record in stdout.split(|byte| *byte == 0) {
         if record.is_empty() {
@@ -224,7 +232,7 @@ fn classify_status_output(checkout: &Path, stdout: &[u8]) -> CheckoutCleanliness
             kept.push(raw_path.to_vec());
         }
     }
-    match GitCheckoutIgnoredFiles::from_raw_entries(kept) {
+    match GitCheckoutIgnoredFiles::from_raw_entries(instance_token, kept) {
         Some(ignored) => CheckoutCleanliness::IgnoredFiles(ignored),
         None => CheckoutCleanliness::Clean,
     }
@@ -241,7 +249,7 @@ pub(super) fn checkout_is_clean_with_timeout(
     timeout: Duration,
 ) -> Result<bool, GitCheckoutInstanceError> {
     Ok(matches!(
-        checkout_cleanliness_with_timeout(path, timeout)?,
+        checkout_cleanliness_with_timeout(path, "", timeout)?,
         CheckoutCleanliness::Clean
     ))
 }

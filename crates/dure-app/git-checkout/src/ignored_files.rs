@@ -45,19 +45,26 @@ const REGENERABLE_FILES: &[&str] = &[".DS_Store", "Thumbs.db"];
 pub struct GitCheckoutIgnoredFiles {
     pub entries: Vec<String>,
     pub more: u32,
-    /// SHA-256 hex digest over every kept ignored entry in sorted order.
-    /// Opt-in removal accepts a worktree only while its current digest matches.
+    /// SHA-256 hex digest binding the checkout's instance token to every kept
+    /// ignored entry in sorted order. Opt-in removal accepts a worktree only
+    /// while its current digest matches.
     pub digest: String,
 }
 
 impl GitCheckoutIgnoredFiles {
-    /// Builds a summary and deterministic digest from all kept ignored paths.
-    pub(super) fn from_raw_entries(mut raw_entries: Vec<Vec<u8>>) -> Option<Self> {
+    /// Builds a summary and deterministic digest bound to `instance_token`
+    /// from all kept ignored paths.
+    pub(super) fn from_raw_entries(
+        instance_token: &str,
+        mut raw_entries: Vec<Vec<u8>>,
+    ) -> Option<Self> {
         if raw_entries.is_empty() {
             return None;
         }
         raw_entries.sort();
         let mut hasher = Sha256::new();
+        hasher.update(instance_token.as_bytes());
+        hasher.update([0]);
         for raw in &raw_entries {
             hasher.update(raw);
             hasher.update([0]);

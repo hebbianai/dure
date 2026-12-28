@@ -53,7 +53,7 @@ fn clean_preflight_keeps_non_regenerable_ignored_files_and_allows_caches() {
     )
     .unwrap();
     let CheckoutCleanliness::IgnoredFiles(invalid_tag) =
-        checkout_cleanliness(&fixture.linked).unwrap()
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap()
     else {
         panic!("invalid CACHEDIR.TAG must hold");
     };
@@ -70,7 +70,7 @@ fn clean_preflight_keeps_non_regenerable_ignored_files_and_allows_caches() {
     git(&fixture.linked, &["merge", "--ff-only", "main"]);
     std::fs::write(fixture.linked.join("src/target/.env"), "NESTED=1\n").unwrap();
     let CheckoutCleanliness::IgnoredFiles(nested_env) =
-        checkout_cleanliness(&fixture.linked).unwrap()
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap()
     else {
         panic!("ignored .env in tracked src/target must hold");
     };
@@ -84,7 +84,8 @@ fn clean_preflight_keeps_non_regenerable_ignored_files_and_allows_caches() {
     std::fs::write(fixture.linked.join("output/shot.png"), "png\n").unwrap();
     std::fs::write(fixture.linked.join("a.log"), "log\n").unwrap();
     std::fs::write(fixture.linked.join("b.log"), "log\n").unwrap();
-    let CheckoutCleanliness::IgnoredFiles(many) = checkout_cleanliness(&fixture.linked).unwrap()
+    let CheckoutCleanliness::IgnoredFiles(many) =
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap()
     else {
         panic!("non-regenerable ignored files must hold");
     };
@@ -92,6 +93,12 @@ fn clean_preflight_keeps_non_regenerable_ignored_files_and_allows_caches() {
     assert_eq!(many.more, 2);
     assert_eq!(many.digest.len(), 64);
     assert_ne!(many.digest, nested_env.digest);
+    let CheckoutCleanliness::IgnoredFiles(other_instance) =
+        checkout_cleanliness(&fixture.linked, "instance-b").unwrap()
+    else {
+        panic!("non-regenerable ignored files must hold");
+    };
+    assert_ne!(many.digest, other_instance.digest);
     assert!(!checkout_is_clean_for_plain_remove(&fixture.linked).unwrap());
 
     // Plain RequireClean removal refuses and preserves the ignored files.
@@ -107,7 +114,7 @@ fn clean_preflight_keeps_non_regenerable_ignored_files_and_allows_caches() {
     // Dirty tracked/untracked changes still take precedence over ignored files.
     std::fs::write(fixture.linked.join("tracked.txt"), "edited\n").unwrap();
     assert_eq!(
-        checkout_cleanliness(&fixture.linked).unwrap(),
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap(),
         CheckoutCleanliness::Dirty
     );
 }

@@ -468,3 +468,95 @@ async fn storage_reclaim_keeps_ignored_files_unless_include_ignored_is_requested
         &["rev-parse", "--verify", "--quiet", "refs/heads/has-env"],
     );
 }
+
+#[tokio::test]
+async fn storage_reclaim_binds_ignored_digest_per_worktree_in_one_request() {
+    let state = test_state().await;
+    let repository = tempdir().unwrap();
+    let repository_root = repository.path().join("repo");
+    fs::create_dir_all(&repository_root).unwrap();
+    git(&repository_root, &["init", "-b", "main"]);
+    git(&repository_root, &["config", "user.name", "Dure Test"]);
+    git(
+        &repository_root,
+        &["config", "user.email", "test@example.com"],
+    );
+    fs::write(repository_root.join("README.md"), "hello\n").unwrap();
+    fs::write(repository_root.join(".gitignore"), ".env\noutput/\n").unwrap();
+    git(&repository_root, &["add", "README.md", ".gitignore"]);
+    git(&repository_root, &["commit", "-m", "initial"]);
+    register_project(
+        &state.projects_catalog_path,
+        "app".into(),
+        "app".into(),
+        repository_root.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    // 1. Scan shows A with `.env`, and B with `.env` and `output/`.
+    let worktree_a = finished_worktree(&repository_root, "wt-a");
+    fs::write(worktree_a.join(".env"), "A=1\n").unwrap();
+    let worktree_b = finished_worktree(&repository_root, "wt-b");
+    fs::write(worktree_b.join(".env"), "B=1\n").unwrap();
+    fs::create_dir_all(worktree_b.join("output")).unwrap();
+    fs::write(worktree_b.join("output/report.txt"), "b\n").unwrap();
+    let state = Arc::new(state);
+
+    let inspected = storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
+    let checkouts = inspected["result"]["repositories"][0]["storage"]["checkouts"]
+        .as_array()
+        .expect("checkouts array");
+    let find_branch = |branch: &str| {
+        checkouts
+            .iter()
+            .find(|checkout| checkout["branch"].as_str() == Some(branch))
+            .unwrap_or_else(|| panic!("missing branch {branch} in {inspected}"))
+    };
+    let checkout_a = find_branch("wt-a");
+    let checkout_b = find_branch("wt-b");
+    let digest_a = checkout_a["reclaim"]["ignoredFiles"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let digest_b = checkout_b["reclaim"]["ignoredFiles"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let instance_a = checkout_a["reclaim"]["instance"].clone();
+    let instance_b = checkout_b["reclaim"]["instance"].clone();
+
+    // 2. Meanwhile `output/` appears in A as well, so A now has the exact same
+    //    ignored names as B.
+    fs::create_dir_all(worktree_a.join("output")).unwrap();
+    fs::write(worktree_a.join("output/new.txt"), "unseen\n").unwrap();
+
+    // 3. One request carries both worktrees and both shown digests. B's digest
+    //    must not authorize A: A stays with its new names, and B goes.
+    let response = storage_request(
+        &state,
+        "storage.reclaim",
+        json!({
+            "schemaVersion": 1,
+            "projectId": "app",
+            "instances": [instance_a, instance_b],
+            "includeIgnored": [digest_a, digest_b],
+        }),
+    )
+    .await;
+    let outcome_a = &response["result"]["outcomes"][0];
+    let outcome_b = &response["result"]["outcomes"][1];
+    assert_eq!(outcome_a["outcome"], "kept", "{response}");
+    assert_eq!(outcome_a["hold"], "ignored_files", "{response}");
+    assert_eq!(
+        outcome_a["ignoredFiles"]["entries"],
+        json!([".env", "output/"])
+    );
+    assert_eq!(outcome_a["ignoredFiles"]["more"], 0);
+    assert!(worktree_a.join("output/new.txt").exists());
+    assert_eq!(outcome_b["outcome"], "removed", "{response}");
+    assert!(!worktree_b.exists());
+    git(
+        &repository_root,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/wt-b"],
+    );
+}

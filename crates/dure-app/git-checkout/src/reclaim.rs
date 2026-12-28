@@ -332,8 +332,15 @@ pub(super) fn classify(
         return None;
     }
     let checkout = PathBuf::from(&registration.instance.canonical_path);
-    let (hold, ignored_files) = first_hold(repository, &checkout, worktree, membership, occupants)
-        .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None));
+    let (hold, ignored_files) = first_hold(
+        repository,
+        &checkout,
+        &registration.instance.instance_token,
+        worktree,
+        membership,
+        occupants,
+    )
+    .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None));
     Some(GitCheckoutReclaimCandidate {
         size_bytes: None,
         branch: worktree.branch_name(),
@@ -349,6 +356,7 @@ pub(super) fn classify(
 fn first_hold(
     repository: &Path,
     checkout: &Path,
+    instance_token: &str,
     worktree: &ListedWorktree,
     membership: ReclaimMembership,
     occupants: &Occupants,
@@ -368,7 +376,7 @@ fn first_hold(
     if occupants.hold(checkout) {
         return Ok((Some(GitCheckoutReclaimHold::ContainsCheckout), None));
     }
-    let ignored_files = match checkout_cleanliness(checkout)? {
+    let ignored_files = match checkout_cleanliness(checkout, instance_token)? {
         CheckoutCleanliness::Clean => None,
         CheckoutCleanliness::Dirty => return Ok((Some(GitCheckoutReclaimHold::Dirty), None)),
         CheckoutCleanliness::IgnoredFiles(ignored) => Some(ignored),

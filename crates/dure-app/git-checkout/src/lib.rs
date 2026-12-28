@@ -909,7 +909,10 @@ fn preflight_plain_removal(
         ));
     }
     if policy == GitCheckoutRemovalPolicyV1::RequireClean {
-        match checkout_cleanliness(Path::new(&expected.canonical_path))? {
+        match checkout_cleanliness(
+            Path::new(&expected.canonical_path),
+            &expected.instance_token,
+        )? {
             CheckoutCleanliness::Clean => {}
             CheckoutCleanliness::IgnoredFiles(ignored)
                 if expected_ignored_digest == Some(ignored.digest.as_str()) => {}

@@ -202,18 +202,24 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
         );
     }
     // Removal checks again, whatever the caller was offered, even when passed
-    // the exact ignored-files digest of the folder containing the nested repo.
+    // the exact ignored-files digest of each folder containing a nested repo.
     let offered_outer = offered(&repository, "outer");
-    let hosting_digest = match crate::git_process::checkout_cleanliness(&hosting).unwrap() {
-        crate::git_process::CheckoutCleanliness::IgnoredFiles(ignored) => vec![ignored.digest],
-        other => panic!("expected ignored .worktrees/ in hosting, got {other:?}"),
+    let offered_hosting = offered(&repository, "hosting");
+    let offered_registered = offered(&repository, "registered");
+    let digest_for = |path: &Path, instance: &GitCheckoutInstanceV1| {
+        match crate::git_process::checkout_cleanliness(path, &instance.instance_token).unwrap() {
+            crate::git_process::CheckoutCleanliness::IgnoredFiles(ignored) => vec![ignored.digest],
+            other => panic!("expected ignored .worktrees/ in {path:?}, got {other:?}"),
+        }
     };
+    let outer_digest = digest_for(&outer, &offered_outer.instance);
+    let hosting_digest = digest_for(&hosting, &offered_hosting.instance);
     assert_eq!(
         reclaim_checkout(
             &repository.root,
             &offered_outer.instance,
             &[],
-            &hosting_digest
+            &outer_digest
         ),
         GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::ContainsCheckout,
@@ -224,7 +230,7 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
     assert_eq!(
         reclaim_checkout(
             &repository.root,
-            &offered(&repository, "hosting").instance,
+            &offered_hosting.instance,
             &[],
             &hosting_digest,
         ),
@@ -237,7 +243,7 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
     assert_eq!(
         reclaim_checkout(
             &repository.root,
-            &offered(&repository, "registered").instance,
+            &offered_registered.instance,
             &protected,
             &hosting_digest,
         ),
@@ -374,6 +380,65 @@ fn non_regenerable_ignored_files_hold_the_worktree_until_opted_in() {
             ignored_files: None,
         }
     );
+}
+
+#[test]
+fn ignored_digest_is_bound_to_its_worktree() {
+    let repository = Repository::new();
+    fs::write(repository.root.join(".gitignore"), ".env\noutput/\n").unwrap();
+    git(&repository.root, &["add", ".gitignore"]);
+    git(&repository.root, &["commit", "-m", "ignore rules"]);
+
+    // 1. Scan shows A with `.env`, and B with `.env` and `output/`.
+    let wt_a = repository.finished_checkout("wt-a");
+    fs::write(wt_a.join(".env"), "A=1\n").unwrap();
+    let wt_b = repository.finished_checkout("wt-b");
+    fs::write(wt_b.join(".env"), "B=1\n").unwrap();
+    fs::create_dir_all(wt_b.join("output")).unwrap();
+    fs::write(wt_b.join("output/report.txt"), "b\n").unwrap();
+
+    let candidate_a = offered(&repository, "wt-a");
+    let candidate_b = offered(&repository, "wt-b");
+    let digest_a = candidate_a
+        .ignored_files
+        .as_ref()
+        .expect("A ignored files")
+        .digest
+        .clone();
+    let digest_b = candidate_b
+        .ignored_files
+        .as_ref()
+        .expect("B ignored files")
+        .digest
+        .clone();
+
+    // 2. Meanwhile `output/` appears in A as well, matching B's names.
+    fs::create_dir_all(wt_a.join("output")).unwrap();
+    fs::write(wt_a.join("output/new.txt"), "unseen\n").unwrap();
+
+    // 3. Passing both shown digests keeps A (with its new names) and removes B.
+    let shown_digests = [digest_a, digest_b];
+    let outcome_a = reclaim_checkout(&repository.root, &candidate_a.instance, &[], &shown_digests);
+    let GitCheckoutReclaimOutcome::Kept {
+        hold: GitCheckoutReclaimHold::IgnoredFiles,
+        ignored_files: Some(updated_a),
+    } = outcome_a
+    else {
+        panic!("B's digest must not authorize A: {outcome_a:?}");
+    };
+    assert_eq!(updated_a.entries, vec![".env", "output/"]);
+    assert_eq!(updated_a.more, 0);
+    assert!(wt_a.join("output/new.txt").exists());
+
+    let outcome_b = reclaim_checkout(&repository.root, &candidate_b.instance, &[], &shown_digests);
+    assert_eq!(
+        outcome_b,
+        GitCheckoutReclaimOutcome::Removed {
+            freed_bytes: candidate_b.size_bytes.unwrap(),
+        }
+    );
+    assert!(!wt_b.exists());
+    assert!(repository.has_branch("wt-b"));
 }
 
 /// The desktop parses exactly these shapes (src/lib/scm/worktrees/worktreeReclaim.ts).
