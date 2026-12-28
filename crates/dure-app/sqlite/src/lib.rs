@@ -91,6 +91,7 @@ mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
 pub use provider_recovery_usage::Run as AccountRun;
+pub mod pr_review;
 mod pull_request_events;
 mod records;
 mod remote_message_notices;
