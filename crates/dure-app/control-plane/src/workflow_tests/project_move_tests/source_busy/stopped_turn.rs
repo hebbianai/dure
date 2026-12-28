@@ -198,7 +198,7 @@ async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
     assert_eq!(told.len(), 1);
     let handoff = &told[0].handoff;
     assert!(
-        handoff.contains(&format!("stopped none of them: {} (sleep). ", old.survives)),
+        handoff.contains(&format!("stopped none of them: sleep ({}). ", old.survives)),
         "{handoff}"
     );
     assert!(!handoff.contains("621"), "{handoff}");

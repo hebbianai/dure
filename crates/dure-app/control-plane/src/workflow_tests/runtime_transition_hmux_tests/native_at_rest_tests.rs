@@ -876,6 +876,193 @@ async fn a_restart_over_background_work_leaves_the_change_to_the_session_it_star
     stop(&state, &agent_id, "over-work-close").await;
 }
 
+/// A provider that keeps two servers and a stubborn one running in process
+/// sessions of their own, as scripts started in the background. A later start
+/// finds them started.
+const PROVIDER_WITH_SERVERS: &str = r#"#!/bin/sh
+folder="${0%/*}"
+if [ ! -f "$folder/servers.ready" ]; then
+    own() { exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
+    own sleep 641 &
+    echo "$!" > "$folder/named.pid"
+    own sleep 642 &
+    echo "$!" > "$folder/unnamed.pid"
+    perl -MPOSIX -e 'POSIX::setsid(); $SIG{TERM} = "IGNORE"; exec @ARGV' sleep 643 &
+    echo "$!" > "$folder/stubborn.pid"
+    : > "$folder/servers.ready"
+fi
+exec sleep 300
+"#;
+
+/// The person reads the names, agrees to two of the three, and the real stop
+/// of a real Host ends exactly those: one asked to end, one that ignores
+/// that. An app that sends no list stops nothing, as before (#4681).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_restart_stops_the_processes_it_named_and_no_other() {
+    /// Ends the servers this test's provider started, also when it fails.
+    struct Ends(Vec<hmux_client::ProcessDescriptor>);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            for process in self.0.iter().filter(|one| runs(one)) {
+                let pid = libc::pid_t::try_from(process.process_id).unwrap();
+                // SAFETY: `kill` takes no pointers, and this test recorded the
+                // server its own provider started, which still runs.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+    fn runs(process: &hmux_client::ProcessDescriptor) -> bool {
+        matches!(
+            hmux_client::probe_local_process_generation(process),
+            Ok(hmux_client::LocalProcessGenerationStatus::Live)
+        ) && !hebbian_process_sampler::process_has_ended(process.process_id)
+    }
+
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal("at-rest-named", PROVIDER_WITH_SERVERS).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !hmux.root.join("servers.ready").exists() {
+        assert!(std::time::Instant::now() < deadline, "no servers");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let servers = Ends(
+        ["named", "unnamed", "stubborn"]
+            .map(|name| {
+                let pid = std::fs::read_to_string(hmux.root.join(format!("{name}.pid"))).unwrap();
+                hmux_client::exact_local_process_generation(pid.trim().parse().unwrap()).unwrap()
+            })
+            .into(),
+    );
+    let [named, unnamed, stubborn] = &servers.0[..] else {
+        panic!("three servers")
+    };
+    let ask = async |operation: &str, attempt: &str, body: Value| {
+        let mut request = orchestration_backend_request(&state, attempt, "", Value::Null);
+        request.operation = operation.into();
+        request.expected.required_capabilities.clear();
+        request.body = body;
+        dispatch(&state, &request).await.unwrap()
+    };
+    state_reporter::report_background_work(&hmux, &source, AgentRuntimeActivity::Waiting);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let list = loop {
+        let answer = ask(
+            "agent_runtime.at_rest.inspect",
+            "named-read",
+            json!({ "schemaVersion": 1, "agentId": agent_id }),
+        )
+        .await;
+        // Until Perl runs what it was given, the program is Perl.
+        let list = answer["backgroundProcesses"].as_array().cloned();
+        if let Some(list) = list
+            && list.len() == 3
+            && list.iter().all(|one| one["program"] == "sleep")
+        {
+            break list;
+        }
+        assert!(std::time::Instant::now() < deadline, "{answer}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let agreed: Vec<Value> = list
+        .iter()
+        .filter(|one| one["processId"] != unnamed.process_id)
+        .map(|one| json!({ "processId": one["processId"], "startTime": one["startTime"] }))
+        .collect();
+    let original = hmux.session(&source);
+    let restart = |revision: i64, list: Value| {
+        let mut body = json!({ "schemaVersion": 1, "agentId": agent_id,
+            "expectedSourceRevision": revision, "wakeAfterStop": true, "stopBackgroundWork": true });
+        if !list.is_null() {
+            body["stopProcesses"] = list;
+        }
+        body
+    };
+    let answer = ask(
+        "agent_runtime.hibernate",
+        "named-restart",
+        restart(1, json!(agreed)),
+    )
+    .await;
+    RealHmux::assert_exited(&original).await;
+    assert_eq!(answer["state"], "stable", "{answer}");
+    assert!(!runs(named) && !runs(stubborn), "{answer}");
+    assert!(runs(unnamed), "it was not named: {answer}");
+    let told = &answer["agreedProcesses"];
+    let mut stopped: Vec<_> = told["stopped"].as_array().unwrap().clone();
+    stopped.sort_by_key(|one| one["processId"].as_u64());
+    let mut both = [named, stubborn].map(|one| one.process_id);
+    both.sort_unstable();
+    assert_eq!(
+        stopped,
+        both.map(|pid| json!({ "processId": pid, "program": "sleep" }))
+    );
+    assert_eq!(told["stillRunning"], json!([]), "{answer}");
+    let notice = told["notice"].as_str().unwrap();
+    let lives = format!("stopped none of them: sleep ({}). ", unnamed.process_id);
+    assert!(notice.contains(&lives), "{notice}");
+
+    // The request's replay stops nothing again and says the same.
+    let replayed = ask(
+        "agent_runtime.hibernate",
+        "named-restart",
+        restart(1, json!(agreed)),
+    )
+    .await;
+    assert_eq!(replayed["agreedProcesses"]["stopped"], told["stopped"]);
+    assert!(runs(unnamed));
+
+    stop(&state, &agent_id, "named-close").await;
+}
+
+/// An app from before the list sends none, and the restart stops nothing.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_restart_without_a_list_stops_no_process() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal(
+        "at-rest-unnamed",
+        "#!/bin/sh\nfolder=\"${0%/*}\"\nif [ ! -f \"$folder/server.pid\" ]; then\n    \
+        perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sleep 644 &\n    \
+        echo \"$!\" > \"$folder/server.next\"\n    \
+        mv \"$folder/server.next\" \"$folder/server.pid\"\nfi\nexec sleep 300\n",
+    )
+    .await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !hmux.root.join("server.pid").exists() {
+        assert!(std::time::Instant::now() < deadline, "no server");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let server = std::fs::read_to_string(hmux.root.join("server.pid")).unwrap();
+    let server: u32 = server.trim().parse().unwrap();
+    state_reporter::report_background_work(&hmux, &source, AgentRuntimeActivity::Waiting);
+    let original = hmux.session(&source);
+    let mut request = orchestration_backend_request(&state, "unnamed-restart", "", Value::Null);
+    request.operation = "agent_runtime.hibernate".into();
+    request.expected.required_capabilities.clear();
+    request.body = json!({ "schemaVersion": 1, "agentId": agent_id,
+        "expectedSourceRevision": 1, "wakeAfterStop": true, "stopBackgroundWork": true });
+    let answer = dispatch(&state, &request).await;
+    RealHmux::assert_exited(&original).await;
+    let ran = !hebbian_process_sampler::process_has_ended(server);
+    if ran {
+        // SAFETY: the server this test's provider started, which still runs.
+        unsafe { libc::kill(libc::pid_t::try_from(server).unwrap(), libc::SIGKILL) };
+    }
+    assert!(ran, "nothing stops the server");
+    let answer = answer.unwrap();
+    assert_eq!(answer.get("agreedProcesses"), None, "{answer}");
+    stop(&state, &agent_id, "unnamed-close").await;
+}
+
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
 async fn an_update_restart_lets_the_waiting_change_go_first() {

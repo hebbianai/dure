@@ -412,8 +412,8 @@ describe("buildWorkTeamJobs", () => {
 			{ repoPath: "/repo/dure", numbers: [412, 418] },
 		]);
 		expect(targets.branches).toEqual([
-			{ repoPath: "/repo/dure", branch: "b-a" },
-			{ repoPath: "/repo/dure", branch: "b-b" },
+			{ repoPath: "/repo/dure", branch: "b-a", repository: "/work/dure/.git", profile: "local", id: a.id },
+			{ repoPath: "/repo/dure", branch: "b-b", repository: "/work/dure/.git", profile: "local", id: b.id },
 		]);
 	});
 });
