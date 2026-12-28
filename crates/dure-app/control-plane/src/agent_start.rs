@@ -400,7 +400,16 @@ pub(crate) async fn start(
     .await
     {
         Ok(planned) => planned,
-        Err(error) if error.details.is_some() => return Err(error),
+        Err(error)
+            if error.details.is_some()
+                || matches!(
+                    error.code.as_str(),
+                    dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+                        | dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
+                ) =>
+        {
+            return Err(error);
+        }
         Err(error) => {
             let code = error.message;
             return Err(crate::agent_spawn_preview_failure(state, &preview, code).await);

@@ -243,17 +243,41 @@ async fn check(
         return setup(error.code);
     }
     let project = resolved.project.projection().id.clone();
+    let start_intent = start_as(state, request, &project).await?;
+    let project_set = crate::project_accounts::effective_set_for_start(
+        state,
+        &start_intent.project_id,
+        start_intent.parent_agent.as_ref(),
+        start_intent.parent.as_ref(),
+    )
+    .await?;
     let codex = provider.as_str() == "codex";
     if !codex && let Err(error) = claude::checkout(&root).await {
         return setup(error.code);
     }
     let now = crate::now_ms().map_err(|_| invalid())?;
+    let login_allowed = crate::project_accounts::check_account_start(
+        state,
+        &project_set,
+        provider,
+        login,
+        now,
+        false,
+    )
+    .await;
+    if let Err(ref error) = login_allowed
+        && request.account_fixed
+    {
+        return Err(error.clone());
+    }
     let own = observe(state, provider, login, now).await;
     let unused = codex
         && proven_environment(state, provider, login, &project)
             .await
             .is_none();
-    let mut why = if unused {
+    let mut why = if login_allowed.is_err() {
+        Some(Why::Room)
+    } else if unused {
         Some(Why::Unused)
     } else if !has_room(own.as_ref()) {
         Some(Why::Room)
@@ -275,13 +299,13 @@ async fn check(
     }
     let mut taken = (None, own);
     if !request.account_fixed {
-        let may_leave = (taken.1.as_ref()).is_none_or(|own| own.allows_alternative(login));
+        let may_leave = login_allowed.is_err()
+            || (taken.1.as_ref()).is_none_or(|own| own.allows_alternative(login));
         let stays = why.is_none();
         if may_leave
-            && let start = start_as(state, request, &project).await?
             && let Some(other) = crate::agent_spawn_preview::for_cloud(
                 state,
-                &start,
+                &start_intent,
                 now,
                 &root,
                 stays,
@@ -300,7 +324,7 @@ async fn check(
     if let Some(why) = why {
         let elsewhere = why == Why::Unused && !request.account_fixed;
         let blocked = match elsewhere {
-            true => blocked_account(state, provider, &project, now).await,
+            true => blocked_account(state, provider, &project, &project_set, now).await,
             false => None,
         };
         return Ok(Err(blocked.unwrap_or(why)));
@@ -354,6 +378,7 @@ async fn blocked_account(
     state: &ServiceState,
     provider: &ProviderIdV1,
     project: &str,
+    project_set: &dure_app::EffectiveAccountSetV1,
     now: i64,
 ) -> Option<Why> {
     let policy = state
@@ -361,8 +386,16 @@ async fn blocked_account(
         .provider_recovery_policy(provider)
         .await
         .ok()??;
+    let accounts = if project_set.is_restricted() {
+        crate::project_accounts::build_effective_policy(state, project_set, &policy, now)
+            .await
+            .ok()?
+            .accounts
+    } else {
+        policy.accounts
+    };
     let mut blocked = None;
-    for account in policy.accounts.iter().filter(|_| policy.enabled) {
+    for account in accounts.iter().filter(|_| policy.enabled) {
         let login = account.execution_profile();
         if proven_environment(state, provider, &login, project)
             .await

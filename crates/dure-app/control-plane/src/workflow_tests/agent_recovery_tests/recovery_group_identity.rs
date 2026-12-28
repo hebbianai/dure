@@ -307,6 +307,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
         None,
         now_ms().unwrap(),
         false,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();
@@ -338,6 +339,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
         None,
         now_ms().unwrap(),
         false,
+        &dure_app::EffectiveAccountSetV1::Unrestricted,
     )
     .await
     .unwrap();

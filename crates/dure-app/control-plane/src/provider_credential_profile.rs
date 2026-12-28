@@ -2215,8 +2215,21 @@ where
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> dure_app::ProviderRecoveryAccountIdentitiesV1 {
-        let mut identities = dure_app::ProviderRecoveryAccountIdentitiesV1::default();
         if policy.groups.is_empty() {
+            return dure_app::ProviderRecoveryAccountIdentitiesV1::default();
+        }
+        self.observe_all_provider_identities(provider_id, registered, observed_at_ms)
+            .await
+    }
+
+    pub(crate) async fn observe_all_provider_identities(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        observed_at_ms: i64,
+    ) -> dure_app::ProviderRecoveryAccountIdentitiesV1 {
+        let mut identities = dure_app::ProviderRecoveryAccountIdentitiesV1::default();
+        if !dure_app::provider_reports_account_identity(provider_id) {
             return identities;
         }
         if let Some(account) = self
@@ -2274,7 +2287,7 @@ where
         (source_policy, source): (&ProviderRecoveryPolicyV1, &AgentExecutionProfileV1),
         model: Option<&str>,
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
-        policy: &ProviderRecoveryPolicyV1,
+        (policy, project_set): (&ProviderRecoveryPolicyV1, &dure_app::EffectiveAccountSetV1),
         observed_at_ms: i64,
         terminal: bool,
     ) -> Result<RecoveryPoolObservationV1, &'static str> {
@@ -2295,10 +2308,10 @@ where
                 .map_err(|_| "agent_recovery_store_failed")?
         };
         let mut pool = RecoveryPoolObservationV1::default();
-        // Without the registered accounts, aliases of grouped logins cannot be
-        // recognized; fail the look rather than poisoning the attempt or
-        // risking a cross-group move.
-        if !read_registered && !policy.groups.is_empty() {
+        // Without the registered accounts, aliases of grouped logins or
+        // project-set accounts cannot be recognized; fail the look rather than
+        // poisoning the attempt or risking a cross-boundary move.
+        if !read_registered && (!policy.groups.is_empty() || project_set.is_restricted()) {
             return Err("agent_recovery_store_failed");
         }
         // A source that names its account ID alone may run another login than
@@ -2317,11 +2330,22 @@ where
         if matching.is_some() && !source_login.allows_alternative(source) {
             return Ok(pool);
         }
-        let mut identities = self
-            .observe_group_identities(provider_id, &registered, policy, observed_at_ms)
-            .await;
+        let mut identities = if project_set.is_restricted() && policy.groups.is_empty() {
+            self.observe_all_provider_identities(provider_id, &registered, observed_at_ms)
+                .await
+        } else {
+            self.observe_group_identities(provider_id, &registered, policy, observed_at_ms)
+                .await
+        };
         let mut source_identities = if same_provider {
             dure_app::ProviderRecoveryAccountIdentitiesV1::default()
+        } else if project_set.is_restricted() && source_policy.groups.is_empty() {
+            self.observe_all_provider_identities(
+                source_provider,
+                &source_registered,
+                observed_at_ms,
+            )
+            .await
         } else {
             self.observe_group_identities(
                 source_provider,
@@ -2332,10 +2356,10 @@ where
             .await
         };
         if same_provider {
-            if !policy.groups.is_empty() {
+            if !policy.groups.is_empty() || project_set.is_restricted() {
                 identities.insert_login(source, source_login.group_identity.as_deref());
             }
-        } else if !source_policy.groups.is_empty() {
+        } else if !source_policy.groups.is_empty() || project_set.is_restricted() {
             source_identities.insert_login(source, source_login.group_identity.as_deref());
         }
         let mut eligible = Vec::with_capacity(policy.accounts.len());
@@ -2390,7 +2414,7 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.groups.is_empty()
+            if (!policy.groups.is_empty() || project_set.is_restricted())
                 && let Some(observed_account) =
                     login.as_ref().and_then(|l| l.group_identity.as_ref())
             {
@@ -2408,24 +2432,34 @@ where
                 login: &target,
                 organization: login.as_ref().and_then(|login| login.organization.as_ref()),
             };
-            let may_move = if same_provider {
-                policy.may_move_with(&registered, &identities, from, to)
-            } else {
-                dure_app::cross_provider_move_boundary(
-                    dure_app::CrossProviderMoveSideV1 {
+            let may_move = crate::project_accounts::check_move_boundary(
+                dure_app::AccountMoveBoundaryRequestV1 {
+                    set: project_set,
+                    source_provider,
+                    source: dure_app::CrossProviderMoveSideV1 {
                         policy: Some(source_policy),
-                        registered: &source_registered,
-                        identities: &source_identities,
+                        registered: if same_provider {
+                            &registered
+                        } else {
+                            &source_registered
+                        },
+                        identities: if same_provider {
+                            &identities
+                        } else {
+                            &source_identities
+                        },
                         login: from,
                     },
-                    dure_app::CrossProviderMoveSideV1 {
+                    target_provider: provider_id,
+                    target: dure_app::CrossProviderMoveSideV1 {
                         policy: Some(policy),
                         registered: &registered,
                         identities: &identities,
                         login: to,
                     },
-                ) == dure_app::RecoveryMoveBoundaryV1::Allowed
-            };
+                },
+            )
+            .is_allowed();
             if !may_move {
                 pool.set_aside
                     .other_organization

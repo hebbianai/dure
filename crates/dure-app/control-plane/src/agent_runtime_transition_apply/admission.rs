@@ -508,6 +508,27 @@ async fn load_or_admit(
 
         let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
         let profile = &target_execution_profile;
+        // Enforce the project's allowed account set on every account switch
+        // (same-provider or cross-provider) and every cloud resume.
+        let switching_account =
+            target_provider.is_some() || target_execution_profile != source.execution_profile;
+        let cloud_resume = cloud && source_already_stopped;
+        if switching_account || cloud_resume {
+            let project_set =
+                crate::project_accounts::effective_set_for_agent(state, &source.agent_id).await?;
+            if project_set.is_restricted() {
+                let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
+                crate::project_accounts::check_account_start(
+                    state,
+                    &project_set,
+                    provider,
+                    profile,
+                    observed_at_ms,
+                    false,
+                )
+                .await?;
+            }
+        }
         let mode = body.target_interaction_profile;
         let wake = source_already_stopped || activation.wakes_after_stop();
         if state

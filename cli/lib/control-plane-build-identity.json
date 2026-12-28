@@ -196,6 +196,8 @@
       "orchestration.dispatch.deadline_v1",
       "folder_trust.signed.v1",
       "folder_trust.projects.v1",
+      "project_accounts.v1",
+      "project_accounts.signed.v1",
       "phone_hub.v1",
       "team.v1",
       "team.personal_secret.v1",

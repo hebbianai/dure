@@ -1518,13 +1518,13 @@ async function cmdSessions(opts) {
 }
 
 async function cmdProjects(_sub, opts) {
-  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register"], opts.literalStart);
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "accounts"], opts.literalStart);
   if (action === undefined) return;
   const projectId = opts.rest[1];
   const registering = action === "register";
   if (
     (action === "list" && opts.rest.length !== 1) ||
-    (["register", "show"].includes(action) &&
+    (["register", "show", "accounts"].includes(action) &&
       (opts.rest.length !== 2 || !projectId)) ||
     (registering &&
       ((opts.pathSpecified && !opts.path) ||
@@ -1533,24 +1533,21 @@ async function cmdProjects(_sub, opts) {
   ) {
     fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
   }
-  const {
-    collectProjectCommand,
-    formatProjectCommand,
-    projectCommandExitCode,
-    projectErrorReport,
-  } = await import("./lib/project-client.mjs");
+  const { collectProjectCommand, formatProjectCommand, projectCommandExitCode, projectErrorReport } =
+    await import("./lib/project-client.mjs");
   const backend = await backendProfileQueryContext(opts);
+  if (action === "accounts") {
+    const { runProjectAccountsCommand } = await import("./lib/project-accounts-client.mjs");
+    return await runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport });
+  }
   const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
   const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
     action,
     projectId: shown.projectId,
-    projectPath: registering
-      ? backendProjectPathSelector(opts, backend, true)
-      : undefined,
+    projectPath: registering ? backendProjectPathSelector(opts, backend, true) : undefined,
     displayName: registering ? opts.name || projectId : undefined,
     backend,
-    deadlineMs:
-      opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
+    deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
     verbose: opts.verbose === true,
   });
   process.stdout.write(

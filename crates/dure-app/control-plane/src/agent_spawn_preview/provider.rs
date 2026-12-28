@@ -29,6 +29,7 @@ pub(super) async fn choose(
     state: &ServiceState,
     request: &mut AgentSpawnPreviewIntentV1,
     existing: Option<&AgentSpawnJournalReceiptV1>,
+    project_set: &dure_app::EffectiveAccountSetV1,
 ) -> Result<Value, BackendDispatchError> {
     if matches!(
         request.worktree,
@@ -55,8 +56,14 @@ pub(super) async fn choose(
         return Ok(json!({"reason":"planned"}));
     }
     let settings = Settings::from(&*request);
-    let (chosen, notice) =
-        select(state, settings, Some(request), Instant::now() + CHECK_TIME).await?;
+    let (chosen, notice) = select(
+        state,
+        settings,
+        Some(request),
+        project_set,
+        Instant::now() + CHECK_TIME,
+    )
+    .await?;
     request.provider_id = chosen.provider_id;
     request.execution_profile = chosen.execution_profile;
     request.model = chosen.settings.model;
@@ -69,12 +76,13 @@ async fn select(
     state: &ServiceState,
     settings: Settings,
     request: Option<&AgentSpawnPreviewIntentV1>,
+    project_set: &dure_app::EffectiveAccountSetV1,
     deadline: Instant,
 ) -> Result<(Candidate, Value), BackendDispatchError> {
     let now = crate::now_ms().map_err(|_| "agent_spawn_clock_unavailable")?;
     let mut candidates = Vec::new();
     for provider in state.agent_providers.provider_ids() {
-        for (profile, account) in allowed_logins(state, provider).await? {
+        for (profile, account) in allowed_logins(state, provider, project_set, now).await? {
             let candidate = Candidate {
                 provider_id: provider.clone(),
                 execution_profile: profile,
@@ -82,6 +90,17 @@ async fn select(
             };
             candidates.push((candidate, account));
         }
+    }
+    if project_set.is_restricted() && candidates.is_empty() {
+        let cross_project_helper = request
+            .is_some_and(|req| req.parent_agent.is_some() || req.parent.is_some())
+            && project_set
+                .restrictions()
+                .is_some_and(|sets| sets.len() > 1);
+        return Err(crate::project_accounts::not_allowed_for_set(
+            project_set,
+            cross_project_helper,
+        ));
     }
     // New holds the name lock. A slow provider cannot take another
     // provider's turn, or extend the deadline by the size of the list.
@@ -370,10 +389,15 @@ fn gemini_model<'a>(catalog: &'a Value, effort: Option<&str>, chat: bool) -> Opt
 
 /// With no switching list, a direct start's selection is the entire pool.
 /// A selected reference that disappeared never falls back to the system login.
+/// When a project account set restricts the start, ONLY logins allowed by that
+/// set enter the pool.
 async fn allowed_logins(
     state: &ServiceState,
     provider: &ProviderIdV1,
-) -> Result<Vec<(AgentExecutionProfileV1, Option<ProviderRecoveryAccountV1>)>, String> {
+    project_set: &dure_app::EffectiveAccountSetV1,
+    now: i64,
+) -> Result<Vec<(AgentExecutionProfileV1, Option<ProviderRecoveryAccountV1>)>, BackendDispatchError>
+{
     use crate::agent_spawn_support::store_error;
     // A supported sign-in check may time out. A service without a check
     // must never enter the pool, even under the single-login rule.
@@ -396,6 +420,21 @@ async fn allowed_logins(
         .provider_recovery_policy(provider)
         .await
         .map_err(store_error)?;
+    if project_set.is_restricted() {
+        let preferred = policy
+            .as_ref()
+            .map(|p| p.accounts.as_slice())
+            .unwrap_or(&[]);
+        return crate::project_accounts::allowed_start_logins(
+            state,
+            project_set,
+            provider,
+            preferred,
+            system_login,
+            now,
+        )
+        .await;
+    }
     if let Some(policy) = policy.filter(|policy| policy.enabled && !policy.accounts.is_empty()) {
         return Ok(policy
             .accounts
@@ -766,9 +805,26 @@ mod tests {
     async fn provider_choice_account_invocation_needs_a_selected_profile() {
         let (root, state) = without_programs().await;
         let provider = ProviderIdV1::new("antigravity").unwrap();
-        assert!(allowed_logins(&state, &provider).await.unwrap().is_empty());
+        assert!(
+            allowed_logins(
+                &state,
+                &provider,
+                &dure_app::EffectiveAccountSetV1::Unrestricted,
+                200
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
         let selected = select_fixture_account(root.path(), &state, "antigravity").await;
-        let logins = allowed_logins(&state, &provider).await.unwrap();
+        let logins = allowed_logins(
+            &state,
+            &provider,
+            &dure_app::EffectiveAccountSetV1::Unrestricted,
+            200,
+        )
+        .await
+        .unwrap();
         assert_eq!(logins.len(), 1);
         assert_eq!(logins[0].0, selected);
         assert!(logins[0].1.is_some());
@@ -789,7 +845,14 @@ mod tests {
             );
             manual.execution_profile = profile;
             assert!(supported(&state, &manual));
-            let choice = select(&state, manual.settings, None, Instant::now() + CHECK_TIME).await;
+            let choice = select(
+                &state,
+                manual.settings,
+                None,
+                &dure_app::EffectiveAccountSetV1::Unrestricted,
+                Instant::now() + CHECK_TIME,
+            )
+            .await;
             if installed.len() == 1 {
                 let error = choice.map(|(_, notice)| notice).unwrap_err();
                 assert_eq!(error.code, NO_ROOM);
@@ -905,9 +968,25 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            let mut logins = allowed_logins(&state, &grok).await.unwrap();
+            let mut logins = allowed_logins(
+                &state,
+                &grok,
+                &dure_app::EffectiveAccountSetV1::Unrestricted,
+                200,
+            )
+            .await
+            .unwrap();
             assert!(logins.is_empty());
-            logins.extend(allowed_logins(&state, &claude).await.unwrap());
+            logins.extend(
+                allowed_logins(
+                    &state,
+                    &claude,
+                    &dure_app::EffectiveAccountSetV1::Unrestricted,
+                    200,
+                )
+                .await
+                .unwrap(),
+            );
             assert_eq!(
                 logins,
                 vec![(AgentExecutionProfileV1::ProviderDefault, None)]

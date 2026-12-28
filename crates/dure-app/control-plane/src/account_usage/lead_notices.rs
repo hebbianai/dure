@@ -105,8 +105,8 @@ async fn still_running(state: &ServiceState, selected: &AgentRuntimeSelectionV1)
     }
 }
 
-// Cache target-pool checks per (model, terminal) within one pass.
-type Targets = BTreeMap<(Option<String>, bool), bool>;
+// Cache target-pool checks per (model, terminal, project) within one pass.
+type Targets = BTreeMap<(Option<String>, bool, Option<String>), bool>;
 
 // Match recovery's eligibility and pool exclusions; lookup errors stay silent.
 async fn will_stay(
@@ -119,28 +119,65 @@ async fn will_stay(
     if !moves_at_a_limit(state, &selected.agent_id, provider, now).await? {
         return Some(true);
     }
-    let model = selected.model.as_ref().map(|m| m.as_str());
-    let terminal = selected.interaction_profile == AgentInteractionProfileV1::NativeCli;
-    let key = (model.map(str::to_owned), terminal);
-    if let Some(available) = targets.get(&key) {
-        return Some(!available);
-    }
-    let policy = state
-        .store
-        .provider_recovery_policy(provider)
-        .await
-        .ok()??;
-    let source = &selected.execution_profile;
-    let mut pool = observe_pool(state, &policy, (&policy, source), model, now, terminal)
+    let (project_set, effective_policy) =
+        crate::project_accounts::effective_recovery_policy_for_agent(
+            state,
+            &selected.agent_id,
+            provider,
+            now,
+        )
         .await
         .ok()?;
+    let model = selected.model.as_ref().map(|m| m.as_str());
+    let terminal = selected.interaction_profile == AgentInteractionProfileV1::NativeCli;
+    let project_key = if project_set.is_restricted() {
+        crate::project_accounts::project_id_for_agent(state, &selected.agent_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|id| id.as_str().to_owned())
+    } else {
+        None
+    };
+    // Cross-project helpers carry an intersected set beyond a single project;
+    // do not share their cache entry with single-project agents.
+    let cacheable = project_set
+        .restrictions()
+        .is_none_or(|sets| sets.len() <= 1);
+    let key = (model.map(str::to_owned), terminal, project_key);
+    if cacheable && let Some(available) = targets.get(&key) {
+        return Some(!available);
+    }
+    let policy = match effective_policy {
+        Some(policy) => policy,
+        None if project_set.is_restricted() => return Some(true),
+        None => state
+            .store
+            .provider_recovery_policy(provider)
+            .await
+            .ok()??,
+    };
+    let source = &selected.execution_profile;
+    let mut pool = observe_pool(
+        state,
+        &policy,
+        (&policy, source),
+        model,
+        now,
+        terminal,
+        &project_set,
+    )
+    .await
+    .ok()?;
     pool.set_aside.unusable.extend(pool.listed_signed_out);
     let available = state
         .store
         .recovery_has_target(&policy, source, pool.set_aside, now)
         .await
         .ok()?;
-    targets.insert(key, available);
+    if cacheable {
+        targets.insert(key, available);
+    }
     Some(!available)
 }
 

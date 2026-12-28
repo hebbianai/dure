@@ -478,9 +478,28 @@ pub(crate) async fn invoke(
             // limit: its pin, or an account the recovery list leaves out.
             // Omitted when recovery may move it, which an older backend,
             // without the field, says the same way for an unpinned Agent.
+            let effective_policy = if let Some(selection) = state
+                .store
+                .agent_runtime_selection(&request.agent_id)
+                .await
+                .map_err(store_error)?
+            {
+                let now = now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
+                crate::project_accounts::effective_recovery_policy_for_agent(
+                    state,
+                    &request.agent_id,
+                    &selection.provider_id,
+                    now,
+                )
+                .await
+                .ok()
+                .and_then(|(_, policy)| policy)
+            } else {
+                None
+            };
             if let Some(kept) = state
                 .store
-                .agent_recovery_kept(&request.agent_id)
+                .agent_recovery_kept_with_policy(&request.agent_id, effective_policy.as_ref())
                 .await
                 .map_err(store_error)?
             {
@@ -521,27 +540,88 @@ pub(crate) async fn invoke(
             let identities =
                 crate::agent_recovery::observe_grouped_provider_identities(state, observed_at_ms)
                     .await;
-            let signed_out_switches = state
+            let raw_switches = state
                 .store
                 .agent_signed_out_switches_with(observed_at_ms, &identities)
                 .await
                 .map_err(store_error)?;
+            let mut signed_out_switches = Vec::with_capacity(raw_switches.len());
+            for switch in raw_switches {
+                let keep = if switch.moving_attention_id.is_some()
+                    || switch.stopped_attention_id.is_some()
+                {
+                    true
+                } else if let Some(selection) = state
+                    .store
+                    .agent_runtime_selection(&switch.agent_id)
+                    .await
+                    .ok()
+                    .flatten()
+                {
+                    match crate::project_accounts::effective_recovery_policy_for_agent(
+                        state,
+                        &switch.agent_id,
+                        &selection.provider_id,
+                        observed_at_ms,
+                    )
+                    .await
+                    {
+                        Ok((set, Some(eff))) if set.is_restricted() => eff
+                            .accounts
+                            .iter()
+                            .any(|a| !a.profile.is_login(&selection.execution_profile)),
+                        Ok((set, None)) if set.is_restricted() => false,
+                        Ok(_) => true,
+                        Err(_) => false,
+                    }
+                } else {
+                    true
+                };
+                if keep {
+                    signed_out_switches.push(switch);
+                }
+            }
             // Why a waiting Agent stays on its own account, when it does. A
             // list beside the waits, since a wait entry's keys are exact.
-            let wait_attempts: std::collections::HashSet<&str> =
-                waits.iter().map(|wait| wait.attempt_id.as_str()).collect();
+            let wait_attempts: std::collections::HashMap<&str, &dure_app::AgentRecoveryWaitV1> =
+                waits
+                    .iter()
+                    .filter(|wait| !wait.repairs_passing_fault)
+                    .map(|wait| (wait.attempt_id.as_str(), wait))
+                    .collect();
             let held: Vec<_> = if wait_attempts.is_empty() {
                 Vec::new()
             } else {
-                state
-                    .store
-                    .agent_recovery_wait_holds_with(&identities)
-                    .await
-                    .map_err(store_error)?
-                    .into_iter()
-                    .filter(|hold| wait_attempts.contains(hold.attempt_id.as_str()))
-                    .map(|hold| json!({ "agentId": hold.agent_id, "held": hold.reason }))
-                    .collect()
+                let base_holds: std::collections::HashMap<String, dure_app::AgentRecoveryHoldV1> =
+                    state
+                        .store
+                        .agent_recovery_wait_holds_with(&identities)
+                        .await
+                        .map_err(store_error)?
+                        .into_iter()
+                        .map(|hold| (hold.attempt_id, hold.reason))
+                        .collect();
+                let mut rows = Vec::new();
+                for wait in waits.iter().filter(|wait| !wait.repairs_passing_fault) {
+                    let base = base_holds.get(&wait.attempt_id).copied();
+                    let reason = if let Ok(Some(attempt)) =
+                        state.store.agent_recovery(&wait.attempt_id).await
+                    {
+                        crate::project_accounts::recovery_hold_for_attempt(
+                            state,
+                            &attempt,
+                            base,
+                            observed_at_ms,
+                        )
+                        .await
+                    } else {
+                        base
+                    };
+                    if let Some(reason) = reason {
+                        rows.push(json!({ "agentId": wait.agent_id, "held": reason }));
+                    }
+                }
+                rows
             };
             // Every Agent a person kept on its account, waiting or not, so a
             // client shows the pin without asking for each Agent.

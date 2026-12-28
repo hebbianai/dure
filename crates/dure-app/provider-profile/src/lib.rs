@@ -52,6 +52,7 @@ pub mod conversation_sharing;
 mod fixture_executable;
 pub mod left_undone;
 pub mod login_usage;
+pub mod project_accounts;
 pub mod regenerated_copy;
 mod repository_grants;
 pub mod resume_settings;
@@ -73,6 +74,11 @@ pub use cloud_use::{
     decline_cloud_use, take_back_cloud_use,
 };
 pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
+pub use project_accounts::{
+    ProjectAccountsStorageErrorV1, ProjectAccountsUnreadableFileV1, clear_project_accounts,
+    list_project_accounts, project_accounts_dir, project_accounts_path, read_project_accounts,
+    write_project_accounts,
+};
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,
     grant_folder_trust, grant_project_trust, project_trust, take_back_folder_trust,

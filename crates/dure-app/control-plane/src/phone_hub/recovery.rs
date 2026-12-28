@@ -77,7 +77,7 @@ pub(super) async fn recovery_within(
         now_ms,
         reasons_within,
         || crate::agent_recovery::observe_grouped_provider_identities(state, now),
-        |identities| held_reasons(&state.store, identities),
+        |identities| held_reasons(state, identities, now),
     )
     .await
 }
@@ -182,31 +182,70 @@ where
 }
 
 async fn held_reasons(
-    store: &SqliteDomainStore,
+    state: &ServiceState,
     identities: HashMap<dure_app::ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1>,
+    now: i64,
 ) -> HashMap<String, (String, Option<String>)> {
+    let store = &state.store;
     let Ok(holds) = store.agent_recovery_wait_holds_with(&identities).await else {
         return HashMap::new();
     };
-    holds
+    let mut base_by_attempt: HashMap<String, (AgentRecoveryHoldV1, Option<String>)> = holds
         .into_iter()
         .map(|hold| {
-            let reason_word = match hold.reason {
-                AgentRecoveryHoldV1::Pinned => "pinned",
-                AgentRecoveryHoldV1::Unlisted => "unlisted",
-                AgentRecoveryHoldV1::OutsideGroup => "outside_group",
-                AgentRecoveryHoldV1::OtherOrganization => "other_organization",
-            };
             let account = hold
                 .account
                 .map(|raw| crate::agent_recovery::shown_name(&raw))
                 .filter(|name| !name.is_empty());
-            (
-                hold.agent_id.as_str().to_owned(),
-                (reason_word.to_owned(), account),
-            )
+            (hold.attempt_id, (hold.reason, account))
         })
-        .collect()
+        .collect();
+    let mut out = HashMap::new();
+    let waits = store.agent_recovery_waits().await.unwrap_or_default();
+    for wait in waits.into_iter().filter(|w| !w.repairs_passing_fault) {
+        let (base_reason, mut account) = base_by_attempt
+            .remove(&wait.attempt_id)
+            .map(|(r, a)| (Some(r), a))
+            .unwrap_or((None, None));
+        let reason = if let Ok(Some(attempt)) = store.agent_recovery(&wait.attempt_id).await {
+            let resolved = crate::project_accounts::recovery_hold_for_attempt(
+                state,
+                &attempt,
+                base_reason,
+                now,
+            )
+            .await;
+            if resolved.is_some() && account.is_none() {
+                let name = crate::agent_recovery::display_account_name(
+                    state,
+                    attempt.provider_id(),
+                    &attempt.source_login(),
+                )
+                .await;
+                if !name.is_empty() {
+                    account = Some(name);
+                }
+            }
+            resolved
+        } else {
+            base_reason
+        };
+        let Some(reason) = reason else {
+            continue;
+        };
+        let reason_word = match reason {
+            AgentRecoveryHoldV1::Pinned => "pinned",
+            AgentRecoveryHoldV1::Unlisted => "unlisted",
+            AgentRecoveryHoldV1::OutsideGroup => "outside_group",
+            AgentRecoveryHoldV1::OtherOrganization => "other_organization",
+            AgentRecoveryHoldV1::ProjectAccounts => "project_accounts",
+        };
+        out.insert(
+            wait.agent_id.as_str().to_owned(),
+            (reason_word.to_owned(), account),
+        );
+    }
+    out
 }
 
 /// The terminal agents `agent_recovery.waits` lists at a usage limit, each

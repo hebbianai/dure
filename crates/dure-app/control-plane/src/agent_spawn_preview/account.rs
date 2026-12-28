@@ -84,6 +84,7 @@ pub(super) async fn choose(
     choice: Choice,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     root: &std::path::Path,
+    project_set: &dure_app::EffectiveAccountSetV1,
 ) -> Option<Notice> {
     let source = &request.execution_profile;
     if let Some(receipt) = existing {
@@ -114,6 +115,47 @@ pub(super) async fn choose(
     }
     let now = crate::now_ms().ok()?;
     let model = request.model.as_ref().map(|selection| selection.as_str());
+    // When a project account set restricts this start and the requested login
+    // is outside it, an automatic choice must pick an allowed login from the
+    // project's set rather than starting on the disallowed one.
+    if existing.is_none()
+        && project_set.is_restricted()
+        && choice.may_change()
+        && crate::project_accounts::check_account_start(
+            state,
+            project_set,
+            &request.provider_id,
+            source,
+            now,
+            false,
+        )
+        .await
+        .is_err()
+    {
+        if let Ok(Some(profile)) = tokio::time::timeout(
+            std::time::Duration::from_millis(650),
+            alternative(state, request, model, now, root),
+        )
+        .await
+        {
+            request.execution_profile = profile;
+        } else if !(matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
+            && request.provider_id.as_str() == "antigravity")
+            && crate::project_accounts::check_account_start(
+                state,
+                project_set,
+                &request.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                now,
+                false,
+            )
+            .await
+            .is_ok()
+        {
+            request.execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        }
+        return None;
+    }
     let login = state
         .credential_profiles
         .observe_profile_login(&request.provider_id, source, now)
@@ -299,14 +341,81 @@ pub(crate) async fn candidate(
                 .credential_profiles
                 .first_setup_open(provider, source)
                 .await);
-    let mut policy = state
-        .store
-        .provider_recovery_policy(provider)
+    let project_set = match need {
+        Need::Start(launch) => crate::project_accounts::effective_set_for_start(
+            state,
+            &launch.request.project_id,
+            launch.request.parent_agent.as_ref(),
+            launch.request.parent.as_ref(),
+        )
         .await
-        .ok()??;
-    if !policy.enabled || !policy.shares(source) {
-        return None;
-    }
+        .ok()?,
+        Need::Move { agent, .. } => crate::project_accounts::effective_set_for_agent(state, agent)
+            .await
+            .ok()?,
+    };
+    let mut policy = if project_set.is_restricted() {
+        match state.store.provider_recovery_policy(provider).await.ok()? {
+            Some(global) if global.enabled => {
+                crate::project_accounts::build_effective_policy(state, &project_set, &global, now)
+                    .await
+                    .ok()?
+            }
+            _ if launch.is_some()
+                && crate::project_accounts::check_account_start(
+                    state,
+                    &project_set,
+                    provider,
+                    source,
+                    now,
+                    false,
+                )
+                .await
+                .is_err() =>
+            {
+                let accounts: Vec<dure_app::ProviderRecoveryAccountV1> =
+                    crate::project_accounts::allowed_start_logins(
+                        state,
+                        &project_set,
+                        provider,
+                        &[],
+                        false,
+                        now,
+                    )
+                    .await
+                    .ok()?
+                    .into_iter()
+                    .filter_map(|(_, account)| account)
+                    .collect();
+                if accounts.is_empty() {
+                    return None;
+                }
+                dure_app::ProviderRecoveryPolicyV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    revision: 0,
+                    enabled: true,
+                    accounts,
+                    continue_after_reset: false,
+                    groups: Vec::new(),
+                    go_on_with: Vec::new(),
+                    activated_at_ms: Some(now),
+                    updated_at_ms: now,
+                }
+            }
+            _ => return None,
+        }
+    } else {
+        let policy = state
+            .store
+            .provider_recovery_policy(provider)
+            .await
+            .ok()??;
+        if !policy.enabled || !policy.shares(source) {
+            return None;
+        }
+        policy
+    };
     if let Some(offered) = offered {
         policy
             .accounts
@@ -316,13 +425,28 @@ pub(crate) async fn candidate(
         // Offering a move must not reconcile or update the recovery journal.
         state
             .credential_profiles
-            .observe_recovery_pool((&policy, source), model, matching, &policy, now, terminal)
+            .observe_recovery_pool(
+                (&policy, source),
+                model,
+                matching,
+                (&policy, &project_set),
+                now,
+                terminal,
+            )
             .await
             .ok()?
     } else {
-        crate::agent_recovery::observe_pool(state, &policy, (&policy, source), model, now, terminal)
-            .await
-            .ok()?
+        crate::agent_recovery::observe_pool(
+            state,
+            &policy,
+            (&policy, source),
+            model,
+            now,
+            terminal,
+            &project_set,
+        )
+        .await
+        .ok()?
     };
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);

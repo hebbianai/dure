@@ -90,7 +90,7 @@ pub(super) async fn preview_agent_spawn(
 ) -> Result<Value, String> {
     preview_agent_spawn_at(state, authority, body, None)
         .await
-        .map_err(|error| error.message)
+        .map_err(|error| error.code)
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -269,14 +269,82 @@ pub(crate) async fn preview_agent_spawn_at(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
+    let effective_set = if existing.is_none() {
+        crate::project_accounts::effective_set_for_start(
+            state,
+            &request.project_id,
+            request.parent_agent.as_ref(),
+            request.parent.as_ref(),
+        )
+        .await?
+    } else {
+        dure_app::EffectiveAccountSetV1::Unrestricted
+    };
+    let cross_project_helper = (request.parent_agent.is_some() || request.parent.is_some())
+        && effective_set
+            .restrictions()
+            .is_some_and(|sets| sets.len() > 1);
     let provider_notice = if request.provider_id.as_str() == "auto" {
         if resolved.is_none() {
             return Err("agent_spawn_request_invalid".into());
         }
-        Some(provider::choose(state, &mut request, existing.as_ref()).await?)
+        Some(provider::choose(state, &mut request, existing.as_ref(), &effective_set).await?)
     } else {
         None
     };
+    let may_change_account = incoming
+        .account_choice
+        .is_some_and(account::Choice::may_change);
+    let mut preselected_notice = None;
+    if existing.is_none() && effective_set.is_restricted() {
+        let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
+        if !may_change_account {
+            crate::project_accounts::check_account_start(
+                state,
+                &effective_set,
+                &request.provider_id,
+                &request.execution_profile,
+                now,
+                cross_project_helper,
+            )
+            .await?;
+        } else if crate::project_accounts::check_account_start(
+            state,
+            &effective_set,
+            &request.provider_id,
+            &request.execution_profile,
+            now,
+            cross_project_helper,
+        )
+        .await
+        .is_err()
+        {
+            // When the caller's initial login is outside the project's set,
+            // choose an allowed login first so resolving/checking the old
+            // disallowed login never blocks automatic selection.
+            if let Some(choice) = incoming.account_choice {
+                preselected_notice = account::choose(
+                    state,
+                    &mut request,
+                    names_account,
+                    choice,
+                    existing.as_ref(),
+                    project.root(),
+                    &effective_set,
+                )
+                .await;
+            }
+            crate::project_accounts::check_account_start(
+                state,
+                &effective_set,
+                &request.provider_id,
+                &request.execution_profile,
+                now,
+                cross_project_helper,
+            )
+            .await?;
+        }
+    }
     let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)
@@ -316,7 +384,7 @@ pub(crate) async fn preview_agent_spawn_at(
         refuse_unusable_account(state, &request).await?;
     }
     let account_notice = match incoming.account_choice {
-        Some(choice) => {
+        Some(choice) if preselected_notice.is_none() => {
             account::choose(
                 state,
                 &mut request,
@@ -324,11 +392,24 @@ pub(crate) async fn preview_agent_spawn_at(
                 choice,
                 existing.as_ref(),
                 project.root(),
+                &effective_set,
             )
             .await
         }
-        None => None,
+        _ => preselected_notice,
     };
+    if existing.is_none() && effective_set.is_restricted() {
+        let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
+        crate::project_accounts::check_account_start(
+            state,
+            &effective_set,
+            &request.provider_id,
+            &request.execution_profile,
+            now,
+            cross_project_helper,
+        )
+        .await?;
+    }
     if !cloud
         && existing.is_none()
         && request.prompt_digest.is_some()

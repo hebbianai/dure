@@ -1001,6 +1001,7 @@ where
         &self,
         provider: &P,
         attempt_id: &str,
+        policy_override: Option<&dure_app::ProviderRecoveryPolicyV1>,
     ) -> Result<Option<AgentTurnEffectReceiptV1>, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -1015,7 +1016,7 @@ where
         };
         let Some(prepared) = self
             .store
-            .prepare_agent_recovery_turn(attempt_id, now_ms()?)
+            .prepare_agent_recovery_turn_with_policy(attempt_id, now_ms()?, policy_override)
             .await?
         else {
             return Ok(None);

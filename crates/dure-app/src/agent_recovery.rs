@@ -538,6 +538,9 @@ pub enum AgentRecoveryHoldV1 {
     /// Every other account recovery could use belongs to another
     /// organization than the Agent's account, or to one not known.
     OtherOrganization,
+    /// The project's allowed account set holds the Agent on its account
+    /// because no other account allowed for this project can take it.
+    ProjectAccounts,
 }
 
 /// What another account in an Agent's recovery group needs before automatic
@@ -838,6 +841,18 @@ pub trait AgentRecoveryStore: Send + Sync {
         attempt_id: &'a str,
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
+
+    /// Like [`Self::prepare_agent_recovery_turn`], using an effective
+    /// per-project recovery policy when the Agent's project has a restricted
+    /// account set.
+    fn prepare_agent_recovery_turn_with_policy<'a>(
+        &'a self,
+        attempt_id: &'a str,
+        observed_at_ms: i64,
+        _policy_override: Option<&'a ProviderRecoveryPolicyV1>,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
+        self.prepare_agent_recovery_turn(attempt_id, observed_at_ms)
+    }
 
     /// Sets the `set_aside` logins aside for an attempt that has not started its
     /// continuation and selects again from the policy with the same rule as

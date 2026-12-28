@@ -55,6 +55,8 @@ pub(super) async fn admit(
         return Err(crate::BackendDispatchError::terminal(code).with_message(message));
     }
     let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
+    let project_set =
+        crate::project_accounts::effective_set_for_agent(state, &source.agent_id).await?;
     let read_refused = |error: dure_app::DomainStoreErrorV1| {
         crate::BackendDispatchError::retry_same(
             &store_error(error),
@@ -116,21 +118,32 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    let mut target_identities = match target_policy.as_ref() {
-        Some(policy) => {
-            state
-                .credential_profiles
-                .observe_group_identities(
-                    target_provider,
-                    &target_registered,
-                    policy,
-                    observed_at_ms,
-                )
-                .await
+    let mut target_identities = if project_set.is_restricted() {
+        crate::project_accounts::observe_identities(
+            state,
+            target_provider,
+            &target_registered,
+            &[target_execution_profile],
+            observed_at_ms,
+        )
+        .await
+    } else {
+        match target_policy.as_ref() {
+            Some(policy) => {
+                state
+                    .credential_profiles
+                    .observe_group_identities(
+                        target_provider,
+                        &target_registered,
+                        policy,
+                        observed_at_ms,
+                    )
+                    .await
+            }
+            None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
         }
-        None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
     };
-    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) {
+    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) || project_set.is_restricted() {
         target_identities.insert_login(
             target_execution_profile,
             target_obs
@@ -138,8 +151,10 @@ pub(super) async fn admit(
                 .and_then(|obs| obs.group_identity.as_deref()),
         );
     }
-    match dure_app::cross_provider_move_boundary(
-        dure_app::CrossProviderMoveSideV1 {
+    match crate::project_accounts::check_move_boundary(dure_app::AccountMoveBoundaryRequestV1 {
+        set: &project_set,
+        source_provider: &source.provider_id,
+        source: dure_app::CrossProviderMoveSideV1 {
             policy: source_policy.as_ref(),
             registered: &source_registered,
             identities: &source_identities,
@@ -150,7 +165,8 @@ pub(super) async fn admit(
                     .and_then(|obs| obs.organization.as_ref()),
             },
         },
-        dure_app::CrossProviderMoveSideV1 {
+        target_provider,
+        target: dure_app::CrossProviderMoveSideV1 {
             policy: target_policy.as_ref(),
             registered: &target_registered,
             identities: &target_identities,
@@ -161,9 +177,19 @@ pub(super) async fn admit(
                     .and_then(|obs| obs.organization.as_ref()),
             },
         },
-    ) {
-        dure_app::RecoveryMoveBoundaryV1::Allowed => {}
-        dure_app::RecoveryMoveBoundaryV1::OutsideGroup => {
+    }) {
+        dure_app::AccountMoveBoundaryV1::Allowed => {}
+        dure_app::AccountMoveBoundaryV1::OutsideProjectSet => {
+            return Err(crate::BackendDispatchError::terminal(
+                dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
+            )
+            .with_message(
+                "That account is not in this project's allowed account set (or its provider \
+                 account could not be identified). Only the person in the Dure app can widen \
+                 a project's allowed accounts. Nothing was stopped or changed.",
+            ));
+        }
+        dure_app::AccountMoveBoundaryV1::OutsideGroup => {
             let source_name = crate::agent_recovery::display_account_name(
                 state,
                 &source.provider_id,
@@ -181,7 +207,7 @@ pub(super) async fn admit(
             )
             .with_message(&dure_app::outside_group_refusal(&target_name, &source_name)));
         }
-        dure_app::RecoveryMoveBoundaryV1::OtherOrganization => {
+        dure_app::AccountMoveBoundaryV1::OtherOrganization => {
             return Err(crate::BackendDispatchError::terminal(
                 "agent_runtime_transition_request_invalid",
             )

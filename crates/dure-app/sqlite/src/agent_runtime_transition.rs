@@ -962,6 +962,37 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("read_agent_runtime_selection", error))?;
         selection_before_in_place_on(&mut connection, selection.clone(), floor).await
     }
+
+    /// Every open Agent in `project_id` together with its current runtime
+    /// selection, ordered by agent ID. Used by `project_accounts.get` to
+    /// report agents currently running outside a project's account set without
+    /// stopping or moving them.
+    pub async fn open_project_agent_selections(
+        &self,
+        project_id: &dure_app::ProjectIdV1,
+    ) -> Result<Vec<(String, AgentRuntimeSelectionV1)>, DomainStoreErrorV1> {
+        let statement = AssertSqlSafe(format!(
+            "SELECT agents.display_name, {SELECTION_COLUMNS} \
+             FROM agents \
+             JOIN workspaces ON workspaces.workspace_id = agents.workspace_id \
+             JOIN agent_runtime_selections AS selections ON selections.agent_id = agents.agent_id \
+             WHERE workspaces.project_id = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
+             ORDER BY agents.agent_id"
+        ));
+        let rows = sqlx::query(statement)
+            .bind(project_id.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_open_project_agent_selections", error))?;
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let display_name: String = row.get("display_name");
+            let selection = selection_from_row(row)?;
+            results.push((display_name, selection));
+        }
+        Ok(results)
+    }
 }
 
 async fn transition_by_key_on(

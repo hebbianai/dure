@@ -204,6 +204,7 @@ mod caller_agent_claim;
 mod capability_wire;
 mod client_link;
 mod client_outbox;
+mod project_accounts;
 mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -2617,6 +2618,40 @@ async fn apply_agent_spawn_once(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    let already_launched = receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.stage,
+            dure_app::AgentSpawnStageV1::RuntimeLaunch
+                | dure_app::AgentSpawnStageV1::StructuredLaunch
+        )
+    });
+    if !already_launched {
+        let project_set = project_accounts::effective_set_for_start(
+            state,
+            &receipt.plan.request.project_id,
+            receipt.plan.request.parent_agent.as_ref(),
+            receipt.plan.request.parent.as_ref(),
+        )
+        .await?;
+        if project_set.is_restricted() {
+            let now = now_ms()
+                .map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
+            let cross_project_helper = (receipt.plan.request.parent_agent.is_some()
+                || receipt.plan.request.parent.is_some())
+                && project_set
+                    .restrictions()
+                    .is_some_and(|sets| sets.len() > 1);
+            project_accounts::check_account_start(
+                state,
+                &project_set,
+                &receipt.plan.request.provider_id,
+                &receipt.plan.request.execution_profile,
+                now,
+                cross_project_helper,
+            )
+            .await?;
+        }
+    }
     let start = agent_start::is_start(&receipt);
     let has_note = start && agent_start::note_exists(state, &receipt).await?;
     // The plan alone can't distinguish a child's order from "Reports to".
@@ -3128,6 +3163,23 @@ async fn delegate_once(
             Some(launch) => launch,
             None => workflow_launch_request(state, &request, launch_receipt).await?,
         };
+        // Delegated workers run on ProviderDefault; enforce the coordinator's
+        // effective project account set before launching.
+        let coordinator_set =
+            project_accounts::effective_set_for_agent(state, &request.coordinator.agent_id).await?;
+        if coordinator_set.is_restricted() {
+            let now =
+                now_ms().map_err(|_| BackendDispatchError::from("workflow_clock_unavailable"))?;
+            project_accounts::check_account_start(
+                state,
+                &coordinator_set,
+                &launch.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                now,
+                false,
+            )
+            .await?;
+        }
         let provider_state_environment =
             provider_credential_profile::native_provider_state_environment(
                 &launch.provider_id,
@@ -4798,9 +4850,25 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+            match boxed_operation(|| {
+                agent_spawn_preview::preview_agent_spawn_at(state, &authority, &request.body, None)
+            })
+            .await
+            {
                 Ok(value) => Ok(value),
-                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+                Err(error)
+                    if error.details.is_some()
+                        || matches!(
+                            error.code.as_str(),
+                            dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1
+                                | dure_app::PROJECT_ACCOUNTS_UNREADABLE_CODE_V1
+                        ) =>
+                {
+                    Err(error)
+                }
+                Err(error) => {
+                    Err(agent_spawn_preview_failure(state, &request.body, error.message).await)
+                }
             }
         }
         "agent_spawn.apply" => {
@@ -4864,6 +4932,18 @@ async fn dispatch_authorized(
         }
         signed_folder_trust::TAKE_BACK => {
             boxed_operation(|| signed_folder_trust::take_back(state, &request.body)).await
+        }
+        project_accounts::GET => {
+            boxed_operation(|| project_accounts::get(state, &request.body)).await
+        }
+        project_accounts::LIST => {
+            boxed_operation(|| project_accounts::list(state, &request.body)).await
+        }
+        project_accounts::SET => {
+            boxed_operation(|| project_accounts::set(state, &request.body)).await
+        }
+        project_accounts::CLEAR => {
+            boxed_operation(|| project_accounts::clear(state, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await

@@ -49,6 +49,7 @@ pub use agent_queue::context::{ContextAction, ContextAside, ContextStep, Unconfi
 mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
+pub use agent_recovery::AgentRecoveryReselectInputV1;
 mod agent_recovery_pin;
 mod agent_runtime_at_rest;
 pub use agent_runtime_at_rest::{RestartOutcomes, RestartProcess};
