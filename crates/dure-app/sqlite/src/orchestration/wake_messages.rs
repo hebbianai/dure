@@ -365,7 +365,8 @@ mod tests {
             ),
             (
                 WRITTEN_TOGETHER,
-                "SEARCH delivery USING PRIMARY KEY (authority_key=?)",
+                "SEARCH delivery USING INDEX workflow_interaction_deliveries_event_cursor_idx \
+                 (authority_key=? AND event_cursor>?)",
             ),
         ] {
             let plan = sqlx::query(AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
