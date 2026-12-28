@@ -25,6 +25,9 @@
 .new-agent__details pre { margin: 0 0 4px; font: 400 calc(12 * var(--type))/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .new-agent__feedback .new-agent__choice { min-height: 36px; padding: 6px 0; }
 .new-agent__choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 12px 20px; border: 0; background: none; color: var(--foreground); font: inherit; text-align: left; overflow-wrap: anywhere; }
+.new-agent__choice--two { flex-direction: column; align-items: flex-start; gap: 2px; }
+.new-agent__choice.new-agent__choice--two:disabled { opacity: 1; color: var(--muted-foreground); }
+.new-agent__choice--two .new-agent__value { font-size: calc(12 * var(--type)); line-height: 1.5; text-align: left; }
 .new-agent__choice:active { background: var(--glass-tint-selected); }
 .new-agent__choice:disabled { opacity: .5; }
 .new-agent__value { color: var(--muted-foreground); text-align: right; }
