@@ -1810,7 +1810,8 @@ async fn cut_off_by_stop(
 
 /// A Stop names a message the agent hadn't read. agy keeps it for the next
 /// turn, and its replay adds no second turn for it, though what the agent said
-/// before it was finished only after it was sent.
+/// before it was finished only after it was sent. A later turn in a terminal
+/// is added alone.
 #[tokio::test]
 async fn a_message_a_stop_cut_off_is_named_and_shown_once() {
     let (temporary, service, binding, acp, attached) =
@@ -1850,6 +1851,8 @@ async fn a_message_a_stop_cut_off_is_named_and_shown_once() {
             prompted("Prompt 1"),
             reply("m1", "Looking"),
             prompted("Prompt 2"),
+            prompted("Prompt 3"),
+            reply("m3", "Three"),
         ],
         ..Agent::in_mode("default")
     };
@@ -1864,8 +1867,9 @@ async fn a_message_a_stop_cut_off_is_named_and_shown_once() {
     .await;
     let _attached = attached.unwrap();
     let page = newest_page(&service, &binding).await;
-    assert_eq!(turn_ends(&page), ["TurnCanceled"]);
-    assert_eq!(said(&page), before);
+    assert_eq!(turn_ends(&page), ["TurnCanceled", "TurnCompleted"]);
+    let after = ["User: Prompt 3".to_owned(), "Assistant: Three".to_owned()];
+    assert_eq!(said(&page), [before.as_slice(), &after].concat());
 }
 
 /// The agent has read a message once it writes the next one.

@@ -168,9 +168,11 @@ async fn after_the_reconnect(
     let end = turn_ends(&refused).pop().unwrap();
     assert_eq!(end, "TurnFailed provider_error");
     assert!(told_failure(&refused).is_some());
-    let shown = format!("{:?}", refused.rows);
     let words = "The fixture model refuses this key.";
-    assert!(shown.contains(words), "agy's words: {shown}");
+    let shown = refused.rows.iter().any(|row| {
+        matches!(&row.item.body, AgentTimelineItemBodyV1::Error { message, .. } if message.contains(words))
+    });
+    assert!(shown, "agy's words: {:?}", refused.rows);
     manager.stop_binding(&binding, false).await.unwrap();
 }
 
