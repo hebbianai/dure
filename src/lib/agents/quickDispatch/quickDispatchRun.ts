@@ -498,8 +498,6 @@ async function runIntent(
 				journalCause,
 			);
 		}
-		// Its pane is asking for sign-in. The first note stays in the journal.
-		if (signIn) return quickDispatchAgentId(intent.intentId);
 	}
 }
 

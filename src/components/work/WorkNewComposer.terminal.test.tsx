@@ -463,14 +463,16 @@ it("does not replay a stale retry after another window dismissed the failure", a
 	expect(useWorkNewStore.getState().open).toBe(true);
 });
 
-it("opens the registered agent's pane for server sign-in and keeps the unsent request", async () => {
+it("opens the registered agent's pane for server sign-in and keeps showing the unsent request", async () => {
 	useStore.setState({
 		accounts: [{ id: "acc-work", name: "Work", provider: "codex", dir: "/accounts/codex-work" }],
 	});
 	await press(await show({ accountId: "acc-work" }));
 	expect(edge.create).not.toHaveBeenCalled();
-	expect(useWorkNewStore.getState().open).toBe(false);
-	expect(useWorkConversationStore.getState().selected).toBe(`local\n${useStore.getState().agents[0].id}`);
+	// The message was not sent, so New stays with the reason and Try again.
+	expect(useWorkNewStore.getState().open).toBe(true);
+	expect(document.body.textContent).toContain("“Work” isn't signed in on");
+	expect(button(t("common.retry")).disabled).toBe(false);
 	expect(edge.signInPane).toHaveBeenCalledWith(
 		"space",
 		expect.objectContaining({ credentialId: "acc-work" }),
