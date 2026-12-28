@@ -248,7 +248,6 @@ pub struct ManagedHookStepV1 {
     pub entry: &'static str,
     pub reporter: &'static str,
     pub variable: Option<&'static str>,
-    pub unset: Vec<&'static str>,
     pub argument: Option<&'static str>,
 }
 
@@ -278,28 +277,14 @@ impl ManagedHookStepV1 {
 }
 
 impl ExtensionLaunch {
-    fn variables(&self) -> impl Iterator<Item = &'static str> {
-        std::iter::once(self.variable).chain(self.retired_variables.iter().copied())
-    }
-
     fn step(&self) -> ManagedHookStepV1 {
         ManagedHookStepV1 {
             entry: self.extension.0,
             reporter: self.hook.0,
             variable: Some(self.variable),
-            unset: self.variables().chain(orchestration_variables()).collect(),
             argument: None,
         }
     }
-}
-
-fn orchestration_variables() -> impl Iterator<Item = &'static str> {
-    EXTENSION_LAUNCHES.iter().flat_map(|launch| {
-        launch
-            .beside
-            .iter()
-            .flat_map(|step| std::iter::once(step.orchestration).chain(step.legacy_orchestration))
-    })
 }
 
 /// The steps shared by the Unix wrappers and the native Windows launcher.
@@ -309,7 +294,6 @@ pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
             entry: PI_EXTENSION_FILE,
             reporter: PI_EXTENSION_FILE,
             variable: None,
-            unset: Vec::new(),
             argument: Some("--extension"),
         });
     }
@@ -317,16 +301,6 @@ pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
         .into_iter()
         .find(|launch| launch.provider == provider)
         .map(ExtensionLaunch::step)
-}
-
-/// Reporter selections belong to just one launch, including when the
-/// provider has no integration or its installer fails.
-pub fn managed_hook_variables_v1() -> impl Iterator<Item = &'static str> {
-    EXTENSION_LAUNCHES
-        .iter()
-        .flat_map(|launch| launch.variables())
-        .chain(orchestration_variables())
-        .chain(["DURE_OPENCODE_REPORTER_PID"])
 }
 
 /// The exit status of an installer (`managed-antigravity-plugin.mjs`) that put
@@ -356,6 +330,20 @@ const KILO_LAUNCH: InlineConfigurationLaunch = InlineConfigurationLaunch {
     variable: "KILO_CONFIG_CONTENT",
     launcher: "managed-kilo-launch.sh",
 };
+
+/// The variables with which these launches select their reporter and their
+/// orchestration integration. A launch takes only the ones it sets itself,
+/// never what it inherited from a terminal around Dure.
+pub fn managed_launch_selections_v1() -> impl Iterator<Item = &'static str> {
+    EXTENSION_LAUNCHES.iter().flat_map(|launch| {
+        let beside = launch.beside.iter();
+        std::iter::once(launch.variable)
+            .chain(launch.retired_variables.iter().copied())
+            .chain(beside.flat_map(|step| {
+                std::iter::once(step.orchestration).chain(step.legacy_orchestration)
+            }))
+    })
+}
 
 /// The managed integration of `provider`, one of `MANAGED_HOOK_PROVIDERS_V1`,
 /// as files for `directory`, an owner-only directory whose absolute path the
@@ -425,9 +413,7 @@ fn render(
                 ),
                 None => (install, String::new()),
             };
-            // A launch selects only the reporter and the integration it sets
-            // itself, never ones it inherited.
-            let unset = settings.unset.join(" ");
+            let unset = managed_launch_selections_v1().collect::<Vec<_>>().join(" ");
             // A provider that needs its integration stops when the extension
             // can't be installed; one whose integration only reports activity
             // starts without it, and the installer's refusal stays on screen.
@@ -1121,16 +1107,12 @@ mod launch_tests {
             assert_eq!(step.variable, variable);
             assert_eq!(step.argument, variable.is_none().then_some("--extension"));
             let script = if let Some(variable) = variable {
-                let unset = format!(
-                    "{variable} DURE_ANTIGRAVITY_ORCHESTRATION_V2 DURE_ANTIGRAVITY_ORCHESTRATION DURE_CURSOR_ORCHESTRATION"
-                );
-                assert_eq!(step.unset.join(" "), unset);
+                let unset = managed_launch_selections_v1().collect::<Vec<_>>().join(" ");
                 format!(
                     "#!/bin/sh\nset -eu\nunset {unset}\nhook=$(node '{}')\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
                     path(entry)
                 )
             } else {
-                assert!(step.unset.is_empty());
                 format!(
                     "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension '{}' \"$@\"\n",
                     path(entry)

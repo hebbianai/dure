@@ -53,8 +53,7 @@ mod server_conversations_ssh;
 #[path = "default_checkpoint/slow_service_start.rs"]
 mod slow_service_start;
 #[cfg(target_os = "linux")]
-#[path = "../../backend-client/tests/support/sshd.rs"]
-mod sshd;
+use dure_backend_client::test_support::sshd;
 #[path = "default_checkpoint/start_failure.rs"]
 mod start_failure;
 #[cfg(target_os = "linux")]

@@ -46,7 +46,7 @@ const CODEX_USER_NOTIFY_PREFIX: &str = "managed-codex-backend-user-notify-";
 /// directory of its own, where an app's files never are. On the stable
 /// channel the channel's directory is the Dure home, so the name must not be
 /// one of the home's own (`backend/` holds the backend's state).
-const HOOKS_DIRECTORY: &str = "managed-backend-hooks";
+pub(crate) const HOOKS_DIRECTORY: &str = "managed-backend-hooks";
 
 /// Each provider this backend's start left out because of a file.
 pub(crate) type LeftOutProviders = BTreeMap<ProviderIdV1, FileFault>;
@@ -192,7 +192,7 @@ fn codex_config_root() -> Result<PathBuf, String> {
     )
 }
 
-pub(super) fn publish_at(
+pub(crate) fn publish_at(
     source: &ChannelProviderRuntimeIntegrationSource,
     control_plane: &Path,
     hmux_runtime: &Path,
@@ -411,7 +411,7 @@ fn publish_codex(
 /// Write the integrations of the providers whose hooks are scripts into the
 /// backend's hooks directory, and list each one written. One that cannot be
 /// written is left out; the others still stand.
-fn publish_hooks(
+pub(crate) fn publish_hooks(
     control_dir: &Path,
     hmux_runtime: &Path,
     integrations: &mut BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>,
@@ -472,34 +472,4 @@ fn utf8(path: &Path) -> Result<String, ControlPlaneError> {
         .ok_or(ControlPlaneError::Invalid(
             "the Dure home path must be UTF-8",
         ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn publish_hooks_records_provider_left_out_when_hooks_dir_is_blocked() {
-        let _ = crate::backend_log::take_recorded();
-        let temp = tempfile::tempdir().unwrap();
-        let control_dir = temp.path();
-        // A regular file where the hooks directory belongs stops creation
-        // without needing root or chmod tricks.
-        std::fs::write(control_dir.join(HOOKS_DIRECTORY), b"not-a-directory").unwrap();
-        let mut integrations = BTreeMap::new();
-        publish_hooks(
-            control_dir,
-            Path::new("/nonexistent/hmux"),
-            &mut integrations,
-            &mut LeftOutProviders::new(),
-        );
-        assert!(integrations.is_empty());
-        let events = crate::backend_log::take_recorded();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].name(), "provider_left_out");
-        assert_eq!(
-            events[0].field("provider"),
-            Some(&serde_json::json!("scripts"))
-        );
-    }
 }

@@ -73,7 +73,7 @@ pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
 }
 
 fn clear_hooks(command: &mut Command) {
-    for variable in dure_app::managed_hook_variables_v1() {
+    for variable in dure_app::managed_launch_selections_v1() {
         command.env_remove(variable);
     }
 }

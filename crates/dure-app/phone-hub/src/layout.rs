@@ -584,6 +584,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.compacting_since_ms = None;
     shown.progress_unconfirmed = None;
     shown.program_report = None;
+    shown.heavy_turn_wait = None;
     shown.waits_for_lead = None;
     shown.held_reason = None;
     shown.held_account = None;
@@ -640,6 +641,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         compacting_since_ms: _,
         progress_unconfirmed: _,
         program_report: _,
+        heavy_turn_wait: _,
         cloud_turn_unconfirmed: _,
         waits_for_lead: _,
         held_reason: _,

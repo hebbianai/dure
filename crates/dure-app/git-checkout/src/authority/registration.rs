@@ -351,6 +351,36 @@ impl ReclaimSnapshot {
     }
 }
 
+/// Path to the loose Git reference holding this checkout's authority state,
+/// used to observe when its last claim was updated.
+pub(crate) fn authority_ref_path(
+    repository: &Path,
+    instance: &GitCheckoutInstanceV1,
+) -> Option<std::path::PathBuf> {
+    let repository = TrustedLocator::parse(
+        &path_string(repository, "repository path").ok()?,
+        "repository path",
+    )
+    .ok()?;
+    let validated = ValidatedGitCheckoutInstance::parse(instance).ok()?;
+    let (authority, _) = Authority::for_validated_instance(&repository, &validated).ok()?;
+    Some(authority.git_common_dir.join(&authority.reference))
+}
+
+/// Current persisted revision of this checkout's authority state, used to
+/// prove no claim or release occurred between pre-check and permit admission.
+pub(crate) fn authority_state_revision(
+    repository: &Path,
+    instance: &GitCheckoutInstanceV1,
+) -> Option<u64> {
+    let registration = GitCheckoutRegistrationV1 {
+        repository_path: path_string(repository, "repository path").ok()?,
+        instance: instance.clone(),
+    };
+    let (_, loaded) = current_registration_state(&registration).ok()??;
+    Some(loaded.state.revision)
+}
+
 /// Retire only this registration. Legacy registrations and an already retired
 /// claim require no write; a same-path successor belongs to its own registration.
 pub fn release_git_checkout_registration(

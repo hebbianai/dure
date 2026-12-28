@@ -66,7 +66,17 @@ pub(super) trait TerminalCore: Send {
     fn cursor_position(&self) -> (u16, u16);
     /// The cells of one row of the screen, one per column, as the person
     /// sees them, so the Host can read the person's line (`line_reading`).
-    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError>;
+    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError> {
+        self.row_cells_with_styles(row, None)
+    }
+
+    /// Some editors paint a synthetic cursor and muted hints using theme
+    /// colors. Read their styles from the same projection as the text.
+    fn row_cells_with_styles(
+        &self,
+        row: u16,
+        styles: Option<&mut Vec<terminal_core_ghostty::ProjectedStyle>>,
+    ) -> Result<Vec<RowCell>, TerminalReplayError>;
     fn repaint(
         &self,
         profile: ScreenSnapshotProfile,
@@ -97,7 +107,6 @@ pub(super) trait TerminalCore: Send {
     #[cfg(test)]
     fn application_cursor(&self) -> bool;
 
-    #[cfg(test)]
     fn bracketed_paste(&self) -> bool;
 
     #[cfg(test)]

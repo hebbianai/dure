@@ -12,6 +12,10 @@ const ROOMY = { freeBytes: 200 * GIB, totalBytes: 500 * GIB };
 function fixture(spaces: Record<string, typeof LOW | null>) {
 	let state: WorktreeReclaimState = {
 		projects: {},
+		autoRemove: {},
+		autoRemoveLoaded: {},
+		autoRemoveBusy: {},
+		autoRemoveError: {},
 		lowDisk: null,
 		lowDiskDismissed: false,
 	};

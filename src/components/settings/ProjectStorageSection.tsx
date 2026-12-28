@@ -7,12 +7,13 @@
 // Dure created and which are safe to remove; this lists its answer and asks
 // once, in place, before removing them with plain `git worktree remove`.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { useLocalRepositoryProjects } from "@/components/scm/useLocalRepositoryProjects";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { RefreshButton } from "@/components/ui/refresh-button";
+import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
 import {
 	type StorageRow,
@@ -25,20 +26,26 @@ import {
 	isLowDiskSpace,
 	removableBytes,
 	removableWorktrees,
+	shouldOfferWorktreeAutoRemove,
 	type VolumeSpace,
 	volumesOf,
+	type WorktreeAutoRemoveProjectState,
 	type WorktreeIgnoredFiles,
 	type WorktreeReclaimHold,
 	type WorktreeReclaimSummary,
 } from "@/lib/scm/worktrees/worktreeReclaim";
 import {
+	dismissProjectWorktreeAutoRemoveOffer,
 	getWorktreeReclaimState,
 	inspectProjectStorage,
+	loadWorktreeAutoRemove,
 	type ProjectWorktreeReclaim,
 	reclaimIgnoredProjectWorktrees,
 	reclaimProjectWorktrees,
+	setProjectWorktreeAutoRemove,
 	subscribeWorktreeReclaim,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
+import { momentLabel } from "@/lib/ui/moment";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types";
@@ -244,10 +251,19 @@ function statusText(entry: ProjectWorktreeReclaim | undefined): string {
 function ProjectWorktrees({
 	project,
 	entry,
+	autoRemove,
+	autoRemoveLoaded,
+	autoRemoveBusy,
+	autoRemoveError,
 }: {
 	project: Project;
 	entry: ProjectWorktreeReclaim | undefined;
+	autoRemove: WorktreeAutoRemoveProjectState | undefined;
+	autoRemoveLoaded: boolean;
+	autoRemoveBusy: boolean;
+	autoRemoveError: string | undefined;
 }) {
+	const switchId = useId();
 	const [confirming, setConfirming] = useState<null | "clean" | "ignored">(
 		null,
 	);
@@ -265,6 +281,14 @@ function ProjectWorktrees({
 	const ignoredFreed = formatBytes(
 		ignored.reduce((total, checkout) => total + (checkout.sizeBytes ?? 0), 0),
 	);
+	const autoRemoveEnabled = autoRemove?.enabled ?? false;
+	const showOffer =
+		scan !== undefined &&
+		autoRemove !== undefined &&
+		!autoRemoveEnabled &&
+		!autoRemove.offerDismissed &&
+		shouldOfferWorktreeAutoRemove(scan);
+	const lastRemoved = autoRemove?.lastRemoved;
 	const activeConfirm =
 		confirming === "clean" && removable.length > 0
 			? "clean"
@@ -299,7 +323,10 @@ function ProjectWorktrees({
 				<RefreshButton
 					busy={entry?.status === "scanning"}
 					disabled={busy || activeConfirm !== null}
-					onClick={() => void inspectProjectStorage(project.path)}
+					onClick={() => {
+						void inspectProjectStorage(project.path);
+						void loadWorktreeAutoRemove([project.path]);
+					}}
 				/>
 				{removable.length > 0 && activeConfirm === null ? (
 					<Button
@@ -369,6 +396,81 @@ function ProjectWorktrees({
 						confirmQuestion
 					)}
 				</InlineConfirmRow>
+			) : null}
+			<div
+				className={cn(
+					"flex items-start justify-between gap-3",
+					showOffer ? "rounded-md bg-glass-tint px-3 py-2" : "py-1",
+				)}
+			>
+				<div className="flex min-w-0 flex-col gap-0.5">
+					<label
+						htmlFor={switchId}
+						className="text-xs font-medium text-foreground"
+					>
+						{t("settings.storage.worktrees.autoRemove.label")}
+					</label>
+					<p
+						id={`${switchId}-desc`}
+						className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+					>
+						{showOffer ? (
+							<>
+								<span className="text-foreground">
+									{removable.length === 1
+										? t("settings.storage.worktrees.autoRemove.offerOne", {
+												size: freed,
+											})
+										: t("settings.storage.worktrees.autoRemove.offerMany", {
+												count: removable.length,
+												size: freed,
+											})}
+								</span>{" "}
+							</>
+						) : null}
+						{t("settings.storage.worktrees.autoRemove.desc")}
+					</p>
+					{lastRemoved && lastRemoved.removedCount > 0 ? (
+						<p className="text-xs tabular-nums text-muted-foreground">
+							{lastRemoved.removedCount === 1
+								? t("settings.storage.worktrees.autoRemove.lastRemovedOne", {
+										size: formatBytes(lastRemoved.freedBytes),
+										when: momentLabel(lastRemoved.removedAtMs, Date.now()),
+									})
+								: t("settings.storage.worktrees.autoRemove.lastRemovedMany", {
+										count: lastRemoved.removedCount,
+										size: formatBytes(lastRemoved.freedBytes),
+										when: momentLabel(lastRemoved.removedAtMs, Date.now()),
+									})}
+						</p>
+					) : null}
+				</div>
+				<div className="flex shrink-0 items-center gap-2">
+					{showOffer ? (
+						<Button
+							variant="ghost"
+							className="h-7 rounded-md px-2 text-xs"
+							disabled={autoRemoveBusy}
+							onClick={() =>
+								void dismissProjectWorktreeAutoRemoveOffer(project.path)
+							}
+						>
+							{t("settings.storage.worktrees.autoRemove.notNow")}
+						</Button>
+					) : null}
+					<Switch
+						id={switchId}
+						aria-describedby={`${switchId}-desc`}
+						checked={autoRemoveEnabled}
+						disabled={!autoRemoveLoaded || autoRemoveBusy}
+						onCheckedChange={(checked) =>
+							void setProjectWorktreeAutoRemove(project.path, checked)
+						}
+					/>
+				</div>
+			</div>
+			{autoRemoveError ? (
+				<ErrorText className="text-xs">{autoRemoveError}</ErrorText>
 			) : null}
 			{entry?.status === "error" ? (
 				<ErrorText className="text-xs">{entry.message}</ErrorText>
@@ -451,7 +553,10 @@ export function ProjectStorageSection() {
 	);
 	const paths = local.map((project) => project.path).join("\n");
 	useEffect(() => {
-		for (const path of paths ? paths.split("\n") : []) {
+		const list = paths ? paths.split("\n") : [];
+		if (list.length === 0) return;
+		void loadWorktreeAutoRemove(list);
+		for (const path of list) {
 			void inspectProjectStorage(path);
 		}
 	}, [paths]);
@@ -472,6 +577,10 @@ export function ProjectStorageSection() {
 					key={project.id}
 					project={project}
 					entry={state.projects[project.path]}
+					autoRemove={state.autoRemove[project.path]}
+					autoRemoveLoaded={Boolean(state.autoRemoveLoaded[project.path])}
+					autoRemoveBusy={Boolean(state.autoRemoveBusy[project.path])}
+					autoRemoveError={state.autoRemoveError[project.path]}
 				/>
 			))}
 		</section>
