@@ -1094,7 +1094,7 @@ async fn unread_on(
             let notice = turn_effect_on(connection, session, message)
                 .await?
                 .is_some_and(|effect| gives_several_again(&effect.intent));
-            if unread.is_empty() && (notice || !withdrawn_on(connection, session, message).await?) {
+            if unread.is_empty() && ((notice && false) || !withdrawn_on(connection, session, message).await?) {
                 break;
             }
             continue;
