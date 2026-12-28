@@ -265,7 +265,7 @@ struct TerminalPromptFacts {
     /// The program says through its own status (OSC 7501) that it works.
     program_working: bool,
     /// A dialog holds the terminal's keys; see
-    /// `TerminalReplay::terminal_dialog_open`, or an expected first-run
+    /// `TerminalReplay::dialog_holds_keys`, or an expected first-run
     /// question may (`TerminalReplay::start_held`).
     dialog_open: bool,
     /// Key input reached the terminal since the current attention was
@@ -1544,7 +1544,7 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open() || self.start_held(),
+            dialog_open: self.dialog_holds_keys() || self.start_held(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: unix_ms_now(),
         }
@@ -1613,7 +1613,7 @@ impl TerminalReplay {
             // may (`own_enter_wait_ms`), and one that may not is refused, as
             // anything else refuses it.
             let waits = if target.is_fresh() {
-                self.terminal_dialog_open()
+                self.dialog_holds_keys()
                     || self.start_held()
                     || self.agent_startup_gate().is_some()
                     || (self.provider_start != ProviderStart::Ready && target.started_by_report())
