@@ -450,6 +450,7 @@ pub(super) fn serve(
             session_id,
             limit,
             after,
+            person_views,
         } => {
             let route = hub.box_route(&box_id);
             let is_local = route == conversation::BoxRoute::Local;
@@ -464,6 +465,7 @@ pub(super) fn serve(
                 },
             );
             if is_local
+                && person_views != Some(false)
                 && matches!(
                     result.outcome,
                     dure_hub_protocol::conversation::TranscriptOutcome::Transcript

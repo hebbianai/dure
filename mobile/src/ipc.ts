@@ -801,11 +801,11 @@ export const ipc = {
     hubId: string,
     session: ConversationSession,
     after?: ConversationCursor,
-    limit?: number,
+    limit?: number, personViews = false,
   ) =>
     invoke<ConversationTranscriptAnswer>("hub_conversation_transcript", {
       id: hubId,
-      input: { ...session, limit: limit ?? null, after: after ?? null },
+      input: { ...session, limit: limit ?? null, after: after ?? null, personViews },
     }),
 
   /**
@@ -829,10 +829,10 @@ export const ipc = {
    * with `conversation_no_answer`; one older than this phone's chat fails with
    * `agent_chat_desktop_outdated`.
    */
-  hubAgentChatTimeline: (hubId: string, target: AgentChatTarget, before?: number, limit?: number) =>
+  hubAgentChatTimeline: (hubId: string, target: AgentChatTarget, before?: number, limit?: number, personViews = false) =>
     invoke<AgentChatTimelineAnswer>("hub_agent_chat_timeline", {
       id: hubId,
-      input: { ...target, before: before ?? null, limit: limit ?? null },
+      input: { ...target, before: before ?? null, limit: limit ?? null, personViews },
     }),
 
   /**

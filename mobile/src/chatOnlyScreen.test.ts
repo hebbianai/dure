@@ -15,9 +15,15 @@ const made = vi.hoisted(() => ({
 	askCard: vi.fn(),
 	/** The question about a cloud agent's changes hears of the list (`talkCloud.ts`). */
 	follow: vi.fn(),
+	cloudRead: undefined as ((id: string, target: { boxId: string; agentId: string }, before?: number, limit?: number) => Promise<unknown>) | undefined,
 }));
 vi.mock("./talkAsk", () => ({ talkAskCard: made.askCard, talkAgentRow: () => undefined }));
-vi.mock("./talkCloud", () => ({ createTalkCloud: () => ({ follow: made.follow, card: () => undefined, dispose: vi.fn() }) }));
+vi.mock("./talkCloud", () => ({
+	createTalkCloud: ({ read }: { read: typeof made.cloudRead }) => {
+		made.cloudRead = read;
+		return { follow: made.follow, card: () => undefined, dispose: vi.fn() };
+	},
+}));
 vi.mock("./talkView", () => ({
 	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
 		let end = () => {};
@@ -326,5 +332,108 @@ describe("the conversation on screen", () => {
 		expect(made1!.view.asked).toHaveBeenCalledTimes(2);
 		expect(made1!.asks?.()).toBe(card);
 		expect(made.askCard).toHaveBeenCalledWith(asks, talk("cnv-1").talk);
+	});
+
+	it("marks Chat and Work timeline reads as personViews only when visibly in front (#5012)", async () => {
+		const listing = workFixture(false, Date.now());
+		const [hub] = listing.hubs;
+		const session = { ...hub!.sessions[0]!, session_id: "chat-1", session_class: "chat_owned", agent_chat: true };
+		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({
+			outcome: "timeline",
+			timeline: {
+				provider_id: "claude",
+				items: [{ kind: "message", sequence: 2, role: "agent", text: "Done." }],
+				older: 1,
+				history_complete: false,
+				latest: 2,
+				pending: [],
+				queued: [],
+			} as never,
+		});
+		let front = true;
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
+		const screens = createChatOnlyScreens({
+			copyText: async () => true,
+			openLink: vi.fn(),
+			holdBack: vi.fn(),
+			agent: () => ({}),
+			talking: vi.fn(),
+			approvalGate: vi.fn(),
+			inFront: () => front,
+			asks: { listing: () => listing, answers: () => ({}), open: vi.fn(), answer: vi.fn() },
+		});
+		try {
+			const page = screens.render({ source, session }, vi.fn());
+			document.body.append(page);
+			screens.sync({ source, session }, true);
+			await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+			expect(read.mock.calls[0]?.[4]).toBe(true);
+
+			// Paging older history never counts as viewing the newest page.
+			const older = page.querySelector<HTMLButtonElement>(".agent-chat__older");
+			older?.click();
+			await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+			expect(read.mock.calls[1]?.[2]).toBe(1);
+			expect(read.mock.calls[1]?.[4]).toBe(false);
+
+			// Covered by a sheet or hidden: personViews is false.
+			front = false;
+			screens.sync({ source, session }, false);
+			screens.sync({ source, session }, true);
+			await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+			expect(read.mock.calls[2]?.[4]).toBe(false);
+
+			// Work conversation's cloud-changes read passes true only while shown and in front.
+			read.mockClear();
+			front = true;
+			show(screens, "cnv-1");
+			await made.cloudRead?.(hub!.hubId, { boxId: "box", agentId: "chat-1" }, undefined, 10);
+			expect(read.mock.calls[0]?.[4]).toBe(true);
+
+			front = false;
+			await made.cloudRead?.(hub!.hubId, { boxId: "box", agentId: "chat-1" }, undefined, 10);
+			expect(read.mock.calls[1]?.[4]).toBe(false);
+
+			front = true;
+			screens.sync(talk("cnv-1"), false);
+			await made.cloudRead?.(hub!.hubId, { boxId: "box", agentId: "chat-1" }, undefined, 10);
+			expect(read.mock.calls[2]?.[4]).toBe(false);
+			page.remove();
+		} finally {
+			screens.dispose();
+			read.mockRestore();
+		}
+	});
+
+	it("marks ended Chat transcript reads as personViews only when in front (#5012)", async () => {
+		const listing = workFixture(false, Date.now(), RESTING);
+		const hub = listing.hubs.find((each) => each.sessions.some((row) => row.presentation?.restingSinceMs))!;
+		const session = { ...hub.sessions.find((row) => row.presentation?.restingSinceMs)!, last_conversation: true };
+		const read = vi.spyOn(ipc, "hubConversationTranscript").mockResolvedValue({
+			outcome: "transcript",
+			provider: "claude",
+			conversation_id: "conv-1",
+			entries: [],
+			history_complete: true,
+		});
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+		for (const front of [true, false]) {
+			read.mockClear();
+			const screens = createChatOnlyScreens({
+				copyText: async () => true,
+				openLink: vi.fn(),
+				holdBack: vi.fn(),
+				agent: () => ({}),
+				talking: vi.fn(),
+				approvalGate: vi.fn(),
+				inFront: () => front,
+			});
+			screens.render({ source, session }, vi.fn());
+			screens.sync({ source, session }, true);
+			await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+			expect(read.mock.calls[0]?.[4]).toBe(front);
+			screens.dispose();
+		}
+		read.mockRestore();
 	});
 });

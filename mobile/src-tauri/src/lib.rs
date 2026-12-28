@@ -27,6 +27,7 @@ mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
+mod foreground;
 mod held_hosts;
 mod hub_agent_spawn;
 pub mod hub_client;

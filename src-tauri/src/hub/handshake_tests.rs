@@ -475,6 +475,7 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         session_id: "standalone_abc".into(),
         limit: Some(20),
         after: None,
+        person_views: None,
     };
     let mut tls = connect_for(
         hub.transport().expect("the relay pairs the phone"),

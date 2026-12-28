@@ -359,6 +359,7 @@ mod tests {
                 session_id: "session-1".into(),
                 limit: Some(100),
                 after,
+                person_views: Some(true),
             });
             read_transcript(&mut stream).unwrap()
         };

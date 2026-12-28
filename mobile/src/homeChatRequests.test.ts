@@ -133,9 +133,9 @@ describe("createHomeChatRequests", () => {
 		expect(read).toHaveBeenCalledTimes(3);
 		const asked = (read.mock.calls as unknown as Parameters<HomeChatRequestsPort["read"]>[]);
 		expect([...asked].sort(([, a], [, b]) => a.agentId.localeCompare(b.agentId))).toEqual([
-			["qa-hub", { boxId: "this-laptop", agentId: "chat-approval" }, undefined, 1],
-			["qa-hub", { boxId: "this-laptop", agentId: "chat-error" }, undefined, AGENT_CHAT_PAGE],
-			["qa-hub", { boxId: "this-laptop", agentId: "chat-question" }, undefined, 1],
+			["qa-hub", { boxId: "this-laptop", agentId: "chat-approval" }, undefined, 1, false],
+			["qa-hub", { boxId: "this-laptop", agentId: "chat-error" }, undefined, AGENT_CHAT_PAGE, false],
+			["qa-hub", { boxId: "this-laptop", agentId: "chat-question" }, undefined, 1, false],
 		]);
 		expect(changed).toHaveBeenCalledTimes(3);
 		expect(Object.keys(requests.pending())).toHaveLength(2);
@@ -417,7 +417,7 @@ describe("what an agent in error stopped on (#4290)", () => {
 		requests.observe([card()]);
 		await flush();
 		expect(read).toHaveBeenCalledTimes(1);
-		expect(read).toHaveBeenCalledWith("qa-hub", { boxId: "this-laptop", agentId: "chat-1" }, undefined, AGENT_CHAT_PAGE);
+		expect(read).toHaveBeenCalledWith("qa-hub", { boxId: "this-laptop", agentId: "chat-1" }, undefined, AGENT_CHAT_PAGE, false);
 		expect(changed).toHaveBeenCalledTimes(1);
 		expect(card().failure).toMatchObject({ sequence: 3, copy: "agents.chat.turnFailure.connectionLost" });
 		// It works again: nothing of the failure is left.

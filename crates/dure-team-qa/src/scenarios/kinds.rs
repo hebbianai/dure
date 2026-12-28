@@ -97,6 +97,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             session_id: id(),
             limit: None,
             after: None,
+            person_views: None,
         },
         HubRequest::ConversationImageV1 {
             box_id: id(),
@@ -129,6 +130,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             agent_id: id(),
             before: None,
             limit: None,
+            person_views: None,
         },
         HubRequest::AgentChatSendV1 {
             box_id: id(),

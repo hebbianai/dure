@@ -640,6 +640,7 @@ async fn chat_target<F: std::future::Future<Output = Option<HubAgentChatTimeline
         target: target.clone(),
         before: None,
         limit: Some(1),
+        person_views: false,
     })
     .await
     .ok_or(())?;
@@ -1537,6 +1538,7 @@ pub(super) mod tests {
                 Some(&current),
                 |input| async move {
                     assert_eq!(input.target.agent_id, "agent-1");
+                    assert!(!input.person_views);
                     Some(HubAgentChatTimelineResult::timeline(page))
                 },
             )
