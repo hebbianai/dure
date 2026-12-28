@@ -526,10 +526,15 @@ pub(crate) async fn withdraw(
 /// withdrawn where it would wait then (#4937): before the queue is read, so
 /// that nothing given back meanwhile is missed, and once more after, for
 /// what a turn took from the queue meanwhile.
+///
+/// `deleted`: its sender deleted the Message, where an edit replaced its
+/// words. Then the agent's conversation says so too, and a person reads
+/// what a turn took of it as a deleted message (#5097).
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
     ids: &InboxMessageIds,
+    deleted: bool,
 ) -> Result<(), BackendDispatchError> {
     use dure_app::AgentQueuedTurnStore as _;
     let conversations = &state.agent_conversations;
@@ -547,9 +552,16 @@ pub(crate) async fn withdraw_all(
         let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
         let reworded = store.withdraw_held_agent_input(&session, &held, now);
         let reworded = reworded.await.map_err(|_| "agent_queue_store_failed")?;
+        let said = if deleted {
+            let said = store.say_agent_input_deleted(&session, &held, now);
+            said.await.map_err(|_| "agent_queue_store_failed")?
+        } else {
+            false
+        };
         // A notice that waits says less now, where it is the same input
-        // without a row that says so.
-        if reworded {
+        // without a row that says so, or a row says that the message was
+        // deleted.
+        if reworded || said {
             conversations.announce_queue_change(&session).await;
         }
         Ok::<(), BackendDispatchError>(())

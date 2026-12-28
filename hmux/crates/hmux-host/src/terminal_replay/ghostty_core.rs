@@ -1765,7 +1765,11 @@ impl TerminalCore for GhosttyCoreAdapter {
         (observation.cursor_row, observation.cursor_column)
     }
 
-    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError> {
+    fn row_cells_with_styles(
+        &self,
+        row: u16,
+        styles: Option<&mut Vec<ProjectedStyle>>,
+    ) -> Result<Vec<RowCell>, TerminalReplayError> {
         let observation = self
             .core
             .observe()
@@ -1783,6 +1787,9 @@ impl TerminalCore for GhosttyCoreAdapter {
             .project_rows(observation.columns, 1)
             .map_err(|error| engine_error("project screen row", error.0))?;
         Ok(projection.rows.first().map_or_else(Vec::new, |row| {
+            if let Some(styles) = styles {
+                styles.extend(row.cells.iter().map(|cell| *projection.tables.style(cell)));
+            }
             row.cells
                 .iter()
                 .map(|cell| row_cell(&projection.tables, cell))
@@ -2029,12 +2036,8 @@ impl TerminalCore for GhosttyCoreAdapter {
             .application_cursor
     }
 
-    #[cfg(test)]
     fn bracketed_paste(&self) -> bool {
-        self.core
-            .observe()
-            .expect("observe Ghostty mode")
-            .bracketed_paste
+        self.core.observe().is_ok_and(|mode| mode.bracketed_paste)
     }
 
     #[cfg(test)]
@@ -2046,6 +2049,8 @@ impl TerminalCore for GhosttyCoreAdapter {
     }
 }
 
+/// The projection's style flag for bold text (`SGR 1`).
+const BOLD: u16 = 1 << 0;
 /// The projection's style flag for faint text (`SGR 2`).
 const FAINT: u16 = 1 << 1;
 
@@ -2053,10 +2058,14 @@ fn row_cell(tables: &ProjectedTables, cell: &ProjectedCell) -> RowCell {
     match (cell.width, tables.text(cell)) {
         (0, _) => RowCell::WideTail,
         (_, "" | " ") => RowCell::Blank,
-        (_, text) => RowCell::Text {
-            text: text.to_owned(),
-            faint: tables.style(cell).flags & FAINT != 0,
-        },
+        (_, text) => {
+            let flags = tables.style(cell).flags;
+            RowCell::Text {
+                text: text.to_owned(),
+                bold: flags & BOLD != 0,
+                faint: flags & FAINT != 0,
+            }
+        }
     }
 }
 

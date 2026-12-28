@@ -75,7 +75,7 @@ fn a_send_reaches_the_first_prompt_after_a_nested_panel_closes() {
            printf '\033[H\033[2JReview list'
            dd bs=1 count=1 >/dev/null 2>&1
            stty -raw -echo
-           printf '\033[H\033[2J\033[3;1H› \033[2mAsk a question\033[0m\033[3;3H\033[?25h'
+           printf '\033[H\033[2J\033[3;1H\033[1m›\033[22m \033[2mAsk a question\033[0m\033[3;3H\033[?25h'
            while IFS= read -r line; do printf 'RECEIVED:%s\r\n' "$line"; done"#,
     );
     fixture.report_waiting(label);
@@ -97,6 +97,65 @@ fn a_send_reaches_the_first_prompt_after_a_nested_panel_closes() {
     wait_for_screen_text(session, &["Ask a question"]);
     fixture.report_identified_completion(label, "first-turn");
     assert_eq!(finished.recv_timeout(STATE_WAIT), Ok(Ok(true)));
+    sender.join().unwrap();
+    wait_for_screen_text(session, &["RECEIVED:the send"]);
+    fixture.stop(label);
+}
+
+/// An idle Codex session with no learned prompt frame takes Enter inside a
+/// panel, then closes back to a `» Ask Codex to do anything` prompt without
+/// starting a new turn. A waiting send is delivered once the prompt settles
+/// (#5131).
+#[test]
+fn a_send_reaches_a_guillemet_codex_prompt_after_a_panel_enter_at_rest() {
+    use hmux_host::local_protocol::ProgramStatusState;
+
+    let label = "codex-guillemet-panel";
+    let fixture = UnixAgentPromptFixture::with_provider_script(
+        label,
+        r#"stty -echo
+           printf '\033[H\033[2J\033[?25lSelect model\r\n\r\n> 1. Default\r\n  2. Opus\r\n'
+           (while :; do printf '\033]7501;state=idle:app=codex\007'; sleep 0.2; done) & resting=$!
+           IFS= read -r choice
+           kill $resting; wait $resting 2>/dev/null
+           stty raw -echo
+           printf '\033[H\033[2JDetails\r\n  Esc to close\033[?25l'
+           dd bs=1 count=1 >/dev/null 2>&1
+           stty -raw -echo
+           rule='────────────────────────────────────────────────────────────────────────────────'
+           printf '\033[H\033[2J\033[10;1H%s\r\n\033[1m»\033[22m \033[2mAsk Codex to do anything\033[0m\r\n%s\r\n  a-model\033[11;3H\033[?25h' "$rule" "$rule"
+           while IFS= read -r line; do printf 'RECEIVED:%s\r\n' "$line"; done"#,
+    );
+    let session = fixture.created.session();
+    wait_for_screen_text(session, &["Select model"]);
+    fixture.report_waiting(label);
+    let deadline = Instant::now() + STATE_WAIT;
+    loop {
+        let surface = fixture.surface();
+        let state = surface
+            .initial_agent_runtime_state()
+            .and_then(|runtime| runtime.program_status.as_ref())
+            .map(|status| status.state);
+        surface.detach().unwrap();
+        if state == Some(ProgramStatusState::Idle) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the program never showed Idle: {state:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    session.send_input(b"\r".to_vec()).unwrap();
+    wait_for_screen_text(session, &["Details"]);
+    let (sender, finished) = send_that_waits(&fixture, "the open panel", false);
+    session.send_input(b"\x1b".to_vec()).unwrap();
+    wait_for_screen_text(session, &["Ask Codex to do anything"]);
+    assert_eq!(
+        finished.recv_timeout(STATE_WAIT),
+        Ok(Ok(true)),
+        "send should deliver once the idle guillemet prompt settles"
+    );
     sender.join().unwrap();
     wait_for_screen_text(session, &["RECEIVED:the send"]);
     fixture.stop(label);

@@ -490,6 +490,7 @@ async fn a_row_says_when_recovery_continues_its_agent() {
                 continue_after_reset: true,
                 groups: policy.groups,
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             150,
         )
@@ -504,6 +505,7 @@ async fn a_row_says_when_recovery_continues_its_agent() {
         turn_completed_count: Some(0),
         limit_resets_at_ms: Some(10_000),
         source_credential_generation: None,
+        go_on_window: None,
     };
     let store = &watched.hosts.state.store;
     store

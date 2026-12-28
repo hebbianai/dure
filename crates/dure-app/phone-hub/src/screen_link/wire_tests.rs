@@ -288,6 +288,16 @@ fn the_hub_tells_the_screen() {
 }
 
 #[test]
+fn a_chat_read_can_ask_the_screen_for_selection() {
+    let asked = json!({
+        "profile_id": "remote", "operation": "agent_conversation.read",
+        "body": { "limit": 128 }, "within_ms": 8_000, "selection": true,
+    });
+    let request: ChatRequest = serde_json::from_value(asked.clone()).unwrap();
+    assert_eq!(json!(request), asked);
+}
+
+#[test]
 fn a_request_stream_carries_one_question() {
     is(
         RoundTripRequest {
@@ -319,6 +329,7 @@ fn a_request_stream_carries_one_question() {
             body: json!({ "limit": 1 }),
             within_ms: 9_000,
             input_origin: None,
+            selection: false,
         },
         json!({
             "profile_id": "remote", "operation": "agent_conversation.read",
@@ -390,6 +401,7 @@ fn only_a_chat_request_carries_the_persons_mark() {
             body: json!({}),
             within_ms: 9_000,
             input_origin: Some(dure_app::AgentInputOriginV1::Person),
+            selection: false,
         },
         marked.clone(),
     );

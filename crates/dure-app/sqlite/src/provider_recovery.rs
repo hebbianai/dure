@@ -1,6 +1,7 @@
 use dure_app::{
-    DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryPolicyV1, ProviderRecoveryStore,
+    AgentInteractionProfileV1, DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryPolicyV1,
+    ProviderRecoveryStore,
 };
 use sqlx::{Row, SqliteConnection};
 
@@ -46,15 +47,16 @@ pub(crate) async fn read_on(
     .transpose()
 }
 
-/// The accounts a Chat Agent of `policy`'s provider may go on with once none
-/// of its own is open, by provider in the order a person allowed them: the
+/// The accounts an Agent of `policy`'s provider in this view may go on with
+/// once none of its own is open, by provider in the order a person allowed them: the
 /// ones named, then those the other provider's own policy switches between.
 pub(crate) async fn go_on_accounts_on(
     connection: &mut SqliteConnection,
     policy: &ProviderRecoveryPolicyV1,
+    view: AgentInteractionProfileV1,
 ) -> Result<Vec<Vec<ProviderRecoveryAccountV1>>, DomainStoreErrorV1> {
     let mut providers: Vec<Vec<ProviderRecoveryAccountV1>> = Vec::new();
-    for named in &policy.go_on_with {
+    for named in policy.goes_on_with(view) {
         let provider_id = &named.profile.provider_id;
         match providers
             .iter_mut()
@@ -137,6 +139,7 @@ async fn re_point_policy_on(
     let mut policy = read.clone();
     re_point(&mut policy.accounts, provider_id, from, to);
     re_point(&mut policy.go_on_with, provider_id, from, to);
+    re_point(&mut policy.terminals_go_on_with, provider_id, from, to);
     // A group names accounts of its policy's own provider only.
     let own = &policy.provider_id == provider_id;
     for group in policy.groups.iter_mut().filter(|_| own) {
@@ -213,6 +216,32 @@ async fn put_on(
         (None, Some(policy)) => policy.go_on_with.clone(),
         (None, None) => Vec::new(),
     };
+    // The terminals' list has a start of its own, so that allowing it moves no
+    // terminal Agent that stopped before.
+    let terminals_go_on_with = match (&request.terminals_go_on_with, &current) {
+        (Some(accounts), _) => accounts.clone(),
+        (None, Some(policy)) if !request.go_on_with.as_ref().is_some_and(Vec::is_empty) => policy
+            .terminals_go_on_with
+            .iter()
+            .filter(|account| {
+                let named = |list: &[ProviderRecoveryAccountV1]| {
+                    list.iter().any(|named| {
+                        named.profile.provider_id == account.profile.provider_id
+                            && named.profile.reference_id == account.profile.reference_id
+                    })
+                };
+                !named(&policy.go_on_with) || named(&go_on_with)
+            })
+            .cloned()
+            .collect(),
+        (None, _) => Vec::new(),
+    };
+    let terminals_go_on_since_ms = (!terminals_go_on_with.is_empty()).then(|| {
+        current
+            .as_ref()
+            .and_then(|policy| policy.terminals_go_on_since_ms)
+            .unwrap_or(observed_at_ms)
+    });
     let switches = request.enabled || request.continue_after_reset;
     let activated_at_ms = (switches || !go_on_with.is_empty()).then(|| {
         current
@@ -240,6 +269,8 @@ async fn put_on(
         continue_after_reset: request.continue_after_reset,
         groups: request.groups.clone(),
         go_on_with,
+        terminals_go_on_with,
+        terminals_go_on_since_ms,
         activated_at_ms,
         updated_at_ms: observed_at_ms,
     };
@@ -272,13 +303,14 @@ impl SqliteDomainStore {
     pub async fn go_on_accounts(
         &self,
         policy: &ProviderRecoveryPolicyV1,
+        view: AgentInteractionProfileV1,
     ) -> Result<Vec<Vec<ProviderRecoveryAccountV1>>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
             .acquire()
             .await
             .map_err(|error| map_sqlx("read_go_on_accounts", error))?;
-        go_on_accounts_on(&mut connection, policy).await
+        go_on_accounts_on(&mut connection, policy, view).await
     }
 }
 

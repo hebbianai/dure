@@ -3736,7 +3736,7 @@ async fn a_restarted_control_plane_keeps_a_waiting_dialog_in_its_place() {
 }
 
 /// The first frame of a conversation subscription that names `capability`.
-async fn subscribe_over_test_connection(
+pub(super) async fn subscribe_over_test_connection(
     state: Arc<ServiceState>,
     capability: &str,
     body: Value,

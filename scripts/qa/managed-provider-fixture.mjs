@@ -52,29 +52,44 @@ export async function controlPlanePrograms() {
   };
 }
 
+export async function submitGuardedText(command, target, text) {
+  // Without the guard, command-input waits for the paste receipt before sending Enter.
+  const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
+  assert.equal(receipt.atomic, true, "text and Enter must share one guarded Host transaction");
+  assert.equal(receipt.draftGuarded, true);
+  assert.equal(receipt.text.state, "written_to_pty");
+  assert.equal(receipt.submit.state, "written_to_pty");
+  assert.equal(receipt.submit.recordId, receipt.text.recordId);
+}
+
 /** Exercise a sender's paste and Enter against the model, including a queued turn. */
-export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, duringWork = "DURE_DURING_WORK" }) {
+export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, duringWork = "DURE_DURING_WORK", waitsForEditor = false, idleEditor, reportsFocus = true, multilineLong = false }) {
   const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
   const start = modelRequests.length;
   const expected = [];
   const send = async (text) => {
-    // Without the guard, command-input waits for the paste receipt before sending Enter.
     expected.push(text);
-    const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
-    assert.equal(receipt.atomic, true, "text and Enter must share one guarded Host transaction");
-    assert.equal(receipt.draftGuarded, true);
-    assert.equal(receipt.text.state, "written_to_pty");
-    assert.equal(receipt.submit.state, "written_to_pty");
-    assert.equal(receipt.submit.recordId, receipt.text.recordId);
+    await submitGuardedText(command, target, text);
   };
   const finish = async () => {
     await advanceModel();
+    if (idleEditor) return waitFor(idleEditor, "idle editor after the model reply");
     await waitFor(async () => {
       const { agentRuntimeState } = await command(["session", "show", session.session_id]);
       return agentRuntimeState?.activity === "waiting" && agentRuntimeState.attention === "none";
     }, "idle after the model reply");
   };
 
+  // A readline provider reopens its editor only after the answer. Hold
+  // the answer across the start of the next transaction, then let it finish.
+  const sendDuringReply = async (text) => {
+    if (waitsForEditor) {
+      await Promise.all([send(text), delay(450).then(advanceModel)]);
+    } else {
+      await send(text);
+      await advanceModel();
+    }
+  };
   if (largeOnly) {
     await send(largeOnly.padEnd(3000, "x"));
     await finish();
@@ -83,22 +98,27 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
     await finish();
     await send("DURE_SEVEN\nsecond\nthird\nfourth\nfifth\nsixth\nseventh");
     await finish();
-    await send("DURE_LONG_".padEnd(600, "x"));
+    // Cline clips long single lines. Five lines make a verifiable paste label.
+    const long = (prefix, length) => (multilineLong ? prefix + "\n2\n3\n4\n" : prefix).padEnd(length, "x");
+    await send(long("DURE_LONG_", 600));
     await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
-    await send(duringWork);
-    await advanceModel();
+    await sendDuringReply(duringWork);
     await finish();
-    await command(["send-keys", ...target, "--literal", "\x1b[O"]);
+    if (reportsFocus) await command(["send-keys", ...target, "--literal", "\x1b[O"]);
     await send("DURE_UNFOCUSED");
     await finish();
-    await command(["send-keys", ...target, "--literal", "\x1b[I"]);
+    if (reportsFocus) await command(["send-keys", ...target, "--literal", "\x1b[I"]);
 
-    await send("DURE_LARGE_".padEnd(3000, "x"));
+    await send(long("DURE_LARGE_", 3000));
     await finish();
     await send("DURE_ELEVEN\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11");
     await finish();
-    await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
-    await advanceModel();
+    if (waitsForEditor) {
+      await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => sendDuringReply("DURE_PAIR_SECOND"))]);
+    } else {
+      await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
+      await advanceModel();
+    }
     await finish();
   }
 

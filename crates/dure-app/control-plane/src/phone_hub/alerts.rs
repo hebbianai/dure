@@ -1,21 +1,3 @@
-//! The one owner of phone alerts in this backend (#1246 S3).
-//!
-//! Every alert leaves through [`AlertOwner::raise`], whoever raised it: the
-//! desktop's screen through `phone_hub.alert`, and the hub's own watch. The
-//! owner applies the person's rules to the watch's alerts, sends each episode
-//! once to each phone, and tries again only the phones the service did not
-//! take it for.
-//!
-//! What it dealt with is recorded in the hub's home ([`FILE`]), written only
-//! while this backend holds the host lock, so a backend that starts again, or
-//! replaces this one, does not send it again. So is what the hub's own watch
-//! heard of each agent it reads (`watch.rs`): how the record was found decides
-//! how the watch first compares an agent ([`FirstLook`]). So are the person's
-//! rules the screen last told, which hold while no screen is attached.
-//!
-//! A notice (`dure notify`) leaves through [`AlertOwner::raise_notice`]
-//! instead, and nothing of it is recorded (`alert_notices.rs`).
-
 use super::kept_file::Switch;
 use crate::backend_log::event::{FileStep, OwnFile, SystemRefusal as _, own_file_failed};
 use crate::backend_log::{self, record_file_failed};
@@ -382,7 +364,23 @@ impl State {
     }
 }
 
-/// The owner, for as long as this backend holds the host lock.
+/// The one owner of phone alerts while this backend holds the host lock (#1246 S3).
+///
+/// Every alert leaves through [`AlertOwner::raise`], whoever raised it: the
+/// desktop's screen through `phone_hub.alert`, and the hub's own watch. The
+/// owner applies the person's rules to the watch's alerts, sends each episode
+/// once to each phone, and tries again only the phones the service did not
+/// take it for.
+///
+/// What it dealt with is recorded in the hub's home ([`FILE`]), written only
+/// while this backend holds the host lock, so a backend that starts again, or
+/// replaces this one, does not send it again. So is what the hub's own watch
+/// heard of each agent it reads (`watch.rs`): how the record was found decides
+/// how the watch first compares an agent ([`FirstLook`]). So are the person's
+/// rules the screen last told, which hold while no screen is attached.
+///
+/// A notice (`dure notify`) leaves through [`AlertOwner::raise_notice`]
+/// instead, and nothing of it is recorded (`alert_notices.rs`).
 pub(crate) struct AlertOwner {
     path: PathBuf,
     state: Mutex<State>,
@@ -1132,7 +1130,3 @@ pub(super) fn now_ms() -> u64 {
 mod notices;
 #[path = "alert_told.rs"]
 mod told;
-
-#[cfg(test)]
-#[path = "alerts_tests.rs"]
-mod tests;
