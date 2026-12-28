@@ -773,7 +773,8 @@ pub(crate) async fn ask(
             DomainStoreErrorV1::IdempotencyConflict { .. } => IDEMPOTENCY_CONFLICT.to_owned(),
             error => store_error(error),
         })?;
-    if let Some(Row::Change(previous)) = &row
+    if change.choice.account.is_none()
+        && let Some(Row::Change(previous)) = &row
         && previous.change_id != change.change_id
     {
         Box::pin(tell_ended(state, previous, "withdrawn")).await;

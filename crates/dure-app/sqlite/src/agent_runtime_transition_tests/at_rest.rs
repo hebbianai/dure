@@ -773,6 +773,7 @@ async fn a_stop_deletes_the_change_once_it_stopped_the_agent_and_not_before() {
         let root = TempDir::new().unwrap();
         let store = store_keeping(&root, "first").await;
         let first = change("first");
+        record_drop(&store, &first).await;
         let admitted = store
             .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
                 schema_version: 1,
@@ -810,6 +811,15 @@ async fn a_stop_deletes_the_change_once_it_stopped_the_agent_and_not_before() {
             .unwrap();
         // A stop that was refused left the Agent running, with its change.
         assert_eq!(held(&store).await, (!stops).then_some(first.clone()));
+        assert_eq!(
+            store
+                .restart_outcomes(&first.change_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_empty(),
+            stops
+        );
         assert_eq!(
             store
                 .put_agent_runtime_at_rest_change(&put("second", Some(&first)))
@@ -1042,4 +1052,86 @@ async fn restart_outcomes_survive_the_wait_without_changing_the_original_answer(
             .is_empty()
     );
     assert!(reopened.settled_restart_changes().await.unwrap().is_empty());
+}
+
+async fn record_drop(store: &SqliteDomainStore, change: &AgentRuntimeAtRestChangeV1) {
+    store
+        .record_restart_outcome(
+            &change.agent_id,
+            &OperationIdV1::new("drop").unwrap(),
+            change.asked_at_ms,
+            None,
+            Some(Vec::new()),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_replacement_that_still_switches_accounts_inherits_the_restart_once() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    let next = put("second", Some(&first));
+    for _ in 0..2 {
+        store.put_agent_runtime_at_rest_change(&next).await.unwrap();
+        assert!(store.settled_restart_changes().await.unwrap().is_empty());
+        let outcomes = store
+            .restart_outcomes(&next.change.change_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes.contains_key(&OperationIdV1::new("drop").unwrap()));
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_restart_request_does_not_hide_another_agents_change() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    store
+        .remove_agent_runtime_at_rest_change(&first.agent_id, &first.change_id)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO agents (agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms)
+                 VALUES ('agent-0', 'workspace-1', 'claude', 'Other', 1, 1)")
+        .execute(&store.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_transition_requests
+        (idempotency_key, agent_id, fingerprint, outcome_json, restart_outcomes_json)
+        VALUES ('unreadable', 'agent-0', 'future', 'not-json', '{\"drop\":null}')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(store.settled_restart_changes().await.unwrap(), [first]);
+}
+
+#[tokio::test]
+async fn removal_drops_even_a_restart_whose_change_was_already_withdrawn() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    store
+        .remove_agent_runtime_at_rest_change(&first.agent_id, &first.change_id)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+        journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+        VALUES ('remove', 'remove', 'agent-1', 'stopped', 2, '{}', '{}', 1, 1)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store
+        .finish_agent_runtime_removal(&OperationIdV1::new("remove").unwrap(), 30)
+        .await
+        .unwrap();
+    assert!(store.settled_restart_changes().await.unwrap().is_empty());
 }

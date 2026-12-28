@@ -265,6 +265,18 @@ pub(super) async fn tell_committed_target(
         .filter(|_| intent.moves_account());
     let restart = if let Some(id) = change {
         match state.store.restart_outcomes(id).await {
+            // The app's restart message needs a terminal. A Chat gets
+            // only its usual continuation at commit, never a later wake.
+            Ok(Some(_))
+                if intent.target_interaction_profile
+                    == AgentInteractionProfileV1::StructuredProtocol =>
+            {
+                let _ = state.store.consume_restart_outcomes(id).await;
+                if retry.is_some() {
+                    return;
+                }
+                None
+            }
             Ok(Some(outcomes)) if !outcomes.is_empty() => Some((id, outcomes)),
             Ok(None) if retry.is_none() => None,
             _ => return,
@@ -734,7 +746,10 @@ async fn send_successor_prompt(
     // A notice that may have reached the provider is not repeated as a
     // Message, which would say it twice.
     if let Prompt::Switch { change, .. } = prompt {
-        if !host.may_have_written {
+        if host.may_have_written {
+            not_told(operation_id, true);
+            let _ = state.store.consume_restart_outcomes(change).await;
+        } else {
             let inbox = crate::agent_inbox::terminal_inbox(state, session.clone()).await;
             switch_inbox(state, inbox, notice, operation_id, change).await;
         }

@@ -391,3 +391,138 @@ async fn restarting_again_before_a_held_switch_notice_settles_keeps_the_switch_r
             .contains(&format!("sleep ({})", old.survives))
     );
 }
+
+#[tokio::test]
+async fn adding_a_model_to_a_waiting_switch_carries_the_restart_silently() {
+    let mut switch = Switch::waiting(false).await;
+    let old = switch.restart("drop").await;
+    switch.show(None, true, false);
+    let mut body = switch_to(AgentInteractionProfileV1::NativeCli);
+    body.expected_source_revision = Some(switch.revision);
+    body.target_launch_selection = Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+        model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
+        effort: None,
+        permission_mode: None,
+    });
+    let mut raw = json!(body);
+    raw["atRest"] = json!({"replaces":switch.change});
+    let answer = agent_runtime_transition_apply::ask_at_rest(&switch.state, "model", &raw)
+        .await
+        .unwrap();
+    assert!(
+        answer["atRest"]["choice"]["account"].is_object(),
+        "{answer}"
+    );
+    switch.reboot();
+    switch.tick().await;
+    assert!(
+        switch.host.prompts.requests().is_empty(),
+        "the switch still waits"
+    );
+    let mut middle = LeavingProvider::start(switch.roots.0.path()).await;
+    switch.apply(&mut middle, false).await;
+    assert!(
+        switch
+            .only()
+            .handoff
+            .contains(&format!("sleep ({})", old.survives))
+    );
+}
+
+#[tokio::test]
+async fn an_uncertain_switch_prompt_is_not_repeated_when_the_host_says_nothing() {
+    let mut switch = Switch::waiting(false).await;
+    let _old = switch.restart("drop").await;
+    switch
+        .host
+        .prompts
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_front(DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true));
+    let mut middle = LeavingProvider::start(switch.roots.0.path()).await;
+    switch.apply(&mut middle, false).await;
+    switch.reboot();
+    switch.tick().await;
+    assert_eq!(switch.only().intent, Intent::FreshAgent);
+    assert!(
+        switch
+            .state
+            .store
+            .settled_restart_changes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_day_old_undelivered_restart_does_not_wake_a_resumed_agent() {
+    let mut switch = Switch::waiting(false).await;
+    let _old = switch.restart("drop").await;
+    switch
+        .state
+        .store
+        .remove_agent_runtime_at_rest_change(&switch.agent, &switch.change)
+        .await
+        .unwrap();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(switch.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let operation = switch.session.as_ref().unwrap();
+    sqlx::query(
+        "UPDATE agent_runtime_transitions SET created_at_ms = 1, updated_at_ms = 2, \
+        record_json = json_set(record_json, '$.createdAtMs', 1, '$.updatedAtMs', 2, \
+        '$.intent.requestedAtMs', 1, '$.deferredTarget.requestedAtMs', 2) WHERE operation_id = ?1",
+    )
+    .bind(operation.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        switch
+            .state
+            .store
+            .agent_runtime_transition(operation)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    pool.close().await;
+    switch.reboot();
+    switch.tick().await;
+    assert!(switch.host.prompts.requests().is_empty());
+    assert!(
+        switch
+            .state
+            .store
+            .settled_restart_changes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn an_ordinary_switch_does_not_start_a_restart_report_or_stop_processes() {
+    let mut switch = Switch::waiting(false).await;
+    let mut source = LeavingProvider::start(switch.roots.0.path()).await;
+    switch.apply(&mut source, false).await;
+    assert!(switch.host.prompts.requests().is_empty());
+    assert!(
+        switch
+            .state
+            .store
+            .restart_outcomes(&switch.change)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for pid in [source.survives, source.second] {
+        assert!(!hebbian_process_sampler::process_has_ended(
+            pid.try_into().unwrap()
+        ));
+    }
+}
