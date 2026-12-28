@@ -244,6 +244,7 @@ export const work: Record<string, string> = {
 	"work.new.accountReplay": "처음 보냈을 때와 같이 {chosen} 계정을 사용합니다.",
 	"work.new.offline": "{host}: 오프라인",
 	"work.new.limit": "이 계정이 사용 한도에 도달했습니다",
+	"work.new.notOnThisComputer": "이 컴퓨터에서는 안 됨",
 	"work.new.reviewOptions": "옵션 검토",
 	"work.new.reconnect": "다시 연결",
 	"work.new.useServer": "서버 사용",

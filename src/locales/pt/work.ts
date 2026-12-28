@@ -244,6 +244,7 @@ export const work: Record<string, string> = {
 	"work.new.accountReplay": "Usando {chosen}, como no primeiro envio.",
 	"work.new.offline": "{host} está offline",
 	"work.new.limit": "Esta conta atingiu o limite",
+	"work.new.notOnThisComputer": "Não neste computador",
 	"work.new.reviewOptions": "Ver opções",
 	"work.new.reconnect": "Reconectar",
 	"work.new.useServer": "Usar um servidor",
