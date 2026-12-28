@@ -422,7 +422,6 @@ describe("useAgentLaunchSelectionView", () => {
 		const waitingChat = agentFixture({
 			...structured,
 			provider: "codex",
-			conversationId: "thread-1",
 			atRest: {
 				changeId: "account-wait-1",
 				choice: { account: { id: "acct-2" } },
@@ -439,7 +438,7 @@ describe("useAgentLaunchSelectionView", () => {
 				agentId: waitingChat.id,
 				providerId: "codex",
 				executionProfile: { kind: "provider_default" as const },
-				providerConversationRef: "thread-1",
+				providerConversationRef: "conversation-1",
 				runtime: { runtimeGeneration: "runtime-1", providerEpoch: "provider-1" },
 				timelineEpoch: "timeline-1",
 				bindingRevision: 1,
