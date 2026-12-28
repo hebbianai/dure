@@ -111,7 +111,7 @@ async fn run(
     // The provider starts in a folder of its own, so nothing it writes beside
     // the account's state lands in a person's folder.
     let workspace = tempfile::tempdir().ok()?;
-    let (program, script) = starting(&executable, std::env::var_os("PATH").as_deref()).ok()?;
+    let (program, script) = starting(&executable, person_launch::search_path().as_deref()).ok()?;
     let mut command = tokio::process::Command::new(program);
     command
         .args(script)

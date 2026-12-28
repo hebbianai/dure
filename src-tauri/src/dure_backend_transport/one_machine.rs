@@ -72,6 +72,9 @@ impl DureBackendTransportState {
                 .await;
             match asked {
                 Ok(_) => return Ok(machine),
+                // This pin proved the server's identity. Trying other pins
+                // cannot fix a refused login and may hide it behind a mismatch.
+                Err(error) if error.login_denied() => return Err(error),
                 // `ssh` ended: another key, or no way there at all. It doesn't
                 // say which, so the time for all of them is one request's.
                 Err(error) if error.code() == "backend_transport_ssh_failed" => refused = error,
@@ -176,12 +179,14 @@ for argument in "$@"; do
 done
 cat "$known_hosts" >> '{tried}'
 grep -q ' {held}$' "$known_hosts" || exit 255
+if [ -e '{deny}' ]; then echo 'Permission denied (publickey).' >&2; exit 255; fi
 while IFS= read -r line; do
   request_id=$(printf '%s\n' "$line" | sed -E 's/.*"requestId":"([^"]+)".*/\1/')
   printf '{{"schemaVersion":1,"apiVersion":"dure.backend-transport/v1","kind":"dure.backend.response","requestId":"%s","backend":{{"id":"remote-backend","generation":"remote-v1","protocol":{{"major":1,"minor":0}},"capabilities":["backend.connection.persistent","backend.transport.ssh_gateway","phone_hub.v1"],"observedAtMs":%s}},"result":{{"schemaVersion":1}}}}\n' "$request_id" "$(($(date +%s) * 1000))"
   [ -e '{once}' ] && exit 255
 done
 "#,
+                deny = root.join("deny").display(),
                 tried = root.join("tried").display(),
                 once = root.join("once").display(),
             )
@@ -262,6 +267,19 @@ done
             let given = std::fs::read_to_string(home.path().join("tried")).unwrap();
             assert_eq!(given.lines().count(), tried, "{given}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_later_host_key_mismatch_cannot_hide_a_login_refusal() {
+        let home = home();
+        let state = server(home.path(), FIRST, &both());
+        std::fs::write(home.path().join("deny"), "").unwrap();
+        let error = state
+            .one_machine_in(home.path().to_owned(), "remote")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.details, Some(json!({"login": "denied"})));
     }
 
     #[tokio::test]

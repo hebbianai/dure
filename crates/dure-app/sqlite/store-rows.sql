@@ -475,6 +475,6 @@ UPDATE agent_spawn_events SET started_by_agent = 1 WHERE sequence = 1;
 -- step 115 -> 116
 UPDATE agent_runtime_transition_requests SET restart_outcomes_json = '{"drop":[{"pid":42,"start_time":12,"stopped":"sleep"}]}' WHERE idempotency_key = 'at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0';
 
--- step 116 -> 117
+-- step 117 -> 118
 UPDATE agent_spawn_events SET start_folder = '/workspace/project/packages/app';
 UPDATE agent_runtime_transitions SET start_folder = '/workspace/project/packages/app';

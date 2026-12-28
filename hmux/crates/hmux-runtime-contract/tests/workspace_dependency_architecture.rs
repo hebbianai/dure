@@ -361,11 +361,16 @@ fn unreviewed_edge_shapes_are_rejected() {
 }
 
 #[test]
-fn session_file_process_services_are_unix_and_local_runtime_only() {
+fn process_services_are_local_runtime_only_and_the_sampler_unix_only() {
     let client = workspace_packages(workspace_metadata())
         .find(|package| package.name == "hmux-client")
         .unwrap();
-    for name in ["hebbian-bounded-process", "hebbian-process-sampler"] {
+    // Bounded processes also start a person's programs with Windows' current
+    // PATH (#4854), so that edge has no platform; the sampler stays on Unix.
+    for (name, target) in [
+        ("hebbian-bounded-process", None),
+        ("hebbian-process-sampler", Some("cfg(unix)")),
+    ] {
         let dependencies: Vec<_> = client
             .dependencies
             .iter()
@@ -375,7 +380,7 @@ fn session_file_process_services_are_unix_and_local_runtime_only() {
         let dependency = dependencies[0];
         assert!(dependency.optional);
         assert_eq!(dependency.kind, None);
-        assert_eq!(dependency.target.as_deref(), Some("cfg(unix)"));
+        assert_eq!(dependency.target.as_deref(), target, "platform of {name}");
         let activation = format!("dep:{name}");
         let owners: Vec<_> = client
             .features

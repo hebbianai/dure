@@ -28,7 +28,10 @@ pub fn run(command: &str) -> std::io::Result<Output> {
     process.args(["-lc", command]);
     // The app installs its CLI here. GUI launch PATH and non-interactive shell
     // startup files do not reliably include the user's interactive PATH.
-    if let Some(path) = login_command_path(dirs::home_dir(), std::env::var_os("PATH")) {
+    if let Some(path) = login_command_path(
+        dirs::home_dir(),
+        hebbian_bounded_process::person_launch::search_path(),
+    ) {
         process.env("PATH", path);
     }
     hebbian_bounded_process::without_console_window(&mut process).output()

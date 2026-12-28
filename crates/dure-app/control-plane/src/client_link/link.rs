@@ -14,7 +14,8 @@
 //! read ended, across reconnects, so an entry is fetched once; it reads no
 //! more while it holds enough, and an idle link only waits on the remote:
 //! no timer wakes it unless something is held. A link that can't go on
-//! parks until a consent change or the slow sweep; a sweep gives it one try.
+//! parks until a consent change or the slow sweep. A refused SSH login
+//! waits longer each time, unless the profile or login material changes.
 //! Where another profile of its backend has consent too, that one's link
 //! takes over meanwhile.
 //!
@@ -47,9 +48,9 @@ use dure_app::{
 };
 use dure_backend_client::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, DureBackendTransportError, PersistentConnection,
-    RuntimeConfig, SelectedProfile, WireResponse, effective_connect_timeout_ms, parse_response,
-    request_id, require_ssh_agent_at, required_capabilities, selected_profile, serialize_request,
-    validate_wire_backend,
+    RuntimeConfig, SelectedProfile, SshLoginInputs, WireResponse, effective_connect_timeout_ms,
+    parse_response, request_id, require_ssh_login_at, required_capabilities, selected_profile,
+    serialize_request, validate_wire_backend,
 };
 use futures_util::FutureExt as _;
 use serde::Serialize;
@@ -122,6 +123,10 @@ pub(crate) enum LinkFailure {
     /// The backend answered the read with a refusal of its own, whatever it
     /// said.
     Refused,
+    /// The server was reached, and its SSH accepted none of our keys. An app
+    /// that takes no other word for it reads this one; see [`said`].
+    #[serde(rename = "unreachable")]
+    LoginDenied,
     /// It couldn't be reached, or the connection broke.
     Unreachable,
     /// It answered with something this computer won't read: malformed, too
@@ -140,10 +145,10 @@ pub(crate) enum LinkFailure {
 impl LinkFailure {
     /// Whether retrying can't help until something changes: the link parks
     /// at once.
-    fn parks(self) -> bool {
+    pub(crate) fn parks(self) -> bool {
         matches!(
             self,
-            Self::Unsupported | Self::Malformed | Self::Moved | Self::Local
+            Self::Unsupported | Self::Malformed | Self::Moved | Self::Local | Self::LoginDenied
         )
     }
 }
@@ -246,7 +251,65 @@ pub(crate) struct LinkState {
     /// computer only, never to the backend that sent them.
     pub(crate) waiting: Vec<WaitingFor>,
     pub(crate) failures_in_a_row: u32,
+    #[serde(flatten, serialize_with = "said")]
     pub(crate) last_failure: Option<LinkFailure>,
+}
+
+/// Released apps refuse the whole answer over a failure they don't know, so
+/// a refused login goes out as `unreachable` with `loginDenied` beside it.
+fn said<S: serde::Serializer>(failure: &Option<LinkFailure>, to: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Said {
+        last_failure: Option<LinkFailure>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        login_denied: bool,
+    }
+    Said {
+        last_failure: *failure,
+        login_denied: *failure == Some(LinkFailure::LoginDenied),
+    }
+    .serialize(to)
+}
+
+/// A relay and an outbox make separate SSH connections with the same login.
+/// Keep the refusal beside the profile's failure count, off the wire.
+struct ProfileState {
+    link: LinkState,
+    denied: Option<LoginPause>,
+}
+
+struct LoginPause {
+    inputs: Option<Box<SshLoginInputs>>,
+    /// Refusals only: an outage before one must not lengthen its wait.
+    refusals: u32,
+    until: Instant,
+}
+
+impl ProfileState {
+    fn reset_failures(&mut self) {
+        self.denied = None;
+        self.link.failures_in_a_row = 0;
+        self.link.last_failure = None;
+    }
+}
+
+impl Default for ProfileState {
+    fn default() -> Self {
+        Self {
+            link: LinkState {
+                phase: LinkPhase::Parked,
+                last_read_at_ms: None,
+                delivered: 0,
+                not_delivered: 0,
+                held: 0,
+                waiting: Vec::new(),
+                failures_in_a_row: 0,
+                last_failure: None,
+            },
+            denied: None,
+        }
+    }
 }
 
 /// Where a profile's link has read to in the remote outbox: its epoch and
@@ -279,7 +342,7 @@ pub(crate) struct Links {
     rates: Rates,
     /// Consents changed, or a link stopped: look again now.
     changed: Notify,
-    states: Mutex<BTreeMap<String, LinkState>>,
+    states: Mutex<BTreeMap<String, ProfileState>>,
     slots: Mutex<HashMap<String, Slot>>,
     /// Each profile's budgets, whatever its consent and however its links
     /// end: kept for as long as this backend runs.
@@ -438,56 +501,99 @@ impl Links {
     }
 
     pub(crate) fn state(&self, profile_id: &str) -> Option<LinkState> {
-        self.states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.states()
             .get(profile_id)
-            .cloned()
+            .map(|profile| profile.link.clone())
+    }
+
+    fn states(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ProfileState>> {
+        self.states.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An agent can unlock, or the server accept a key, with no observable
+    /// local change. Retry after one sweep, then two, at most an hour apart.
+    pub(super) fn login_denied(&self, home: &Path, id: &str) {
+        let inputs = login_inputs(home, id);
+        let mut states = self.states();
+        let profile = states.entry(id.to_owned()).or_default();
+        let now = Instant::now();
+        if profile
+            .denied
+            .as_ref()
+            .is_some_and(|pause| pause.until > now)
+        {
+            return; // Another connection in flight already counted it.
+        }
+        let refusals = profile.denied.as_ref().map_or(0, |pause| pause.refusals);
+        let link = &mut profile.link;
+        link.last_failure = Some(LinkFailure::LoginDenied);
+        let wait = self
+            .timing
+            .sweep
+            .saturating_mul(2_u32.saturating_pow(refusals))
+            .min(Duration::from_secs(60 * 60));
+        link.failures_in_a_row = link.failures_in_a_row.saturating_add(1);
+        profile.denied = Some(LoginPause {
+            inputs,
+            refusals: refusals.saturating_add(1),
+            until: now + wait,
+        });
+    }
+
+    /// Both the keeper and a relay check this before dialing the profile.
+    pub(super) fn login_wait(&self, home: &Path, id: &str) -> Option<Instant> {
+        // Never hold the state lock over filesystem access.
+        self.states().get(id)?.denied.as_ref()?;
+        let inputs = login_inputs(home, id);
+        let mut states = self.states();
+        let profile = states.get_mut(id)?;
+        let pause = profile.denied.as_ref()?;
+        if pause.inputs != inputs {
+            profile.reset_failures();
+            return None;
+        }
+        (pause.until > Instant::now()).then_some(pause.until)
+    }
+
+    /// Only a new login proves recovery. A pre-existing connection may
+    /// keep reading after a relay was refused.
+    pub(super) fn signed_in(&self, id: &str, started: Instant) {
+        if let Some(profile) = self.states().get_mut(id)
+            && profile
+                .denied
+                .as_ref()
+                .is_some_and(|pause| pause.until <= started)
+        {
+            profile.reset_failures();
+        }
     }
 
     /// A link begins, or begins again. Only the keeper begins one. `fresh`
     /// after a consent change; otherwise, after a sweep, the failures in a
     /// row are kept, so a link that parked after failing gets one try.
     fn begin(&self, profile_id: &str, fresh: bool) {
-        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = states
-            .entry(profile_id.to_owned())
-            .or_insert_with(|| LinkState {
-                phase: LinkPhase::Linking,
-                last_read_at_ms: None,
-                delivered: 0,
-                not_delivered: 0,
-                held: 0,
-                waiting: Vec::new(),
-                failures_in_a_row: 0,
-                last_failure: None,
-            });
-        state.phase = LinkPhase::Linking;
-        if fresh {
-            state.failures_in_a_row = 0;
-            state.last_failure = None;
+        let mut states = self.states();
+        let profile = states.entry(profile_id.to_owned()).or_default();
+        profile.link.phase = LinkPhase::Linking;
+        if fresh && profile.denied.is_none() {
+            profile.reset_failures();
         }
     }
 
     /// Changes a live link's state; a forgotten one stays forgotten.
     fn update(&self, profile_id: &str, change: impl FnOnce(&mut LinkState)) {
-        if let Some(state) = self
-            .states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(profile_id)
-        {
-            change(state);
+        if let Some(profile) = self.states().get_mut(profile_id) {
+            change(&mut profile.link);
         }
     }
 
     /// Forgets what the links of every profile but those `stays` names were
     /// doing and kept.
-    fn forget_but(&self, stays: impl Fn(&str) -> bool) {
-        self.states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|profile_id, _| stays(profile_id));
+    fn forget_but(&self, holding: &HashSet<LinkKey>, stays: impl Fn(&str) -> bool) {
+        // A relay can still dial a profile whose outbox another link reads.
+        self.states().retain(|id, profile| {
+            stays(id) || (profile.denied.is_some() && holding.iter().any(|(held, _)| held == id))
+        });
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -569,13 +675,24 @@ pub(crate) trait RemoteOutbox: Send {
 }
 
 /// How a link ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LinkEnd {
     /// Its consent stopped holding, or this backend stopped being the
     /// authority.
     Stopped,
-    /// It can't go on until something changes.
     Parked,
+    /// Its profile keeps the retry time, shared with relays.
+    LoginDenied,
+}
+
+type Parked = HashSet<LinkKey>;
+
+fn login_inputs(home: &Path, id: &str) -> Option<Box<SshLoginInputs>> {
+    SshLoginInputs::read(
+        home,
+        id,
+        crate::owner_write_access::account_home().as_deref(),
+    )
+    .map(Box::new)
 }
 
 /// A running link, aborted when dropped: links never outlive their keeper.
@@ -617,7 +734,7 @@ fn one_for_each_backend(
     links: &Links,
     holding: &[ClientLinkConsentV1],
     running: &HashMap<LinkKey, Running>,
-    parked: &HashSet<LinkKey>,
+    parked: &Parked,
 ) -> BTreeMap<LinkKey, ClientLinkConsentV1> {
     let runs = |consent: &ClientLinkConsentV1| running.contains_key(&key_of(consent));
     let reads = |consent: &ClientLinkConsentV1| {
@@ -671,15 +788,9 @@ async fn first_ended(running: &mut HashMap<LinkKey, Running>) -> (LinkKey, LinkE
     .await
 }
 
-/// Keeps one link for each backend with a consent that holds
-/// ([`one_for_each_backend`]), while this backend is the mutation authority.
-/// The keeper looks again when the consents change or a link ends, when it
-/// starts, and on a slow sweep; between those it sleeps. When it looks, a
-/// link whose consent no longer holds is stopped at once, its read in flight
-/// with it, and that profile's messages that still wait to start a Chat
-/// agent's turn are taken back. A parked one begins again after a consent
-/// change, fresh, or a sweep, with its failures kept. When the consents can't
-/// be read, it changes nothing until it looks again.
+/// Reconcile links on consent changes, link exits and the slow sweep.
+/// Stop revoked links and withdraw queued turns. Leave everything alone
+/// when the consents cannot be read.
 pub(crate) async fn keep(state: Arc<ServiceState>) {
     // A backend staged to replace another serves before it is the
     // authority; it links as soon as it is.
@@ -687,25 +798,27 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
     super::forget_missing_profiles(&state).await;
     let links = Arc::clone(&state.client_links);
     let mut running: HashMap<LinkKey, Running> = HashMap::new();
-    // The links that parked since the consents last changed or a sweep.
-    let mut parked: HashSet<LinkKey> = HashSet::new();
+    let mut parked = Parked::new();
     let mut fresh = true;
     let mut sweep_at = Instant::now() + links.timing.sweep;
     let mut held = None;
     loop {
         let changed = links.changed.notified();
         tokio::pin!(changed);
-        // Changed since the last look: whatever else ends meanwhile, every
-        // link begins again.
         if changed.as_mut().enable() {
             parked.clear();
             fresh = true;
         }
-        let look_again_at = if look(&state, &mut running, &parked, fresh, &mut held).await {
+        let (reconciled, login_at) =
+            look(&state, &mut running, &mut parked, fresh, &mut held).await;
+        let look_again_at = if reconciled {
             sweep_at
         } else {
             sweep_at.min(Instant::now() + RECONCILE_AGAIN)
         };
+        // A login deadline must neither restart unrelated parked links
+        // nor be pushed back by a change to another consent.
+        let wake = login_at.map_or(look_again_at, |at| at.min(look_again_at));
         let restart = tokio::select! {
             biased;
             (key, end) = first_ended(&mut running) => {
@@ -715,12 +828,13 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
                         parked.insert(key);
                         None
                     }
+                    LinkEnd::LoginDenied => None,
                     // Its consent changed: there may be a link to begin.
                     LinkEnd::Stopped => Some(true),
                 }
             }
             () = &mut changed => Some(true),
-            () = tokio::time::sleep_until(look_again_at) => Some(false),
+            () = tokio::time::sleep_until(wake) => (wake == look_again_at).then_some(false),
         };
         if let Some(after_a_change) = restart {
             parked.clear();
@@ -731,15 +845,15 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
 }
 
 /// One look of [`keep`]: stops the links that shouldn't run and begins those
-/// that should. `false` where it couldn't take back what a stopped consent
-/// left waiting.
+/// that should. Returns whether withdrawals finished and when the first
+/// refused login can be tried again.
 async fn look(
     state: &Arc<ServiceState>,
     running: &mut HashMap<LinkKey, Running>,
-    parked: &HashSet<LinkKey>,
+    parked: &mut Parked,
     fresh: bool,
-    held: &mut Option<HashSet<String>>,
-) -> bool {
+    held: &mut Option<HashSet<LinkKey>>,
+) -> (bool, Option<Instant>) {
     let links = &state.client_links;
     let authority = state.is_mutation_authority();
     let holding = if authority {
@@ -751,17 +865,34 @@ async fn look(
         Ok(Vec::new())
     };
     let Ok(holding) = holding else {
-        return true;
+        return (true, None);
     };
     // Whether a child on a server is reported to its parent here goes with
     // its consent, which names no child.
-    let profiles: HashSet<String> = holding.iter().map(|one| one.profile_id.clone()).collect();
+    let profiles: HashSet<_> = holding.iter().map(key_of).collect();
     let unread_before = links.answered_unread.swap(false, Ordering::AcqRel);
     if unread_before || held.as_ref().is_some_and(|before| *before != profiles) {
         state.agent_manager_changes.announce_any();
     }
-    *held = Some(profiles);
-    let wanted = one_for_each_backend(&state.home, links, &holding, running, parked);
+    if let Some(before) = held.as_ref() {
+        for (id, _) in before.difference(&profiles) {
+            if let Some(profile) = links.states().get_mut(id) {
+                profile.reset_failures();
+            }
+        }
+    }
+    parked.retain(|key| profiles.contains(key));
+    let mut blocked = parked.clone();
+    let login_at = profiles
+        .iter()
+        .filter(|key| !running.contains_key(*key))
+        .filter_map(|key| {
+            let until = links.login_wait(&state.home, &key.0)?;
+            blocked.insert(key.clone());
+            Some(until)
+        })
+        .min();
+    let wanted = one_for_each_backend(&state.home, links, &holding, running, &blocked);
     // What became of entries is kept only while a remote may hand them
     // out again.
     if let Ok(now_ms) = clock() {
@@ -791,14 +922,11 @@ async fn look(
     };
     // What a link is doing stays to be read while it runs, or while it is
     // parked under a consent that holds.
-    links.forget_but(|profile_id| {
+    links.forget_but(&profiles, |profile_id| {
         let names = |key: &LinkKey| key.0 == profile_id;
-        wanted.keys().any(names)
-            || (parked.iter().any(names)
-                && holding
-                    .iter()
-                    .any(|consent| consent.profile_id == profile_id))
+        wanted.keys().any(names) || blocked.iter().any(names)
     });
+    *held = Some(profiles);
     for (key, consent) in wanted {
         if running.contains_key(&key) {
             continue;
@@ -806,7 +934,7 @@ async fn look(
         links.begin(&key.0, fresh);
         running.insert(key, Running(tokio::spawn(link(Arc::clone(state), consent))));
     }
-    reconciled
+    (reconciled, login_at)
 }
 
 /// How soon the keeper looks again after it couldn't take back what a
@@ -847,6 +975,10 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
         if !still_holds(&state, &consent).await {
             break LinkEnd::Stopped;
         }
+        if links.login_wait(&state.home, profile_id).is_some() {
+            links.update(profile_id, |link| link.phase = LinkPhase::Parked);
+            break LinkEnd::LoginDenied;
+        }
         links.update(profile_id, |link| link.phase = LinkPhase::Linking);
         let failure = match state.remote_outboxes.open(&state.home, &consent).await {
             Ok(remote) => match serve(
@@ -869,6 +1001,14 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
             },
             Err(failure) => failure,
         };
+        let denied = failure == LinkFailure::LoginDenied;
+        if denied {
+            links.login_denied(&state.home, profile_id);
+        }
+        if denied || links.login_wait(&state.home, profile_id).is_some() {
+            links.update(profile_id, |link| link.phase = LinkPhase::Parked);
+            break LinkEnd::LoginDenied;
+        }
         if links.failed(profile_id, failure) {
             break LinkEnd::Parked;
         }
@@ -973,6 +1113,7 @@ async fn serve(
             .await
             .and_then(|page| bounded(page, after))
             .map_err(|failure| (failure, proved))?;
+        links.signed_in(profile_id, connected);
         let elapsed = started.elapsed();
         // Only a read that waited out half a full read's wait proves the
         // connection; a shorter wait, while something is held, doesn't.
@@ -1013,7 +1154,7 @@ async fn serve(
             link.last_read_at_ms = now_ms;
             link.held = held;
             link.waiting = waiting;
-            if proved {
+            if proved && link.last_failure != Some(LinkFailure::LoginDenied) {
                 link.failures_in_a_row = 0;
                 link.last_failure = None;
             }
@@ -1266,16 +1407,6 @@ pub(super) async fn this_client(state: &ServiceState) -> Result<ClientOutboxClie
         .map_err(|_| LinkFailure::Local)
 }
 
-/// Whether `selected` can log in from here, with `socket` as its
-/// `SSH_AUTH_SOCK`: one that logs in with the SSH agent needs one. Without it
-/// the link parks as this computer's own failure.
-fn agent_ready(
-    selected: &SelectedProfile,
-    socket: Option<&std::ffi::OsStr>,
-) -> Result<(), LinkFailure> {
-    require_ssh_agent_at(selected, socket).map_err(|_| LinkFailure::Local)
-}
-
 /// The remote backends' outboxes over each profile's SSH, through
 /// `dure-backend-client`, with this computer's Hmux in `config`.
 pub(crate) struct SshOutboxes {
@@ -1315,10 +1446,20 @@ pub(crate) struct ProfileLink {
     released: bool,
 }
 
-/// What is kept and told of a backend that could not be reached: this one word.
-/// The error can name the person's jump hosts and addresses.
-fn unreachable(_: DureBackendTransportError) -> LinkFailure {
-    LinkFailure::Unreachable
+// Do not carry an address, jump host or SSH diagnostic into the link state.
+impl From<DureBackendTransportError> for LinkFailure {
+    fn from(error: DureBackendTransportError) -> Self {
+        if error.login_denied() {
+            Self::LoginDenied
+        } else if matches!(
+            error.code(),
+            dure_backend_client::SSH_AGENT_UNAVAILABLE_CODE | "backend_transport_ssh_unsupported"
+        ) {
+            Self::Local
+        } else {
+            Self::Unreachable
+        }
+    }
 }
 
 /// How much longer than its wait a read may take to come back.
@@ -1330,11 +1471,8 @@ impl ProfileLink {
     /// `capability`. `config` names this computer's Hmux, which carries a
     /// profile that follows an SSH config alias along its route.
     ///
-    /// A profile that logs in with the SSH agent needs one here. This
-    /// computer's backend links with no person present, often while the app
-    /// is closed, so without an agent socket nothing is dialled and the link
-    /// parks as this computer's own failure, until something changes, rather
-    /// than trying a login that can't succeed again and again.
+    /// While the app is closed, park an Auto link without credentials
+    /// locally so it doesn't keep trying a login that can't succeed.
     pub(crate) async fn open(
         home: &Path,
         config: &RuntimeConfig,
@@ -1342,7 +1480,7 @@ impl ProfileLink {
         holds: impl FnOnce(&ClientLinkDestinationV1, &str) -> bool,
         capability: &'static str,
     ) -> Result<Self, LinkFailure> {
-        let selected = selected_profile(home, config, Some(profile_id)).map_err(unreachable)?;
+        let selected = selected_profile(home, config, Some(profile_id))?;
         // Only where the consent was given for: the host, port and user, the
         // endpoint dialed there, or a later generation's in the same folder,
         // the backend expected, the key pinned.
@@ -1351,12 +1489,14 @@ impl ProfileLink {
         }
         let required =
             required_capabilities(&selected, capability).map_err(|_| LinkFailure::Unsupported)?;
-        agent_ready(&selected, std::env::var_os("SSH_AUTH_SOCK").as_deref())?;
+        require_ssh_login_at(
+            &selected,
+            std::env::var_os("SSH_AUTH_SOCK").as_deref(),
+            crate::owner_write_access::account_home().as_deref(),
+        )?;
         let deadline =
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
-        let connection = PersistentConnection::connect(&selected, config, deadline)
-            .await
-            .map_err(unreachable)?;
+        let connection = PersistentConnection::connect(&selected, config, deadline).await?;
         Ok(Self {
             selected,
             required,
@@ -1377,11 +1517,7 @@ impl ProfileLink {
         let source = serialize_request(&self.selected, &id, operation, &body, &self.required, None)
             .map_err(|_| LinkFailure::Local)?;
         let deadline = Instant::now() + wait + READ_SLACK;
-        let answer = self
-            .connection
-            .exchange(&source, deadline)
-            .await
-            .map_err(unreachable)?;
+        let answer = self.connection.exchange(&source, deadline).await?;
         if answer.len() > MAX_ANSWER_BYTES {
             return Err(LinkFailure::Malformed);
         }
@@ -1481,28 +1617,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_links_failure_does_not_name_the_jump_host_that_stopped_it() {
-        let stopped = DureBackendTransportError::with_details(
-            "backend_transport_ssh_route_failed",
-            "the connection to the jump host bastion-2 was refused",
-            Some(json!({ "jumpHost": { "name": "bastion-2", "failure": "refused" } })),
-        );
-        let state = LinkState {
-            phase: LinkPhase::Retrying,
-            last_read_at_ms: None,
-            delivered: 0,
-            not_delivered: 0,
-            held: 0,
-            waiting: Vec::new(),
-            failures_in_a_row: 1,
-            last_failure: Some(unreachable(stopped)),
-        };
-        let kept = serde_json::to_value(&state).unwrap();
-        assert_eq!(kept["lastFailure"], "unreachable");
-        assert!(!kept.to_string().contains("bastion-2"), "{kept}");
-    }
-
     fn frame(selected: &SelectedProfile, kind: &str, code: &str) -> Vec<u8> {
         let expected = &selected.profile.expected;
         serde_json::to_vec(&json!({
@@ -1520,32 +1634,6 @@ mod tests {
             "error": { "code": code, "message": "no" },
         }))
         .unwrap()
-    }
-
-    /// With no agent to log in with, a link to a profile that needs one
-    /// dials nothing and parks, rather than trying again and again; a profile
-    /// that logs in with a key file needs none.
-    #[cfg(unix)]
-    #[test]
-    fn a_profile_that_needs_an_agent_parks_without_one() {
-        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
-            host: "127.0.0.1".into(),
-            port: 4681,
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let gone = directory.path().join("agent.sock");
-        for socket in [None, Some(gone.as_os_str())] {
-            let failure = agent_ready(&selected, socket).unwrap_err();
-            assert_eq!(failure, LinkFailure::Local);
-            assert!(failure.parks());
-        }
-        let listening = std::os::unix::net::UnixListener::bind(&gone).unwrap();
-        assert_eq!(agent_ready(&selected, Some(gone.as_os_str())), Ok(()));
-        drop(listening);
-        selected.profile.auth = dure_backend_client::ProfileAuth::IdentityFile {
-            reference: "credential-profile:remote-build".into(),
-        };
-        assert_eq!(agent_ready(&selected, None), Ok(()));
     }
 
     /// A refusal the backend sent is a refusal, even one that borrows this

@@ -71,5 +71,6 @@ from inside the worker, it requires the managed local backend, and it rejects
 already complete?" from anywhere. Both exit 2 on failure, printing
 `error.code: error.message` (or that pair as JSON with `--json`).
 
-Whoever delegated the work waits with `dure wait --task … --dispatch …
---generation …`, using the values `delegate` printed; see the `dure-cli` skill.
+Whoever delegated the work waits with
+`dure wait --task … --dispatch … --generation …`, using the values `delegate`
+printed; `dure wait --help` has the rest.
