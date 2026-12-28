@@ -454,13 +454,17 @@ fn ink_bottom(
 }
 
 fn continue_footer(replay: &TerminalReplay, cursor: u16) -> bool {
-    cursor
-        .checked_sub(1)
-        .and_then(|row| row_text(replay, row))
-        .is_some_and(|footer| {
-            footer.trim_start() == "◉ Continue CLI"
-                && footer.chars().count() + 2 == usize::from(replay.terminal.size().1)
-        })
+    // Ink puts the project and context on the left. Only the local
+    // badge on the right identifies the footer. It can wrap at the space
+    // before CLI, keeping both parts in the same column.
+    let width = usize::from(replay.terminal.size().1);
+    let ends = |above, label: &str, padding| {
+        cursor
+            .checked_sub(above)
+            .and_then(|row| cells(replay, row))
+            .is_some_and(|line| line.len() + padding == width && text_of(&line).ends_with(label))
+    };
+    ends(1, " ◉ Continue CLI", 2) || (ends(2, " ◉ Continue", 3) && ends(1, " CLI", 10))
 }
 
 // Continue 1.5.47 replaces the input box with the choices. Ink can
@@ -476,7 +480,7 @@ fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
         return None;
     }
     let mut lines = Vec::new();
-    for row in (0..bottom).rev().take(12) {
+    for row in (0..bottom).rev() {
         let line = row_text(replay, row)?;
         let Some(body) = line.strip_prefix("│  ").and_then(|s| s.strip_suffix("  │")) else {
             break;

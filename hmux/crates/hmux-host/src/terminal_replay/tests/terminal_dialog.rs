@@ -854,3 +854,30 @@ fn a_drawn_dialog_does_not_override_provider_or_program_reports() {
         );
     }
 }
+
+#[test]
+fn continue_drawn_dialog_after_a_turn_keeps_the_project_and_context_footer() {
+    let mut screens = include_str!("recorded/continue-later-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 24), (40, 15)] {
+        check_drawn_dialog(
+            AgentProvider::Continue,
+            width,
+            (row, 1),
+            1,
+            screens.next().unwrap(),
+        );
+    }
+}
+
+#[test]
+fn continue_drawn_dialog_reaches_the_question_above_wrapped_options() {
+    check_drawn_dialog(
+        AgentProvider::Continue,
+        40,
+        (24, 1),
+        1,
+        include_str!("recorded/continue-tall-dialogs.txt").trim_end(),
+    );
+}
