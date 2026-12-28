@@ -100,6 +100,7 @@ import {
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
+	followedSessionWindowAgent,
 	followedSessionWindowLabel,
 	followSessionWindow,
 } from "@/lib/workspace/window/agentSessionWindowSource";
@@ -114,7 +115,10 @@ import {
 	secondaryWindowLabel,
 } from "@/lib/workspace/window/windowLabel";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
-import { SECONDARY_WINDOW_OPEN_TIMEOUT_MS } from "@/lib/workspace/window/secondaryWindowOperation";
+import {
+	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
+	SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
+} from "@/lib/workspace/window/secondaryWindowOperation";
 import { useStore } from "@/store";
 
 function createdHandle() {
@@ -501,6 +505,28 @@ describe("a popout window's size and place", () => {
 			options: { focus: true },
 		});
 	});
+
+	it("still opens a popout if reading displays for a saved frame stalls", async () => {
+		vi.useFakeTimers();
+		try {
+			leftAt("stalled-monitors-popout", { x: 300, y: 200, width: 900, height: 600 });
+			mocks.availableMonitors.mockImplementation(() => new Promise(() => {}));
+
+			const opened = openPopoutWindow("stalled-monitors-popout", "chat-a");
+			await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS + 50);
+
+			expect(await opened).toBe(true);
+			expect(mocks.opened).toHaveLength(1);
+			expect(mocks.opened[0]).toMatchObject({
+				label: "win-popout-stalled-monitors-popout",
+				created: true,
+				options: { focus: true, alwaysOnTop: false },
+			});
+			expect(mocks.opened[0].options?.frame).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe("a popout Space a person goes to from another window", () => {
@@ -683,8 +709,6 @@ describe("a popout Space a person goes to from another window", () => {
 describe("a popout Space's window opened for what a person did not go to", () => {
 	const label = popoutWindowLabel("held");
 	const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
-	const answerIn = <T>(ms: number, value: T) =>
-		new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
 	let spaces = useStore.getState().spaces;
 
 	beforeEach(() => {
@@ -753,9 +777,10 @@ describe("a popout Space's window opened for what a person did not go to", () =>
 		vi.useFakeTimers();
 		// A person's opening of it holds the label; its window comes later.
 		mocks.openNativeSecondaryWindow.mockImplementationOnce((role, title, options) =>
-			answerIn(1_000, recordOpened(role, title, options)),
+			new Promise((resolve) =>
+				setTimeout(() => resolve(recordOpened(role, title, options)), 1_000),
+			),
 		);
-		mocks.windowsByLabel.delete(label);
 		const first = openPopoutWindow("held", "chat-a");
 		await vi.advanceTimersByTimeAsync(0);
 		let there = false;
@@ -1092,16 +1117,28 @@ describe("agent session secondary window", () => {
 			}
 		});
 
-		it("is forgotten when it is gone", async () => {
+		it("is forgotten when it is gone before a new window under the old label is built", async () => {
 			followSessionWindow("win-session-agent-1", "agent-2");
 			await openAgentSessionWindow("agent-2", "UI polish");
 			expect(mocks.opened.map(({ label }) => label)).toEqual([
 				"win-session-agent-2",
 			]);
-
-			// A new window under the old label shows the Agent it is opened for.
-			await openAgentSessionWindow("agent-1", "Docs");
 			expect(followedSessionWindowLabel("agent-2")).toBeUndefined();
+
+			// Re-seed a stale followed record for a closed win-session-agent-1:
+			// it must be cleared BEFORE Rust builds the fresh window so the
+			// mounting page does not read the stale target.
+			followSessionWindow("win-session-agent-1", "agent-3");
+			let observedDuringOpen: string | undefined = "not-checked";
+			mocks.openNativeSecondaryWindow.mockImplementationOnce(
+				async (role, title, options) => {
+					observedDuringOpen = followedSessionWindowAgent("win-session-agent-1");
+					return recordOpened(role, title, options);
+				},
+			);
+			await openAgentSessionWindow("agent-1", "Docs");
+			expect(observedDuringOpen).toBeUndefined();
+			expect(followedSessionWindowLabel("agent-3")).toBeUndefined();
 		});
 	});
 

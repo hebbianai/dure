@@ -788,18 +788,19 @@ pub(crate) fn open_secondary_window<R: Runtime>(
                 created: true,
             })
         }
-        Err(_) if app.get_webview_window(&spec.label).is_some() => {
-            if focus {
-                if let Some(existing) = app.get_webview_window(&spec.label) {
+        Err(error) => {
+            if let Some(existing) = app.get_webview_window(&spec.label) {
+                if focus {
                     reveal_window(&existing);
                 }
+                Ok(SecondaryWindowOpened {
+                    label: spec.label,
+                    created: false,
+                })
+            } else {
+                Err(format!("secondary_window_unavailable: {error}"))
             }
-            Ok(SecondaryWindowOpened {
-                label: spec.label,
-                created: false,
-            })
         }
-        Err(error) => Err(format!("secondary_window_unavailable: {error}")),
     }
 }
 

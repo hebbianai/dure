@@ -85,9 +85,6 @@ const mediaServer = createHttpServer(async (incoming, response) => {
 await new Promise((done) => mediaServer.listen(0, "127.0.0.1", done));
 const mediaPort = mediaServer.address().port;
 const fetchToken = async (token) => (await fetch(`http://127.0.0.1:${mediaPort}/dure-media/${token}`, { headers: { Range: "bytes=0-1" } })).status;
-// A 3024x1964 Retina display whose menu bar takes the top 76 physical pixels.
-const monitor = { name: "QA display", scaleFactor: 2, position: { x: 0, y: 0 }, size: { width: 3024, height: 1964 },
-  workArea: { position: { x: 0, y: 76 }, size: { width: 3024, height: 1888 } } };
 
 const server = await createServer({ root: process.cwd(), cacheDir: join(output, "node_modules/.vite"),
   optimizeDeps: { entries: ["scripts/qa/file-presentation.fixture.html"] },
@@ -130,7 +127,7 @@ try {
     return grant.token;
   });
   await page.exposeFunction("__revokePresentedMedia", () => { grant = undefined; });
-  await page.addInitScript(({ documents, monitor, mediaPort }) => {
+  await page.addInitScript(({ documents, mediaPort }) => {
     const callbacks = new Map();
     const listeners = new Map();
     let nextId = 1;
@@ -153,7 +150,6 @@ try {
         if (command === "plugin:event|listen") { const id = nextId++; listeners.set(id, { event: args.event, handler: args.handler }); return id; }
         if (command === "plugin:event|unlisten") { listeners.delete(args.eventId); return null; }
         if (command === "plugin:event|emit" || command === "plugin:event|emit_to") { setTimeout(() => deliver(args.event, args.payload)); return null; }
-        if (command === "plugin:window|current_monitor") return monitor;
         if (command === "plugin:window|get_all_windows") return [...window.__OPEN_WINDOWS__];
         if (command === "open_secondary_window") {
           const label = args.role?.kind === "presentation" ? "win-presentation" : "";
@@ -193,7 +189,7 @@ try {
         throw new Error(`Unexpected native command: ${command}`);
       },
     };
-  }, { documents, monitor, mediaPort });
+  }, { documents, mediaPort });
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/qa/file-presentation.fixture.html`);
   await page.waitForFunction(() => window.__FILE_PRESENTATION_FIXTURE__?.ready());
   client = createHttpServer(async (incoming, response) => {

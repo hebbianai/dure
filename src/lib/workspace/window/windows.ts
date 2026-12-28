@@ -31,6 +31,7 @@ import {
 	normalizeAgentSessionSourcePaneOwnerId,
 	publishAgentSessionSource,
 	rememberAgentSessionSource,
+	settleFollowedSessionWindows,
 	subscribeAgentSessionRuntimeState,
 } from "@/lib/workspace/window/agentSessionWindowSource";
 import { backendStatusWindowMirror } from "@/lib/platform/backendStatusWindowMirror";
@@ -43,6 +44,7 @@ import {
 	lookupSecondaryWindow,
 	pollForWindow,
 	revealSecondaryWindow,
+	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
 	SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
 	secondaryWindowOpening,
 } from "@/lib/workspace/window/secondaryWindowOperation";
@@ -315,7 +317,11 @@ async function revealOrCreateSecondaryWindow({
   openingSecondaryWindows.add(label);
   const opening = secondaryWindowOpening();
   try {
-    const saved = await savedWindowFrameOptions(label);
+    const saved = await settleWithin(
+      savedWindowFrameOptions(label),
+      SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
+      {},
+    );
     const frame = Object.keys(saved).length > 0 ? saved : undefined;
     const { alwaysOnTop } = keepOnTopWindowOptions(label);
     const opened = await opening.create(() =>
@@ -378,6 +384,7 @@ export async function openAgentSessionWindow(
   openingSecondaryWindows.add(ownLabel);
   const opening = secondaryWindowOpening();
   try {
+		await settleFollowedSessionWindows();
 		// A large window that followed a conversation to this Agent keeps the
 		// label it was opened with, which only the frontend tracks.
 		const followedLabel = followedSessionWindowLabel(agentId);
@@ -394,6 +401,18 @@ export async function openAgentSessionWindow(
 				).catch(() => {});
 				await opening.reveal(followed);
 				return;
+			}
+			await forgetFollowedSessionWindow(followedLabel);
+		}
+		// Clear a stale followed-agent record for `ownLabel` before Rust creates
+		// a fresh window so the mounting page reads `agentId`, not the old target.
+		if (followedSessionWindowAgent(ownLabel)) {
+			const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+			const existingOwn = await opening.lookup(() =>
+				WebviewWindow.getByLabel(ownLabel),
+			);
+			if (!existingOwn) {
+				await forgetFollowedSessionWindow(ownLabel);
 			}
 		}
 		const { alwaysOnTop } = keepOnTopWindowOptions(ownLabel);
