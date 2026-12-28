@@ -5868,6 +5868,30 @@ describe("페어링한 컴퓨터", () => {
     expect(pick(root, ".workspace--detail .chat__composer").inert).toBe(false);
   });
 
+  it("keeps a second swiped attach connecting after cancelling an earlier one before it settles", async () => {
+    const root = await openConversation();
+    pick(root, ".list-back").click();
+    await settle();
+    const swipe = sessionSwipe(root);
+    holdNextWritableAttach = true;
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    const releaseFirst = releaseHeldWritableAttach!;
+    pick(root, ".session--connecting .list-back").click();
+    await settle();
+    holdNextWritableAttach = true;
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    const releaseSecond = releaseHeldWritableAttach!;
+    releaseFirst("superseded");
+    await settle();
+    expect(pick(root, ".session--connecting .agent-chat-screen__machine").textContent).toBe(t("연결 중…"));
+    releaseSecond("success");
+    await settle();
+    expect(root.querySelector(".workspace--detail .chat__input")).not.toBeNull();
+    expect(pick(root, ".workspace--detail .chat__composer").inert).toBe(false);
+  });
+
   it.each(["back", "swipe"] as const)("returns to Work via %s during a held swiped attach and ignores the late attach", async (way) => {
     const root = await openConversation();
     pick(root, ".list-back").click();

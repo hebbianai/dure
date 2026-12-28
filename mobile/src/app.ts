@@ -139,7 +139,7 @@ import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, conversationBehind, holdDrawer, renderWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { behindKey, conversationBehind, createDrawerSlide, mountComposer, mountWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -696,15 +696,8 @@ export function startApp(root: HTMLElement): () => void {
   const keyboardHeight = createKeyboardHeightRecorder(document.documentElement);
   // What the last render showed, so the next knows what is new (#851).
   let motion: MotionLedger = EMPTY_LEDGER;
-  let slideFrom: Screen | undefined;
-  const afterSlide = (navigate: SwipeAction) => async () => {
-    const from = state.screen;
-    slideFrom = from;
-    try { await navigate(); } finally {
-      // A superseded navigation can finish without changing screens.
-      if (slideFrom === from) { slideFrom = undefined; setState({}); }
-    }
-  };
+  const slide = createDrawerSlide<Screen>();
+  const afterSlide = (navigate: SwipeAction) => slide.wrap(() => state.screen, navigate, () => setState({}));
   let state: State = {
     screen: { kind: "home" },
     settings: loadSettingsPreferences(),
@@ -761,7 +754,7 @@ export function startApp(root: HTMLElement): () => void {
   const reconnectLostTerminal = (signal?: Event) => {
     const screen = state.screen;
     const lost = state.terminalUnavailable;
-    if (disposed || slideFrom === screen || screen.kind !== "terminal" || !lost?.connectionLost ||
+    if (disposed || slide.from(screen) || screen.kind !== "terminal" || !lost?.connectionLost ||
       lost.attachmentId !== screen.attached.terminal.attachment_id ||
       state.opening === screen.session.session_id ||
       document.visibilityState !== "visible" || !navigator.onLine) return;
@@ -1074,11 +1067,8 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     writeState(patch);
-    const connectingNow = toList(state.screen) && slideFrom === state.screen &&
-      state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening;
-    const backWaiting = connectingNow
-      ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation)
-      : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
+    const backWaiting = toList(state.screen) && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
+      ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
@@ -1229,58 +1219,25 @@ export function startApp(root: HTMLElement): () => void {
     // A conversation behind its terminal or the Work drawer keeps its place without reading.
     const covered = (state.screen.kind === "terminal-failed" ? state.screen : chatScreen)?.returnTo;
     let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = covered?.kind === "talk" ? covered : undefined;
-    const mountChat = (container: HTMLElement, controller: ChatController | undefined, off = false) => {
-      controller?.mount(container);
-      const composer = container.querySelector<HTMLElement>(".chat__composer");
-      if (composer) composer.inert = off;
-    };
     if (hasWorkspace) {
       drawnBehind = behindKey(state.lastConversation, under);
-      const connecting = home && slideFrom === state.screen &&
-        under?.terminal !== undefined && state.opening === under.terminal.session.session_id;
-      const cancelConnecting = () => {
-        slideFrom = undefined;
-        if (pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
-        else sessionOpenGeneration += 1;
-        setState({ opening: undefined });
-      };
+      const connecting = home && slide.from(state.screen) && under?.terminal?.session.session_id === state.opening && state.opening !== undefined;
+      const cancel = () => { slide.clear(); if (pendingHubAttach === sessionOpenGeneration) void leaveTerminal(); else sessionOpenGeneration += 1; setState({ opening: undefined }); };
       let page: HTMLElement | undefined;
-      if (connecting && under) {
-        page = renderAgentChatScreen(
-          {
-            title: under.title,
-            machine: t("연결 중…"),
-            waiting: waitingElsewhere(projectWork(homeListing()).list, state.lastConversation),
-          },
-          {
-            back: nativeBack.bind(cancelConnecting),
-            chat: container => mountChat(container, chat, true),
-          },
+      if (under) {
+        chatBehind = !connecting && under.chat ? { ...under.chat, returnTo: { kind: "home" } } : undefined;
+        page = chatBehind ? chatOnly.render(chatBehind, () => {}) : renderAgentChatScreen(
+          connecting ? { title: under.title, machine: t("연결 중…"), waiting: waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) } : under,
+          { back: connecting ? nativeBack.bind(cancel) : () => {}, chat: container => mountComposer(container, chat, connecting) },
         );
-        page.classList.add("session--connecting");
-      } else if (under) {
-        chatBehind = under.chat && { ...under.chat, returnTo: { kind: "home" } };
-        page = chatBehind
-          ? chatOnly.render(chatBehind, () => {})
-          : renderAgentChatScreen(under, { back: () => {}, chat: container => mountChat(container, chat) });
       }
-      const columns = connecting
-        ? renderWorkspace(renderCensus(), false, undefined, undefined)
-        : renderWorkspace(renderCensus(), home, under, page);
+      const columns = mountWorkspace({
+        list: renderCensus(), home, under, page, connecting, holdOpen: slide.from(state.screen) && !home,
+        canClose: () => !state.opening, close: under ? afterSlide(under.open) : () => {}, cancel,
+        restore: () => { if (deferredListing) publishHome({}, true, true); },
+      });
       deferredListing = false;
-      if (connecting && page) {
-        columns.detail.append(swipeDrawer(page, cancelConnecting, {
-          restore: () => { if (deferredListing) publishHome({}, true, true); },
-        }));
-      } else {
-        if (slideFrom === state.screen && !home) holdDrawer(columns.workspace, false);
-        if (under) swipeDrawer(columns.workspace, afterSlide(under.open), {
-          closing: true, available: () => !state.opening, restore: () => { if (deferredListing) publishHome({}, true, true); },
-        });
-      }
-      // Git sheets guard navigation while occupying only the detail column.
-      columns.sidebar.inert = state.screen.kind === "source-control" &&
-        (state.screen.sheet !== undefined || state.screen.busy === true);
+      columns.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
       detail = columns.detail;
       view.append(columns.workspace);
     }
@@ -1561,8 +1518,8 @@ export function startApp(root: HTMLElement): () => void {
     nativeBack.commit();
 
     // Only the destination render consumes the slide, even if the source redraws first.
-    motion = markEntrances(view, state.screen.kind, slideFrom ? { ...motion, screen: undefined } : motion);
-    if (state.screen !== slideFrom) slideFrom = undefined;
+    motion = markEntrances(view, state.screen.kind, slide.active() ? { ...motion, screen: undefined } : motion);
+    slide.consume(state.screen);
 
     // The home list can be pulled to ask again. Bound here rather than inside
     // the view because it is a gesture on a node the view does not own after it
@@ -3982,14 +3939,9 @@ export function startApp(root: HTMLElement): () => void {
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
       },
       {
-        back: nativeBack.bind(() => { if (slideFrom !== screenState) void back(); }),
+        back: nativeBack.bind(() => { if (!slide.from(screenState)) void back(); }),
         transcript: stage => transcriptHost(attached, session, stage),
-        chat: container => {
-          const controller = chatFor(screenState);
-          controller?.mount(container);
-          const composer = container.querySelector<HTMLElement>(".chat__composer");
-          if (composer) composer.inert = false;
-        },
+        chat: container => mountComposer(container, chatFor(screenState)),
         switchView: next => switchSessionView(next),
         enableInput: () => {
           void openSession(source, session, returnTo, "reconnect");
