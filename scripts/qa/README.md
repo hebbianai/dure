@@ -51,6 +51,44 @@ the data apart. The shared runners give every run its own roots:
 Stop only the processes you started, by the process or process-group ID you
 recorded. The runners do the same for theirs.
 
+## Reclaim native QA WebKit stores on macOS
+
+WebKit can keep a named store in the caller's Library even when the app has a
+temporary `HOME`. Before launch the app runner records each identifier in
+`~/Library/Application Support/Dure QA/WebKit/`. This private directory
+(mode 700) holds the latest 1,024 identifier files (mode 600), including the
+extra identifiers used by the storage restart smoke. The runner waits for
+verified process exit before removing its own store and matching caches on
+success, failure or interruption.
+
+To review leftovers after a crash or an inconclusive check, run the first
+command. Run the second to recheck and remove eligible directories.
+
+```sh
+pnpm qa:webkit:gc
+pnpm qa:webkit:gc --apply
+```
+
+The plan lists paths relative to the Library. It checks UUID directories under
+`WebKit/dure/WebsiteDataStore` and the storage smoke's native fixture, plus
+matching per-UUID WebKit directories under `Caches/<app>`. It skips default
+and shared directories, installed and development bundle IDs, and live
+runners. The onboarding launcher uses a development instance so its journal
+survives restarts.
+
+An unrecorded store needs at least one known origin. All recognized
+LocalStorage and IndexedDB names and WebKit `origin` records, including both
+origins in a binary record, must resolve to `127.0.0.1`, `localhost` or `[::1]`.
+An unrecorded cache alone is insufficient. Symlinks, ambiguous origins, an
+open file in either directory or an inconclusive `lsof` check preserve the
+pair. Applying a plan also needs Python 3 for the shared directory removal
+helper.
+
+For fixtures, supply absolute physical directories outside the checkout with
+`--library DIR --registry DIR` or set `DURE_QA_WEBKIT_LIBRARY` and
+`DURE_QA_WEBKIT_REGISTRY` for both the runner and the command. The registry
+defaults to the private directory above inside the selected Library.
+
 ## Native WebKit evidence on a hosted Mac
 
 For a background smoke that needs a real WebView, start on a disposable
