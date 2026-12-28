@@ -1074,7 +1074,12 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     writeState(patch);
-    for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen));
+    const connectingNow = toList(state.screen) && slideFrom === state.screen &&
+      state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening;
+    const backWaiting = connectingNow
+      ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation)
+      : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
+    for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
@@ -1224,21 +1229,55 @@ export function startApp(root: HTMLElement): () => void {
     // A conversation behind its terminal or the Work drawer keeps its place without reading.
     const covered = (state.screen.kind === "terminal-failed" ? state.screen : chatScreen)?.returnTo;
     let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = covered?.kind === "talk" ? covered : undefined;
+    const mountChat = (container: HTMLElement, controller: ChatController | undefined, off = false) => {
+      controller?.mount(container);
+      const composer = container.querySelector<HTMLElement>(".chat__composer");
+      if (composer) composer.inert = off;
+    };
     if (hasWorkspace) {
       drawnBehind = behindKey(state.lastConversation, under);
+      const connecting = home && slideFrom === state.screen &&
+        under?.terminal !== undefined && state.opening === under.terminal.session.session_id;
+      const cancelConnecting = () => {
+        slideFrom = undefined;
+        if (pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
+        else sessionOpenGeneration += 1;
+        setState({ opening: undefined });
+      };
       let page: HTMLElement | undefined;
-      if (under) {
+      if (connecting && under) {
+        page = renderAgentChatScreen(
+          {
+            title: under.title,
+            machine: t("연결 중…"),
+            waiting: waitingElsewhere(projectWork(homeListing()).list, state.lastConversation),
+          },
+          {
+            back: nativeBack.bind(cancelConnecting),
+            chat: container => mountChat(container, chat, true),
+          },
+        );
+        page.classList.add("session--connecting");
+      } else if (under) {
         chatBehind = under.chat && { ...under.chat, returnTo: { kind: "home" } };
         page = chatBehind
           ? chatOnly.render(chatBehind, () => {})
-          : renderAgentChatScreen(under, { back: () => {}, chat: container => chat?.mount(container) });
+          : renderAgentChatScreen(under, { back: () => {}, chat: container => mountChat(container, chat) });
       }
-      const columns = renderWorkspace(renderCensus(), home, under, page);
+      const columns = connecting
+        ? renderWorkspace(renderCensus(), false, undefined, undefined)
+        : renderWorkspace(renderCensus(), home, under, page);
       deferredListing = false;
-      if (slideFrom === state.screen) holdDrawer(columns.workspace, home);
-      if (under) swipeDrawer(columns.workspace, afterSlide(under.open), {
-        closing: true, available: () => !state.opening, restore: () => { if (deferredListing) publishHome({}, true, true); },
-      });
+      if (connecting && page) {
+        columns.detail.append(swipeDrawer(page, cancelConnecting, {
+          restore: () => { if (deferredListing) publishHome({}, true, true); },
+        }));
+      } else {
+        if (slideFrom === state.screen && !home) holdDrawer(columns.workspace, false);
+        if (under) swipeDrawer(columns.workspace, afterSlide(under.open), {
+          closing: true, available: () => !state.opening, restore: () => { if (deferredListing) publishHome({}, true, true); },
+        });
+      }
       // Git sheets guard navigation while occupying only the detail column.
       columns.sidebar.inert = state.screen.kind === "source-control" &&
         (state.screen.sheet !== undefined || state.screen.busy === true);
@@ -2465,6 +2504,8 @@ export function startApp(root: HTMLElement): () => void {
       if (!isCurrent()) {
         if (generation === sessionOpenGeneration) {
           await leaveTerminal(attached.terminal.attachment_id);
+        } else if (liveAttachment(state.screen) === undefined && state.opening === undefined) {
+          void ipc.detachSession(attached.terminal.attachment_id).catch(() => {});
         }
         return undefined;
       }
@@ -3943,7 +3984,12 @@ export function startApp(root: HTMLElement): () => void {
       {
         back: nativeBack.bind(() => { if (slideFrom !== screenState) void back(); }),
         transcript: stage => transcriptHost(attached, session, stage),
-        chat: container => chatFor(screenState)?.mount(container),
+        chat: container => {
+          const controller = chatFor(screenState);
+          controller?.mount(container);
+          const composer = container.querySelector<HTMLElement>(".chat__composer");
+          if (composer) composer.inert = false;
+        },
         switchView: next => switchSessionView(next),
         enableInput: () => {
           void openSession(source, session, returnTo, "reconnect");

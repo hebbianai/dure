@@ -716,6 +716,17 @@
     .workspace--settling > .workspace__detail {
       transition: transform var(--motion-base) var(--ease-decelerate);
     }
+
+    .workspace--drawer > .workspace__peek {
+      transition: opacity var(--motion-base);
+    }
+  }
+
+  /* While a swiped-back terminal is still attaching, keep the header live
+     for Back and swipe-right while the chat composer stays visibly off. */
+  .session--connecting .chat__composer {
+    opacity: 0.45;
+    pointer-events: none;
   }
 
   .workspace--drawer > .workspace__detail > .workspace__empty {

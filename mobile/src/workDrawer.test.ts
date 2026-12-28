@@ -250,6 +250,31 @@ describe("sliding the Work drawer", () => {
 		expect(close).toHaveBeenCalledOnce();
 	});
 
+	it("removes the settling touch shield before awaiting an async commit", async () => {
+		const workspace = document.createElement("div");
+		workspace.className = "workspace workspace--drawer";
+		workspace.innerHTML = '<aside class="workspace__list"><pre></pre></aside><div class="workspace__detail"></div>';
+		let release!: () => void;
+		let settlingDuringCommit: boolean | undefined;
+		const close = vi.fn(() => new Promise<void>((resolve) => {
+			settlingDuringCommit = workspace.classList.contains("workspace--settling");
+			release = resolve;
+		}));
+		const { peek } = drawerParts(document.createElement("section"), "login-fix", close);
+		workspace.append(peek);
+		document.body.replaceChildren(workspace);
+		swipeDrawer(workspace, close, { closing: true });
+		move(peek, "touchstart", 370, 0);
+		move(peek, "touchmove", 330, 40);
+		move(peek, "touchend", 330, 50);
+		expect(close).toHaveBeenCalledOnce();
+		expect(settlingDuringCommit).toBe(false);
+		expect(workspace.classList.contains("workspace--settling")).toBe(false);
+		release();
+		await Promise.resolve();
+		expect(workspace.classList.contains("workspace--sliding")).toBe(false);
+	});
+
 	it("uses the 840px layout breakpoint even when the narrow sidebar has a box", () => {
 		const { workspace, code, close } = drawer();
 		Object.defineProperty(code.parentElement!, "getClientRects", { value: () => [new DOMRect()] });

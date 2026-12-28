@@ -5833,7 +5833,7 @@ describe("페어링한 컴퓨터", () => {
     expect(view.classList.contains("motion-screen")).toBe(false);
   });
 
-  it.each(["success", "superseded"] as const)("prevents a second swipe or peek during reattach until %s", async (outcome) => {
+  it.each(["success", "superseded"] as const)("shows Connecting during a swiped reattach and prevents a second attach until %s", async (outcome) => {
     const root = await openConversation();
     pick(root, ".list-back").click();
     await settle();
@@ -5847,13 +5847,16 @@ describe("페어링한 컴퓨터", () => {
     const attaches = () => invocations.filter(({ command }) => command === "attach_hub_session").length;
     const before = attaches();
     expect(before).toBe(2);
-    swipe(".workspace__list", 300, 80, false);
-    pick(root, ".workspace__peek").click();
+    expect(root.querySelector(".workspace--settling")).toBeNull();
+    expect(pick(root, ".session--connecting .agent-chat-screen__machine").textContent).toBe(t("연결 중…"));
+    expect(pick(root, ".session--connecting .chat__composer").inert).toBe(true);
+    // A second swipe left starts no second attach.
+    swipe(".session--connecting", 300, 80, false);
     expect(attaches()).toBe(before);
-    expect(pick(root, ".workspace--drawer.workspace--sliding").style.getPropertyValue("--work-offset")).toBe("-100%");
     releaseHeldWritableAttach?.(outcome);
     await settle();
     expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(root.querySelector(".session--connecting")).toBeNull();
     expect(pick(root, ".workspace").style.getPropertyValue("--work-offset")).toBe("");
     expect(view.classList.contains("motion-screen")).toBe(false);
     if (outcome === "superseded") {
@@ -5862,6 +5865,36 @@ describe("페어링한 컴퓨터", () => {
       expect(attaches()).toBe(before + 1);
     }
     expect(root.querySelector(".workspace--detail .chat__input")).not.toBeNull();
+    expect(pick(root, ".workspace--detail .chat__composer").inert).toBe(false);
+  });
+
+  it.each(["back", "swipe"] as const)("returns to Work via %s during a held swiped attach and ignores the late attach", async (way) => {
+    const root = await openConversation();
+    pick(root, ".list-back").click();
+    await settle();
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    holdNextWritableAttach = true;
+    const swipe = sessionSwipe(root);
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(releaseHeldWritableAttach).toBeDefined();
+    expect(pick(root, ".session--connecting .agent-chat-screen__machine").textContent).toBe(t("연결 중…"));
+    expect(root.querySelector(".workspace--settling")).toBeNull();
+    if (way === "back") {
+      pick(root, ".session--connecting .list-back").click();
+    } else {
+      swipe(".session--connecting", 20, 190, true);
+    }
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
+    expect(root.querySelector(".session--connecting")).toBeNull();
+    const detachesBefore = invocations.filter(({ command }) => command === "detach_session").length;
+    releaseHeldWritableAttach?.("success");
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
+    expect(root.querySelector(".workspace--detail")).toBeNull();
+    expect(invocations.filter(({ command }) => command === "detach_session").length).toBeGreaterThan(detachesBefore);
   });
 
   it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {

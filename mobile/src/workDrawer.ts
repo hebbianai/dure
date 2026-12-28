@@ -129,9 +129,9 @@ export function wideWorkspace(): boolean {
 	return window.innerWidth >= WIDE_WORKSPACE_PX;
 }
 
-/** A redraw while a terminal attaches or detaches must keep the same endpoint. */
+/** A redraw while a terminal detaches must keep the same endpoint. */
 export function holdDrawer(workspace: HTMLElement, closing: boolean): void {
-	workspace.classList.add("workspace--sliding", "workspace--settling");
+	workspace.classList.add("workspace--sliding");
 	workspace.style.setProperty("--work-offset", closing ? "-100%" : "100%");
 }
 
@@ -151,7 +151,7 @@ export function swipeDrawer<E extends HTMLElement>(
 	return swipeOpensList(surface, change, {
 		closing,
 		enabled() {
-			return !wideWorkspace() && !surface.closest(".workspace--settling") && (available?.() ?? true);
+			return !wideWorkspace() && !surface.closest(".workspace--sliding, .workspace--settling") && (available?.() ?? true);
 		},
 		lock() {
 			const host = surface.closest<HTMLElement>(".workspace");
@@ -168,18 +168,17 @@ export function swipeDrawer<E extends HTMLElement>(
 			const detail = workspace.querySelector<HTMLElement>(".workspace__detail")!;
 			// Flush the last move even if the lift arrived in the same frame.
 			void getComputedStyle(detail).transform;
-			if (commit) holdDrawer(workspace, closing);
-			else {
-				workspace.classList.add("workspace--settling");
-				workspace.style.setProperty("--work-offset", "0px");
-			}
+			workspace.classList.add("workspace--settling");
+			workspace.style.setProperty("--work-offset", commit ? (closing ? "-100%" : "100%") : "0px");
 			const done = async (complete: boolean) => {
+				// The touch shield lasts only as long as the slide itself.
+				workspace.classList.remove("workspace--settling");
 				try {
 					// A live terminal can keep this very screen mounted until detach resolves.
 					if (complete && commit && workspace.isConnected && !wideWorkspace()) await commit();
 				} finally {
 					workspace.style.removeProperty("--work-offset");
-					workspace.classList.remove("workspace--sliding", "workspace--settling");
+					workspace.classList.remove("workspace--sliding");
 					if (workspace.isConnected) restore?.();
 				}
 			};
