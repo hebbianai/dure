@@ -77,6 +77,11 @@ pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
 /// windows. An Enter then cleared the editor in 5–23 ms in both runs.
 const GEMINI_SETTLE: Duration = Duration::from_millis(150);
 
+/// InputPrompt inserts a newline until its 40 ms paste guard clears.
+/// Under CPU load a resumed brief still gained a newline at 190 ms.
+/// Allow ten timer intervals for this first paste, never another Enter.
+const GEMINI_RESUME_SETTLE: Duration = Duration::from_millis(400);
+
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
 pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
@@ -99,6 +104,8 @@ pub(super) struct SentMessage {
     /// A finished frame hid the editor, possibly before even the first
     /// draw. Its absence is not the unseen-message timeout.
     paused: bool,
+    /// Only the first paste on a resumed start gets the longer guard.
+    gemini_resume_brief: bool,
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
     /// What its prompt showed in the last complete frame drawn since, if that
@@ -164,8 +171,9 @@ pub(super) enum ExpectedPaste {
 pub struct DeferredPaste(ExpectedPaste);
 
 impl PasteEditor {
-    fn settle(self) -> Duration {
+    fn settle(self, sent: &SentMessage) -> Duration {
         match self {
+            Self::Gemini if sent.gemini_resume_brief => GEMINI_RESUME_SETTLE,
             Self::Gemini => GEMINI_SETTLE,
             // Hermes v1.1.2 resolves pastes asynchronously. Count from the
             // matching redraw, including the expansion hint for a token.
@@ -229,11 +237,6 @@ impl PasteEditor {
                 format!("[Pasted Content {chars} chars]").into_boxed_str(),
             ))
         })
-    }
-
-    /// Only Gemini needs the launch editor's separate startup grace.
-    pub(super) fn waits_for_startup_editor(self) -> bool {
-        self == Self::Gemini
     }
 
     pub(super) fn queued(self, replay: &TerminalReplay) -> bool {
@@ -304,10 +307,12 @@ impl TerminalReplay {
     pub(super) fn paste_editor(&self) -> Option<PasteEditor> {
         let provider = match &self.provider_conversation_identity {
             Some(identity) => AgentProvider::from_id(&identity.provider_id),
-            None => self
-                .current_agent_provider()
-                .or_else(|| self.start_hold.provider())
-                .or(self.launch_editor),
+            None => self.current_agent_provider().or_else(|| {
+                self.launch_provider.filter(|provider| {
+                    self.start_held()
+                        || matches!(provider, AgentProvider::Hermes | AgentProvider::Goose)
+                })
+            }),
         };
         match provider? {
             AgentProvider::Gemini => Some(PasteEditor::Gemini),
@@ -423,6 +428,7 @@ impl TerminalReplay {
         self.sent_message = Some(SentMessage {
             expected,
             paused: false,
+            gemini_resume_brief: write == SubmitWrite::Brief && self.gemini_resume.is_some(),
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
@@ -504,15 +510,10 @@ impl TerminalReplay {
                 sent.expected = Some(ExpectedPaste::Exact(label));
             }
             sent.paused = provider.is_some() && line.is_none();
-            // A PTY read can end midway through a redraw, even after a
-            // match. Keep the original writer's reservation until its
-            // deadline. Only a fresh, settled match permits its Enter.
-            // OpenClaude already received Enter, so a clear after any
-            // occupied line ends recovery. Keep its bound label across
-            // redraws but revoke a claim until that same label settles.
-            let deferred = matches!(sent.enter, HostEnter::Deferred { .. });
-            let occupied = line == Some(MessageLine::Different) && !deferred;
-            let replaced = occupied && provider != Some(PasteEditor::OpenClaude);
+            // A PTY read can end midway through a Hermes redraw. Only
+            // the original writer may finish it after a fresh settled match.
+            let replaced = line == Some(MessageLine::Different)
+                && !matches!(sent.expected, Some(ExpectedPaste::Hermes { .. }));
             if provider.is_some() && (sent.line != line || reading) {
                 sent.stands_since = None;
                 if replaced || (line == Some(MessageLine::Empty) && (sent.shown || reading)) {
@@ -523,7 +524,7 @@ impl TerminalReplay {
             }
             sent.line = line;
             sent.reading = reading;
-            sent.shown |= occupied || matches!(line, Some(MessageLine::Text { .. }));
+            sent.shown |= replaced || matches!(line, Some(MessageLine::Text { .. }));
             sent.stands_since = match line {
                 Some(MessageLine::Text { .. } | MessageLine::Different) => {
                     sent.stands_since.or(Some(now))
@@ -659,7 +660,8 @@ impl TerminalReplay {
     fn message_settled(&self, now: Instant, since: Option<Instant>) -> bool {
         let wait = self
             .paste_editor()
-            .map_or(LEFT_MESSAGE_SETTLE, PasteEditor::settle);
+            .zip(self.sent_message.as_ref())
+            .map_or(LEFT_MESSAGE_SETTLE, |(editor, sent)| editor.settle(sent));
         since.is_some_and(|since| now.saturating_duration_since(since) >= wait)
     }
 
@@ -702,7 +704,7 @@ impl TerminalReplay {
         // A Python entry point need not be visible as an agent to process
         // inspection. Only the original writer may finish such a launch's
         // paste, with the same live editor and no intervening dialog.
-        let launched_hermes = self.launch_editor == Some(AgentProvider::Hermes)
+        let launched_hermes = self.launch_provider == Some(AgentProvider::Hermes)
             && !self.has_agent_runtime_state()
             && matches!(sent.enter, HostEnter::Deferred { .. })
             && matches!(sent.expected, Some(ExpectedPaste::Hermes { .. }))

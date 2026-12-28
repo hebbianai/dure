@@ -399,8 +399,9 @@ pub fn sync_folder(folder: &Path) -> io::Result<()> {
     return File::open(folder)?.sync_all();
     #[cfg(windows)]
     {
-        // Windows syncs what is open for writing.
-        open_without_following(folder, OpenOptions::new().write(true))?.sync_all()
+        // The no-follow check reads the directory's attributes before
+        // FlushFileBuffers uses its write access.
+        open_without_following(folder, OpenOptions::new().read(true).write(true))?.sync_all()
     }
 }
 

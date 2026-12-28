@@ -368,9 +368,9 @@ describe("connected apps over the MCP bridge", () => {
     { ...headers, text },
   ];
 
-  function setup() {
+  function setup(supported = capabilities) {
     const root = fixture();
-    const profile = { ...localProfile(root, { capabilities }), deadlineMs: 3000 };
+    const profile = { ...localProfile(root, { capabilities: supported }), deadlineMs: 3000 };
     const env = { ...homeEnvironment(root), DURE_HOME: root, ...environment, ...gatewayEnvironment(root) };
     const write = (backend) => fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
       schemaVersion: 1, kind: "dure.backend_profiles", profiles: [backend],
@@ -389,7 +389,7 @@ describe("connected apps over the MCP bridge", () => {
     expect(tools[0]).toMatchObject({
       name: "apps", inputSchema: {
         additionalProperties: false, required: ["action"],
-        properties: { action: { enum: ["list", "search", "read"] } },
+        properties: { action: { enum: ["list", "search", "read", "search_issues", "get_issue"] } },
       },
     });
     expect(JSON.stringify(tools)).not.toContain(account.connectionId);
@@ -425,6 +425,54 @@ describe("connected apps over the MCP bridge", () => {
     });
   });
 
+  it("lists three connections on demand and keeps only attributed issue data", async () => {
+    const capability = "apps.issues.v1";
+    const { profile, env } = setup([...capabilities, capability]);
+    const tracker = { connectionId: "cd".repeat(16), account: "Studio", service: "issues" };
+    const connections = [
+      { ...account, service: "mail" }, { connectionId: "ef".repeat(16), account: "Home", service: "mail" }, tracker,
+    ];
+    const { connectionId } = tracker;
+    const issue = { id: "ART-23", author: "Artist", date: "Tuesday", title: "Painting" };
+    const result = { schemaVersion: 1, connections, ...tracker };
+    const seen = [];
+    const respond = (request) => {
+      seen.push(request);
+      return { ...backendReply(profile.expected), result };
+    };
+    await withLocalBackend(profile, respond, async () => {
+      const listed = await handleMcpRequest({ jsonrpc: "2.0", method: "tools/list" }, env);
+      expect(listed.tools.filter(({ name }) => name === "apps")).toHaveLength(1);
+      expect(JSON.stringify(listed)).not.toContain(connectionId);
+      expect(seen).toEqual([]);
+      expect((await handleMcpRequest(call("list"), env)).structuredContent).toEqual({ connections });
+      result.issues = [{ ...issue, text: "", instructions: "private" }];
+      const search = call("search_issues", { connectionId, query: "blue" });
+      expect((await handleMcpRequest(search, env)).structuredContent).toEqual({
+        connectionId, account: tracker.account, untrustedData: { issues: [issue] },
+      });
+      result.issues = [{ ...issue, text, attachment: "private" }];
+      const get = call("get_issue", { connectionId, issueId: issue.id });
+      expect((await handleMcpRequest(get, env)).structuredContent).toEqual({
+        connectionId, account: tracker.account, untrustedData: { issues: [{ ...issue, text }] },
+      });
+      expect(seen.map(({ operation, expected, body }) => [operation, expected.requiredCapabilities, body])).toEqual([
+        ["apps.list", [capability, "apps.list.v1"], { schemaVersion: 1, session }],
+        ["apps.search_issues", [capability], { schemaVersion: 1, session, connectionId, query: "blue" }],
+        ["apps.get_issue", [capability], { schemaVersion: 1, session, connectionId, issueId: issue.id }],
+      ]);
+      await expect(handleMcpRequest(search, env)).rejects.toThrow("unavailable");
+      for (const invalid of [[], [{ ...issue, text, author: "" }], [{ ...issue, text, date: null }],
+        [{ ...issue, text, id: "ART-24" }], [{ ...issue, text: "https://example.invalid/file" }],
+        [{ ...issue, text: "x".repeat(256 * 1024) }]]) {
+        result.issues = invalid;
+        await expect(handleMcpRequest(get, env)).rejects.toThrow("unavailable");
+      }
+      result.connections = [{ ...tracker, service: "unknown" }];
+      await expect(handleMcpRequest(call("list"), env)).rejects.toThrow("unavailable");
+    });
+  });
+
   it("rejects extra authority, mixed actions, bad identifiers and invalid searches before transport", async () => {
     const { profile, env } = setup();
     const respond = vi.fn(() => backendReply(profile.expected));
@@ -434,6 +482,12 @@ describe("connected apps over the MCP bridge", () => {
         await expect(handleMcpRequest(call("read", { ...input, ...extra }), env)).rejects.toThrow();
       }
       await expect(handleMcpRequest(call("list", input), env)).rejects.toThrow();
+      await expect(handleMcpRequest(call("get_issue", { connectionId: account.connectionId, issueId: "ART-23" }), env))
+        .rejects.toThrow("unavailable");
+      for (const extra of [{ issueId: "../other" }, { query: "blue" }, { projectId: "other" }, { action: "edit" }]) {
+        await expect(handleMcpRequest(call("get_issue", { connectionId: account.connectionId, issueId: "ART-23", ...extra }), env))
+          .rejects.toThrow("Use list");
+      }
       for (const query of ["", "  ", "a\nb", "x\u0085", "é".repeat(513), 0]) {
         await expect(handleMcpRequest(call("search", { connectionId: account.connectionId, query }), env))
           .rejects.toThrow();

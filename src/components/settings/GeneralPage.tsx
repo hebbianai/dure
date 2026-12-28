@@ -1,4 +1,5 @@
 import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
+import { DictationModelSection } from "@/components/settings/DictationModelSection";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -38,6 +39,7 @@ export function InterfaceSettings() {
           </SelectField>
         </SettingRow>
       </SettingsSection>
+      <DictationModelSection />
       {showInterfaceSection && (
         <SettingsSection label={t("settings.general.section.interface")}>
           {interfaceMode.selectable && (

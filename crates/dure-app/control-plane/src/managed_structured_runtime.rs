@@ -8,6 +8,7 @@ use dure_app::{
     AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
     AgentTimelineStore, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
     WorkflowSessionGenerationV1,
 };
@@ -879,6 +880,7 @@ where
                     // never answered (#2512) now.
                     if !started
                         && running_provider_answered(attach_began)
+                        && !self.is_idle_older_opencode(&binding, &error).await
                         && self.launch_failures.keeps_running(
                             &binding.interaction_session_id,
                             &binding.runtime.runtime_generation,
@@ -951,6 +953,33 @@ where
         self.launch_failures.ready(&binding.interaction_session_id);
         self.watch_connection(Arc::clone(&slot), binding.clone(), bridge, handler);
         Ok(ManagedLaunchOutcome::Ready(Box::new(binding)))
+    }
+
+    /// Whether `error` refused an attach to the OpenCode server that Dure
+    /// 0.3.93 or older started for `binding`, whose driver speaks no ACP, and
+    /// no turn runs there. It has nothing to lose, so it is replaced at once.
+    /// It goes in 0.5.0.
+    async fn is_idle_older_opencode(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        error: &Error,
+    ) -> bool {
+        if self.configuration.provider.kind != ManagedProviderKind::OpenCode
+            || error.code != "handshake_failed"
+        {
+            return false;
+        }
+        let tail = self
+            .conversation_service
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 1,
+            })
+            .await;
+        matches!(tail, Ok(AgentTimelineReadV1::Page { page }) if page.active_turn.is_none())
     }
 
     fn watch_connection(
@@ -1535,7 +1564,7 @@ where
             Err(conflict())
         };
         if stopped.is_err() {
-            // OpenCode and Pi can't detach: their connection simply ends
+            // An ACP agent and Pi can't detach: their connection simply ends
             // here, and no watcher stops them for it.
             if let Some(detach) = attached.connection.detach() {
                 let _ = tokio::time::timeout(LET_GO_LIMIT, detach).await;

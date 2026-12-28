@@ -71,6 +71,19 @@ pub fn ends_turn(status: &ProgramStatusProjection) -> bool {
         .is_some_and(|app| RESTS_ONCE_ITS_TURN_IS_OVER.contains(&app))
 }
 
+/// How a row begins that `provider`'s program draws under every menu of its
+/// own, below its prompt, where it reports no status for the menu. Such a menu
+/// takes the keys: text goes to its search, and Enter takes the row it selects.
+///
+/// agy (1.6.4) opens one by itself at a usage limit, with "Add AI credits"
+/// selected, and says `working` or `error` meanwhile. `/model`, `/config` and
+/// its other panels end with the same row. The lists it completes a line from
+/// don't: the prompt has the keys there.
+#[must_use]
+pub fn menu_row(provider: &str) -> Option<&'static str> {
+    (provider == "antigravity").then_some("Keyboard: ")
+}
+
 /// agy accepts successive messages while a command runs, but reports no
 /// new provider step until the command returns. Only the durable Work
 /// sender opts into this queue.
@@ -116,6 +129,12 @@ mod tests {
             let status = status(ProgramStatusState::Blocked, Some(kind), app, message);
             assert_eq!(is_open_review(&status), review, "{app}: {message}");
         }
+    }
+
+    #[test]
+    fn only_agy_draws_a_known_row_under_its_menus() {
+        assert_eq!(menu_row("antigravity"), Some("Keyboard: "));
+        assert_eq!(menu_row("claude"), None);
     }
 
     /// What agy says while it works or asks ends nothing, nor does its error,

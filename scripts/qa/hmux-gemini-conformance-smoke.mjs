@@ -194,16 +194,27 @@ try {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   environment.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${server.address().port}`;
   await execute(gemini, ["extensions", "install", source, "--consent"], { env: environment, cwd: home, timeout: 30_000 });
+  const verifyHistory = (contents, expected) => {
+    const history = JSON.stringify(contents);
+    assert(history.includes("DURE_GEMINI_INITIAL"), "resumed model request needs original history");
+    assert(!history.includes("DURE_GEMINI_DECOY"), "newer decoy history must not leak into exact resume");
+    const messages = contents.flatMap(({ parts }) => parts.map(({ text }) => text))
+      .filter((text) => text?.startsWith("DURE_GEMINI_"));
+    assert.deepEqual(messages, [plans.initial.prompt, "DURE_GEMINI_OK_initial", ...expected],
+      "the complete original turn must precede the brief");
+  };
   let original;
   let decoy;
   for (const name of ["trust", "initial", "default", "auto_edit", "yolo", "repeat", "decoy", "resume",
-    ...(qualify ? ["tool_error", "model_error", "cancel", "cancel_partial"] : [])]) {
+    ...(qualify ? ["tool_error", "model_error", "cancel", "cancel_partial"] : []), "resume_no_hooks"]) {
     for (const file of ["stop-provider", "provider-child.json", "provider-exit.json", "provider-output.bin"]) {
       fs.rmSync(path.join(workspace, file), { force: true });
     }
+    const silent = name === "resume_no_hooks";
+    const resuming = name === "resume" || silent;
     const plan = plans[name] ?? plans[name === "tool_error" ? "yolo" : "initial"];
     assert.equal(plan.executable, "gemini");
-    assert.equal(plan.brief, name === "resume", "only a resume must defer its prompt to the Host");
+    assert.equal(plan.brief, resuming, "only a resume must defer its prompt to the Host");
     active = { name, eventOffset: readEvents().length,
       editPath: path.join(workspace, `${name}-edit.txt`), shellPath: path.join(workspace, `${name}-shell.txt`),
       shellStartedPath: path.join(workspace, `${name}-shell-started`),
@@ -218,8 +229,8 @@ try {
       assert.deepEqual(active.arguments.splice(index, 2), ["--prompt-interactive", plan.prompt]);
     }
     evidence.cases.push(active);
+    if (resuming) assert.deepEqual(active.arguments, ["--model", plan.model, "--resume", original.session_id]);
     if (name === "resume") {
-      assert.deepEqual(active.arguments, ["--model", plan.model, "--resume", original.session_id]);
       // Gemini finds the UUID in the header. Force the old and temporary
       // names apart even when both launches fall in the same minute.
       const originalPath = original.transcript_path;
@@ -230,15 +241,22 @@ try {
       assert(!fs.existsSync(active.renamedTranscript));
       fs.renameSync(originalPath, active.renamedTranscript);
     }
+    if (silent) {
+      active.renamedTranscript = evidence.cases.find((entry) => entry.name === "resume").renamedTranscript;
+      fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ ...settings, hooksConfig: { enabled: false } }));
+      // Keep npm's executable name for Host process inspection. Neither
+      // the extension nor the independent observer can identify this launch.
+      fs.symlinkSync(gemini, path.join(root, "gemini"));
+    }
     const request = Buffer.from(JSON.stringify({
       schema: "hmux-managed-create-v1", schemaVersion: 1,
       idempotencyKey: `native-gemini-${name}`, sessionId: `native-gemini-${name}`,
       workspaceId: "native-gemini-workspace", providerId: "gemini",
-      conversationIdentity: name === "resume" ? { providerId: "gemini", conversationId: original.session_id } : undefined,
+      conversationIdentity: resuming ? { providerId: "gemini", conversationId: original.session_id } : undefined,
       permissionMode: ["yolo", "tool_error"].includes(name) ? "bypass_approvals" : "default",
       providerCwd: workspace, initialRows: 40, initialColumns: 100,
       command: ["python3", path.join(repository, "scripts/qa/fixtures/native-provider-input-bridge.py"),
-        process.execPath, "--require", localOnly, gemini, ...active.arguments],
+        process.execPath, `--require=${localOnly}`, silent ? path.join(root, "gemini") : gemini, ...active.arguments],
     }));
     const frame = Buffer.alloc(4 + request.length);
     frame.writeUInt32BE(request.length); request.copy(frame, 4);
@@ -338,6 +356,33 @@ try {
       const sent = await command([...input, "--text", plan.prompt, "--fresh-agent-prompt-ms", "15000"]);
       active.launchReceipt = sent.receipt;
       assert.equal(sent.receipt.state, "written_to_pty");
+    }
+    if (silent) {
+      await waitFor(() => releaseModel, "resumed model request without hooks");
+      const [request] = streams();
+      assert(request.url.includes(`/models/${plan.model}:`));
+      verifyHistory(request.body.contents, [plans.resume.prompt, "DURE_GEMINI_OK_resume", plan.prompt]);
+      const release = releaseModel; releaseModel = undefined; release();
+      const reply = `DURE_GEMINI_OK_${name}`;
+      active.transcriptPath = active.renamedTranscript;
+      await waitFor(async () => (await screen()).includes(reply)
+        && fs.readFileSync(active.transcriptPath, "utf8").includes(reply), "silent response in the original transcript and terminal");
+      active.transcript = fs.readFileSync(active.transcriptPath, "utf8");
+      active.sessionId = JSON.parse(active.transcript.split("\n")[0]).sessionId;
+      assert.equal(active.sessionId, original.session_id);
+      const state = await current();
+      active.settled = state.agentRuntimeState;
+      assert.equal(state.providerConversationIdentity?.conversation_id, original.session_id);
+      assert.equal(state.providerConversationIdentity.source, "launch_request");
+      assert(active.settled);
+      assert.notEqual(active.settled.source, "provider_event");
+      assert.deepEqual(events(), []);
+      assert.equal(streams().length, 1);
+      active.passed = true;
+      await cleanup();
+      fs.writeFileSync(path.join(profile, "settings.json"), originalSettings);
+      console.log(`Gemini conformance: ${name} passed`);
+      continue;
     }
     const started = await waitFor(() => events().find((event) => event.hook_event_name === "SessionStart"), `${name}: session start`);
     active.sessionId = started.session_id;
@@ -455,13 +500,7 @@ try {
       assert.equal(ended.transcript_path, active.renamedTranscript, "the original transcript must receive the answer");
       assert(Date.parse(evidence.cases.find((entry) => entry.name === "decoy").startedAt)
         > Date.parse(evidence.cases.find((entry) => entry.name === "initial").startedAt), "the decoy must actually be newer");
-      const history = JSON.stringify(requests[0].body.contents);
-      assert(history.includes("DURE_GEMINI_INITIAL"), "resumed model request needs original history");
-      assert(!history.includes("DURE_GEMINI_DECOY"), "newer decoy history must not leak into exact resume");
-      const messages = requests[0].body.contents.flatMap(({ parts }) => parts.map(({ text }) => text))
-        .filter((text) => text?.startsWith("DURE_GEMINI_"));
-      assert.deepEqual(messages, [plans.initial.prompt, "DURE_GEMINI_OK_initial", plan.prompt],
-        "the complete original turn must precede the brief");
+      verifyHistory(requests[0].body.contents, [plan.prompt]);
       assert(active.transcript.includes("DURE_GEMINI_RESUME"));
       assert(active.transcript.includes("DURE_GEMINI_OK_resume"));
     }

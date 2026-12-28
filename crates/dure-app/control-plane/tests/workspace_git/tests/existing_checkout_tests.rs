@@ -1,44 +1,8 @@
 use super::*;
-use dure_app::{GitCheckoutCaptureRequestV1, GitCheckoutReferenceV1};
+use crate::source::workspace_git::tests::existing_checkout_tests::selected_checkout;
 use dure_git_checkout::{
-    GitCheckoutRemovalOperation, GitCheckoutRemovalRequestV1, capture_git_checkout_instance,
-    release_git_checkout_registration,
+    GitCheckoutRemovalOperation, GitCheckoutRemovalRequestV1, release_git_checkout_registration,
 };
-
-pub(crate) async fn selected_checkout(root: &Path) -> GitCheckoutReferenceV1 {
-    let root = root.canonicalize().unwrap();
-    let checkout = root.join("preexisting-checkout");
-    assert!(
-        git_output(
-            &root,
-            [
-                "worktree",
-                "add",
-                "-b",
-                "user/work",
-                checkout.to_str().unwrap(),
-                "HEAD"
-            ],
-            None,
-        )
-        .await
-        .unwrap()
-        .status
-        .success()
-    );
-    let instance = capture_git_checkout_instance(&GitCheckoutCaptureRequestV1 {
-        repository_path: root.to_str().unwrap().into(),
-        checkout_path: checkout.to_str().unwrap().into(),
-    })
-    .unwrap();
-    GitCheckoutReferenceV1 {
-        canonical_path: instance.canonical_path,
-        git_common_dir: instance.git_common_dir,
-        git_dir: instance.git_dir,
-        branch: "user/work".into(),
-        head: resolve_base_commit(&checkout, None).await.unwrap(),
-    }
-}
 
 async fn selected_request(root: &Path) -> WorkspaceAcquireRequest {
     let reference = selected_checkout(root).await;

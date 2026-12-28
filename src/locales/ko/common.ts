@@ -1,5 +1,6 @@
 /** 공유 카피의 한국어 카탈로그 — semantic ID가 키, 정본은 en/common.ts. */
 export const common: Record<string, string> = {
+	"common.gitForWindowsMissing": "Git for Windows가 없으므로 이 명령을 실행하려면 설치하세요.",
 	"common.backend.thisComputer": "이 컴퓨터",
 
 	"common.closePane": "pane 닫기",

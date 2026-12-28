@@ -829,7 +829,12 @@ fn an_unpublished_frame_stops_the_first_byte_even_over_a_visible_empty_editor() 
 #[test]
 fn a_python_hermes_launch_can_finish_a_guarded_paste_without_a_process_report() {
     let mut host = host(true);
-    host.expect_sender_editor(&fence(), "hermes").unwrap();
+    host.observe_provider_start(
+        &fence(),
+        Some(hmux_host::local_protocol::AgentProvider::Hermes),
+        None,
+    )
+    .unwrap();
     assert!(
         host.input_reserved_within(&fence(), hmux_host::terminal_replay::DraftGuardScope::Whole)
             .unwrap()

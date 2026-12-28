@@ -259,7 +259,7 @@ fn only_the_waiting_writer_can_finish_qwens_paste_after_a_complete_redraw() {
 }
 
 #[test]
-fn qwen_requires_an_empty_editor_and_waits_only_until_the_deadline() {
+fn qwen_requires_an_empty_editor_and_the_first_exact_label() {
     for original in ["unknown", "person", ""] {
         let mut replay = ready("qwen-code", 100, false);
         if original != "unknown" {
@@ -275,58 +275,10 @@ fn qwen_requires_an_empty_editor_and_waits_only_until_the_deadline() {
             &mut replay,
             &qwen(100, true, "[Pasted Content 3000 chars] #2", false, false),
         );
-        let id = id.unwrap();
-        let now = Instant::now();
-        assert_eq!(replay.deferred_enter(id, now + LATER), Some(false));
-        let expired = now + Duration::from_secs(10);
-        assert_eq!(replay.deferred_enter(id, expired), None);
-        replay
-            .ingest_output_at(&qwen(100, true, LABEL, false, false), expired)
-            .unwrap();
-        assert_eq!(replay.deferred_enter(id, expired + LATER), None);
-        assert!(!replay.claim_resubmit(expired + LATER));
-    }
-}
-
-#[test]
-fn qwen_restarts_the_settle_interval_after_each_partial_redraw() {
-    for key in [false, true] {
-        let mut replay = ready("qwen-code", 100, false);
-        draws(&mut replay, &qwen(100, true, "", false, false));
-        let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
-        let id = replay.record_deferred_paste(paste).unwrap();
-        let draft = qwen(100, true, LABEL, false, false);
-        let partial = qwen(100, true, "[Pasted Content 300", false, false);
-        let start = Instant::now();
-        replay.ingest_output_at(&partial, start).unwrap();
-        assert_eq!(replay.deferred_enter(id, start + LATER), Some(false));
-        replay.ingest_output_at(&draft, start + LATER).unwrap();
-        replay
-            .ingest_output_at(&partial, start + LATER + Duration::from_millis(70))
-            .unwrap();
-        let restored = start + 2 * LATER;
-        assert_eq!(replay.deferred_enter(id, restored), Some(false));
-        if key {
-            replay.record_controller_key_input();
-        }
-        replay.ingest_output_at(&draft, restored).unwrap();
-        if key {
-            assert_eq!(replay.deferred_enter(id, restored + LATER), None);
-        } else {
-            assert_eq!(
-                replay.deferred_enter(id, restored + Duration::from_millis(99)),
-                Some(false)
-            );
-            assert_eq!(
-                replay.deferred_enter(id, restored + Duration::from_millis(100)),
-                Some(true)
-            );
-            replay
-                .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
-                .unwrap();
-            assert_eq!(replay.deferred_enter(id, restored + LATER), None);
-        }
-        assert!(!replay.claim_resubmit(restored + LATER));
+        assert_eq!(
+            replay.deferred_enter(id.unwrap(), Instant::now() + LATER),
+            None
+        );
     }
 }
 
@@ -419,58 +371,6 @@ fn an_openclaude_label_cannot_change_its_number_after_a_claim() {
     );
     assert!(!replay.resubmit_admitted());
     assert!(!replay.claim_resubmit(Instant::now() + LATER));
-}
-
-#[test]
-fn openclaude_waits_through_partial_draws_without_changing_the_bound_label() {
-    for (text, partial, full, changed) in [
-        (SHORT, "Send one", SHORT, "Send one messag"),
-        (
-            SEVEN,
-            "[Pasted text #",
-            "[Pasted text #12 +6 lines]",
-            "[Pasted text #13 +6 lines]",
-        ),
-    ] {
-        let mut replay = sent(100, text, false, false);
-        let frame = |body| openclaude(100, &[body], false, false);
-        let start = Instant::now();
-        replay.ingest_output_at(&frame(partial), start).unwrap();
-        assert!(!replay.claim_resubmit(start + LATER));
-        replay
-            .ingest_output_at(&frame(full), start + LATER)
-            .unwrap();
-        assert!(replay.claim_resubmit(start + 2 * LATER));
-        replay
-            .ingest_output_at(&frame(changed), start + 2 * LATER)
-            .unwrap();
-        assert!(!replay.resubmit_admitted());
-        let restored = start + 3 * LATER;
-        assert!(!replay.claim_resubmit(restored));
-        replay.ingest_output_at(&frame(full), restored).unwrap();
-        assert!(!replay.claim_resubmit(restored + Duration::from_millis(149)));
-        assert!(replay.claim_resubmit(restored + Duration::from_millis(150)));
-        assert!(replay.resubmit_admitted());
-        replay
-            .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
-            .unwrap();
-        assert!(!replay.claim_resubmit(restored + LATER));
-    }
-}
-
-#[test]
-fn openclaude_cannot_recover_a_partial_paste_after_a_key_or_an_empty_prompt() {
-    for key in [false, true] {
-        let mut replay = sent(100, SHORT, false, false);
-        draws(&mut replay, &openclaude(100, &["Send one"], false, false));
-        if key {
-            replay.record_controller_key_input();
-        } else {
-            draws(&mut replay, &openclaude(100, &[""], false, false));
-        }
-        draws(&mut replay, &openclaude(100, &[SHORT], false, false));
-        assert!(!replay.claim_resubmit(Instant::now() + LATER));
-    }
 }
 
 #[test]
@@ -597,6 +497,7 @@ fn a_wrapped_localised_qwen_hint_is_empty_but_a_menu_is_not() {
             .replace("  Type your message or @path/to/file", wrong);
         draws(&mut replay, screen.as_bytes());
         assert!(replay.startup_editor_pending());
+        assert!(!replay.shows_startup_editor(AgentProvider::QwenCode));
         let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
         assert!(replay.record_deferred_paste(paste).is_none());
     }
@@ -614,6 +515,11 @@ fn a_qwen_hint_cannot_hide_text_at_the_cursor_or_a_draft_after_it() {
         let screen = frame.replace("  Type your message or @path/to/file", body);
         draws(&mut replay, screen.as_bytes());
         assert_eq!(replay.startup_editor_pending(), !empty, "{body:?}");
+        assert_eq!(
+            replay.shows_startup_editor(AgentProvider::QwenCode),
+            empty,
+            "{body:?}"
+        );
         let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
         assert_eq!(replay.record_deferred_paste(paste).is_some(), empty);
     }
@@ -754,6 +660,34 @@ fn hermes_frame(status: &str, body: &str, hint: bool) -> Vec<u8> {
 
 const READY: &str = " ─ ready │ gpt 4o │ 2 sessions ─ ~/room";
 const BUSY: &str = " ─ ヽ(>∀<☆)☆ ruminating…    · 0s │ gpt";
+
+#[test]
+fn goose_and_hermes_launchers_require_the_same_live_editor_as_the_writer() {
+    for (agent, other, frame) in [
+        (
+            AgentProvider::Goose,
+            AgentProvider::Hermes,
+            b"\x1b[?2004h> \x1b[2mEnter to send\x1b[0m\r\x1b[2C".to_vec(),
+        ),
+        (
+            AgentProvider::Hermes,
+            AgentProvider::Goose,
+            hermes_frame(READY, "Ask me anything…", false),
+        ),
+    ] {
+        let mut replay =
+            TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
+        replay.observe_provider_start(Some(agent), None);
+        assert!(replay.startup_editor_pending());
+        draws(&mut replay, &frame);
+        assert!(replay.shows_startup_editor(agent));
+        assert!(!replay.shows_startup_editor(other));
+        assert!(!replay.startup_editor_pending());
+        draws(&mut replay, DIALOG);
+        assert!(!replay.shows_startup_editor(agent));
+        assert!(replay.startup_editor_pending());
+    }
+}
 
 #[test]
 fn hermes_waits_for_the_session_then_for_the_exact_paste_and_its_hint() {

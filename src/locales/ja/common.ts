@@ -1,4 +1,5 @@
 export const common: Record<string, string> = {
+	"common.gitForWindowsMissing": "Git for Windows が見つからないため、このコマンドを実行するにはインストールしてください。",
 	"common.backend.thisComputer": "このコンピューター",
 
 	"common.closePane": "ペインを閉じる",

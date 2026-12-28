@@ -57,7 +57,6 @@ pub(crate) fn expected(launch: &Launch<'_>, status_relayed: bool) -> Option<Expe
     let prompts = launch.first_run_prompts.to_vec();
     let provider_state = launch.provider_state.clone();
     Some(ExpectedStart {
-        provider: hmux_host::local_protocol::AgentProvider::from_id(&provider_id),
         ends: if asks && status_relayed {
             StartEnd::ProgramStatus
         } else {

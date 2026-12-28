@@ -7,7 +7,7 @@ import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs"
 import { validProjectPath } from "./project-contract.mjs";
 import { shortIds } from "./short-id.mjs";
 import { CODEX_LOGIN_UNAVAILABLE } from "./spawn-credential-refusal.mjs";
-import { isScheduleChatRuntime, isScheduleRuntime, schedulePromptWait, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
+import { isScheduleChatRuntime, isScheduleRuntime, schedulePromptWait, scheduleRuntimeStatus, SCHEDULE_CLEANUP_CAPABILITY, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 
 // A schedule that records the interface its runs start on (`native_cli`).
 const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_preference_v1";
@@ -153,10 +153,17 @@ function validRun(value) {
   );
 }
 
-function validOccurrence(value, scheduleId) {
+function validCleanup(value) {
+  return record(value) && isDureDomainIdV1(value.agentId) && boundedText(value.name, 1024, SCHEDULE_TEXT) &&
+    (exactKeys(value, ["agentId", "name", "reason"]) && validReason(value.reason) ||
+      exactKeys(value, ["agentId", "name", "revision"]) && typeof value.revision === "string" && /^[a-f0-9]{64}$/.test(value.revision));
+}
+
+function validOccurrence(value, scheduleId, cleanup) {
   return (
     exactKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
       ...(value?.agentId === undefined ? [] : ["agentId"]),
+      ...(cleanup && validCleanup(value?.cleanup) ? ["cleanup"] : []),
       ...(value?.blockedReason === undefined ? [] : ["blockedReason"]),
       ...(value?.operationId === undefined ? [] : ["operationId"]),
       ...(value?.errorCode === undefined ? [] : ["errorCode"]),
@@ -180,7 +187,7 @@ function validOccurrence(value, scheduleId) {
   );
 }
 
-function parseBackendPayload(value, action, scheduleId) {
+function parseBackendPayload(value, action, scheduleId, cleanup) {
   if (!record(value) || value.schemaVersion !== SCHEDULE_CLIENT_SCHEMA_VERSION) {
     return { error: "backend_schedule_payload_invalid" };
   }
@@ -213,7 +220,7 @@ function parseBackendPayload(value, action, scheduleId) {
       !exactKeys(value, ["schemaVersion", "occurrences"]) ||
       !Array.isArray(value.occurrences) ||
       value.occurrences.length > MAX_SCHEDULE_OCCURRENCES ||
-      value.occurrences.some((item) => !validOccurrence(item, scheduleId))
+      value.occurrences.some((item) => !validOccurrence(item, scheduleId, cleanup))
     ) {
       return { error: "backend_schedule_payload_invalid" };
     }
@@ -389,6 +396,7 @@ export async function collectScheduleCommand(options = {}) {
           ...(includeRuntime ? [SCHEDULE_RUNTIME_CAPABILITY] : []),
           ...(agentTargets ? [SCHEDULE_AGENT_TARGET_CAPABILITY] : []),
           ...(progress ? [SCHEDULE_PROGRESS_CAPABILITY] : []),
+          ...(normalized.cleanup ? [SCHEDULE_CLEANUP_CAPABILITY] : []),
           ...(normalized.action === "put" && normalized.worktree?.kind === "project_root"
             ? ["schedule.worktree_project_root_v1"] : []),
           ...(normalized.action === "put" && normalized.interactionPreference !== undefined
@@ -413,6 +421,7 @@ export async function collectScheduleCommand(options = {}) {
     response.result,
     normalized.action,
     normalized.scheduleId,
+    normalized.cleanup,
   );
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);
@@ -518,6 +527,12 @@ export async function collectScheduleUpdate({
   }
   const current = await collectScheduleCommand({ ...request, action: "show", scheduleId });
   if (current.kind === "dure.schedules.error") return current;
+  if (current.schedule.agentPrompt && (changes.model !== undefined || changes.effort !== undefined)) {
+    return errorReport("put", "backend_schedule_request_invalid", Date.now(), 0, {
+      message: `${scheduleId} sends its prompt to an agent that exists, which keeps its own model and effort: ` +
+        "set takes no --model or --effort for it. Nothing was changed.",
+    });
+  }
   return collectScheduleCommand({
     ...request,
     ...scheduleUpdateCommand(current.schedule, changes),
@@ -532,12 +547,14 @@ export function scheduleCommandExitCode(report) {
 
 export function formatScheduleCommand(report) {
   if (report.kind === "dure.schedules.error") {
+    // What is wrong with the command's own words is said as that, not as an outage.
+    if (report.error.code === "backend_schedule_request_invalid" && report.error.message) return report.error.message;
     return `Dure schedules unavailable: ${report.error.remoteCode ?? report.error.code}`;
   }
   if (["dure.schedules.run_once", "dure.schedules.inspect"].includes(report.kind)) {
     const occurrence = report.occurrence;
     const session = occurrence.runtime?.session;
-    return `${occurrence.idempotencyKey} — ${occurrenceStatus(occurrence)}${session ? `\nSession: ${session.sessionId}\nWorkspace: ${session.workspaceId}` : ""}${report.resultMarkdown == null ? "" : `\n\n${report.resultMarkdown}`}`;
+    return `${occurrence.idempotencyKey} — ${occurrenceStatus(occurrence, report.source?.profileId)}${session ? `\nSession: ${session.sessionId}\nWorkspace: ${session.workspaceId}` : ""}${report.resultMarkdown == null ? "" : `\n\n${report.resultMarkdown}`}`;
   }
   if (report.kind === "dure.schedules.occurrences") {
     if (report.occurrences.length === 0) return "No Dure schedule occurrences.";
@@ -548,7 +565,7 @@ export function formatScheduleCommand(report) {
           item.scheduleId,
           item.trigger.kind,
           new Date(item.trigger.scheduledForMs ?? item.createdAtMs).toISOString(),
-          occurrenceStatus(item),
+          occurrenceStatus(item, report.source?.profileId),
           item.idempotencyKey,
           item.runtime?.session?.sessionId ?? "-",
           item.runtime?.session?.workspaceId ?? "-",
@@ -602,7 +619,7 @@ const PROVIDER_LOGIN_UNAVAILABLE = new Set([
 ]);
 
 /** Why a prompt for an agent that exists waits, as that agent stands now.
- * One that names a command is given the agent's ID. */
+ * One that names a command is given the agent's ID and the backend to name. */
 const PROMPT_WAITS = {
   providerWorking: "it is working",
   inputRequired: "it has a question open",
@@ -610,10 +627,10 @@ const PROMPT_WAITS = {
   signedOut: "it is signed out",
   providerError: "it is stopped at an error or a limit",
   turnFailed: "it is stopped at an error or a limit",
-  asleep: "it is asleep",
+  asleep: (agentId, backend) => `it is asleep; if it stays so, dure runs resume ${agentId} --confirm-restart${backend} wakes it`,
   antigravitySetup: "Antigravity's first setup is still open",
   loginAtLimit: "its login is at its usage limit",
-  couldNotStart: (agentId) => `it couldn't be started; dure runtime get ${agentId} says why`,
+  couldNotStart: (agentId, backend) => `it couldn't be started; dure runtime get ${agentId}${backend} says why`,
   providerStarting: "it is starting",
   exitedWithoutReport: "its terminal session has ended",
   runtimeUnavailable: "its runtime is changing or does not answer",
@@ -630,20 +647,21 @@ const PROMPT_FAILURES = {
 };
 
 /** Where a prompt for an agent that exists stands: it starts no Run. */
-function promptStatus(occurrence) {
+function promptStatus(occurrence, backendId) {
   const agent = `agent ${occurrence.agentId}`;
   if (occurrence.launchState === "started") return `Sent to ${agent}`;
   if (occurrence.launchState === "failed") {
     return PROMPT_FAILURES[occurrence.errorCode]?.(agent) ?? `Not sent to ${agent}: ${occurrence.errorCode}`;
   }
   const waits = PROMPT_WAITS[schedulePromptWait(occurrence.runtime)];
-  const why = typeof waits === "function" ? waits(occurrence.agentId) : waits;
+  const why = typeof waits === "function" ? waits(occurrence.agentId, backendId ? ` --backend ${backendId}` : "") : waits;
   return `Waiting for a turn of ${agent}${why ? `: ${why}` : ""}`;
 }
 
-/** One line on where an occurrence's launch, runtime and report stand. */
-export function occurrenceStatus(occurrence) {
-  if (occurrence.agentId !== undefined) return promptStatus(occurrence);
+/** One line on where an occurrence's launch, runtime and report stand. A
+ * command it names for an agent that exists selects `backendId`. */
+export function occurrenceStatus(occurrence, backendId) {
+  if (occurrence.agentId !== undefined) return promptStatus(occurrence, backendId);
   if (occurrence.run?.completed) return "Report received";
   const status = scheduleRuntimeStatus(occurrence.runtime);
   if (occurrence.blockedReason) {

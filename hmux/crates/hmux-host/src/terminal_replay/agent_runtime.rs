@@ -1,5 +1,5 @@
 use super::left_message::PasteEditor;
-use super::line_reading::{LineAnchor, PromptFrame};
+use super::line_reading::{Editor, LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::turnless_submit::SubmitWaitEnd;
 use super::{
@@ -1228,7 +1228,7 @@ impl TerminalReplay {
     /// Whether the keys are the person's, whatever they typed: the provider
     /// reports a question or approval prompt it has not moved past and the
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
-    /// (`terminal_dialog_open`), a first-run question the provider shows
+    /// (`dialog_holds_keys`), a first-run question the provider shows
     /// before it says anything may be on screen (`start_held`),
     /// what their last Enter opened may stand where the prompt was
     /// (`person_enter_holds_keys`), or the brief they started the agent with is
@@ -1237,7 +1237,7 @@ impl TerminalReplay {
     /// brief.
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
-            || self.terminal_dialog_open()
+            || self.dialog_holds_keys()
             || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
@@ -1783,10 +1783,22 @@ impl TerminalReplay {
     /// Text submitted as a prompt and anything admitted for a sender
     /// keep the stricter answer, whatever the program reports.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
+        if write != SubmitWrite::OrdinaryEnter {
+            return SubmittedInput::Prompt;
+        }
         let startup = self.before_startup_answer() && self.has_unsubmitted_controller_draft();
-        if !(write == SubmitWrite::OrdinaryEnter
-            && (startup || self.terminal_dialog_open() || self.start_held()))
+        // Without a report to settle the person's Enter, Gemini must
+        // actually show the question. A hook can be absent altogether,
+        // or the first editor can be up while we still expect the hook.
+        let dialog = if self.provider_start != ProviderStart::Ready
+            && self.is_gemini()
+            && !self.provider_reports_turns()
         {
+            !self.synchronized_update.is_open() && self.gemini_start_question()
+        } else {
+            self.terminal_dialog_open() || self.start_held()
+        };
+        if !startup && !dialog {
             return SubmittedInput::Prompt;
         }
         match &self.unsubmitted_controller_draft {
@@ -1919,38 +1931,73 @@ impl TerminalReplay {
         held_before && !self.held_agent_prompts.holds_any()
     }
 
-    /// SessionStart may precede the editor. Only the launch brief waits for
-    /// a first look at it. Ordinary input waits solely on evidence of a hold.
-    pub(super) fn startup_editor_pending(&self) -> bool {
-        if self
-            .paste_editor()
-            .is_some_and(PasteEditor::waits_for_startup_editor)
-        {
-            return self.provider_start != ProviderStart::Ready
-                && (self.synchronized_update.is_open()
-                    || !self.line_view.gemini_editor_settled(Instant::now())
-                    || self.editor_holds_input());
+    /// A launcher starts before its child can take input. Check the editor
+    /// both while waiting and immediately before writing the first byte.
+    pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
+        // Hermes parks a hidden cursor on its hint. Both readers check
+        // bracketed paste and synchronized updates at the write as well.
+        match agent {
+            AgentProvider::Hermes => {
+                return matches!(PasteEditor::Hermes.read(self), Some(Editor::Empty));
+            }
+            AgentProvider::Goose => {
+                return matches!(PasteEditor::Goose.read(self), Some(Editor::Empty));
+            }
+            _ => {}
         }
-        self.sender_editor_pending()
-            || (self
-                .provider_conversation_identity
-                .as_ref()
-                .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-                && !self.at_empty_qwen_editor())
+        !self.synchronized_update.is_open()
+            && self.terminal.cursor_visible()
+            && match agent {
+                // The same framed placeholder must prove the editor empty
+                // for both a launch brief and a later collapsed paste.
+                AgentProvider::QwenCode => self.at_empty_qwen_editor(),
+                _ => self
+                    .cursor_row()
+                    .is_ok_and(|row| row.at_launch_prompt(agent)),
+            }
+    }
+
+    /// The hook may run before folder trust is answered or after the editor
+    /// appears. Require that editor again when the writer takes the keys.
+    pub(super) fn startup_editor_pending(&self) -> bool {
+        if self.is_gemini() {
+            // Even after Ready the next frame may be opening a dialog
+            // between admission and the writer checking again.
+            return self.synchronized_update.is_open()
+                || self.line_view.gemini_brief_pending
+                || (self.provider_start != ProviderStart::Ready
+                    && (self.gemini_resume.is_some()
+                        || !self.line_view.gemini_editor_settled(Instant::now())
+                        || self.editor_holds_input()));
+        }
+        if self.sender_editor_pending() {
+            return true;
+        }
+        self.provider_conversation_identity
+            .as_ref()
+            .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
+            && !self.shows_startup_editor(AgentProvider::QwenCode)
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {
-        if self.provider_start != ProviderStart::Ready
-            && self
-                .paste_editor()
-                .is_some_and(PasteEditor::waits_for_startup_editor)
-        {
-            if self.synchronized_update.is_open() {
+        if self.is_gemini() {
+            if self.synchronized_update.is_open()
+                || (self.provider_start == ProviderStart::Ready && self.fresh_agent_prompt_consumed)
+            {
                 return;
             }
-            let empty = self.at_available_gemini_editor();
+            let question = self.gemini_start_question();
+            self.follow_held_brief_question(question, now);
+            let empty = !question && self.at_available_gemini_editor();
             let settled = self.line_view.observe_gemini_start(empty, now);
-            let drawn = !self.screen_contents().trim().is_empty();
+            // Time spent answering a question cannot settle the layout
+            // or prove the resumed history arrived.
+            let screen = if question {
+                String::new()
+            } else {
+                self.screen_contents()
+            };
+            let drawn = !empty && !screen.trim().is_empty();
             let overdue = match self.provider_start {
                 ProviderStart::Unreported => {
                     self.start_held()
@@ -1966,13 +2013,18 @@ impl TerminalReplay {
                         .seen_for(drawn, GEMINI_START_GRACE, now)
                         && now.saturating_duration_since(reported) >= GEMINI_START_GRACE
                 }
-                ProviderStart::Ready => false,
+                ProviderStart::Ready => {
+                    self.line_view
+                        .gemini_drawn
+                        .seen_for(drawn, GEMINI_START_GRACE, now)
+                }
             };
-            if (settled || (!empty && overdue))
-                && !self.editor_holds_input()
-                && !self.has_open_provider_prompt()
-                && !self.terminal_dialog_open()
-            {
+            self.line_view.gemini_brief_pending =
+                self.gemini_resume_pending(&screen, now) || (!empty && !overdue);
+            if self.provider_start == ProviderStart::Ready || self.line_view.gemini_brief_pending {
+                return;
+            }
+            if (settled || !empty) && !self.editor_holds_input() {
                 self.start_hold.end();
                 self.finish_provider_start(false);
             }

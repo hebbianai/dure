@@ -491,6 +491,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         [command] if command == hmux_client::CATALOG_CENSUS_WORKER_SUBCOMMAND => {
+            let _ = hmux_local_platform::parent_process::exit_with();
             serve_catalog_census(io::stdin().lock(), io::stdout().lock())?;
             Ok(())
         }
@@ -498,6 +499,7 @@ fn run() -> Result<()> {
             if discovery_flag == "--discovery-root"
                 && command == EXACT_DISCOVERY_WORKER_SUBCOMMAND =>
         {
+            let _ = hmux_local_platform::parent_process::exit_with();
             let catalog = LocalSessionCatalog::new(PathBuf::from(discovery_root));
             serve_exact_discovery_lookup(
                 &catalog,
@@ -2584,16 +2586,16 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     {
         session_host.observe_managed_shell_launch(&fence, provider)?;
     }
-    session_host.expect_sender_editor(&fence, &packet.provider_id)?;
     session_host.read_program_status_with(
         &fence,
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
             silenced: false,
+            menu_row: dure_provider_hooks::program_status::menu_row,
         },
     )?;
-    if let Some(start) = provider_start::expected(
+    let start = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,
             program: &packet.provider_program,
@@ -2606,9 +2608,12 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             },
         },
         true,
-    ) {
-        session_host.expect_start(&fence, start)?;
-    }
+    );
+    session_host.observe_provider_start(
+        &fence,
+        hmux_host::local_protocol::AgentProvider::from_id(&packet.provider_id),
+        start,
+    )?;
 
     let provider_wake = Arc::new(ProviderWake::default());
     let (termination_tx, termination_rx) = provider_stop_channel(&provider_wake);
