@@ -300,6 +300,19 @@ describe("durable Run commands", () => {
     expect(report).toMatchObject({ ok: true, runs: [{ recovery: "unknown", liveness: "unknown" }] });
     expect(formatRunsCommand(report)).toContain("\tunknown\tunknown\t");
   });
+  it.each(["claim", "run", undefined])("shows pull requests with source %s and keeps the backend JSON", async (source) => {
+    const f = fixture();
+    const pr = { number: 7, url: "https://github.com/example/app/pull/7", state: "opened", openedAtMs: 1000,
+      ...(source && { source }) };
+    f.entry.pullRequests = [pr];
+    const list = await collectRunsCommand({ ...f, opts: parseRunsOptions(["list", "--json"]) });
+    const show = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(formatRunsCommand(list, 3_601_000)).toContain("\t#7 opened");
+    expect(formatRunsCommand(show, 3_601_000)).toContain(`Pull request #7: opened 1h ago (${pr.url})`);
+    expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
+    expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
+    expect(RUNS_HELP).toContain("pullRequests[].source");
+  });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
     const f = fixture();
     const now = Date.UTC(2026, 11, 6, 12);

@@ -1200,6 +1200,7 @@ mod tests {
             serde_json::json!([{
                 "number": 12,
                 "url": "https://github.com/example/app/pull/12",
+                "source": "run",
                 "state": "merged",
                 "openedAtMs": 100,
                 "closedAtMs": 120,
@@ -1208,6 +1209,7 @@ mod tests {
                 "checks": {"state":"failed", "headCommit":"a".repeat(40), "atMs":160}
             }, {
                 "number": 14,
+                "source": "run",
                 "url": "https://github.com/example/app/pull/14",
                 "state": "closed",
                 "openedAtMs": 100,

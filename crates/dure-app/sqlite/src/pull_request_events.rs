@@ -103,6 +103,15 @@ impl SqliteDomainStore {
                         continue;
                     }
                 }
+                // Older backends select lifecycle events by indexed kind. Keep
+                // claim evidence out of their cleanup path, even for a URL
+                // already known to a Run. Event ids still deduplicate globally.
+                // Checks are shared by URL and never establish a link. Keep
+                // their existing kind so both partial indexes exclude them.
+                let kind = match event.source {
+                    dure_app::PullRequestSourceV1::Claim if event.checks.is_none() => "claim.pr",
+                    _ => event.kind.code(),
+                };
                 let inserted = sqlx::query(
                     "INSERT INTO pull_request_events \
                      (event_id, run_operation_id, kind, occurred_at_ms, event_json) \
@@ -110,7 +119,7 @@ impl SqliteDomainStore {
                 )
                 .bind(&event.event_id)
                 .bind(event.subject.run.as_str())
-                .bind(event.kind.code())
+                .bind(kind)
                 .bind(event.occurred_at_ms)
                 .bind(source)
                 .execute(&mut *connection)
@@ -180,7 +189,7 @@ impl SqliteDomainStore {
                  WHERE kind <> 'pr.checks' AND {subject}
              )
              SELECT sequence, event_json FROM pull_request_events INDEXED BY pull_request_events_url_kind_idx
-             WHERE kind IN ('pr.opened', 'pr.closed', 'pr.reopened', 'pr.merged')
+             WHERE kind IN ('pr.opened', 'pr.closed', 'pr.reopened', 'pr.merged', 'claim.pr')
                AND json_extract(event_json, '$.pullRequest.url') IN (SELECT url FROM urls)
              UNION ALL
              SELECT sequence, event_json FROM pull_request_events WHERE sequence IN (
@@ -267,6 +276,7 @@ impl SqliteDomainStore {
             })
             .map(|(row, agent_id, branch, checkout_path, git_common_dir)| {
                 Ok(BranchRunV1 {
+                    source: dure_app::PullRequestSourceV1::Run,
                     run: OperationIdV1::new(row.get::<String, _>("operation_id")).map_err(
                         |error| corrupt_identifier("agent_spawn_receipts.operation_id", error),
                     )?,
@@ -366,23 +376,25 @@ impl SqliteDomainStore {
         .map_err(delivery_error)
     }
 
-    /// Only the opening assigns an open PR to a Run. A check or reopening may
-    /// have a different subject on the same branch.
+    /// A Run follows its opening. A claimed branch follows its current
+    /// holder, even if an earlier holder recorded the opening.
     pub async fn check_recipient(
         &self,
         url: &str,
         head: &str,
+        claim_owner: Option<&AgentIdV1>,
     ) -> Result<Option<(AgentIdV1, i64)>, DomainStoreErrorV1> {
         sqlx::query_as::<_, (String, i64)>(
             "SELECT f.agent_id, coalesce(d.attempt,0) FROM agents_following_checks f
              LEFT JOIN pull_request_deliveries d ON d.url=?1 AND d.head_commit=?2
              WHERE f.agent_id = (
-               SELECT json_extract(event_json, '$.subject.agentId') FROM pull_request_events
-               WHERE event_id = 'pr.opened:' || ?1)
+               SELECT coalesce(?3, json_extract(event_json, '$.subject.agentId')) FROM pull_request_events
+               WHERE event_id = 'pr.opened:' || ?1 AND (kind='pr.opened' OR ?3 IS NOT NULL))
              AND coalesce(d.state,'') NOT IN ('told','uncertain','cancelled','withdrawing')",
         )
         .bind(url)
         .bind(head)
+        .bind(claim_owner.map(AgentIdV1::as_str))
         .fetch_optional(&self.pool)
         .await
         .map_err(delivery_error)?
@@ -453,6 +465,7 @@ impl SqliteDomainStore {
         sqlx::query(
             "INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state)
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT(url, head_commit) DO UPDATE SET state = excluded.state,
+               agent_id = CASE WHEN state='withdrawn' THEN excluded.agent_id ELSE agent_id END,
                attempt = attempt + (excluded.state = 'withdrawn')
              WHERE state <> excluded.state AND state NOT IN ('told','cancelled')
              AND NOT (state='queued' AND excluded.state IN ('retry','unavailable','waiting_agent'))
@@ -481,12 +494,32 @@ impl SqliteDomainStore {
             .bind(url).bind(head).bind(input).execute(&self.pool).await.map(|_|()).map_err(delivery_error)
     }
 
+    /// Waiting messages survive observer restarts. An old opening alone
+    /// cannot tell us whether the recipient still holds this branch.
+    pub async fn waiting_claim_deliveries(
+        &self,
+    ) -> Result<Vec<(AgentIdV1, String, String, String, bool)>, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, String, String, String, bool)>(
+            "SELECT d.agent_id, d.url, d.head_commit, json_extract(e.event_json,'$.pullRequest.headBranch'), d.state='queued'
+             FROM pull_request_deliveries d JOIN pull_request_events e ON e.event_id='pr.opened:' || d.url
+             WHERE e.kind='claim.pr' AND d.state IN ('waiting','waiting_agent','retry','unavailable','queued')"
+        ).fetch_all(&self.pool).await.map_err(delivery_error)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, url, head, branch, queued)| {
+                Some((AgentIdV1::new(id).ok()?, url, head, branch, queued))
+            })
+            .collect())
+    }
+
     pub async fn queued_check_deliveries(
         &self,
     ) -> Result<Vec<(AgentIdV1, String, String, i64, bool, Option<i64>)>, DomainStoreErrorV1> {
         let rows = sqlx::query_as::<_, (String, String, String, i64, bool, Option<i64>)>(
-            "SELECT d.agent_id, url, head_commit, attempt, d.state='withdrawing', r.created_at_ms
+            "SELECT d.agent_id, url, head_commit, attempt, d.state='withdrawing',
+                    CASE WHEN e.kind <> 'claim.pr' THEN r.created_at_ms END
              FROM pull_request_deliveries d LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id=d.agent_id
+             LEFT JOIN pull_request_events e ON e.event_id='pr.opened:' || d.url
              WHERE d.state IN ('queued','withdrawing')",
         ).fetch_all(&self.pool).await.map_err(delivery_error)?;
         Ok(rows
@@ -567,6 +600,34 @@ mod tests {
 
     fn run(id: &str) -> OperationIdV1 {
         OperationIdV1::new(id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_claim_merge_is_in_history_but_invisible_to_legacy_cleanup() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let mut merge = json!(event(PullRequestEventKindV1::Merged, 12, "spawn-1"));
+        merge["source"] = json!("claim");
+        let merge = serde_json::from_value(merge).unwrap();
+        store.record_pull_request_events(&[merge]).await.unwrap();
+        store.close().await;
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        let history = reopened
+            .pull_request_events_of_runs(&[run("spawn-1")])
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(json!(history[0].event)["source"], "claim");
+        // Older readers use these indexed kinds to select lifecycle history by URL.
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pull_request_events
+            WHERE kind IN ('pr.opened','pr.closed','pr.reopened','pr.merged')",
+        )
+        .fetch_one(&reopened.pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]
@@ -765,6 +826,7 @@ mod tests {
             changes.runs,
             [
                 BranchRunV1 {
+                    source: dure_app::PullRequestSourceV1::Run,
                     run: run("spawn-b"),
                     agent_id: AgentIdV1::new("agent-b").unwrap(),
                     branch: "agent/b".into(),
@@ -773,6 +835,7 @@ mod tests {
                     started_at_ms: 300,
                 },
                 BranchRunV1 {
+                    source: dure_app::PullRequestSourceV1::Run,
                     run: run("spawn-a"),
                     agent_id: AgentIdV1::new("agent-a").unwrap(),
                     branch: "agent/a".into(),

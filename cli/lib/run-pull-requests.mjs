@@ -78,7 +78,7 @@ export function pullRequestObservationLines(notices, nowMs) {
 
 /** What `dure runs --help` says about following. */
 export const FOLLOW_PR_HELP = `Follow-pr shows the agent's branch and open pull requests. It is off by default.
-On the agent's own branch, turn it on to tell the agent about failed checks and
+On a Run's branch or a claimed branch, turn it on to report failed checks and
 reviews by people who can push to the repository. Dure skips reviews by the
 pull request author and the GitHub account Dure uses. It includes failures
 and requests for changes that still stand. Use show to check other reviews

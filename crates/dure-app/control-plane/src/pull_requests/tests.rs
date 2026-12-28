@@ -21,12 +21,12 @@ use super::store::StoreFuture;
 use super::watch::tests::branch_run;
 use super::*;
 
-const T0: i64 = 1_796_515_200_000; // 2026-12-06T00:00:00Z
-const MINUTE: i64 = 60_000;
+pub(crate) const T0: i64 = 1_796_515_200_000; // 2026-12-06T00:00:00Z
+pub(crate) const MINUTE: i64 = 60_000;
 
 /// A host that answers from a script and remembers every request.
 #[derive(Default)]
-struct ScriptedForge {
+pub(crate) struct ScriptedForge {
     /// Pull requests by branch.
     pull_requests: Mutex<BTreeMap<String, Vec<HeadPullRequest>>>,
     /// Refusals by repository.
@@ -37,7 +37,7 @@ struct ScriptedForge {
 }
 
 impl ScriptedForge {
-    fn show(&self, branch: &str, pull_request: HeadPullRequest) {
+    pub(crate) fn show(&self, branch: &str, pull_request: HeadPullRequest) {
         self.pull_requests
             .lock()
             .unwrap()
@@ -52,7 +52,7 @@ impl ScriptedForge {
         };
     }
 
-    fn requests(&self) -> Vec<(PathBuf, Vec<String>)> {
+    pub(crate) fn requests(&self) -> Vec<(PathBuf, Vec<String>)> {
         std::mem::take(&mut self.requests.lock().unwrap())
     }
 }
@@ -140,6 +140,10 @@ impl CountedStore {
 }
 
 impl PullRequestStore for CountedStore {
+    fn branch_claims(&self, since_ms: i64) -> StoreFuture<'_, Vec<BranchRunV1>> {
+        self.store.branch_claims(since_ms)
+    }
+
     fn following_agents(&self) -> StoreFuture<'_, std::collections::BTreeSet<String>> {
         Box::pin(self.store.following_agents())
     }
@@ -178,7 +182,7 @@ impl PullRequestStore for CountedStore {
     }
 }
 
-fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
+pub(crate) fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
     HeadPullRequest {
         number,
         url: format!("https://github.com/example/app/pull/{number}"),
@@ -251,7 +255,7 @@ impl Backend {
     }
 }
 
-fn checked(state: &str, head: &str) -> HeadPullRequest {
+pub(crate) fn checked(state: &str, head: &str) -> HeadPullRequest {
     let mut pr = pull_request(12, None);
     pr.checks = Some(dure_source_control::forge::HeadPullRequestChecks {
         head_commit: head.into(),

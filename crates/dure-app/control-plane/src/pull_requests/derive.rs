@@ -110,13 +110,14 @@ pub(super) fn events(
             {
                 continue;
             }
-            let event = PullRequestEventV1::observed(
+            let mut event = PullRequestEventV1::observed(
                 kind,
                 reference.clone(),
                 owner(&watch.runs, occurred_at),
                 occurred_at,
                 observed_at_ms,
             );
+            event.source = watch.newest().source;
             // A fact the store would refuse (a URL that is not the pull
             // request's own) is left out rather than failing the others.
             if event.validate().is_ok() {

@@ -1,0 +1,453 @@
+use super::{goal_runtime_fixture, orchestration_backend_request};
+use crate::ServiceState;
+use crate::pull_requests::{
+    PassIo, PullRequestObserver, WATCH_WINDOW_MS, follow,
+    tests::{MINUTE, ScriptedForge, T0, checked, pull_request},
+};
+use dure_app::{AgentIdV1, DomainStore, WorkClaimPutRequestV1};
+use dure_app::{OperationIdV1, PullRequestEventRecordV1, listed_pull_request_facts};
+use dure_source_control::forge::MAX_HEAD_BRANCHES;
+use serde_json::{Value, json};
+use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+use std::collections::BTreeSet;
+use std::path::Path;
+use tempfile::TempDir;
+
+struct Fixture {
+    root: TempDir,
+    state: ServiceState,
+    db: SqlitePool,
+    forge: ScriptedForge,
+    observer: PullRequestObserver,
+    dir: String,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let (root, state) = goal_runtime_fixture().await;
+        for args in [
+            &["init", "-b", "main"][..],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(root.path())
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let db = SqlitePool::connect_with(
+            SqliteConnectOptions::new().filename(state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        let dir = dure_git_checkout::locate_checkout(root.path())
+            .unwrap()
+            .git_common_dir;
+        let fixture = Self {
+            root,
+            state,
+            db,
+            dir,
+            forge: ScriptedForge::default(),
+            observer: PullRequestObserver::default(),
+        };
+        fixture.run("coordinator-1", None).await;
+        fixture
+    }
+
+    async fn run(&self, agent: &str, branch: Option<&str>) {
+        let mut receipt =
+            json!({"plan":{"agentId":agent,"request":{"worktree":{"kind":"project_root"}}}});
+        if let Some(branch) = branch {
+            receipt["plan"]["request"]["worktree"] = json!({"kind":"dedicated","branch":branch});
+            receipt["checkoutRegistration"] =
+                json!({"instance":{"gitCommonDir": self.dir, "canonicalPath":self.root.path()}});
+        }
+        sqlx::query("INSERT INTO agent_spawn_receipts (operation_id,idempotency_key,plan_token,state,last_sequence,receipt_json,created_at_ms,updated_at_ms)
+            VALUES (?1,?1,'token','succeeded',1,?2,?3,?3)")
+            .bind(format!("run-{agent}")).bind(receipt.to_string()).bind(T0)
+            .execute(&self.db).await.unwrap();
+    }
+
+    async fn second_agent(&self, session: &str, workspace: Option<dure_app::WorkspaceIdV1>) {
+        let store = &self.state.store;
+        let first = AgentIdV1::new("coordinator-1").unwrap();
+        let mut agent = store.agent(&first).await.unwrap().unwrap();
+        agent.agent_id = AgentIdV1::new("second").unwrap();
+        if let Some(id) = workspace {
+            agent.workspace_id = id;
+        }
+        store.upsert_agent(&agent).await.unwrap();
+        let mut binding = store
+            .agent_checkpoint_binding_authority(&first)
+            .await
+            .unwrap()
+            .unwrap();
+        binding.binding.agent_id = agent.agent_id;
+        binding.binding.session_id = session.into();
+        binding.terminal_epoch = "second-terminal".into();
+        store
+            .upsert_agent_checkpoint_binding_authority(&binding)
+            .await
+            .unwrap();
+    }
+
+    fn claim(&self, branch: &str) -> Value {
+        json!({"holder":"coordinator-session","sessionId":"coordinator-session","workspaceId":"coordinator-workspace","repository":self.dir,"branch":branch})
+    }
+
+    async fn put(&self, claim: Value, at: i64) {
+        let request: WorkClaimPutRequestV1 =
+            serde_json::from_value(json!({"schemaVersion":1, "claim":claim})).unwrap();
+        self.state.store.put_work_claim(&request, at).await.unwrap();
+    }
+
+    async fn wake(&mut self, at: i64) -> Vec<String> {
+        self.observer
+            .wake(
+                &PassIo {
+                    store: self.state.store.as_ref(),
+                    forge: &self.forge,
+                    observations: self.state.pull_requests.observations(),
+                    exists: &|path| Path::new(path).is_dir(),
+                },
+                at,
+            )
+            .await
+            .unwrap();
+        let requests = self.forge.requests();
+        assert!(requests.len() <= 1);
+        requests
+            .into_iter()
+            .flat_map(|(dir, branches)| {
+                assert_eq!(dir, Path::new(&self.dir));
+                assert!(branches.len() <= MAX_HEAD_BRANCHES);
+                branches
+            })
+            .collect()
+    }
+
+    async fn history(&self) -> Vec<PullRequestEventRecordV1> {
+        self.state
+            .store
+            .pull_request_events_of_runs(&[OperationIdV1::new("run-coordinator-1").unwrap()])
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_claim_observes_an_existing_open_pr_once_across_restarts_and_keeps_its_history() {
+    let mut f = Fixture::new().await;
+    assert!(f.wake(T0).await.is_empty());
+    f.put(f.claim("topic"), T0 + 70 * MINUTE).await;
+    f.forge.show("topic", pull_request(12, None));
+    assert_eq!(f.wake(T0 + 71 * MINUTE).await, ["topic"]);
+    let history = f.history().await;
+    assert_eq!(history.len(), 1);
+    let facts = listed_pull_request_facts(&history, |_| true);
+    assert_eq!(json!(facts)[0]["source"], "claim");
+    assert_eq!(history[0].event.occurred_at_ms, T0 + 60 * MINUTE);
+    f.observer = PullRequestObserver::default();
+    f.forge
+        .show("topic", pull_request(12, Some("2026-12-06T02:00:00Z")));
+    f.wake(T0 + 121 * MINUTE).await;
+    f.observer = PullRequestObserver::default();
+    assert!(f.wake(T0 + 122 * MINUTE).await.is_empty());
+    f.state
+        .store
+        .release_work_claim(&f.dir, "coordinator-session")
+        .await
+        .unwrap();
+    assert!(f.wake(T0 + 123 * MINUTE).await.is_empty());
+    assert_eq!(
+        f.history()
+            .await
+            .iter()
+            .map(|r| r.event.kind.code())
+            .collect::<Vec<_>>(),
+        ["pr.opened", "pr.merged"]
+    );
+}
+
+#[tokio::test]
+async fn a_run_wins_over_a_claim_in_one_bounded_rotation() {
+    let mut f = Fixture::new().await;
+    f.run("owner", Some("topic")).await;
+    f.put(f.claim("topic"), T0 + 1).await;
+    f.forge.show("topic", pull_request(7, None));
+    assert_eq!(f.wake(T0 + 61 * MINUTE).await, ["topic"]);
+    assert!(f.history().await.is_empty());
+    let events = f
+        .state
+        .store
+        .pull_request_events_of_agent(&AgentIdV1::new("owner").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        json!(listed_pull_request_facts(&events, |_| true))[0]["source"],
+        "run"
+    );
+    for i in 0..MAX_HEAD_BRANCHES {
+        f.run(&format!("other-{i}"), Some(&format!("topic-{i}")))
+            .await;
+    }
+    f.put(f.claim("mine"), T0 + 62 * MINUTE).await;
+    f.observer = PullRequestObserver::default();
+    let first = f.wake(T0 + 62 * MINUTE).await;
+    assert_eq!(first.len(), MAX_HEAD_BRANCHES);
+    assert!(first.contains(&"mine".into()));
+    let all: BTreeSet<_> = first
+        .into_iter()
+        .chain(f.wake(T0 + 63 * MINUTE).await)
+        .collect();
+    assert_eq!(all.len(), MAX_HEAD_BRANCHES + 2);
+}
+
+#[tokio::test]
+async fn only_the_newest_claim_owns_new_events_and_the_switch_stays_personal() {
+    let mut f = Fixture::new().await;
+    f.second_agent("other", None).await;
+    f.put(f.claim("topic"), T0).await;
+    f.forge.show("topic", pull_request(12, None));
+    f.wake(T0 + 61 * MINUTE).await;
+    let mut claim = f.claim("topic");
+    claim["holder"] = json!("other");
+    claim["sessionId"] = json!("other");
+    f.put(claim, T0 + 62 * MINUTE).await;
+    let other = AgentIdV1::new("second").unwrap();
+    f.state.store.follow_checks(&other, true).await.unwrap();
+    f.forge.show("topic", checked("FAILURE", &"a".repeat(40)));
+    assert_eq!(f.wake(T0 + 63 * MINUTE).await, ["topic"]);
+    let pending = f
+        .state
+        .pull_requests
+        .observations()
+        .failures
+        .pending(&f.state.store)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].agent, other);
+    f.forge
+        .show("topic", pull_request(12, Some("2026-12-06T02:00:00Z")));
+    f.wake(T0 + 121 * MINUTE).await;
+    let history = f.history().await;
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| (r.event.kind.code(), r.event.subject.agent_id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("pr.opened", "coordinator-1"),
+            ("pr.checks", "second"),
+            ("pr.merged", "second")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn branch_changes_start_a_new_watch_and_release_and_expiry_end_it() {
+    let mut f = Fixture::new().await;
+    f.put(f.claim("old"), T0).await;
+    assert_eq!(f.wake(T0 + MINUTE).await, ["old"]);
+    let changed = T0 + 130 * MINUTE;
+    f.put(f.claim("new"), changed).await;
+    f.forge
+        .show("new", pull_request(1, Some("2026-12-06T02:00:00Z")));
+    assert_eq!(f.wake(changed).await, ["new"]);
+    assert!(f.history().await.is_empty());
+    f.state
+        .store
+        .release_work_claim(&f.dir, "coordinator-session")
+        .await
+        .unwrap();
+    assert!(f.wake(changed + MINUTE).await.is_empty());
+    f.put(f.claim("again"), changed + 2 * MINUTE).await;
+    assert_eq!(
+        f.wake(changed + 2 * MINUTE + WATCH_WINDOW_MS).await,
+        ["again"]
+    );
+    assert!(
+        f.wake(changed + 13 * MINUTE + WATCH_WINDOW_MS)
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn only_a_unique_local_session_in_its_own_repository_can_add_a_branch() {
+    let mut f = Fixture::new().await;
+    for branch in ["(detached)", "trunk", "-x"] {
+        f.put(f.claim(branch), T0).await;
+        assert!(f.wake(T0).await.is_empty());
+    }
+    for field in ["branch", "sessionId", "workspaceId"] {
+        let mut claim = f.claim("missing");
+        claim["issue"] = json!("1290");
+        claim.as_object_mut().unwrap().remove(field);
+        f.put(claim, T0).await;
+        assert!(f.wake(T0).await.is_empty());
+    }
+    let other = Fixture::new().await;
+    let mut foreign = f.claim("foreign");
+    foreign["repository"] = json!(other.dir);
+    foreign["worktree"] = json!(other.root.path());
+    f.put(foreign, T0).await;
+    assert!(f.wake(T0).await.is_empty());
+    f.put(f.claim("here"), T0).await;
+    assert_eq!(f.wake(T0).await, ["here"]);
+    f.second_agent("coordinator-session", None).await;
+    assert!(f.wake(T0 + MINUTE).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_agent_or_missing_folder_ends_the_watch_even_with_an_open_pr() {
+    for missing in [true, false] {
+        let mut f = Fixture::new().await;
+        f.put(f.claim("topic"), T0).await;
+        f.forge.show("topic", pull_request(12, None));
+        assert_eq!(f.wake(T0 + 61 * MINUTE).await, ["topic"]);
+        if missing {
+            sqlx::query("UPDATE workspaces SET root_path=?1")
+                .bind(f.root.path().join("gone").to_str())
+                .execute(&f.db)
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("INSERT OR IGNORE INTO agent_runtime_selections(agent_id,schema_version,provider_id,interaction_profile,revision,selection_json,updated_at_ms) VALUES ('coordinator-1',1,'provider.codex','native_cli',1,'{}',1)").execute(&f.db).await.unwrap();
+            sqlx::query(r#"INSERT INTO agent_runtime_closes(operation_id,idempotency_key,agent_id,state,journal_revision,record_json,removal_json,created_at_ms,updated_at_ms)
+                VALUES ('remove','remove','coordinator-1','stopped',2,'{"intent":{"source":{"revision":1}}}','{}',1,1)"#).execute(&f.db).await.unwrap();
+        }
+        assert!(f.wake(T0 + 62 * MINUTE).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn follow_accepts_a_claim_and_drops_the_failure_on_release_or_replacement() {
+    for release in [true, false] {
+        let mut f = Fixture::new().await;
+        let now = crate::now_ms().unwrap();
+        f.put(f.claim("topic"), now).await;
+        let mut request = orchestration_backend_request(&f.state, "follow", "", Value::Null);
+        request.operation = follow::GET.into();
+        request.expected.required_capabilities = vec![follow::CAPABILITY.into()];
+        request.body = json!({"schemaVersion":1,"agentId":"coordinator-1"});
+        assert_eq!(
+            follow::dispatch(&f.state, &request).await.unwrap()["canFollow"],
+            true
+        );
+        request.operation = follow::SET.into();
+        request.body["followChecks"] = json!(true);
+        assert_eq!(
+            follow::dispatch(&f.state, &request).await.unwrap()["followChecks"],
+            true
+        );
+        f.forge.show("topic", checked("FAILURE", &"b".repeat(40)));
+        assert_eq!(f.wake(now).await, ["topic"]);
+        let due = f
+            .state
+            .pull_requests
+            .observations()
+            .failures
+            .pending(&f.state.store)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        let delivery = &due[0];
+        assert!(
+            f.state
+                .pull_requests
+                .observations()
+                .failures
+                .current(&f.state.store, delivery)
+                .await
+                .unwrap()
+        );
+        delivery.record(&f.state, "waiting").await.unwrap();
+        if release {
+            f.state
+                .store
+                .release_work_claim(&f.dir, "coordinator-session")
+                .await
+                .unwrap();
+        } else {
+            f.put(f.claim("different"), now + 1).await;
+        }
+        f.wake(now + 2).await;
+        let failures = &f.state.pull_requests.observations().failures;
+        assert!(!failures.current(&f.state.store, delivery).await.unwrap());
+        failures.pass(&f.state).await.unwrap();
+        assert_eq!(
+            f.state
+                .store
+                .check_delivery(&delivery.url, &"b".repeat(40))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("withdrawn")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_claim_cannot_borrow_an_agent_from_another_project() {
+    use dure_app::{ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1};
+    let mut f = Fixture::new().await;
+    let other = Fixture::new().await;
+    let store = &f.state.store;
+    let project_id = ProjectIdV1::new("other").unwrap();
+    let workspace_id = WorkspaceIdV1::new("other").unwrap();
+    let root_path = other.root.path().to_string_lossy().into_owned();
+    store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: root_path.clone(),
+            display_name: "Other".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: workspace_id.clone(),
+            project_id,
+            root_path,
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    f.second_agent("other", Some(workspace_id)).await;
+    let mut claim = f.claim("topic");
+    claim["sessionId"] = json!("other");
+    f.put(claim, T0).await;
+    assert!(f.wake(T0).await.is_empty());
+    f.put(f.claim("local"), T0 + 1).await;
+    assert_eq!(f.wake(T0 + 1).await, ["local"]);
+}
+
+#[tokio::test]
+async fn refreshing_the_same_branch_preserves_its_start_and_a_new_branch_uses_its_own() {
+    let mut f = Fixture::new().await;
+    f.put(f.claim("topic"), T0).await;
+    assert_eq!(f.wake(T0).await, ["topic"]);
+    f.put(f.claim("topic"), T0 + 130 * MINUTE).await;
+    f.forge
+        .show("topic", pull_request(1, Some("2026-12-06T02:00:00Z")));
+    f.wake(T0 + 131 * MINUTE).await;
+    assert_eq!(f.history().await.len(), 2);
+    f.put(f.claim("next"), T0 + 132 * MINUTE).await;
+    assert_eq!(f.wake(T0 + 132 * MINUTE).await, ["next"]);
+}

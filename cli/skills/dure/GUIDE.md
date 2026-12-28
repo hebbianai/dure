@@ -356,6 +356,8 @@ notification policy.
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
 30 days and records when a pull request opened, closed, reopened or merged.
+It also watches a branch claimed in the agent's local repository for up to
+30 days after the last claim update, and a merge there never triggers removal.
 Checks first appear when they pass or fail on an open pull request. Dure
 keeps the last result and its commit until it sees another result or sees
 checks running again. A push with no check rollup adds no event.
@@ -370,7 +372,7 @@ one line saying why.
 Use `dure runs follow-pr NAME` to see the agent's branch, open pull requests
 and whether following is on. It starts off. Add `on` to start, even before a
 pull request opens, or `off` to stop and cancel waiting messages. The agent
-needs its own branch. Dure skips the default branch once GitHub identifies it.
+needs a Run branch or an active branch claim. Dure skips the default branch once GitHub identifies it.
 `follow-checks` is another name for the same switch. Older backends follow
 checks only (`reviewsSupported: false` in the command's JSON).
 

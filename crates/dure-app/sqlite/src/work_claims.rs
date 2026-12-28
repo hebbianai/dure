@@ -42,6 +42,71 @@ async fn repository_claims_on(
 }
 
 impl SqliteDomainStore {
+    /// Match the current Hmux session and workspace exactly as session_agent
+    /// does, before filtering by folder or removal. A second match disqualifies
+    /// both. The caller must resolve the registered folder and compare its
+    /// common directory before using any of these candidates.
+    pub async fn branch_claim_candidates(
+        &self,
+        since_ms: i64,
+        runtime_kind: &str,
+    ) -> Result<Vec<dure_app::BranchRunV1>, DomainStoreErrorV1> {
+        use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
+        use crate::checkpoint_bindings::AUTHORITY_TABLES;
+        use dure_app::{AgentIdV1, BranchRunV1, OperationIdV1, PullRequestSourceV1};
+        use sha2::{Digest, Sha256};
+        use sqlx::Row;
+
+        let query = format!(
+            r#"
+            SELECT c.repository, json_extract(c.record_json,'$.claim.branch') AS branch,
+                   json_extract(c.record_json,'$.updatedAtMs') AS updated,
+                   a.agent_id, w.root_path, r.operation_id
+            FROM work_claims c
+            JOIN agents a ON a.agent_id = (
+                SELECT min(sb.agent_id) FROM {AUTHORITY_TABLES}
+                WHERE sb.runtime_kind_id = ?2
+                  AND sb.session_id = json_extract(c.record_json,'$.claim.sessionId')
+                  AND authority.runtime_workspace_id = json_extract(c.record_json,'$.claim.workspaceId')
+                HAVING count(*) = 1
+            )
+            JOIN workspaces w ON w.workspace_id = a.workspace_id
+            LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id = a.agent_id AND r.state = 'succeeded'
+            LEFT JOIN agent_runtime_selections selections ON selections.agent_id = a.agent_id
+            WHERE json_extract(c.record_json,'$.updatedAtMs') >= ?1
+              AND json_extract(c.record_json,'$.claim.branch') IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes closes
+                  WHERE {EFFECTIVE_CLOSE} AND {REMOVAL_OWNS_CLOSE})
+            ORDER BY updated DESC, a.agent_id, c.repository, c.holder"#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(query))
+            .bind(since_ms)
+            .bind(runtime_kind)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| map_sqlx("read_branch_claims", e))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let agent_id = AgentIdV1::new(row.get::<String, _>("agent_id")).ok()?;
+                // App-launched Agents have no Run. Give their events a stable
+                // subject key without creating a Run or a spawn receipt.
+                let key = row
+                    .get::<Option<String>, _>("operation_id")
+                    .unwrap_or_else(|| format!("claim:{:x}", Sha256::digest(agent_id.as_str())));
+                Some(BranchRunV1 {
+                    source: PullRequestSourceV1::Claim,
+                    run: OperationIdV1::new(key).ok()?,
+                    agent_id,
+                    checkout_path: row.get("root_path"),
+                    git_common_dir: row.get("repository"),
+                    branch: row.get("branch"),
+                    started_at_ms: row.get("updated"),
+                })
+            })
+            .collect())
+    }
+
     /// Replace the holder's claim in its repository and report the other
     /// claims it overlaps, read in the same transaction as the write.
     pub async fn put_work_claim(

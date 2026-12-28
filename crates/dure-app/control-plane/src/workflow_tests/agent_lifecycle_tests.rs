@@ -878,3 +878,55 @@ async fn pull_request_outside_review_is_for_a_person_and_removal_stops_pending_r
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_claim_merge_never_removes_the_agent_or_its_folder_even_beside_a_run_opening() {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let (chat, _) = chat_agent(&state, "claimed", "Claimed", "conv-claimed", "int-claimed").await;
+    let agent = &chat.binding.agent_id;
+    lifecycle_request(
+        &state,
+        agent_lifecycle::PUT_OPERATION,
+        json!({"schemaVersion":1,"agentId":agent,"mode":"ephemeral"}),
+    )
+    .await
+    .unwrap();
+    stop_and_keep_agent(&state, agent).await;
+    let file = root.path().join("work");
+    fs::write(&file, "kept").unwrap();
+    let now = now_ms().unwrap();
+    let merged = now - DEFAULT_AUTO_REMOVE_AFTER_MERGE_MS as i64;
+    for number in [1, 2] {
+        let mut event = json!(pr_event(
+            PullRequestEventKindV1::Merged,
+            agent,
+            "run",
+            number,
+            merged
+        ));
+        event["source"] = json!("claim");
+        let event = serde_json::from_value(event).unwrap();
+        let mut events = vec![event];
+        if number == 2 {
+            events.push(pr_event(
+                PullRequestEventKindV1::Opened,
+                agent,
+                "run",
+                number,
+                merged - 1,
+            ));
+        }
+        state
+            .store
+            .record_pull_request_events(&events)
+            .await
+            .unwrap();
+        assert_eq!(
+            agent_lifecycle::sweep_candidate_for_test(&state, agent, now).await,
+            agent_lifecycle::SweepOutcome::Skipped("pr_missing_or_unmerged")
+        );
+        assert!(!read_from(&state.store, agent).await.unwrap().is_removed());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
+    }
+}

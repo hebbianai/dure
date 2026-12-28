@@ -89,6 +89,21 @@ pub struct PullRequestRefV1 {
     pub head_branch: String,
 }
 
+/// Why a pull request is associated with an Agent. Older events are Run-owned.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullRequestSourceV1 {
+    #[default]
+    Run,
+    Claim,
+}
+
+impl PullRequestSourceV1 {
+    fn is_run(&self) -> bool {
+        *self == Self::Run
+    }
+}
+
 /// Whose branch it is.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -106,6 +121,8 @@ pub struct PullRequestEventV1 {
     pub evidence: PullRequestEvidenceV1,
     pub pull_request: PullRequestRefV1,
     pub subject: PullRequestEventSubjectV1,
+    #[serde(default, skip_serializing_if = "PullRequestSourceV1::is_run")]
+    pub source: PullRequestSourceV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<PullRequestChecksV1>,
     /// When it happened, by the host's clock. A check rollup has no time
@@ -132,6 +149,7 @@ impl PullRequestEventV1 {
             evidence: PullRequestEvidenceV1::Observed,
             pull_request,
             subject,
+            source: PullRequestSourceV1::Run,
             checks: None,
             occurred_at_ms,
             observed_at_ms,
@@ -267,6 +285,8 @@ pub struct PullRequestCheckFactV1 {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestFactV1 {
+    #[serde(default)]
+    pub source: PullRequestSourceV1,
     pub number: u64,
     pub url: String,
     pub state: PullRequestStateV1,
@@ -290,17 +310,25 @@ pub fn listed_pull_request_facts(
     belongs_to: impl Fn(&PullRequestEventSubjectV1) -> bool,
 ) -> Vec<PullRequestFactV1> {
     let events = history.iter().map(|record| &record.event);
-    let urls: std::collections::BTreeSet<_> = events
-        .clone()
-        .filter(|event| {
-            matches!(
-                event.kind,
-                PullRequestEventKindV1::Opened | PullRequestEventKindV1::Merged
-            ) && belongs_to(&event.subject)
-        })
-        .map(|event| &event.pull_request.url)
-        .collect();
-    pull_request_facts(events.filter(|event| urls.contains(&event.pull_request.url)))
+    let mut sources = std::collections::BTreeMap::new();
+    for event in events.clone().filter(|event| {
+        matches!(
+            event.kind,
+            PullRequestEventKindV1::Opened | PullRequestEventKindV1::Merged
+        ) && belongs_to(&event.subject)
+    }) {
+        let source = sources
+            .entry(&event.pull_request.url)
+            .or_insert(event.source);
+        *source = (*source).min(event.source);
+    }
+    // State follows the URL, attribution follows the listing's subject.
+    let mut facts =
+        pull_request_facts(events.filter(|event| sources.contains_key(&event.pull_request.url)));
+    for fact in &mut facts {
+        fact.source = sources[&fact.url];
+    }
+    facts
 }
 
 /// Keep the latest host time of each lifecycle kind. Checks follow append
@@ -315,6 +343,7 @@ pub fn pull_request_facts<'a>(
         let fact = facts
             .entry((pr.number, &pr.url))
             .or_insert_with(|| PullRequestFactV1 {
+                source: event.source,
                 number: pr.number,
                 url: pr.url.clone(),
                 state: PullRequestStateV1::Opened,
@@ -357,9 +386,10 @@ pub fn pull_request_facts<'a>(
     facts.into_values().collect()
 }
 
-/// A Run that was given its own branch, as the observer watches it.
+/// One source of a branch in the pull request watch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BranchRunV1 {
+    pub source: PullRequestSourceV1,
     pub run: OperationIdV1,
     pub agent_id: AgentIdV1,
     pub branch: String,
@@ -429,6 +459,41 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_link_keeps_its_source_when_a_different_run_merges_it() {
+        let mut opening = serde_json::json!(PullRequestEventV1::observed(
+            PullRequestEventKindV1::Opened,
+            pull_request(12),
+            subject(),
+            1,
+            2
+        ));
+        opening["source"] = serde_json::json!("claim");
+        let mut next = subject();
+        next.run = OperationIdV1::new("next").unwrap();
+        let history = [
+            PullRequestEventRecordV1 {
+                sequence: 1,
+                event: serde_json::from_value(opening).unwrap(),
+            },
+            PullRequestEventRecordV1 {
+                sequence: 2,
+                event: PullRequestEventV1::observed(
+                    PullRequestEventKindV1::Merged,
+                    pull_request(12),
+                    next.clone(),
+                    3,
+                    4,
+                ),
+            },
+        ];
+        for (owner, source) in [(subject(), "claim"), (next, "run")] {
+            let facts = listed_pull_request_facts(&history, |s| *s == owner);
+            assert_eq!(serde_json::json!(facts)[0]["source"], source);
+            assert_eq!(facts[0].state, PullRequestStateV1::Merged);
+        }
+    }
+
+    #[test]
     fn an_observed_event_is_recorded_under_its_kind_and_url() {
         let event = PullRequestEventV1::observed(
             PullRequestEventKindV1::Merged,
@@ -490,7 +555,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(facts).unwrap(),
             serde_json::json!([{
-                "number":12, "url":opened.pull_request.url, "state":"opened", "openedAtMs":1,
+                "source":"run", "number":12, "url":opened.pull_request.url, "state":"opened", "openedAtMs":1,
                 "checks":{"state":"passed","headCommit":head,"atMs":5}
             }])
         );
@@ -611,7 +676,7 @@ mod tests {
             serde_json::to_value(pull_request_facts(events.iter().rev())).unwrap(),
             serde_json::json!([{
                 "number": 12, "url": "https://github.com/example/app/pull/12",
-                "state": "merged", "openedAtMs": 10, "closedAtMs": 40,
+                "source": "run", "state": "merged", "openedAtMs": 10, "closedAtMs": 40,
                 "reopenedAtMs": 50, "mergedAtMs": 45
             }])
         );
@@ -646,6 +711,7 @@ mod tests {
             pull_request_facts(&events),
             [
                 PullRequestFactV1 {
+                    source: PullRequestSourceV1::Run,
                     number: 12,
                     url: "https://github.com/example/app/pull/12".into(),
                     state: PullRequestStateV1::Merged,
@@ -656,6 +722,7 @@ mod tests {
                     checks: None,
                 },
                 PullRequestFactV1 {
+                    source: PullRequestSourceV1::Run,
                     number: 20,
                     url: "https://github.com/example/app/pull/20".into(),
                     state: PullRequestStateV1::Opened,
