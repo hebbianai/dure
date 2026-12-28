@@ -84,6 +84,32 @@ pub fn menu_row(provider: &str) -> Option<&'static str> {
     (provider == "antigravity").then_some("Keyboard: ")
 }
 
+/// How the menus begin that agy (1.6.4) opens by itself at a usage limit.
+const LIMIT_MENU_TITLES: [&str; 3] = [
+    "Quota limit reached",
+    "Out of AI credits",
+    "Upgrade to keep going",
+];
+
+/// Whether `screen` shows a menu the provider's program opened by itself at
+/// a usage limit: below its prompt, a row that begins as one of those does and
+/// the row that ends every menu. Escape closes it, and the agent stays stopped
+/// at its prompt. Nothing here says so of a menu the person opened.
+#[must_use]
+pub fn limit_menu_open(provider: &str, screen: &str) -> bool {
+    let Some(last_row) = menu_row(provider) else {
+        return false;
+    };
+    let below_prompt = || {
+        screen
+            .lines()
+            .rev()
+            .take_while(|row| !row.starts_with("───"))
+    };
+    below_prompt().any(|row| row.starts_with(last_row))
+        && below_prompt().any(|row| LIMIT_MENU_TITLES.iter().any(|title| row.starts_with(title)))
+}
+
 /// agy accepts successive messages while a command runs, but reports no
 /// new provider step until the command returns. Only the durable Work
 /// sender opts into this queue.
@@ -135,6 +161,31 @@ mod tests {
     fn only_agy_draws_a_known_row_under_its_menus() {
         assert_eq!(menu_row("antigravity"), Some("Keyboard: "));
         assert_eq!(menu_row("claude"), None);
+    }
+
+    #[test]
+    fn only_the_menu_agy_opens_at_a_limit_is_one() {
+        let rule = "─".repeat(80);
+        let screen = |above: &str, below: &str| format!("{above}\n{rule}\n>\n{rule}\n{below}\n");
+        let keys = "Keyboard: ↑/↓ Navigate  enter Select  esc Close";
+        for title in LIMIT_MENU_TITLES {
+            let menu =
+                format!("Antigravity CLI\n{title}  (Google AI Ultra)\n> Add AI credits\n{keys}");
+            assert!(limit_menu_open("antigravity", &screen("", &menu)));
+            assert!(!limit_menu_open("claude", &screen("", &menu)));
+            // An answer that quotes it stands above the prompt.
+            assert!(!limit_menu_open(
+                "antigravity",
+                &screen(&menu, "? for shortcuts")
+            ));
+            // The notice that stays after the menu closed takes no keys.
+            assert!(!limit_menu_open("antigravity", &screen("", title)));
+        }
+        let person = format!("Switch Model\n> Gemini 4 Neon\n{keys}");
+        assert!(!limit_menu_open(
+            "antigravity",
+            &screen("Quota limit reached", &person)
+        ));
     }
 
     /// What agy says while it works or asks ends nothing, nor does its error,
