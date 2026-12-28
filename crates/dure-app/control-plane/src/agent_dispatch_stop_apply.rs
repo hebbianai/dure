@@ -7,8 +7,9 @@ use dure_app::{
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1,
     AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentSpawnCommittedWorkspaceV1,
-    AgentSpawnJournalStore, DomainStore, DomainStoreErrorV1, GitCheckoutRemovalPolicyV1,
-    GitCheckoutRemovalRequestV1, OperationIdV1, preview_agent_dispatch_stop_v1,
+    AgentSpawnJournalStore, AgentSpawnParentClientV1, DomainStore, DomainStoreErrorV1,
+    GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1, OperationIdV1,
+    preview_agent_dispatch_stop_v1,
 };
 use dure_git_checkout::GitCheckoutInstanceError;
 use serde::Deserialize;
@@ -16,7 +17,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::OwnedMutexGuard;
 
+use crate::agent_runtime_close_apply::{resolve_stop_requester, validate_stop_caller};
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
+use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::{
     BackendDispatchError, BackendFailureDispositionV1, ServiceState, agent_runtime_projection,
     agent_runtime_transition_apply, now_ms,
@@ -51,6 +54,10 @@ pub(super) struct DispatchStopApplyBodyV1 {
     operation_id: OperationIdV1,
     plan_token: AgentDispatchStopPlanTokenV1,
     expected_journal_revision: i64,
+    #[serde(default)]
+    caller: Option<CallerAgentClaimV1>,
+    #[serde(default)]
+    caller_client: Option<AgentSpawnParentClientV1>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -154,7 +161,9 @@ pub(super) async fn apply(
     body: DispatchStopApplyBodyV1,
 ) -> Result<Value, BackendDispatchError> {
     require_schema(body.schema_version)?;
-    if body.expected_journal_revision < 1 {
+    if body.expected_journal_revision < 1
+        || validate_stop_caller(body.caller.as_ref(), body.caller_client.as_ref()).is_err()
+    {
         return Err(terminal("agent_dispatch_stop_request_invalid"));
     }
     let existing = state
@@ -201,9 +210,11 @@ pub(super) async fn apply(
         return stop_receipt_response(Some(&terminal));
     }
     let request = authorize_request(&current, &body)?;
+    let stopped_by =
+        resolve_stop_requester(state, body.caller.as_ref(), body.caller_client.as_ref()).await;
     let (authorized, _) = state
         .store
-        .authorize_agent_dispatch_stop(&request)
+        .authorize_agent_dispatch_stop_by(&request, stopped_by.as_ref())
         .await
         .map_err(store_error)?;
     state.agent_runtime_recovery_wake.notify_one();

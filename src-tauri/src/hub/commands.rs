@@ -530,6 +530,7 @@ mod tests {
                 server: server.into(),
                 notice: notice.into(),
                 limit_count: None,
+                limit: None,
                 key: key.map(str::to_string),
                 text: text.into(),
                 on_host: None,
@@ -603,6 +604,64 @@ mod tests {
                 current.then_some(&serde_json::json!(2))
             );
             assert_eq!(script.operations(), ["phone_hub.status"]);
+        }
+    }
+
+    /// A limit's facts go only to a hub that lists them, in the shape the
+    /// phone reads, whatever else the feed says of them.
+    #[tokio::test]
+    async fn a_relayed_limits_facts_go_only_to_a_hub_that_takes_them() {
+        use crate::hub::backend_hub::{
+            script::{status, ScriptedBackend},
+            BackendHub,
+        };
+        use dure_hub_protocol::notice::{LIMIT_COUNT_FEATURE, LIMIT_FACTS_FEATURE};
+        let limit = |count: u16| {
+            serde_json::json!({
+                "count": count, "account": "This account", "window": "weekly",
+                "scope": { "kind": "model", "name": "Fable" },
+                "resetsAtMs": 1_800_000_000_000_i64, "waiting": 1,
+            })
+        };
+        let facts = serde_json::json!({
+            "window": "weekly", "scope": { "name": "Fable" },
+            "resets_at_ms": 1_800_000_000_000_i64, "waiting": 1,
+        });
+        let mut unknown = limit(1);
+        unknown["window"] = "monthly".into();
+        let both = [LIMIT_COUNT_FEATURE, LIMIT_FACTS_FEATURE];
+        for (limit, features, key, sent) in [
+            (limit(1), &both[..], true, Some(&facts)),
+            (limit(2), &both[..], true, Some(&facts)),
+            (limit(1), &both[..1], true, None),
+            (limit(2), &both[..1], true, None),
+            (unknown, &both[..], true, None),
+            // A command's words name no agent that could have stopped.
+            (limit(1), &both[..], false, None),
+        ] {
+            let group = limit["count"] == 2;
+            let mut notice = serde_json::json!({
+                "server": "Build box", "notice": "n.7", "limit": limit, "text": "It stopped.",
+            });
+            if group {
+                notice["limitCount"] = 2.into();
+            }
+            if key {
+                notice["key"] = "agent-there".into();
+            }
+            let notice: HubRelayedNotice = serde_json::from_value(notice).unwrap();
+            let mut reply = status(
+                serde_json::json!({ "running":true, "registered":true, "endpoint":"relay:1","server_id":"server-1","detail":null }),
+            );
+            reply["features"] = serde_json::json!(features);
+            let script = ScriptedBackend::default().then("phone_hub.status", Ok(reply));
+            let body = notice
+                .negotiated_body(&[], || Some(BackendHub::new(&script, "stable".into())))
+                .await
+                .unwrap();
+            assert_eq!(body["origin"].get("limitFacts"), sent);
+            assert_eq!(body["origin"].get("limitCount").is_some(), group);
+            assert_eq!(body["text"], "It stopped.");
         }
     }
 
@@ -1628,6 +1687,8 @@ pub struct HubRelayedNotice {
     notice: String,
     #[serde(default)]
     limit_count: Option<u16>,
+    #[serde(default)]
+    limit: Option<RelayedLimit>,
     /// The key the phone lists the sender under, when it is an agent there.
     #[serde(default)]
     key: Option<String>,
@@ -1636,6 +1697,38 @@ pub struct HubRelayedNotice {
     /// of it already (#2247).
     #[serde(default)]
     on_host: Option<super::host_hub::OnHost>,
+}
+
+/// What the feed says of a limit (`LimitNotice` in `dureAgentNotices.ts`),
+/// but for what the phone's text doesn't say: the kind of its scope.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelayedLimit {
+    account: String,
+    window: String,
+    #[serde(default)]
+    scope: Option<RelayedLimitScope>,
+    #[serde(default)]
+    resets_at_ms: Option<i64>,
+    #[serde(default)]
+    waiting: Option<u16>,
+}
+
+#[derive(Deserialize)]
+struct RelayedLimitScope {
+    name: String,
+}
+
+impl RelayedLimit {
+    fn facts(&self) -> Option<dure_hub_protocol::notice::LimitFacts> {
+        dure_hub_protocol::notice::LimitFacts::new(
+            &self.account,
+            &self.window,
+            self.scope.as_ref().map(|scope| scope.name.as_str()),
+            self.resets_at_ms,
+            self.waiting,
+        )
+    }
 }
 
 /// The longest notice text the backend reads, before its code points are
@@ -1671,7 +1764,8 @@ pub fn hub_shown_server_name(name: String) -> Option<String> {
 }
 
 impl HubRelayedNotice {
-    /// An older local hub takes the full message without the optional count.
+    /// An older local hub takes the full message without the optional count
+    /// and facts.
     /// Never repeat a relay to find out which fields it accepts.
     async fn negotiated_body<R: super::backend_hub::PhoneHubRequests>(
         &self,
@@ -1679,18 +1773,23 @@ impl HubRelayedNotice {
         hub: impl FnOnce() -> Option<super::backend_hub::BackendHub<R>>,
     ) -> Option<serde_json::Value> {
         let mut body = self.body(told_by_host)?;
-        if let (Some(count), Some(_)) = (self.limit_count, self.key.as_ref()) {
+        let facts = self.limit.as_ref().and_then(RelayedLimit::facts);
+        if self.key.is_some() && (self.limit_count.is_some() || facts.is_some()) {
+            use dure_hub_protocol::notice::{LIMIT_COUNT_FEATURE, LIMIT_FACTS_FEATURE};
             let status = match hub() {
                 Some(hub) => hub.status().await.ok(),
                 None => None,
             };
-            if status.is_some_and(|s| {
-                s.hub
-                    .features
-                    .iter()
-                    .any(|name| name == dure_hub_protocol::notice::LIMIT_COUNT_FEATURE)
-            }) {
+            let takes = |feature: &str| {
+                status
+                    .as_ref()
+                    .is_some_and(|s| s.hub.features.iter().any(|name| name == feature))
+            };
+            if let Some(count) = self.limit_count.filter(|_| takes(LIMIT_COUNT_FEATURE)) {
                 body["origin"]["limitCount"] = serde_json::json!(count);
+            }
+            if let Some(facts) = facts.filter(|_| takes(LIMIT_FACTS_FEATURE)) {
+                body["origin"]["limitFacts"] = serde_json::json!(facts);
             }
         }
         Some(body)

@@ -87,6 +87,10 @@ impl Resumed {
                 request
                     .with_conversation_identity(conversation(CONVERSATION))
                     .unwrap()
+                    .with_required_managed_stop_request_version(
+                        hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+                    )
+                    .unwrap()
             },
         );
         if early_idle {
@@ -399,4 +403,56 @@ fn a_message_never_joins_the_persons_unsent_text() {
     );
     assert!(!resumed.screen().contains("must not merge"));
     resumed.fixture.stop(label);
+}
+
+/// Moving this agent to Chat stops it here (#1925), at the state just seen.
+#[test]
+fn it_may_be_stopped_once_the_program_says_that_it_is_idle() {
+    let label = "before-first-report-stop";
+    let resumed = Resumed::start(label);
+    let stops = |attempt: &str| {
+        let observer = LocalSessionObserver::connect(
+            &LocalSessionCatalog::new(&resumed.fixture.discovery_root),
+            &SessionSelector::new(
+                &resumed.fixture.expected_fence.session_id,
+                Some(resumed.fixture.expected_fence.workspace_id.clone()),
+            ),
+            ObserverAttachOptions::default(),
+        )
+        .unwrap();
+        let snapshot = &observer.attachment().initial_snapshot;
+        let runtime = snapshot.agent_runtime_state.as_ref().unwrap();
+        let seen = ManagedStopQuiescenceFence::new(
+            runtime.terminal_epoch.clone(),
+            runtime.revision.parse().unwrap(),
+            snapshot.sequence_through.parse().unwrap(),
+        )
+        .unwrap();
+        observer.detach().unwrap();
+        ManagedSessionStopper::new(&resumed.fixture.runtime, &resumed.fixture.cwd)
+            .with_discovery_root(&resumed.fixture.discovery_root)
+            .stop(
+                exact_managed_stop_request(
+                    format!("{label}-{attempt}"),
+                    resumed.fixture.created.session().descriptor(),
+                )
+                .with_expected_quiescence(seen)
+                .unwrap(),
+            )
+            .map(|stopped| stopped.outcome())
+            .map_err(|error| error.code().to_string())
+    };
+    let refused = Err("hmux_managed_stop_refused".to_string());
+    resumed.shows("SOMETHING_THE_PROGRAM_DOES_NOT_NAME");
+    assert_eq!(stops("silent"), refused);
+    resumed.shows(SIGN_IN);
+    assert_eq!(stops("sign-in"), refused);
+    resumed.shows(IDLE);
+    assert!(
+        matches!(
+            stops("idle"),
+            Ok(ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited)
+        ),
+        "the Host kept an idle agent"
+    );
 }

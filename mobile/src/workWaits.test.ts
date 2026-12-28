@@ -30,6 +30,7 @@ import { renderHomeScreen, type CensusModel } from "./censusView";
 import { recoveryText } from "./agentRowText";
 import { homeRows, openRequests, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import { limitAlertCopy } from "./limitAlert";
 import { projectWork, workItems } from "./workList";
 import { renderWorkList } from "./workListView";
 import { needsYouKey, placeWaits, type WaitActions } from "./workWaits";
@@ -1237,6 +1238,7 @@ describe("answering from home", () => {
 			summaryMany: t("notifications.push.summaryMany"),
 			stoppedAgents: t("notifications.push.stoppedAgents"),
 			serverCommandTitle: t("notifications.push.serverCommandTitle"),
+			limit: limitAlertCopy(),
 		});
 		// The extension puts the server's name in, so each line keeps its slot.
 		expect(t("notifications.push.messageVia")).toContain("{server}");

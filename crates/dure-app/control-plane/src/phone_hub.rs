@@ -225,6 +225,7 @@ fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
         features.extend([
             notices::FEATURE,
             dure_hub_protocol::notice::LIMIT_COUNT_FEATURE,
+            dure_hub_protocol::notice::LIMIT_FACTS_FEATURE,
         ]);
     }
     if switch.offered.is_some() {

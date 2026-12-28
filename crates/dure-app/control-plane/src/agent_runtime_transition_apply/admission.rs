@@ -517,7 +517,10 @@ pub(super) async fn load_or_admit_with_activation(
                     return Err("agent_runtime_transition_conflict".into());
                 }
                 let needs_publication = match &inspected {
-                    Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable) => true,
+                    Err(
+                        crate::HmuxSessionInspectionFailure::DescriptorUnavailable
+                        | crate::HmuxSessionInspectionFailure::DescriptorUnprobed,
+                    ) => true,
                     Ok(inspection) => inspection.is_exited_exact(),
                     Err(_) => false,
                 };

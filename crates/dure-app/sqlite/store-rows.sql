@@ -448,3 +448,6 @@ VALUES ('https://github.com/example/app/pull/12', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 -- step 108 -> 109
 UPDATE agent_runtime_at_rest_changes SET goes_on_from = 'terminal-1:attention-1';
+
+-- step 109 -> 110
+UPDATE agent_runtime_closes SET stopped_by_json = '{"agent":{"agentId":"agents.agent_id"}}';

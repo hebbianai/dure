@@ -5,6 +5,8 @@ import {
 import { observedProviderExit } from "./contracts/agent-session-exit.mjs";
 import { READ, READ_CAPABILITY } from "./chat-input.mjs";
 import { requestRecoveryPin } from "./recovery-pin.mjs";
+import { supportsFirstPrompt } from "./run-first-prompt.mjs";
+import { collectRunLaunch } from "./run-launch.mjs";
 import { inspectAgentRuntime } from "./run-agent-selection.mjs";
 import { collectFilteredSessionQuery } from "./session-census.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
@@ -60,15 +62,20 @@ export async function observeRunStatuses(runs, scope, collect = collectFilteredS
   // Bound simultaneous backend requests even for a full page of old Runs.
   for (let start = 0; start < runs.length; start += 8) {
     result.push(...await Promise.all(runs.slice(start, start + 8).map(async (run) => {
-      const [pin, live] = await Promise.allSettled([
+      const [pin, live, launch] = await Promise.allSettled([
         requestRecoveryPin({ ...scope, agentId: run.agentId }),
         livenessNow(scope, run.agentId, census),
+        run.launchState === "prompt_delivery_uncertain" && supportsFirstPrompt(scope.backend.profile)
+          ? collectRunLaunch({ ...scope, run }) : null,
       ]);
       const status = { ...unknown };
       if (pin.status === "fulfilled" && pin.value.pin) {
         status.recovery = pin.value.pin.pinned || pin.value.pin.kept ? "off" : "on";
       }
       if (live.status === "fulfilled") Object.assign(status, live.value);
+      const start = launch.status === "fulfilled" && launch.value?.launch;
+      if (start?.firstPrompt) status.firstPrompt = start.firstPrompt;
+      if (start?.settlement) status.settlement = start.settlement;
       return { ...run, ...status };
     })));
   }
