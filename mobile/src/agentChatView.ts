@@ -23,6 +23,7 @@
  */
 
 import "./agentChatView.css";
+import { contextCaption } from "./agentChatContextView";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
@@ -211,6 +212,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     refresh: () => void refresh(),
   });
   const { outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
+  const context = contextCaption();
   input.placeholder = t("chat.composer.placeholder");
   send.setAttribute("aria-label", t("chat.composer.send"));
 
@@ -368,6 +370,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
     } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
       parts.push(loader(12), workingWords(turn));
+    } else if (typeof turn === "object" && turn.heavyTurnWait !== undefined) {
+      parts.push(workingWords(turn));
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
@@ -629,6 +633,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   const applyStep = (step: AgentChatStep) => {
+    if (step.kind !== "wait") context.show(visible && step.kind === "show" ? step.timeline : undefined);
     if (step.kind === "fallback") {
       wait = undefined;
       fallback = step.fallback;
@@ -826,6 +831,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     },
     mount(container) {
       frame.mount(container);
+      context.mount(container);
     },
     setVisible(next) {
       if (visible === next) return;
@@ -834,6 +840,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (visible) {
         void refresh();
       } else {
+        context.show();
         frame.release();
         resetQueueWait();
         if (timer !== undefined) clearTimeout(timer);
@@ -842,6 +849,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       holdWatch();
     },
     dispose() {
+      context.show();
       disposed = true;
       followStatus(false);
       resetQueueWait();

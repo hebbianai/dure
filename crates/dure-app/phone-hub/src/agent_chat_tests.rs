@@ -69,7 +69,7 @@ impl ChatBackend for Scripted {
         operation: &str,
         body: Value,
         _within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.calls.lock().unwrap().push((
@@ -80,7 +80,12 @@ impl ChatBackend for Scripted {
         self.origins
             .lock()
             .unwrap()
-            .push((operation.to_string(), origin));
+            .push((operation.to_string(), hint.and_then(ChatHint::input_origin)));
+        if hint == Some(ChatHint::Selection) {
+            assert_eq!(operation, "agent_conversation.read");
+            assert_eq!(body["direction"], "tail");
+            assert_eq!(body["limit"], 128);
+        }
         (self.handler)(operation, &body)
     }
 
@@ -377,6 +382,7 @@ fn chats(backend: &Arc<Scripted>) -> BackendAgentChats {
         backend: Arc::clone(backend) as Arc<dyn ChatBackend>,
         now_ms: || 1_700_000_000_000,
         deadline: Duration::from_secs(10),
+        context_backoff: Default::default(),
     }
 }
 
@@ -405,6 +411,7 @@ fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest
         &request,
         &permission,
         PhoneTakes {
+            chat_context: true,
             cloud_changes: true,
             deleted_messages: true,
             ..PhoneTakes::default()
@@ -1067,6 +1074,584 @@ fn a_follow_up_refused_as_a_steer_crosses_once() {
     assert_eq!(older.items, steered.items[..1]);
 }
 
+const PRIVATE_CONTEXT: &str = "model-metadata-must-stay-on-the-computer";
+
+fn context_event(seq: i64, kind: &str, value: Value) -> Value {
+    row(
+        seq,
+        json!({"type": "provider_evidence", "namespace": "provider.claude", "kind": kind, "value": value}),
+    )
+}
+
+fn selection(binding: &Value, model: Option<&str>) -> Value {
+    json!({"authority":{"interactionProfile":"structured_protocol","binding":binding},"model":model})
+}
+
+fn context_backend(
+    rows: Vec<Value>,
+    hint: impl Fn() -> Option<Value> + Send + Sync + 'static,
+) -> Arc<Scripted> {
+    Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"binding":binding()})),
+        "agent_conversation.read" => {
+            let mut read = page(rows.len() > 60);
+            let start = rows
+                .len()
+                .saturating_sub(body["limit"].as_u64().unwrap() as usize);
+            read["page"]["rows"] = json!(&rows[start..]);
+            read["page"]["hasMore"] = json!(start > 0);
+            read["page"]["finalCursor"] = rows.last().unwrap()["cursor"].clone();
+            let mut result = json!({"read":read});
+            if let Some(selection) = hint() {
+                result["selection"] = selection;
+            }
+            Ok(result)
+        }
+        other => unreachable!("{other}"),
+    })
+}
+
+fn report(seq: i64) -> Value {
+    context_event(
+        seq,
+        "context_usage",
+        json!({"usedTokens":300000,"capacityTokens":1000000,"model":"claude-old"}),
+    )
+}
+
+fn details_request(box_id: &str, agent_id: &str) -> HubRequest {
+    HubRequest::AgentChatContextV1 {
+        box_id: box_id.into(),
+        agent_id: agent_id.into(),
+    }
+}
+
+fn details_reply(mut stream: impl std::io::Read) -> Value {
+    let bytes = dure_hub_protocol::frame::read_bytes(&mut stream, 4096).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn details_leaves_a_finished_answer_for_this_phone_but_viewing_chat_quiets_it() {
+    use crate::test_hub::{BOX_ID, TestHub};
+    let notices = Arc::new(crate::notice::NoticeStore::default());
+    let backend = context_backend(
+        vec![
+            row(
+                10,
+                json!({"type":"message","role":"assistant","markdown":"private reply"}),
+            ),
+            report(11),
+        ],
+        || Some(selection(&binding(), None)),
+    );
+    let hub = TestHub::start(|services| {
+        services
+            .keeping_notices(notices.clone())
+            .serving_agent_chats(Arc::new(chats(&backend)))
+    });
+    let finished = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let quiet = || notices.activity().quiet_devices("agent-1", finished);
+    let chat = || HubRequest::AgentChatTimelineV1 {
+        box_id: BOX_ID.into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: Some(60),
+        person_views: None,
+    };
+    let answer = details_reply(hub.ask(details_request(BOX_ID, "agent-1")));
+    assert!(quiet().is_empty());
+    assert_eq!(
+        answer,
+        json!({
+            "hub_agent_chat_version":1, "provider_id":"claude",
+            "context_usage":{"used_tokens":300000, "capacity_tokens":1000000}
+        })
+    );
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 128);
+
+    let page = shown(read_timeline(&mut hub.ask(chat())).unwrap());
+    assert_eq!(page.context_usage.unwrap().used_tokens, 300000);
+    assert_eq!(quiet(), [hub.phone_id()]);
+}
+
+#[test]
+fn details_checks_the_box_chat_and_pairing_before_reading_counts() {
+    use crate::test_hub::{BOX_ID, TestHub};
+    use dure_hub_protocol::hello;
+    let backend = Scripted::new(|operation, _| {
+        assert_eq!(operation, "agent_conversation.inspect");
+        Ok(json!({"binding":null}))
+    });
+    let hub = TestHub::start(|services| services.serving_agent_chats(Arc::new(chats(&backend))));
+    for request in [
+        details_request("other-box", "agent-1"),
+        details_request(BOX_ID, "terminal"),
+    ] {
+        let answer = details_reply(hub.ask(request));
+        assert_eq!(answer["code"], "agent_not_found");
+        assert!(answer.get("context_usage").is_none());
+    }
+    assert!(backend.operations().is_empty());
+    let answer = details_reply(hub.ask(details_request(BOX_ID, "agent-1")));
+    assert_eq!(answer["code"], "agent_not_found");
+    assert_eq!(backend.operations(), ["agent_conversation.inspect"]);
+    hub.remove_phone();
+    let frame =
+        hello::encode_phone_hello_for(hub.token(), details_request(BOX_ID, "agent-1")).unwrap();
+    assert!(hello::read_ack(&mut hub.send(&frame)).is_err());
+    assert_eq!(backend.operations(), ["agent_conversation.inspect"]);
+}
+
+#[test]
+fn details_never_falls_back_to_messages_and_shares_the_failed_tail_with_chat() {
+    let backend = Scripted::new(|operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"binding":binding()})),
+        "agent_conversation.read" if body["limit"] == 128 => {
+            Err(failure("backend_transport_output_limit"))
+        }
+        "agent_conversation.read" => Ok(json!({"read":page(true)})),
+        other => unreachable!("{other}"),
+    });
+    let chats = chats(&backend);
+    for _ in 0..2 {
+        let frame = served(
+            Some(&chats),
+            BoxRoute::Local,
+            details_request("this-laptop", "agent-1"),
+        );
+        assert_eq!(
+            details_reply(frame.as_slice()),
+            json!({"hub_agent_chat_version":1,"provider_id":"claude"})
+        );
+    }
+    assert_eq!(backend.bodies_of("agent_conversation.read").len(), 1);
+    let page = shown(read(&chats, "agent-1", None, Some(60)));
+    assert!(!page.pending.is_empty());
+    let reads = backend.bodies_of("agent_conversation.read");
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0]["limit"], 128);
+    assert_eq!(reads[1]["limit"], 60);
+}
+
+#[test]
+fn context_usage_follows_a_pick_and_a_pick_back_without_any_new_row() {
+    let pick = Arc::new(Mutex::new("claude-old"));
+    let current = Arc::clone(&pick);
+    let backend = context_backend(vec![report(11)], move || {
+        Some(selection(&binding(), Some(*current.lock().unwrap())))
+    });
+    let shown_now = || shown(read(&chats(&backend), "agent-1", None, Some(60))).context_usage;
+    assert_eq!(shown_now().unwrap().used_tokens, 300000);
+    *pick.lock().unwrap() = "claude-new";
+    assert_eq!(shown_now(), None);
+    *pick.lock().unwrap() = "claude-old";
+    assert!(shown_now().is_some());
+    assert_eq!(backend.bodies_of("agent_conversation.read").len(), 3);
+}
+
+#[test]
+fn context_usage_resolves_an_alias_only_with_the_conversations_catalog() {
+    let catalog = context_event(
+        10,
+        "provider_catalog",
+        json!({"models":[
+            {"value":"sonnet","resolvedModel":"claude-new"},
+            {"value":"opus","resolvedModel":"claude-old"}
+        ]}),
+    );
+    for (alias, matches) in [("sonnet", false), ("opus", true), ("unknown", true)] {
+        let backend = context_backend(vec![catalog.clone(), report(11)], move || {
+            Some(selection(&binding(), Some(alias)))
+        });
+        let page = shown(read(&chats(&backend), "agent-1", None, None));
+        assert_eq!(page.context_usage.is_some(), matches, "{alias}");
+    }
+}
+
+#[test]
+fn context_usage_distinguishes_an_older_backend_from_the_provider_default() {
+    let backend = context_backend(vec![report(11)], || None);
+    let get = |b: &Arc<Scripted>, before| {
+        shown(read(&chats(b), "agent-1", before, Some(60))).context_usage
+    };
+    assert_eq!(get(&backend, Some(12)), None);
+    assert!(
+        backend
+            .bodies_of("agent_runtime.projection.inspect")
+            .is_empty()
+    );
+    assert_eq!(get(&backend, None), None);
+    let incomplete = context_backend(vec![report(11)], || {
+        let mut hint = selection(&binding(), None);
+        hint.as_object_mut().unwrap().remove("model");
+        Some(hint)
+    });
+    assert_eq!(get(&incomplete, None), None);
+    let default = context_backend(vec![report(11)], || Some(selection(&binding(), None)));
+    assert_eq!(get(&default, None).unwrap().used_tokens, 300000);
+    assert_eq!(get(&default, Some(12)), None);
+    let wrong = context_backend(vec![report(11)], || {
+        let mut other = binding();
+        other["providerConversationRef"] = json!("different");
+        Some(selection(&other, None))
+    });
+    assert_eq!(get(&wrong, None), None);
+    let missing = context_backend(
+        vec![row(11, json!({"type":"reasoning","text":"thinking"}))],
+        || Some(selection(&binding(), None)),
+    );
+    assert_eq!(get(&missing, None), None);
+}
+
+#[test]
+fn context_usage_survives_resume_and_model_less_settings() {
+    for kind in ["turn_settings", "provider_session_initialized"] {
+        let rows = vec![
+            report(8),
+            row(
+                9,
+                json!({"type":"lifecycle","state":"session_exited","detail":null}),
+            ),
+            row(
+                10,
+                json!({"type":"lifecycle","state":"session_ready","detail":null}),
+            ),
+            context_event(11, kind, json!({"phase":"started","effort":"high"})),
+        ];
+        assert_ne!(context_on(rows, None), Value::Null);
+    }
+}
+
+#[test]
+fn context_usage_looks_past_the_phone_page_in_one_read_of_a_long_turn() {
+    let mut rows = vec![
+        report(1),
+        row(
+            2,
+            json!({"type":"lifecycle","state":"turn_started","detail":null}),
+        ),
+    ];
+    for call in 0..24 {
+        let seq = call * 3 + 3;
+        let tool = |state| {
+            json!({"type":"tool","tool_call_id":format!("tool-{call}"),
+            "name":"Read","state":state,"input":null,"output":null})
+        };
+        rows.push(row(seq, tool("running")));
+        rows.push(row(seq + 1, json!({"type":"tool_input","json_text":"{}"})));
+        rows.push(row(seq + 2, tool("completed")));
+    }
+    let backend = context_backend(rows, || Some(selection(&binding(), None)));
+    let page = shown(read(&chats(&backend), "agent-1", None, Some(60)));
+    assert!(page.context_usage.is_some());
+    assert!(page.turn.is_some());
+    assert_eq!(page.older, Some(15));
+    assert_eq!(page.items.len(), 20);
+    assert_eq!(backend.bodies_of("agent_conversation.read").len(), 1);
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 128);
+}
+
+#[test]
+fn context_usage_is_absent_for_a_released_phone_asking_for_sixty_rows() {
+    let backend = context_backend(vec![report(11)], || Some(selection(&binding(), None)));
+    let request = HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: Some(60),
+        person_views: None,
+    };
+    let frame = answer_request(
+        Some(&chats(&backend)),
+        |_| BoxRoute::Local,
+        &request,
+        &crate::permission::PhonePermission::always(),
+        PhoneTakes {
+            chat_diffs: true,
+            ..PhoneTakes::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let timeline = shown(read_timeline(&mut frame.as_slice()).unwrap());
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 60);
+    assert!(json!(timeline).get("context_usage").is_none());
+}
+
+#[test]
+fn context_usage_backoff_is_bounded_per_conversation_and_expires() {
+    let backoff = ContextBackoff::default();
+    let binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let now = Instant::now();
+    backoff.failed("remote", &binding, now);
+    assert!(!backoff.allows("remote", &binding, now + Duration::from_secs(120)));
+    assert!(backoff.allows("remote", &binding, now + Duration::from_secs(180)));
+    assert!(backoff.allows("local", &binding, now));
+    for i in 0..64 {
+        let mut other = binding.clone();
+        other.interaction_session_id =
+            dure_app::AgentInteractionSessionIdV1::new(format!("other-{i}")).unwrap();
+        assert!(backoff.allows("remote", &other, now));
+        backoff.failed("remote", &other, now);
+    }
+    assert!(backoff.allows("remote", &binding, now));
+}
+
+#[test]
+fn context_usage_never_expands_card_or_alert_reads() {
+    for limit in [1, 8] {
+        let backend = context_backend(vec![report(11)], || Some(selection(&binding(), None)));
+        shown(read(&chats(&backend), "agent-1", None, Some(limit)));
+        assert_eq!(backend.body_of("agent_conversation.read")["limit"], limit);
+        assert_eq!(
+            backend.operations(),
+            ["agent_conversation.inspect", "agent_conversation.read"]
+        );
+    }
+}
+
+#[test]
+fn context_usage_yields_to_the_requested_page_when_the_longer_read_fails() {
+    let backend = Scripted::new(|operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"binding":binding()})),
+        "agent_conversation.read" if body["limit"] == 128 => {
+            Err(failure("backend_transport_output_limit"))
+        }
+        "agent_conversation.read" => {
+            let mut read = page(true);
+            read["page"]["rows"] = json!([report(11)]);
+            Ok(json!({"read":read, "selection": selection(&binding(), None), "stops":false}))
+        }
+        other => unreachable!("{other}"),
+    });
+    let chats = chats(&backend);
+    let page = shown(read(&chats, "agent-1", None, Some(60)));
+    assert!(page.turn.unwrap().cannot_stop);
+    assert_eq!(page.context_usage, None);
+    let reads = backend.bodies_of("agent_conversation.read");
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0]["limit"], 128);
+    assert_eq!(reads[1]["limit"], 60);
+    let next = shown(read(&chats, "agent-1", None, Some(60)));
+    assert!(next.turn.unwrap().cannot_stop);
+    assert_eq!(next.context_usage, None);
+    let reads = backend.bodies_of("agent_conversation.read");
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads[2]["limit"], 60);
+}
+
+#[test]
+fn context_usage_leaves_time_for_messages_and_approvals_after_a_timeout() {
+    let backend = backend(true, |operation, _| panic!("unexpected {operation}"));
+    let slow = Arc::new(Slow {
+        each: Duration::ZERO,
+        given: Mutex::default(),
+        backend: backend.clone(),
+    });
+    let chats = BackendAgentChats {
+        backend: slow,
+        deadline: Duration::from_millis(500),
+        ..chats(&backend)
+    };
+    let page = shown(read(&chats, "agent-1", None, Some(60)));
+    assert!(!page.items.is_empty());
+    assert!(!page.pending.is_empty());
+    assert_eq!(page.context_usage, None);
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 60);
+}
+
+fn context_on(rows: Vec<Value>, before: Option<u64>) -> Value {
+    let timeline = shown(read(
+        &chats(&backend_with_rows(rows, None)),
+        "agent-1",
+        before,
+        None,
+    ));
+    assert!(
+        !serde_json::to_string(&timeline)
+            .unwrap()
+            .contains(PRIVATE_CONTEXT)
+    );
+    json!(timeline)["context_usage"].clone()
+}
+
+#[test]
+fn context_usage_crosses_only_as_counts_on_the_newest_page() {
+    let report = context_event(
+        11,
+        "context_usage",
+        json!({
+            "model": "sol", "usedTokens": 124000, "capacityTokens": 200000, "other": PRIVATE_CONTEXT
+        }),
+    );
+    assert_eq!(
+        context_on(vec![report.clone()], None),
+        json!({"used_tokens": 124000, "capacity_tokens": 200000})
+    );
+    assert_eq!(context_on(vec![report.clone()], Some(12)), Value::Null);
+    let mut other = report;
+    other["item"]["body"]["namespace"] = json!("provider.codex");
+    assert_eq!(context_on(vec![other], None), Value::Null);
+}
+
+#[test]
+fn context_usage_requires_an_unbroken_tail_and_matching_models() {
+    let usage = |seq| {
+        context_event(
+            seq,
+            "context_usage",
+            json!({
+                "usedTokens": 170000, "capacityTokens": 200000, "model": "sol"
+            }),
+        )
+    };
+    let same = context_event(11, "turn_settings", json!({"phase":"ran", "model":"sol"}));
+    assert_ne!(context_on(vec![usage(10), same.clone()], None), Value::Null);
+    for mut boundary in [
+        context_event(11, "conversation_summary", json!({})),
+        context_event(
+            11,
+            "turn_settings",
+            json!({"phase":"started", "model":"luna"}),
+        ),
+        context_event(11, "provider_session_initialized", json!({"model":"luna"})),
+        context_event(
+            11,
+            "context_usage",
+            json!({"usedTokens":-1,"capacityTokens":10}),
+        ),
+        context_event(
+            11,
+            "context_usage",
+            json!({"usedTokens":3,"capacityTokens":0,"model":"sol"}),
+        ),
+        context_event(
+            11,
+            "context_usage",
+            json!({"usedTokens":3,"capacityTokens":10,"model":12}),
+        ),
+        row(
+            11,
+            json!({"type":"history_boundary","reason":"provider_replay_gap",
+            "requested_after_provider_sequence":2,"dropped_through_provider_sequence":5}),
+        ),
+    ] {
+        assert_eq!(
+            context_on(vec![usage(10), boundary.clone()], None),
+            Value::Null
+        );
+        boundary["cursor"]["sequence"] = json!(10);
+        assert_ne!(context_on(vec![boundary, usage(11)], None), Value::Null);
+    }
+    assert_eq!(context_on(vec![usage(9), same], None), Value::Null);
+    assert_eq!(context_on(vec![usage(10)], None), Value::Null);
+    let mut reset = usage(11);
+    reset["cursor"]["epoch"] = json!("another");
+    assert_eq!(context_on(vec![reset], None), Value::Null);
+}
+
+#[test]
+fn context_usage_cannot_borrow_a_model_from_a_previous_runtime() {
+    for state in ["session_ready", "session_exited"] {
+        let rows = vec![
+            context_event(9, "turn_settings", json!({"phase":"ran", "model":"sol"})),
+            row(10, json!({"type":"lifecycle","state":state,"detail":null})),
+            context_event(
+                11,
+                "context_usage",
+                json!({"usedTokens":5,"capacityTokens":10}),
+            ),
+        ];
+        assert_eq!(context_on(rows, None), Value::Null);
+    }
+}
+
+#[test]
+fn context_usage_finds_the_codex_model_before_a_summary_and_effort_only_row() {
+    for middle in ["conversation_summary", "turn_settings"] {
+        let backend = Scripted::new(move |operation, _| {
+            let mut current = binding();
+            current["providerId"] = json!("codex");
+            match operation {
+                "agent_conversation.inspect" => Ok(json!({"binding":current})),
+                "agent_conversation.read" => {
+                    let mut read = page(false);
+                    read["page"]["binding"] = current;
+                    let codex = |seq, kind, value| {
+                        row(
+                            seq,
+                            json!({"type":"provider_evidence",
+                        "namespace":"provider.codex","kind":kind,"value":value}),
+                        )
+                    };
+                    read["page"]["rows"] = json!([
+                        codex(9, "turn_settings", json!({"phase":"ran","model":"sol"})),
+                        codex(10, middle, json!({"phase":"started","effort":"high"})),
+                        codex(
+                            11,
+                            "context_usage",
+                            json!({"usedTokens":2,"capacityTokens":5})
+                        )
+                    ]);
+                    Ok(
+                        json!({"read":read, "selection":selection(&read["page"]["binding"], Some("sol"))}),
+                    )
+                }
+                other => unreachable!("{other}"),
+            }
+        });
+        assert!(
+            shown(read(&chats(&backend), "agent-1", None, None))
+                .context_usage
+                .is_some(),
+            "{middle}"
+        );
+    }
+}
+
+#[test]
+fn context_usage_requires_the_same_binding_and_a_known_codex_model() {
+    let serve = |model: &'static str, changed: bool| {
+        let backend = Scripted::new(move |operation, _| {
+            let mut current = binding();
+            current["providerId"] = json!("codex");
+            let hint = selection(&current, None);
+            if operation == "agent_conversation.inspect" {
+                return Ok(json!({"binding": current}));
+            }
+            let mut read = page(false);
+            if changed {
+                current["providerConversationRef"] = json!("another");
+            }
+            read["page"]["binding"] = current;
+            read["page"]["rows"] = json!([
+                row(
+                    10,
+                    json!({"type":"provider_evidence","namespace":"provider.codex",
+                    "kind":"turn_settings","value":{"phase":"ran","model":model}})
+                ),
+                row(
+                    11,
+                    json!({"type":"provider_evidence","namespace":"provider.codex",
+                    "kind":"context_usage","value":{"usedTokens":1,"capacityTokens":2}})
+                )
+            ]);
+            Ok(json!({"read": read, "selection": hint}))
+        });
+        json!(shown(read(&chats(&backend), "agent-1", None, None)))["context_usage"].clone()
+    };
+    assert_eq!(
+        serve("sol", false),
+        json!({"used_tokens":1,"capacity_tokens":2})
+    );
+    assert_eq!(serve("", false), Value::Null);
+    assert_eq!(serve("sol", true), Value::Null);
+}
+
 #[test]
 fn the_timeline_crosses_as_messages_and_tool_names() {
     let backend = backend(true, |_, _| unreachable!());
@@ -1253,7 +1838,7 @@ fn backend_with_page(
                     "userInput": "Fix the build",
                 })
             });
-            Ok(json!({"schemaVersion": 1, "read": read}))
+            Ok(json!({"schemaVersion": 1, "read": read, "selection":selection(&binding(), None)}))
         }
         other => unreachable!("{other}"),
     })
@@ -2822,17 +3407,21 @@ impl ChatBackend for Slow {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.given.lock().unwrap().push(within);
+        if body["limit"] == 128 {
+            std::thread::sleep(within);
+            return Err(BackendFailure::deadline_exceeded());
+        }
         std::thread::sleep(self.each);
         self.backend.request(
             profile_id,
             operation,
             body,
             within,
-            origin,
+            hint,
             crate::permission::Asks::Reads,
         )
     }

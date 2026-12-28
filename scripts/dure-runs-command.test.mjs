@@ -724,6 +724,9 @@ describe("durable Run commands", () => {
     ["ended", { health: "exited" }, (b) => [`Resume: dure runs resume agent-holder --confirm-restart${b}`],
       "Its session ended; resume that Agent instead"],
     // No answer is no proof that the session ended: never Resume alone.
+    ["unknown", { health: "stale_transport" }, (b) => [`Status: dure runs show agent-holder${b}`,
+      `Open: dure runs open agent-holder${b} --space <space-id>`],
+    "Hmux didn't say whether that session still runs"],
     ["unknown", undefined, (b) => [`Status: dure runs show agent-holder${b}`,
       `Open: dure runs open agent-holder${b} --space <space-id>`],
     "Hmux didn't say whether that session still runs"],
@@ -1257,6 +1260,122 @@ describe("Run account switching", () => {
     return { ...f, profile, opts: { rest: ["switch-account", f.entry.name], account: "work" } };
   }
 
+  it.each([
+    ["resume", ["--confirm-restart"]],
+    ["resume", []],
+    ["switch-account", ["--account", "work"]],
+    ["switch-account", ["--account", "work", "--confirm-restart", "--when-idle"]],
+    ["show", []],
+  ])("%s %j identifies a superseded Run without attributing or restarting its holder's work", async (action, args) => {
+    const f = accountFixture();
+    const holder = { agentId: "agent-current", name: "Current worker" };
+    f.runtime.supersededBy = holder;
+    f.backend.profile.expected.capabilities.push("agent_runtime.turn_model.list.v1");
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, asked) => asked.operation === "agent_runtime.turn_model.list"
+      ? { result: { agents: [{ agentId: f.entry.agentId, latestTurn: { model: "opus", atMs: 100 } }] } }
+      : request(profile, asked));
+    const hmux = fakeHmuxJournal();
+    const opts = parseRunsOptions([action, f.entry.agentId, ...args, "--json"]);
+    const report = await collectRunsCommand({ ...f, opts, command: "hmux", run: hmux.run, settle: fakeClock() });
+    const json = JSON.parse(JSON.stringify(report));
+    expect(json.ok).toBe(action === "show");
+    expect(json.supersededBy).toEqual(holder);
+    if (action !== "show") {
+      expect(json.error.code).toBe("conversation_session_running");
+      expect(runsCommandExitCode(report)).toBe(2);
+    }
+    expect(json).not.toHaveProperty("turnModel");
+    expect(JSON.stringify(json)).not.toMatch(/--confirm-restart|--when-idle/);
+    const text = formatRunsCommand(report);
+    expect(text).toMatch(/superseded/i);
+    expect(text).toContain("Current worker");
+    expect(text).toContain("agent-current");
+    expect(text).not.toMatch(/latest turn|Apply restarts|--confirm-restart|--when-idle|Recover:|Switch account:/);
+    expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
+    expect(hmux.calls).toEqual([]);
+  });
+
+  it("a refused idle switch never offers the wait it already tried", async () => {
+    const f = accountFixture();
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, asked) => {
+      if (asked.operation !== "agent_runtime.transition") return request(profile, asked);
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "hmux_descriptor_unavailable", disposition: "retry_same" },
+      });
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report.accountSwitch).toMatchObject({ state: "refused", error: { code: "hmux_descriptor_unavailable" } });
+    expect(formatRunsCommand(report)).not.toContain("--when-idle");
+    expect(JSON.stringify(report)).not.toContain("--when-idle");
+    expect(formatRunsCommand(report)).toContain("dure runs show");
+  });
+
+  it("retries only the individual switch requests refused at admission under concurrent load", async () => {
+    const outcomes = await Promise.all(Array.from({ length: 8 }, async (_, index) => {
+      const f = accountFixture();
+      const request = f.requestBackend.getMockImplementation();
+      const refused = ["agent_spawn.list", "agent_runtime.projection.inspect", "provider_recovery.get",
+        "agent_runtime.transition"][index % 4];
+      let first;
+      let changes = 0;
+      const pause = vi.fn(async () => {});
+      f.requestBackend.mockImplementation(async (profile, asked) => {
+        if (asked.operation === refused && !first) {
+          first = asked;
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code: "backend_busy", disposition: "retry_same" },
+          });
+        }
+        if (asked.operation === "agent_runtime.transition") changes++;
+        return request(profile, asked);
+      });
+      const report = await collectRunsCommand({ ...f, pause, opts: { ...f.opts, confirmRestart: true } });
+      expect(report.ok).toBe(true);
+      expect(pause.mock.calls).toEqual([[250]]);
+      expect(f.requestBackend.mock.calls.filter(([, asked]) => asked.operation === refused).map(([, asked]) => asked))
+        .toEqual([first, first]);
+      return changes;
+    }));
+    expect(outcomes).toEqual(Array(8).fill(1));
+  });
+
+  it("spends admission pauses inside the idle switch's deadline", async () => {
+    const f = accountFixture();
+    const request = f.requestBackend.getMockImplementation();
+    const deadlines = [];
+    let time = 0;
+    f.requestBackend.mockImplementation(async (profile, asked) => {
+      if (asked.operation === "agent_runtime.transition") {
+        deadlines.push(asked.body.atRest.withinMs);
+        if (deadlines.length === 1) throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "backend_busy", disposition: "retry_same" },
+        });
+      }
+      return request(profile, asked);
+    });
+    const report = await collectRunsCommand({ ...f, now: () => time, pause: async (ms) => { time += ms; },
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    expect(report.ok).toBe(true);
+    expect(deadlines).toEqual([60_000, 59_750]);
+  });
+
+  it.each(["backend_busy", "backend_request_deadline_exceeded"])("bounds switch admission retries for %s", async (code) => {
+    const f = accountFixture();
+    const request = f.requestBackend.getMockImplementation();
+    const pause = vi.fn(async () => {});
+    f.requestBackend.mockImplementation(async (profile, asked) => {
+      if (asked.operation !== "agent_runtime.transition") return request(profile, asked);
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "retry_same" } });
+    });
+    const report = await collectRunsCommand({ ...f, pause, opts: { ...f.opts, confirmRestart: true } });
+    expect(report.ok).toBe(false);
+    const pauses = code === "backend_busy" ? [250, 1000, 3000] : [];
+    expect(pause.mock.calls.flat()).toEqual(pauses);
+    expect(operations(f).filter((operation) => operation === "agent_runtime.transition")).toHaveLength(1 + pauses.length);
+  });
+
   function pendingSwitchFixture(mode) {
     const f = accountFixture("claude", "local", mode);
     const lookup = "agent_runtime.native_session.resolve.v1";
@@ -1447,7 +1566,8 @@ describe("Run account switching", () => {
     expect(f.requestBackend.mock.calls.filter(([, r]) => r.operation === "agent_runtime.transition")).toHaveLength(1);
     const text = formatRunsCommand(report);
     expect(text).not.toContain("cancel that one first");
-    expect(text).toContain("Or wait and switch as soon as it is idle");
+    expect(text).toContain("Retry once the session is idle");
+    expect(text).not.toContain("--when-idle");
   });
 
   it("tells a Terminal switch to an account no agent has run on to read the new session before sending", async () => {
@@ -1722,6 +1842,9 @@ describe("Run account switching", () => {
       expect(text).toContain("Nothing was stopped or switched. --confirm-restart does not agree to this");
       expect(text).toContain(kept("work"));
       expect(text).toMatch(/Apply and agree: .* --confirm-restart --share-conversations/);
+      const waited = await f.run({ confirmRestart: true, whenIdle: true });
+      expect(waited.accountSwitch.state).toBe("not_agreed");
+      expect(JSON.stringify(waited)).not.toContain("--when-idle");
     });
 
     it("sends the agreement with the switch", async () => {
@@ -3730,7 +3853,8 @@ describe("Run account switching", () => {
     expect(text).toContain("run the same command again");
     expect(text).not.toContain("still waits at the backend");
     expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
-    expect(text).toContain(`Or wait and switch as soon as it is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
+    expect(text).not.toContain("--when-idle");
+    expect(report.accountSwitch.continuation.retry).not.toContain("--when-idle");
   });
 
   it("--when-idle whose read of the runtime fails says that the switch still waits, and how to take it back (#3902)", async () => {
@@ -3846,8 +3970,8 @@ describe("Run account switching", () => {
     expect(errorOutput.mock.calls.filter(([line]) => line.includes("backend_transport_unavailable"))).toHaveLength(1);
     const text = formatRunsCommand(report);
     expect(text).toContain("Waited 1m 0s, and Dure's backend did not answer.");
-    expect(text).toContain(`Once Dure's backend answers: dure runs switch-account ${f.entry.name} --account work ` +
-      "--confirm-restart --when-idle");
+    expect(text).toContain(`Once Dure's backend answers: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("--when-idle");
     expect(text).not.toContain("still not idle");
     // Its deadline was the timeout, so the change it left is never made.
     expect(text).not.toContain("still waits at the backend");
@@ -7374,5 +7498,70 @@ describe("one reader for an observed pull request", () => {
     const retry = await run(review, { state: "waiting", retried: true });
     expect(retry.text).toContain("another reader");
     expect(retry.text).toContain("again");
+  });
+});
+
+describe("the project reader", () => {
+  async function command(reader, reply, capabilities = ["projects.reader"]) {
+    const { collectProjectCommand, formatProjectCommand, projectCommandExitCode } = await import("../cli/lib/project-client.mjs");
+    const f = fixture();
+    f.entry.name = "Finch";
+    f.backend.profile.default = true;
+    f.backend.profile.expected = { capabilities };
+    const sent = [];
+    const requestBackend = async (profile, request) => {
+      if (request.operation !== "projects.reader") return f.requestBackend(profile, request);
+      sent.push(request);
+      if (reply instanceof Error) throw reply;
+      return { backend: { id: "local", generation: "one", protocol: { major: 1, minor: 0 }, capabilities },
+        result: { schemaVersion: 1, projectId: "app", readerId: f.entry.agentId, reader: "Finch", ended: false,
+          paths: ["/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"], ...reply } };
+    };
+    const report = await collectProjectCommand({ ...f, action: "reader", projectId: "app", reader, requestBackend });
+    return { text: formatProjectCommand(report), code: projectCommandExitCode(report), sent, id: f.entry.agentId, report };
+  }
+  it("resolves the whole agent ID, shows every path and distinguishes off from show", async () => {
+    const set = await command("Finch");
+    expect(set.sent).toEqual([{ operation: "projects.reader", requiredCapabilities: ["projects.reader"],
+      body: { schemaVersion: 1, projectId: "app", readerId: set.id } }]);
+    expect(set.code).toBe(0);
+    expect(set.text.split("\n")).toEqual(["Finch", "/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"]);
+    const show = await command(undefined, { ended: true });
+    expect(show.sent[0].body).toEqual({ schemaVersion: 1, projectId: "app" });
+    expect(show.text).toContain("Finch has ended. Choose another reader.");
+    const off = await command("--off", { readerId: null, reader: null, paths: ["all files (no CODEOWNERS)"] });
+    expect(off.sent[0].body).toEqual({ schemaVersion: 1, projectId: "app", off: true });
+    expect(off.text).toBe("Off\nall files (no CODEOWNERS)");
+  });
+  it("explains a missing capability before selecting an agent or after a stale profile", async () => {
+    const old = await command("Finch", {}, ["agent_runtime.pr_review.v1"]);
+    expect(old.sent).toEqual([]);
+    expect(old.code).toBe(2);
+    expect(old.text).toBe("This Dure backend can't set a project reader yet. Update it.");
+    const missing = Object.assign(new Error("missing"), { code: "backend_transport_capability_missing" });
+    expect((await command(undefined, missing)).text).toBe(old.text);
+  });
+  it("shows the reader's current question in local time and exposes the numbers in JSON", async () => {
+    const question = { number: 42, sinceMs: new Date(2026, 11, 28, 14, 5).getTime(), waiting: 12 };
+    const busy = await command(undefined, { question });
+    expect(busy.text.split("\n")[0]).toBe("Finch has PR #42 since 14:05. 12 more wait.");
+    expect(busy.report.question).toEqual(question);
+    expect((await command(undefined, { question: { ...question, waiting: 1 } })).text).toContain("1 more waits.");
+    expect((await command(undefined, { question: { ...question, waiting: 0 } })).text.split("\n")[0])
+      .toBe("Finch has PR #42 since 14:05.");
+    expect((await command(undefined, { question: { ...question, waiting: -1 } })).code).toBe(2);
+  });
+  it("shows why a selected reader cannot answer now without dropping the paths", async () => {
+    const unavailable = "Finch can't be woken by a message. Start it or choose another reader.";
+    const result = await command(undefined, { unavailable });
+    expect(result.text.split("\n")).toEqual([unavailable, "/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"]);
+    expect(result.report.unavailable).toBe(unavailable);
+  });
+  it("prints the refusal and rejects partial settings", async () => {
+    const message = "Finch has ended. Choose another reader.";
+    const refused = await command("Finch", { state: "refused", message });
+    expect(refused.text).toBe(message);
+    expect(refused.code).toBe(2);
+    expect((await command(undefined, { paths: null })).code).toBe(2);
   });
 });

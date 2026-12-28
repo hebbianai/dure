@@ -18,7 +18,7 @@
 //! that arrived while the program rested started no turn when the program
 //! has reported itself neither working nor blocked since, still rests, and
 //! has shown its prompt empty at every look for `TURNLESS_SUBMIT_SETTLE`
-//! (`LineView::back_at_empty_prompt`). A picker or a panel the Enter opened
+//! (`shows_empty_prompt_at_submit`). A picker or a panel the Enter opened
 //! stands where that prompt was, so the Enter waits until it closes.
 //!
 //! A program slow to read its input still shows the screen from before the
@@ -69,7 +69,7 @@ use std::time::Instant;
 use super::TerminalReplay;
 use super::agent_runtime::{InputAcknowledgement, SubmitWrite, SubmittedInput};
 use super::brief_submit::UnreadBrief;
-use super::line_reading::{PromptFrame, TURNLESS_SUBMIT_SETTLE};
+use super::line_reading::{CursorRow, LineAnchor, PromptFrame, TURNLESS_SUBMIT_SETTLE};
 use super::provider_prompt::REPORT_DELAY;
 use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle, ProgramStatusState};
 
@@ -316,24 +316,19 @@ impl TerminalReplay {
         let Some(pressed_at) = self.look_for_empty_prompt().map(|frame| frame.cloned()) else {
             return;
         };
-        let back_at_empty_prompt = match self.cursor_row() {
-            Ok(row) => self
-                .line_view
-                .back_at_empty_prompt(&row, pressed_at.as_ref(), now),
-            Err(_) => false,
-        };
-        if back_at_empty_prompt {
+        let empty = self
+            .cursor_row()
+            .is_ok_and(|row| self.shows_empty_prompt_at_submit(&row, pressed_at.as_ref()));
+        if self.line_view.note_empty_prompt_look(empty, now) {
             self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
         }
     }
 
-    /// The prompt the Enter nothing acknowledged yet was pressed at, if any,
-    /// while a look at the empty prompt may still end its wait: the submit
-    /// itself waits, with nothing typed since (typed text has its own look,
-    /// `counted_text_gone`), and the program has reported itself busy no
-    /// more and still rests, or the agent still rests beside its background
-    /// work and no report since said the provider's own turn works.
-    fn look_for_empty_prompt(&self) -> Option<Option<&PromptFrame>> {
+    /// The prompt the earliest unacknowledged Enter was pressed at, if any,
+    /// while the program's standing still allows an empty prompt to end its
+    /// wait: it rested or stood beside background work at the Enter, has
+    /// reported itself busy no more since, and still rests the same way.
+    fn empty_prompt_submit_standing(&self) -> Option<Option<&PromptFrame>> {
         let SubmitNote {
             busy_reports,
             standing,
@@ -353,10 +348,58 @@ impl TerminalReplay {
             ),
             Standing::BeforeItsPrompt(_) | Standing::InDialog { .. } => return None,
         };
-        (self.pending_controller_input.is_submitted()
-            && *busy_reports == self.program_status.busy_reports()
-            && rests)
+        (*busy_reports == self.program_status.busy_reports() && rests)
             .then_some(pressed_at.as_ref())
+    }
+
+    /// Whether an unacknowledged submit can still settle at the empty prompt
+    /// (including once an uncounted key pressed in a panel reads empty there).
+    pub(super) fn submit_may_settle_at_empty_prompt(&self) -> bool {
+        self.pending_controller_input
+            .unacknowledged_submit()
+            .is_some()
+            && self.empty_prompt_submit_standing().is_some()
+    }
+
+    /// The prompt the Enter nothing acknowledged yet was pressed at, if any,
+    /// while a look at the empty prompt may still end its wait: the submit
+    /// itself waits, with nothing typed since (typed text has its own look,
+    /// `counted_text_gone`), and the program's standing still allows it.
+    fn look_for_empty_prompt(&self) -> Option<Option<&PromptFrame>> {
+        self.pending_controller_input
+            .is_submitted()
+            .then(|| self.empty_prompt_submit_standing())
+            .flatten()
+    }
+
+    /// An empty Codex prompt with its faint placeholder when keys reach the
+    /// line editor, the cursor is visible, and no menu or synchronized redraw
+    /// is open.
+    pub(super) fn visible_empty_prompt_with_placeholder(
+        &self,
+        row: &CursorRow,
+    ) -> Option<LineAnchor> {
+        if !self.keys_reach_line_editor()
+            || self.menu_open()
+            || !self.terminal.cursor_visible()
+            || self.synchronized_update.is_open()
+        {
+            return None;
+        }
+        self.line_view.empty_prompt_with_placeholder(row)
+    }
+
+    /// Whether `row` shows the empty prompt for a turnless submit: the known
+    /// or Enter-site `PromptFrame`, or else a visible empty Codex prompt with
+    /// its faint placeholder (covering shaded ruleless prompts, marker changes,
+    /// and Enters pressed inside panels).
+    fn shows_empty_prompt_at_submit(
+        &self,
+        row: &CursorRow,
+        pressed_at: Option<&PromptFrame>,
+    ) -> bool {
+        self.line_view.shows_empty_prompt(row, pressed_at)
+            || self.visible_empty_prompt_with_placeholder(row).is_some()
     }
 
     /// What may still end the wait of the Enter nothing acknowledged yet
@@ -381,7 +424,7 @@ impl TerminalReplay {
                 if let Some(pressed_at) = self.look_for_empty_prompt() {
                     let shown = self
                         .cursor_row()
-                        .is_ok_and(|row| self.line_view.shows_empty_prompt(&row, pressed_at));
+                        .is_ok_and(|row| self.shows_empty_prompt_at_submit(&row, pressed_at));
                     if shown {
                         return Some(SubmitWaitEnd::EmptyPrompt);
                     }

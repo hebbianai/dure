@@ -38,6 +38,7 @@ pub(crate) use dure_backend_client::*;
 pub use dure_backend_client::{
     DureBackendRouteAuthorityV1, DureBackendRouteV1, DureBackendTransportResult,
 };
+use dure_phone_hub::agent_chat::ChatHint;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
@@ -158,8 +159,7 @@ struct SupportedOperation<'a> {
     name: &'a str,
     capability: &'static str,
     durable_observation: bool,
-    /// The person's mark on the turn input it carries, if any.
-    input_origin: Option<AgentInputOriginV1>,
+    hint: Option<ChatHint>,
     /// Asked right before each time the backend gets it. None: it always is wanted.
     wanted: Option<&'a Wanted>,
 }
@@ -193,6 +193,12 @@ impl<'a> SupportedOperation<'a> {
         let declared = &selected.profile.expected.capabilities;
         let mut required =
             required_capabilities(selected, declared_form(self.capability, declared))?;
+        if let Some(selection) = self
+            .hint
+            .and_then(|hint| hint.selection_capability(self.name, declared))
+        {
+            required.push(selection);
+        }
         if let Some(progress) = schedule_progress(self.name, declared) {
             required.push(progress);
         }
@@ -217,7 +223,7 @@ impl<'a> SupportedOperation<'a> {
             name,
             capability,
             durable_observation: is_durable_agent_observation(name),
-            input_origin: None,
+            hint: None,
             wanted: None,
         })
     }
@@ -364,8 +370,14 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, DureBackendTransportError> {
-        self.request_result_while(profile_id, operation, body, input_origin, None)
-            .await
+        self.request_result_while(
+            profile_id,
+            operation,
+            body,
+            input_origin.map(ChatHint::Input),
+            None,
+        )
+        .await
     }
 
     /// [`Self::request_result`] for as long as `wanted` says so: waiting for the
@@ -375,7 +387,7 @@ impl DureBackendTransportState {
         profile_id: &str,
         operation: &str,
         body: Value,
-        input_origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         wanted: Option<&Wanted>,
     ) -> Result<Value, DureBackendTransportError> {
         let route = DureBackendRouteV1::Selected {
@@ -387,7 +399,7 @@ impl DureBackendTransportState {
             &route,
             operation,
             guarded.take(),
-            input_origin,
+            hint,
             wanted,
         )
         .await
@@ -425,8 +437,15 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        self.request_while(root, route, operation, body, input_origin, None)
-            .await
+        self.request_while(
+            root,
+            route,
+            operation,
+            body,
+            input_origin.map(ChatHint::Input),
+            None,
+        )
+        .await
     }
 
     /// Waits while this computer's backend starts, unless `route` leads to a
@@ -464,13 +483,13 @@ impl DureBackendTransportState {
         route: &DureBackendRouteV1,
         operation: &str,
         body: Value,
-        input_origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         wanted: Option<&Wanted>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
         let guarded = Wiped::request(operation, body);
         let body = &guarded.0;
         let operation = SupportedOperation {
-            input_origin,
+            hint,
             wanted,
             ..SupportedOperation::parse(operation, body)?
         };
@@ -541,7 +560,8 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        let input_origin = declared_input_origin(selected, operation.input_origin);
+        let input_origin =
+            declared_input_origin(selected, operation.hint.and_then(ChatHint::input_origin));
         let mut required_capabilities = operation.required(selected, body)?;
         if input_origin.is_some() {
             required_capabilities.push(AGENT_PERSON_INPUT_CAPABILITY_V1);
@@ -668,6 +688,12 @@ impl DureBackendTransportState {
                             .is_some_and(|cached| cached.only_key.is_some());
                     not_proved |= missed;
                     retire_connection(&mut cached).await;
+                    // Never replay an answer whose receipt was lost.
+                    if let Some(unconfirmed) =
+                        error.unconfirmed_ssh_answer(selected, operation.name)
+                    {
+                        return Err(unconfirmed);
+                    }
                     // A replaced backend answers a new connection the same way,
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
@@ -2043,6 +2069,138 @@ mod tests {
         assert_eq!(request_ids.len(), 2);
         assert_eq!(request_ids[0], request_ids[1]);
         state.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_ssh_child_that_ended_before_the_answer_is_replaced_and_the_answer_sent_once() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_ssh_reference_fixture(root);
+        let operation = "agent_runtime.native.answer_questions";
+        let mut profile = remote_profile("remote-a", true);
+        profile["expected"]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(operation_capability(operation).unwrap()));
+        let mut response: Value = serde_json::from_slice(&response_for(
+            &json!({"requestId": "REQUEST_ID"}),
+            "backend-remote-a",
+            "generation-remote-a",
+        ))
+        .unwrap();
+        response["backend"]["capabilities"] = profile["expected"]["capabilities"].clone();
+        write_catalog(root, profile);
+        let ssh = root.join("ssh");
+        let sent = root.join("sent");
+        write_owner_file(
+            &ssh,
+            format!(
+                r#"#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> '{}'
+id=$(printf '%s\n' "$line" | sed -E 's/.*"requestId":"([^"]+)".*/\1/')
+printf '%s\n' '{response}' | sed "s/REQUEST_ID/$id/"
+exit 255
+"#,
+                sent.display()
+            )
+            .as_bytes(),
+            true,
+        );
+        let state = DureBackendTransportState {
+            config: RuntimeConfig {
+                ssh_command: ssh,
+                ..RuntimeConfig::default()
+            },
+            ..DureBackendTransportState::default()
+        };
+        let route = selected_route("remote-a");
+        state
+            .request(
+                root,
+                &route,
+                "client_view.authority.read",
+                json!({"schemaVersion": 1}),
+                None,
+            )
+            .await
+            .unwrap();
+        // Wait for EOF on the kept connection before handing it the answer.
+        let cell = state.connection_cell("remote-a", Line::Requests).unwrap();
+        {
+            let mut cached = cell.lock().await;
+            let connection = &mut cached.as_mut().unwrap().connection;
+            assert_eq!(
+                connection.read_frame().await.unwrap_err().code,
+                "backend_transport_ssh_failed"
+            );
+        }
+        state
+            .request(root, &route, operation, json!({"schemaVersion": 1}), None)
+            .await
+            .unwrap();
+        state.close().await;
+        let log = std::fs::read_to_string(sent).unwrap();
+        let operations: Vec<_> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["operation"].clone())
+            .collect();
+        assert_eq!(
+            operations,
+            [json!("client_view.authority.read"), json!(operation)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_ssh_answer_receipt_is_unconfirmed_and_never_replayed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_ssh_reference_fixture(root);
+        // The remote reads the request and disconnects before its reply.
+        let ssh = root.join("ssh");
+        let sent = root.join("sent");
+        write_owner_file(
+            &ssh,
+            format!(
+                "#!/bin/sh\nIFS= read -r line && echo sent >> '{}'\nexit 255\n",
+                sent.display()
+            )
+            .as_bytes(),
+            true,
+        );
+        for operation in [
+            "agent_runtime.native.answer_questions",
+            "agent_runtime.native.answer",
+            "agent_runtime.native.answer_question",
+        ] {
+            let mut profile = remote_profile("remote-a", true);
+            profile["expected"]["capabilities"][1] =
+                json!(operation_capability(operation).unwrap());
+            replace_catalog(root, profile);
+            let state = DureBackendTransportState {
+                config: RuntimeConfig {
+                    ssh_command: ssh.clone(),
+                    ..RuntimeConfig::default()
+                },
+                ..DureBackendTransportState::default()
+            };
+            let error = state
+                .request(
+                    root,
+                    &selected_route("remote-a"),
+                    operation,
+                    json!({ "schemaVersion": 1 }),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(std::fs::read_to_string(&sent).unwrap(), "sent\n");
+            assert_eq!(error.code, "agent_runtime_native_answer_unconfirmed");
+            std::fs::write(&sent, "").unwrap();
+            state.close().await;
+        }
     }
 
     /// The second try would take the same route, log in to its jump hosts
