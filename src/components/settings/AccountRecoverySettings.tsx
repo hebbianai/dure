@@ -88,11 +88,17 @@ export function RecoveryRule({ state, expanded }: {
 		</SettingRow>
 	);
 	// Allowed on the line of a move in a chat; here it is taken back.
-	const goOnWith = state.goOnWith.length > 0 && (() => {
-		const provider = listOf([...new Set(state.goOnWith.map(({ profile }) => PROVIDERS[profile.providerId as Provider]?.label ?? profile.providerId))]);
+	const goesOnWith = [...state.goOnWith, ...state.terminalsGoOnWith];
+	const goOnWith = goesOnWith.length > 0 && (() => {
+		const provider = listOf([...new Set(goesOnWith.map(({ profile }) => PROVIDERS[profile.providerId as Provider]?.label ?? profile.providerId))]);
 		const title = t("agents.chat.recovery.goOnWith", { provider });
+		const description = !state.terminalsGoOnWith.length
+			? "settings.recovery.goOnWithDescription"
+			: state.goOnWith.length
+				? "settings.recovery.goOnWithDescriptionBoth"
+				: "settings.recovery.goOnWithDescriptionTerminals";
 		return (
-			<SettingRow title={title} desc={t("settings.recovery.goOnWithDescription", { provider })}>
+			<SettingRow title={title} desc={t(description, { provider })}>
 				<Switch checked={state.goesOn} disabled={busy} onCheckedChange={state.setGoesOn} aria-label={title} />
 			</SettingRow>
 		);

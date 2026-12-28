@@ -99,6 +99,7 @@ pub mod codex_connection_driver;
 mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
+mod conversation_folder;
 mod dispatch_deadlines;
 mod exact_path;
 mod file_access;
@@ -2558,6 +2559,14 @@ async fn apply_agent_spawn_once(
         let project = agent_start::execution_project(state, &catalog, &receipt)?;
         project_catalog::validate_project_root(&project).map_err(str::to_string)?;
         agent_spawn_apply::validate_project_authority(&receipt, &project)?;
+        let start_folder = match &receipt.plan.launch {
+            AgentSpawnLaunchPlanV1::NativeCli { .. } => state
+                .store
+                .agent_spawn_start_folder(&receipt.plan.operation_id)
+                .await
+                .map_err(agent_spawn_support::store_error)?,
+            AgentSpawnLaunchPlanV1::StructuredProtocol => None,
+        };
         let launch = match &receipt.plan.launch {
             AgentSpawnLaunchPlanV1::NativeCli { runtime, .. } => {
                 if !state
@@ -2617,6 +2626,7 @@ async fn apply_agent_spawn_once(
                     provider_executable,
                     provider_arguments: provider.launch.arguments,
                     provider_resume_arguments: provider.resume_arguments,
+                    start_folder: start_folder.clone(),
                     prompt_target,
                     first_run_prompts: provider.first_run_prompts,
                     launcher: state.credential_aware_workflow_launcher.as_ref(),
@@ -2640,9 +2650,11 @@ async fn apply_agent_spawn_once(
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: match untrusted_folder {
-                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => {
-                    state.folder_questions.hold(state, &receipt).await?
-                }
+                UntrustedFolder::Ask | UntrustedFolder::AskFromStart => state
+                    .folder_questions
+                    .hold(state, &receipt)
+                    .await?
+                    .started_in(start_folder.as_deref()),
                 UntrustedFolder::Decided(hold) => hold,
                 UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
             },
@@ -4816,8 +4828,6 @@ async fn dispatch_authorized(
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
         | provider_sign_in::REMOVE_OPERATION
-        | provider_credential_profile::servers::LIST_OPERATION
-        | provider_credential_profile::servers::COPY_OPERATION
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

@@ -189,6 +189,16 @@ pub(super) async fn setup_provider_running(
     (root, destination, state, launcher)
 }
 
+/// Rewriting the fixture executable changes its identity; pins the new one.
+fn repin(state: &mut ServiceState) {
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        &state.hmux_identity.executable_path,
+        &state.hmux_identity.runtime_executable_path,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+}
+
 fn write_inspection(state: &ServiceState, lifecycle: &str, plan: Option<&Value>) {
     write_observed_inspection(state, lifecycle, plan, None);
 }
@@ -806,6 +816,349 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
     );
     assert_eq!(apply(&state, plan).await.unwrap(), result);
     assert_eq!(launcher.requests().len(), 1);
+}
+
+/// A move leaves Claude's record under the folder the conversation started in.
+/// Only the folder Hmux recorded for the ended session says where the next one
+/// starts, and without that it starts at the root (#2062).
+#[tokio::test]
+async fn a_restart_goes_on_where_the_ended_claude_session_ran() {
+    for (recorded, expected) in [
+        (Some(""), ""),
+        (Some("packages/app"), "packages/app"),
+        (None, ""),
+    ] {
+        let (root, destination, mut state, launcher) = setup_provider(
+            vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+            "claude",
+        )
+        .await;
+        let parent = destination.path().canonicalize().unwrap();
+        let subproject = parent.join("packages/app");
+        fs::create_dir_all(&subproject).unwrap();
+        let projects = root.path().join(".claude/projects");
+        fs::remove_dir_all(projects.join("original-project")).unwrap();
+        super::conversation_resume_tests::record_claude_conversation(
+            &projects,
+            CONVERSATION,
+            &subproject,
+        );
+        let id = WorkspaceIdV1::new("workspace-1").unwrap();
+        let mut source = state.store.workspace(&id).await.unwrap().unwrap();
+        source.root_path = subproject.to_str().unwrap().into();
+        state.store.upsert_workspace(&source).await.unwrap();
+
+        let plan = preview(&state, "to-the-parent").await.unwrap()["plan"].clone();
+        write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
+        repin(&mut state);
+        apply(&state, plan).await.unwrap();
+        let mut moved = launcher.requests().remove(0);
+        assert_eq!(Path::new(&moved.working_directory), parent);
+        if let Some(folder) = recorded {
+            // The launch as Hmux records it; this launcher starts no Host.
+            let folder = parent.join(folder).canonicalize().unwrap();
+            moved.working_directory = folder.to_str().unwrap().into();
+            let create =
+                crate::workflow_launch::managed_create_request(&moved, Default::default(), None)
+                    .unwrap();
+            hmux_client::recovery_journal::managed_create_ledger::prepare_root_request(
+                &state.hmux_identity.discovery_root,
+                &create,
+            )
+            .unwrap();
+        }
+        let ended = json!({"schema_version": 1, "session_id": moved.session_id, "workspace_id": moved.workspace_id,
+            "session_class": "managed", "provider_id": "claude", "runner_principal": "worker-runner", "runner_instance": "worker-instance",
+            "channel_epoch": "2", "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "output_seq": "0",
+            "lifecycle": "exited", "health": "exited"});
+        write_session_inspections(&state, &Value::Null, &ended);
+        repin(&mut state);
+        let restarted = agent_runtime_transition_apply::apply(
+            &state,
+            "restart-after-move",
+            serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1",
+                "targetInteractionProfile": "native_cli", "expectedSourceRevision": 2,
+                "targetLaunchSelection": {"permissionMode": "default", "model": "opus"}}))
+            .unwrap(),
+        )
+        .await;
+        let launches = launcher.requests();
+        assert_eq!(launches.len(), 2, "{restarted:?}");
+        let expected = parent.join(expected).canonicalize().unwrap();
+        assert_eq!(Path::new(&launches[1].working_directory), expected);
+    }
+}
+
+/// Retrying a restart after an uncertain target launch keeps the subfolder
+/// frozen at transition admission even if that subfolder is removed before the
+/// retry (#2062).
+#[tokio::test]
+async fn a_restart_retry_keeps_its_admitted_subfolder_when_the_folder_disappears() {
+    let (root, destination, mut state, launcher) = setup_provider(
+        vec![
+            LaunchOutcome::Succeed,
+            LaunchOutcome::Fail("hmux_managed_create_pending"),
+            LaunchOutcome::Succeed,
+        ],
+        "claude",
+    )
+    .await;
+    let parent = destination.path().canonicalize().unwrap();
+    let subfolder = parent.join("packages/app");
+    fs::create_dir_all(&subfolder).unwrap();
+    let projects = root.path().join(".claude/projects");
+    fs::remove_dir_all(projects.join("original-project")).unwrap();
+    super::conversation_resume_tests::record_claude_conversation(
+        &projects,
+        CONVERSATION,
+        &subfolder,
+    );
+    let id = WorkspaceIdV1::new("workspace-1").unwrap();
+    let mut source = state.store.workspace(&id).await.unwrap().unwrap();
+    source.root_path = subfolder.to_str().unwrap().into();
+    state.store.upsert_workspace(&source).await.unwrap();
+
+    let plan = preview(&state, "to-the-parent-retry").await.unwrap()["plan"].clone();
+    write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
+    repin(&mut state);
+    apply(&state, plan).await.unwrap();
+    let mut moved = launcher.requests().remove(0);
+    moved.working_directory = subfolder.to_str().unwrap().into();
+    let create =
+        crate::workflow_launch::managed_create_request(&moved, Default::default(), None).unwrap();
+    hmux_client::recovery_journal::managed_create_ledger::prepare_root_request(
+        &state.hmux_identity.discovery_root,
+        &create,
+    )
+    .unwrap();
+    let ended = json!({"schema_version": 1, "session_id": moved.session_id, "workspace_id": moved.workspace_id,
+        "session_class": "managed", "provider_id": "claude", "runner_principal": "worker-runner", "runner_instance": "worker-instance",
+        "channel_epoch": "2", "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "output_seq": "0",
+        "lifecycle": "exited", "health": "exited"});
+    write_session_inspections(&state, &Value::Null, &ended);
+    repin(&mut state);
+
+    let restart_body: agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 =
+        serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1",
+            "targetInteractionProfile": "native_cli", "expectedSourceRevision": 2,
+            "targetLaunchSelection": {"permissionMode": "default", "model": "opus"}}))
+        .unwrap();
+    let first = agent_runtime_transition_apply::apply(
+        &state,
+        "restart-retry-subfolder",
+        restart_body.clone(),
+    )
+    .await;
+    assert!(first.is_err(), "first target launch must fail retryably");
+    // Remove the subfolder before retrying the same transition.
+    fs::remove_dir(&subfolder).unwrap();
+    let _second =
+        agent_runtime_transition_apply::apply(&state, "restart-retry-subfolder", restart_body)
+            .await;
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 3);
+    assert_eq!(Path::new(&launches[1].working_directory), subfolder);
+    assert_eq!(
+        launches[2].working_directory, launches[1].working_directory,
+        "transition retry must keep the admitted subfolder instead of switching to the root"
+    );
+    assert_eq!(
+        launches[2].launch_idempotency_key,
+        launches[1].launch_idempotency_key
+    );
+}
+
+/// Sets up a resting Claude terminal Agent whose previous session ran in
+/// `packages/app`, returning `(root, destination, state, launcher, parent,
+/// subfolder, sleeping_transition)`.
+async fn setup_sleeping_claude_subfolder_agent(
+    outcomes: Vec<LaunchOutcome>,
+) -> (
+    TempDir,
+    TempDir,
+    ServiceState,
+    FakeLauncher,
+    PathBuf,
+    PathBuf,
+    dure_app::AgentRuntimeTransitionRecordV1,
+) {
+    let mut all_outcomes = vec![LaunchOutcome::Succeed];
+    all_outcomes.extend(outcomes);
+    let (root, destination, mut state, launcher) = setup_provider(all_outcomes, "claude").await;
+    let parent = destination.path().canonicalize().unwrap();
+    let subfolder = parent.join("packages/app");
+    fs::create_dir_all(&subfolder).unwrap();
+    let projects = root.path().join(".claude/projects");
+    fs::remove_dir_all(projects.join("original-project")).unwrap();
+    super::conversation_resume_tests::record_claude_conversation(
+        &projects,
+        CONVERSATION,
+        &subfolder,
+    );
+    let id = WorkspaceIdV1::new("workspace-1").unwrap();
+    let mut source = state.store.workspace(&id).await.unwrap().unwrap();
+    source.root_path = subfolder.to_str().unwrap().into();
+    state.store.upsert_workspace(&source).await.unwrap();
+
+    let plan = preview(&state, "to-the-parent-sleep").await.unwrap()["plan"].clone();
+    write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
+    repin(&mut state);
+    apply(&state, plan).await.unwrap();
+    let mut moved = launcher.requests().remove(0);
+    moved.working_directory = subfolder.to_str().unwrap().into();
+    let create =
+        crate::workflow_launch::managed_create_request(&moved, Default::default(), None).unwrap();
+    hmux_client::recovery_journal::managed_create_ledger::prepare_root_request(
+        &state.hmux_identity.discovery_root,
+        &create,
+    )
+    .unwrap();
+    let ended = json!({"schema_version": 1, "session_id": moved.session_id, "workspace_id": moved.workspace_id,
+        "session_class": "managed", "provider_id": "claude", "runner_principal": "worker-runner", "runner_instance": "worker-instance",
+        "channel_epoch": "2", "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "output_seq": "0",
+        "lifecycle": "exited", "health": "exited"});
+    write_session_inspections(&state, &Value::Null, &ended);
+    repin(&mut state);
+    make_fixture_mutation_authority(&mut state);
+
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    agent_runtime_transition_apply::deferred::hibernate(
+        &state,
+        "sleep-in-subfolder",
+        serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "agentId": agent_id,
+            "expectedSourceRevision": 2,
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let sleeping = state
+        .store
+        .active_agent_runtime_transition(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition_start_folder(&sleeping.intent.operation_id)
+            .await
+            .unwrap()
+            .as_deref(),
+        subfolder.to_str()
+    );
+    (
+        root,
+        destination,
+        state,
+        launcher,
+        parent,
+        subfolder,
+        sleeping,
+    )
+}
+
+/// A sleeping Agent whose frozen subfolder disappeared while it rested clears
+/// that folder when its wake is authorized and wakes at the checkout root
+/// (#2062).
+#[tokio::test]
+async fn a_sleeping_agent_whose_subfolder_disappeared_wakes_at_the_root() {
+    let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
+        setup_sleeping_claude_subfolder_agent(vec![LaunchOutcome::Succeed]).await;
+    fs::remove_dir(&subfolder).unwrap();
+    let awake = agent_runtime_transition_apply::deferred::wake(
+        &state,
+        "wake-after-subfolder-gone",
+        agent_runtime_transition_apply::deferred::WakeBodyV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("coordinator-1").unwrap(),
+            operation_id: sleeping.intent.operation_id.clone(),
+            expected_journal_revision: sleeping.journal_revision,
+            expected_provider_conversation_ref: Some(CONVERSATION.into()),
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition_start_folder(&sleeping.intent.operation_id)
+            .await
+            .unwrap(),
+        None,
+        "{awake:?}"
+    );
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 2, "{awake:?}");
+    assert_eq!(Path::new(&launches[1].working_directory), parent);
+}
+
+/// Once wake authorization clears a missing subfolder, a retry after an
+/// uncertain first launch still sends the checkout root even if the subfolder
+/// is recreated before the retry (#2062).
+#[tokio::test]
+async fn a_sleeping_agent_wake_retry_stays_at_the_root_when_the_subfolder_returns() {
+    let (_root, _destination, state, launcher, parent, subfolder, sleeping) =
+        setup_sleeping_claude_subfolder_agent(vec![
+            LaunchOutcome::Fail("hmux_managed_create_pending"),
+            LaunchOutcome::Succeed,
+        ])
+        .await;
+    fs::remove_dir(&subfolder).unwrap();
+    let wake_body = agent_runtime_transition_apply::deferred::WakeBodyV1 {
+        schema_version: 1,
+        agent_id: AgentIdV1::new("coordinator-1").unwrap(),
+        operation_id: sleeping.intent.operation_id.clone(),
+        expected_journal_revision: sleeping.journal_revision,
+        expected_provider_conversation_ref: Some(CONVERSATION.into()),
+        message: None,
+    };
+    let first = agent_runtime_transition_apply::deferred::wake(
+        &state,
+        "wake-uncertain-first",
+        wake_body.clone(),
+    )
+    .await;
+    assert!(first.is_err(), "first wake launch must fail retryably");
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition_start_folder(&sleeping.intent.operation_id)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Subfolder returns before the wake replay / recovery retry.
+    fs::create_dir_all(&subfolder).unwrap();
+    let _replayed =
+        agent_runtime_transition_apply::deferred::wake(&state, "wake-uncertain-first", wake_body)
+            .await
+            .unwrap();
+    let woken = state
+        .store
+        .agent_runtime_transition(&sleeping.intent.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let retried = agent_runtime_transition_apply::drive_locked(&state, woken, None).await;
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 3, "{retried:?}");
+    assert_eq!(Path::new(&launches[1].working_directory), parent);
+    assert_eq!(
+        launches[2].working_directory, launches[1].working_directory,
+        "wake retry must stay at the root even after the subfolder returns"
+    );
+    assert_eq!(
+        launches[2].launch_idempotency_key,
+        launches[1].launch_idempotency_key
+    );
+    assert_eq!(
+        launches[2].launch_idempotency_key,
+        launches[1].launch_idempotency_key
+    );
 }
 
 #[tokio::test]

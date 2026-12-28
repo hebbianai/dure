@@ -18,8 +18,11 @@ import * as diffReview from "@/lib/ipc/diffReview";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import * as firstStart from "@/lib/sessions/launch/managedAgentFirstStart";
+import * as input from "@/lib/sessions/managed/managedAgentInput";
+import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import * as recovery from "@/lib/sessions/managed/managedConversationRecovery";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -318,6 +321,156 @@ function directSource(app: Agent, convId: string, patch: Partial<TeamMessage> = 
 		},
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 }
+
+describe("writing to an agent over the app's SSH connection (#5113)", () => {
+	const remote = agent("solo", {
+		sessionKind: "ssh",
+		runtimeBinding: {
+			schemaVersion: 1, runtime: "hmux_managed_v1", source: "ssh", hostId: "server",
+			sessionId: "s-solo", workspaceId: "workspace", createIdempotencyKey: "create", commandBridgeNonce: "nonce",
+		},
+	});
+	const row = { ...directRow(remote), direct: undefined };
+	const box = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent solo" })) as HTMLTextAreaElement;
+	const send = () => fireEvent.click(screen.getByRole("button", { name: t("agents.chat.send") }));
+	const receipt = { terminalEpoch: "epoch" };
+	const pendingWrite = () => {
+		let confirm!: () => void;
+		const submit = vi.spyOn(input, "sendHmuxAgentCommandInput").mockImplementation(
+			() => new Promise((resolve) => { confirm = () => resolve(receipt); }),
+		);
+		return { submit, confirm: () => act(async () => confirm()) };
+	};
+
+	beforeEach(() => {
+		useStore.setState({ agents: [remote] });
+		vi.spyOn(directConversations(), "openWith").mockResolvedValue({ refused: { reason: "home.unknown_agent" } });
+	});
+	afterEach(() => useComposerDrafts.setState(useComposerDrafts.getInitialState()));
+
+	it("submits once to the SSH terminal and clears the box only after the write", async () => {
+		const { submit, confirm } = pendingWrite();
+		render(<WorkDirectConversation row={row} />);
+		fireEvent.change(box(), { target: { value: "Check the build" } });
+		send();
+		send();
+		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "Check the build", true, 0);
+		expect(directConversations().openWith).not.toHaveBeenCalled();
+		expect(box().value).toBe("Check the build");
+		expect(box().readOnly).toBe(true);
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(screen.getByText(t("work.conversation.inTerminal"))).toBeTruthy();
+		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
+		await confirm();
+		expect(useAgentAttention.getState().armedCompletions).toEqual({ [remote.sessionId]: true });
+		expect(box().value).toBe("");
+		const terminal = screen.getByTestId("terminal");
+		expect(terminal.textContent).toBe(remote.sessionId);
+		expect(screen.getByRole("complementary").contains(terminal)).toBe(true);
+
+		box().focus();
+		fireEvent.change(box(), { target: { value: "And the logs" } });
+		await act(async () => { fireEvent.keyDown(box(), { key: "Enter" }); });
+		expect(submit).toHaveBeenCalledTimes(2);
+		await confirm();
+		expect(box().value).toBe("");
+		expect(screen.getByTestId("terminal")).toBe(terminal);
+		expect(document.activeElement).toBe(box());
+	});
+
+	it("keeps Korean text one byte over the terminal limit and explains why it was not sent", async () => {
+		const submit = vi.spyOn(input, "sendHmuxAgentCommandInput").mockResolvedValue(receipt);
+		render(<WorkDirectConversation row={row} />);
+		// Each syllable takes three UTF-8 bytes. Enter is one more byte.
+		const body = "한".repeat(input.MAX_MANAGED_AGENT_INPUT_BYTES / 3);
+		fireEvent.change(box(), { target: { value: body } });
+		await act(async () => { send(); });
+		expect(submit).toHaveBeenCalledTimes(0);
+		expect(directConversations().openWith).not.toHaveBeenCalled();
+		expect(box().value).toBe(body);
+		expect(box().readOnly).toBe(false);
+		expect(screen.getByText(t("work.conversation.terminalTooLong"))).toBeTruthy();
+		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
+	it("leaves a different conversation alone when the terminal confirms a write", async () => {
+		const { submit, confirm } = pendingWrite();
+		const other = agent("other", { provider: "gemini" });
+		useStore.setState({ agents: [remote, other] });
+		const view = render(<WorkDirectConversation row={row} />);
+		fireEvent.change(box(), { target: { value: "First" } });
+		send();
+		view.rerender(<WorkDirectConversation row={{ ...directRow(other), direct: undefined }} />);
+		const next = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent other" }));
+		fireEvent.change(next, { target: { value: "Second" } });
+		await confirm();
+		expect(screen.getByDisplayValue("Second")).toBe(next);
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		view.rerender(<WorkDirectConversation row={row} />);
+		expect(box().value).toBe("");
+		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "First", true, 0);
+	});
+
+	it("keeps an unconfirmed draft with a warning across a remount without resending", async () => {
+		const submit = vi.spyOn(input, "sendHmuxAgentCommandInput").mockRejectedValue(new Error("lost reply"));
+		const view = render(<WorkDirectConversation row={row} />);
+		fireEvent.change(box(), { target: { value: "Hello" } });
+		await act(async () => { send(); });
+		view.unmount();
+		render(<WorkDirectConversation row={row} />);
+		expect(box().value).toBe("Hello");
+		expect(screen.getByText(t("work.conversation.terminalUnconfirmed"))).toBeTruthy();
+		expect(submit).toHaveBeenCalledOnce();
+		expect(directConversations().openWith).not.toHaveBeenCalled();
+	});
+
+	it("keeps a refused message with the reason and lets the person send again", async () => {
+		const error = new ManagedAgentInputError("hmux_input_draft_pending", "held");
+		error.deliveryState = "not_written";
+		const submit = vi.spyOn(input, "sendHmuxAgentCommandInput").mockRejectedValueOnce(error).mockResolvedValue(receipt);
+		render(<WorkDirectConversation row={row} />);
+		fireEvent.change(box(), { target: { value: "Check the build" } });
+		await act(async () => { send(); });
+		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "Check the build", true, 0);
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
+		expect(box().value).toBe("Check the build");
+		expect(screen.getByText(t("agents.nativeChat.error.terminalDraft"))).toBeTruthy();
+		await act(async () => { send(); });
+		expect(submit).toHaveBeenCalledTimes(2);
+		expect(useAgentAttention.getState().armedCompletions).toEqual({ [remote.sessionId]: true });
+		expect(box().value).toBe("");
+	});
+
+	it.each([
+		["an approval", "blocked"],
+		["a question", "input"],
+	] as const)("keeps the message instead of submitting Enter to %s", async (_, state) => {
+		const submit = vi.spyOn(input, "sendHmuxAgentCommandInput").mockResolvedValue(receipt);
+		useAgentAttention.setState({ displayStates: { [remote.id]: state } });
+		render(<WorkDirectConversation row={row} />);
+		fireEvent.change(box(), { target: { value: "Check the build" } });
+		await act(async () => { send(); });
+		expect(submit).not.toHaveBeenCalled();
+		expect(directConversations().openWith).not.toHaveBeenCalled();
+		expect(box().value).toBe("Check the build");
+		expect(box().readOnly).toBe(false);
+		expect(screen.getByText(t("agents.nativeChat.error.attentionPending"))).toBeTruthy();
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
+	});
+
+	it("keeps an ended session's existing first-message view and says that no message reaches it", async () => {
+		useAgentAttention.setState({ displayStates: { solo: "exited" } });
+		render(<WorkDirectConversation row={row} />);
+		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("work.conversation.openTerminal") })).toBeNull();
+		fireEvent.change(box(), { target: { value: "One more thing" } });
+		await act(async () => { send(); });
+		expect(screen.getByText(t("work.conversation.terminalEnded"))).toBeTruthy();
+		expect(box().value).toBe("One more thing");
+		expect(directConversations().openWith).not.toHaveBeenCalled();
+	});
+});
 
 describe("the terminal the agent runs in (#4106)", () => {
 	const openTerminal = { name: t("work.conversation.openTerminal") };
