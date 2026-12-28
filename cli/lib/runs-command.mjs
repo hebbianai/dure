@@ -2,7 +2,7 @@ import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { checkedIdempotencyKey } from "./cli-options.mjs";
-import { requestPastAdmission } from "./backend-admission.mjs";
+import { switchAdmissionRequest } from "./backend-admission.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
@@ -40,7 +40,7 @@ import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-mess
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
-import { exactRunRetry, namedAgent, namedMessage, runCommandLine, runReference, supersededMessage, withAgentId } from "./run-reference.mjs";
+import { exactRunRetry, formatSupersededRefusal, namedAgent, namedMessage, openHolder, runCommandLine, runReference, supersededMessage, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
@@ -391,24 +391,6 @@ const NO_RUNTIME_CODES = Object.freeze({
   "switch-account": "account_switch_source_unavailable",
 });
 
-// These operations report backend_busy only from admit_request, before
-// dispatch. Retry that one request with its original ID, never the switch.
-const SWITCH_ADMISSION = new Set(["agent_spawn.list", "agent_runtime.projection.inspect",
-  "provider_recovery.get", "agent_runtime.transition"]);
-
-function switchRequest(requestOnce, { pause, signal, now = Date.now }) {
-  return (profile, request, options) => {
-    if (!SWITCH_ADMISSION.has(request.operation)) return requestOnce(profile, request, options);
-    // Admission time comes out of the change's own deadline. A retry
-    // must never leave a switch that can apply after the promised wait.
-    const atRest = request.body?.atRest;
-    const deadline = atRest?.withinMs ? now() + atRest.withinMs : undefined;
-    const remaining = () => deadline === undefined ? Infinity : deadline - now();
-    return requestPastAdmission(() => requestOnce(profile, deadline === undefined ? request : {
-      ...request, body: { ...request.body, atRest: { ...atRest, withinMs: Math.max(1, remaining()) } },
-    }, options), { pause, canRetry: (code, ms = 0) => code === "backend_busy" && !signal?.aborted && remaining() > ms });
-  };
-}
 // Actions whose optional third word sets a value.
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
   "keep-awake": KEEP_AWAKE_SWITCHES, "follow-pr": ["on", "off"], "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
@@ -442,7 +424,7 @@ export async function collectRunsCommand({
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
   const [action, selector] = opts.rest;
-  const requestBackend = action === "switch-account" ? switchRequest(requestOnce, { pause, signal, now }) : requestOnce;
+  const requestBackend = action === "switch-account" ? switchAdmissionRequest(requestOnce, { pause, signal, now }) : requestOnce;
   const base = { schemaVersion: 1, apiVersion: "dure.runs/v1", action };
   // What was asked, so text can repeat the request for the same Agent.
   const chosenBackend = opts.backendSpecified ? { backendProfileId: opts.backend } : {};
@@ -830,9 +812,7 @@ function runsReportText(report, nowMs) {
   if (report.conversationResume) return report.conversationResume.keepsAgent
     ? formatConversationAgentResume(report.conversationResume) : formatRunConversationResume(report.conversationResume);
   const reference = runReference(report);
-  if (report.supersededBy && !report.ok) return withAgentId([
-    `${reference.name}: ${report.error.message}`, openHolder(report.supersededBy, reference),
-  ], reference).join("\n");
+  if (report.supersededBy && !report.ok) return formatSupersededRefusal(report, reference);
   if (report.projectMove) return formatAgentProjectMove(report.projectMove, reference);
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch, reference);
   if (!report.ok) return withAgentId([
@@ -874,9 +854,6 @@ function runsReportText(report, nowMs) {
 /** The LIVE column: a Run that rests says for how long. */
 const livenessCell = ({ liveness, restingSinceMs }, nowMs) =>
   liveness === "resting" ? restingFor(restingSinceMs, nowMs) : liveness ?? "unknown";
-
-const openHolder = (holder, { backendId }) =>
-  `Open: ${runCommandLine({ selector: holder.agentId, backendId }, "open")} --space <space-id>`;
 
 function formatRun(report, reference, nowMs) {
   const { run, runtime, parentSelector, manager } = report;

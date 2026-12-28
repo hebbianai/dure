@@ -18,9 +18,16 @@ export const holderLabel = ({ agentId, name }) => name === agentId ? agentId : `
 export const supersededMessage = (holder) =>
   `This run is superseded. Agent ${holderLabel(holder)} now runs this conversation.`;
 
+export const openHolder = (holder, { backendId }) =>
+  `Open: ${runCommandLine({ selector: holder.agentId, backendId }, "open")} --space <space-id>`;
+
+export const formatSupersededRefusal = (report, reference) =>
+  withAgentId([`${reference.name}: ${report.error.message}`, openHolder(report.supersededBy, reference)], reference).join("\n");
+
 export function supersededRefusal(observation) {
   const supersededBy = namedAgent(observation.supersededBy);
   return supersededBy && { ok: false, state: "refused", supersededBy,
+    // Refusal harm (repeat): resuming or switching a superseded run record starts a second live agent on the same provider conversation.
     error: { code: "run_superseded", message: supersededMessage(supersededBy) } };
 }
 

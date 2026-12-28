@@ -192,3 +192,22 @@ export async function readPastBackendSwitch(
     }
   }
 }
+
+// These operations report backend_busy only from admit_request, before
+// dispatch. Retry that one request with its original ID, never the switch.
+const SWITCH_ADMISSION = new Set(["agent_spawn.list", "agent_runtime.projection.inspect",
+  "provider_recovery.get", "agent_runtime.transition"]);
+
+export function switchAdmissionRequest(requestOnce, { pause, signal, now = Date.now }) {
+  return (profile, request, options) => {
+    if (!SWITCH_ADMISSION.has(request.operation)) return requestOnce(profile, request, options);
+    // Admission time comes out of the change's own deadline. A retry
+    // must never leave a switch that can apply after the promised wait.
+    const atRest = request.body?.atRest;
+    const deadline = atRest?.withinMs ? now() + atRest.withinMs : undefined;
+    const remaining = () => deadline === undefined ? Infinity : deadline - now();
+    return requestPastAdmission(() => requestOnce(profile, deadline === undefined ? request : {
+      ...request, body: { ...request.body, atRest: { ...atRest, withinMs: Math.max(1, remaining()) } },
+    }, options), { pause, canRetry: (code, ms = 0) => code === "backend_busy" && !signal?.aborted && remaining() > ms });
+  };
+}
