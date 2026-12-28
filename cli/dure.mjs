@@ -104,6 +104,7 @@ import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-hel
 import { SCHEDULE_COMMANDS } from "./lib/schedule-commands-help.mjs";
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
+import { readBundledGuide } from "./lib/skills-get-command.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { WORKFLOW_COMMANDS } from "./lib/workflow-commands-help.mjs";
 import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
@@ -2961,34 +2962,17 @@ function cmdSkills(opts) {
   const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "refresh", "remove"]);
   if (!sub) return;
   const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
-  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
+  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : sub === "get" ? 3 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
     // flags, which must not turn a requested reference into a different guide.
-    const args = invocationArguments.slice(1).filter((arg) => arg !== "--json");
-    const name = args[1];
-    if (args.length !== 2 || args[0] !== "get" || !/^[a-z][a-z0-9-]*$/.test(name ?? "")) {
-      skillUsageError(usage);
-      return;
-    }
-    if (!shippedSkillNames(src).includes(name)) {
-      skillUsageError(`Bundled skill '${name}' was not found. List skills with: dure skills list`);
-      return;
-    }
-    // These installed skills are discovery stubs. Their full guides must be
-    // present in this same CLI bundle; never fall back to the stub on damage.
-    const file = ["dure", "dure-browser"].includes(name) ? "GUIDE.md" : "SKILL.md";
-    let markdown;
-    try {
-      markdown = readFileSync(join(src, name, file), "utf8");
-    } catch {
-      skillUsageError(`Bundled guide '${name}' is unreadable. Update this Dure CLI installation.`);
-      return;
-    }
-    if (!opts.json) return process.stdout.write(markdown);
+    const guide = readBundledGuide({ src, args: invocationArguments.slice(1).filter((arg) => arg !== "--json"), usage });
+    if (guide.error) return skillUsageError(guide.error);
+    if (!opts.json) return process.stdout.write(guide.markdown);
     const { packageVersion, buildId } = cliScriptIdentity(cliInvocation);
-    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`);
+    const { name, topic, markdown } = guide;
+    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, ...(topic === undefined ? {} : { topic }), cli: { packageVersion, buildId }, markdown })}\n`);
     return;
   }
   if (sub === "list") {
@@ -3422,6 +3406,7 @@ ${formatGroupRows(WORKFLOW_COMMANDS)}
                                    Refuses while a lock owner is active; after migration,
                                    the old path remains available through a compatibility symlink.
 ${formatGroupRows(SKILLS_COMMANDS)}
+  dure browser <sub> ...           Work with websites in the app's browser; see browser --help
   dure computer <sub> ...          Control the macOS desktop (osascript); see computer help
   dure github share <ssh-destination> --repo [HOST/]OWNER/REPO
                                       Share local gh issue reads with a Dure SSH terminal

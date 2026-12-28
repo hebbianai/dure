@@ -26,7 +26,7 @@ impl ProcessorLoad {
             .map(|(load, cores)| load / cores as f64)
     }
 
-    /// `unknown` where the system tells no load, as on Windows.
+    /// `unknown` where no load is read, as on Windows and Android.
     #[must_use]
     pub fn level(&self) -> &'static str {
         match self.per_core() {
@@ -42,7 +42,8 @@ impl ProcessorLoad {
 /// - macOS: share of physical RAM occupied by the VM compressor
 ///   (`compressor_page_count * page_size / hw.memsize`). Empirically, under 40%
 ///   is fine and ~50% is thrashing, so >= 45% is critical (#4858).
-/// - Linux: `/proc/pressure/memory` `full avg10` percentage when PSI is enabled.
+/// - Linux: `/proc/pressure/memory` `full avg10` percentage when PSI is enabled
+///   (critical from 20.0).
 /// - Other platforms: `unknown`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MemoryPressure {
@@ -85,7 +86,7 @@ impl MemoryPressure {
         {
             return if full < 5.0 {
                 "normal"
-            } else if full < 15.0 {
+            } else if full < 20.0 {
                 "elevated"
             } else {
                 "critical"
@@ -95,7 +96,30 @@ impl MemoryPressure {
     }
 }
 
-#[cfg(unix)]
+/// One shared reading of whether this computer is under critical processor load
+/// or memory pressure, used by both the start queue and cloud offers (#4858).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComputerLoad {
+    pub processor: ProcessorLoad,
+    pub memory: MemoryPressure,
+}
+
+impl ComputerLoad {
+    #[must_use]
+    pub fn read() -> Self {
+        Self {
+            processor: ProcessorLoad::read(),
+            memory: MemoryPressure::read(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.processor.level() == "critical" || self.memory.level() == "critical"
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 fn one_minute() -> Option<f64> {
     let mut load = [0.0_f64; 1];
     // SAFETY: getloadavg writes at most the explicitly supplied one f64.
@@ -103,7 +127,7 @@ fn one_minute() -> Option<f64> {
     (count == 1 && load[0].is_finite() && load[0] >= 0.0).then_some(load[0])
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), target_os = "android"))]
 fn one_minute() -> Option<f64> {
     None
 }
@@ -242,7 +266,7 @@ fn parse_linux_memory_psi(text: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MemoryPressure, ProcessorLoad, parse_linux_memory_psi};
+    use super::{ComputerLoad, MemoryPressure, ProcessorLoad, parse_linux_memory_psi};
 
     #[test]
     fn more_than_two_waiting_processes_per_core_are_critical() {
@@ -309,6 +333,15 @@ mod tests {
                 linux_full_avg10: Some(18.25),
             }
             .level(),
+            "elevated"
+        );
+        assert_eq!(
+            MemoryPressure {
+                compressed_bytes: None,
+                physical_memory_bytes: None,
+                linux_full_avg10: Some(20.0),
+            }
+            .level(),
             "critical"
         );
         assert_eq!(
@@ -320,5 +353,18 @@ mod tests {
             .level(),
             "normal"
         );
+
+        let busy = ComputerLoad {
+            processor: ProcessorLoad {
+                one_minute: Some(1.0),
+                logical_cores: Some(8),
+            },
+            memory: MemoryPressure {
+                compressed_bytes: Some(24 * GIB),
+                physical_memory_bytes: Some(48 * GIB),
+                linux_full_avg10: None,
+            },
+        };
+        assert!(busy.is_busy());
     }
 }

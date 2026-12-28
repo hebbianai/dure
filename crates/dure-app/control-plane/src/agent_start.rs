@@ -27,6 +27,10 @@ pub(crate) const CAPABILITY: &str = "agent_spawn.start.v1";
 mod attachments;
 mod cloud_choice;
 pub(crate) use cloud_choice::{CLOUD_CHOICE, cloud_choice};
+mod cloud_offer;
+#[cfg(test)]
+pub(crate) use cloud_offer::cloud_offer_when;
+pub(crate) use cloud_offer::{CLOUD_OFFER, cloud_offer};
 mod destination;
 pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
 mod environments;
