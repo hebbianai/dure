@@ -1,3 +1,4 @@
+import type { TurnFailureRecord } from "@/lib/agents/chat/turnFailureRecord";
 import type { AgentNow } from "@/lib/work/agentNow";
 import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
@@ -94,6 +95,8 @@ export interface SessionPresentation
 	 * with the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** Only beside a failed turn. An older computer leaves this out. */
+	readonly turnFailure?: TurnFailureRecord;
 	/** Beside a wait to go on by itself after a passing fault (#4529), and why
 	 * the turn was cut off, where that is known. Without `continuesAtMs` it
 	 * waits for the provider to answer. A word on the wire; absent otherwise
@@ -262,12 +265,21 @@ export function sessionPresentation(
 	// Claude's own limit dialog travels as a turn the limit stopped, which a
 	// phone already out reads too, and not as a dialog (#4708). A failed turn
 	// with a reset is at its limit too, whatever its Host said of it (#4724).
+	const stop = row.now?.kind === "waits" && (row.displayState === "error" || row.displayState === "limit")
+		? row.now.stop : undefined;
+	const cause = stop?.cause;
 	const atLimitDialog = row.limitResetsAtMs !== undefined && row.hostWait?.reason === "terminal_dialog";
 	const atLimit = atLimitDialog || (row.limitResetsAtMs !== undefined && row.displayState === "error");
 	return {
 		pinned: row.pinned,
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
+		...(stop?.reason && { turnFailure: {
+			reason: stop.reason,
+			...(cause?.error && { error: cause.error }),
+			...(cause?.status != null && { status: cause.status }),
+			...(cause?.requiredRuntimeVersion && { requiredRuntimeVersion: cause.requiredRuntimeVersion }),
+		} }),
 		...catalogDisplayState(atLimit ? "limit" : row.displayState),
 		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
 			compactingSinceMs: row.now.compactingSinceMs,

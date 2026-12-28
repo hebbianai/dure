@@ -233,6 +233,18 @@ pub(super) async fn admit_terminal(
     admit_conversation(state, source, target_provider, conversation).await
 }
 
+/// Why the conversation `inspection` shows can't go on with `target_provider`,
+/// whatever stands unsent in its terminal.
+pub(crate) async fn conversation_refusal(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    target_provider: &ProviderIdV1,
+    conversation: Option<&str>,
+) -> Option<String> {
+    let admitted = admit_conversation(state, source, target_provider, conversation).await;
+    admitted.err().map(|error| error.code.to_string())
+}
+
 /// The second half of [`admit_terminal`], which holds for a terminal that has
 /// already stopped too.
 pub(super) async fn admit_conversation(

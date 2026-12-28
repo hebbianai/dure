@@ -66,6 +66,7 @@ import {
 	readCloudPushRequest,
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
+import { isDeletedMessage } from "@/lib/agents/chat/deletedMessage";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
@@ -78,6 +79,7 @@ import {
 	turnErrorDetail,
 } from "@/lib/agents/chat/turnFailureReason";
 import { messageLang, resolveText, t } from "@/lib/i18n";
+import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
@@ -223,6 +225,22 @@ function HistoryBoundaryRow({ itemId }: { itemId: string }) {
 	);
 }
 
+/** A message its sender deleted, where it stood: the sentence Work's row
+ * has for one (`TeamMessageRow`), on the person's side, with nothing under
+ * it. */
+function ChatDeletedMessage() {
+	return (
+		<div className="flex justify-end">
+			<p
+				data-deleted-message
+				className={`m-0 max-w-[85%] text-muted-foreground ${ITALIC_CLASS}`}
+			>
+				{t("team.message.deleted")}
+			</p>
+		</div>
+	);
+}
+
 function TimelineRow({
 	projected,
 	dimmed = false,
@@ -351,6 +369,7 @@ function TimelineRow({
 		case "history_boundary":
 			return <HistoryBoundaryRow itemId={projected.timeline.item.itemId} />;
 		case "provider_evidence": {
+			if (isDeletedMessage(body)) return <ChatDeletedMessage />;
 			const result = readCloudResult(body);
 			if (result) return <ChatCloudResult result={result} rowKey={projected.key} />;
 			const waiting = readCloudChangesWaiting(body);
@@ -652,7 +671,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 		transcript.every(
 			(block) =>
 				block.kind === "row" &&
-				block.row.timeline.item.body.type === "provider_evidence",
+				block.row.timeline.item.body.type === "provider_evidence" &&
+				!isDeletedMessage(block.row.timeline.item.body),
 		);
 	if (untouched && page.liveText.length === 0) {
 		items.push({

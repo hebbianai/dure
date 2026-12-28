@@ -11,8 +11,8 @@ use tokio::{
     time::Instant,
 };
 
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-const DEFAULT_IDLE_MS: u64 = 300_000;
+pub(crate) const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const DEFAULT_IDLE_MS: u64 = 300_000;
 
 mod launch_env;
 pub mod memory;
@@ -27,16 +27,16 @@ pub fn maybe_run_launch_env(arguments: &[String]) -> Option<io::Result<()>> {
     Some(launch_env::run_from_arguments(arguments.iter().cloned()))
 }
 
-struct Options {
-    node: PathBuf,
-    worker: PathBuf,
-    catalogue: PathBuf,
-    receipt: String,
-    idle: Duration,
+pub(crate) struct Options {
+    pub(crate) node: PathBuf,
+    pub(crate) worker: PathBuf,
+    pub(crate) catalogue: PathBuf,
+    pub(crate) receipt: String,
+    pub(crate) idle: Duration,
 }
 
 impl Options {
-    fn parse(arguments: impl Iterator<Item = String>) -> io::Result<Self> {
+    pub(crate) fn parse(arguments: impl Iterator<Item = String>) -> io::Result<Self> {
         let mut arguments = arguments;
         let (mut node, mut worker, mut catalogue, mut idle_ms) = (None, None, None, None);
         let mut receipt = None;
@@ -83,13 +83,13 @@ impl Options {
     }
 }
 
-struct Catalogue {
+pub(crate) struct Catalogue {
     initialize: Value,
     tools: Value,
 }
 
 impl Catalogue {
-    fn parse(value: Value) -> io::Result<Self> {
+    pub(crate) fn parse(value: Value) -> io::Result<Self> {
         if value["schemaVersion"] != 1
             || value["kind"] != "dure.mcp.stateless-worker-catalogue"
             || value["initialize"]["capabilities"] != json!({"tools": {}})
@@ -106,7 +106,7 @@ impl Catalogue {
         })
     }
 
-    fn initialize_result(&self, params: &Value) -> Value {
+    pub(crate) fn initialize_result(&self, params: &Value) -> Value {
         let mut result = self.initialize.clone();
         if let Some(version) = params
             .get("protocolVersion")
@@ -123,20 +123,20 @@ fn invalid(message: &str) -> io::Error {
 }
 
 /// Unlike read_line, accumulated bytes survive cancellation by the idle timer.
-struct Frames<R> {
+pub(crate) struct Frames<R> {
     reader: BufReader<R>,
-    pending: Vec<u8>,
+    pub(crate) pending: Vec<u8>,
 }
 
 impl<R: AsyncRead + Unpin> Frames<R> {
-    fn new(reader: R) -> Self {
+    pub(crate) fn new(reader: R) -> Self {
         Self {
             reader: BufReader::new(reader),
             pending: Vec::new(),
         }
     }
 
-    async fn next(&mut self) -> io::Result<Option<Value>> {
+    pub(crate) async fn next(&mut self) -> io::Result<Option<Value>> {
         loop {
             let available = self.reader.fill_buf().await?;
             if available.is_empty() {
@@ -180,7 +180,7 @@ fn error(id: &Value, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":message}})
 }
 
-struct Worker {
+pub(crate) struct Worker {
     child: Child,
     input: Option<ChildStdin>,
     output: Frames<ChildStdout>,
@@ -272,13 +272,13 @@ impl Worker {
     }
 }
 
-struct Relay {
-    options: Options,
-    catalogue: Catalogue,
-    worker: Option<Worker>,
-    initialization: Option<Value>,
-    initialized: bool,
-    idle_at: Instant,
+pub(crate) struct Relay {
+    pub(crate) options: Options,
+    pub(crate) catalogue: Catalogue,
+    pub(crate) worker: Option<Worker>,
+    pub(crate) initialization: Option<Value>,
+    pub(crate) initialized: bool,
+    pub(crate) idle_at: Instant,
 }
 
 impl Relay {
@@ -355,7 +355,7 @@ impl Relay {
         }
     }
 
-    async fn run(
+    pub(crate) async fn run(
         &mut self,
         input: impl AsyncRead + Unpin,
         mut output: impl AsyncWrite + Unpin,
@@ -435,6 +435,3 @@ pub async fn run_from_arguments(arguments: impl Iterator<Item = String>) -> io::
     let cleanup = relay.retire().await;
     result.and(cleanup)
 }
-
-#[cfg(test)]
-mod tests;

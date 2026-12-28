@@ -37,6 +37,6 @@ it("reads the new facts of a current computer", () => {
 it("reads an older computer's answers as before", () => {
 	const { given, header, notices } = read("older");
 	expect(given).toEqual({ kind: "returned", text: "look", reason: "unavailable" });
-	expect(header).toBe("MacBook");
+	expect(header).toBe("Turn failed · MacBook");
 	expect(notices).toEqual([undefined, undefined]);
 });

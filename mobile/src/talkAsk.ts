@@ -82,12 +82,6 @@ function asksInTalk(card: NeedsYouCard): boolean {
 	return card.status.kind === "approval" || card.status.kind === "input";
 }
 
-/** Whether the conversation says why the agent's last turn failed (#4290): a
- * chat-owned agent's once its timeline was read. */
-function failedInTalk({ status, view, failure }: NeedsYouCard): boolean {
-	return status.kind === "error" && (failure !== undefined || !opensChatOnly(view.row.source.session));
-}
-
 /** What the row's agent asks that its conversation shows, its lead's to
  * answer first or not. */
 function asked(item: WorkItem): NeedsYouCard | undefined {
@@ -119,7 +113,7 @@ export const talkAgentRow = (listing: WorkListing, talkKey: string): WorkItem["v
 export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
 	const item = talkItem(list, talkKey);
 	if (!item) return undefined;
-	return asked(item) ?? (item.card && failedInTalk(item.card) ? item.card : undefined);
+	return asked(item) ?? (item.card?.status.kind === "error" && !item.card.turnRunning ? item.card : undefined);
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent
