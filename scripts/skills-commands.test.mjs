@@ -146,9 +146,21 @@ function readSkill(name) {
 	return readFileSync(join(skillsRoot, name, "SKILL.md"), "utf8");
 }
 
+/** The topic pages of a skill: what `dure skills get NAME TOPIC` serves. */
+function topicNames(name) {
+	const folder = join(skillsRoot, name, "topics");
+	if (!existsSync(folder)) return [];
+	return readdirSync(folder).filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -3)).sort();
+}
+
+function readTopic(name, topic) {
+	return readFileSync(join(skillsRoot, name, "topics", `${topic}.md`), "utf8");
+}
+
 function readGuidance(name) {
 	const guide = join(skillsRoot, name, "GUIDE.md");
-	return readSkill(name) + (existsSync(guide) ? readFileSync(guide, "utf8") : "");
+	return readSkill(name) + (existsSync(guide) ? readFileSync(guide, "utf8") : "")
+		+ topicNames(name).map((topic) => readTopic(name, topic)).join("");
 }
 
 function runCli(args, options = {}) {
@@ -312,8 +324,62 @@ describe("dure skills get", () => {
 		expect(runCli(["skills", "get", "dure-cli"], isolated())).toBe(readSkill("dure-cli"));
 	});
 
-	it.each([[], ["missing"], ["../dure"], ["dure", "extra"], ["dure", "--reference", "other.md"], ["dure", "--global"]].map((args) => ({ args })))("refuses an unsupported guide request $args", ({ args }) => {
+	it.each([[], ["missing"], ["../dure"], ["dure", "extra"], ["dure", "../GUIDE"], ["dure", "run", "more"], ["dure", "--reference", "other.md"], ["dure", "--global"]].map((args) => ({ args })))("refuses an unsupported guide request $args", ({ args }) => {
 		expect(() => runCli(["skills", "get", ...args], { ...isolated(), stdio: "pipe" })).toThrow();
+	});
+
+	it("prints one topic of a guide, from the selected CLI", () => {
+		const options = isolated();
+		expect(topicNames("dure").length).toBeGreaterThan(0);
+		for (const topic of topicNames("dure")) {
+			expect(runCli(["skills", "get", "dure", topic], options)).toBe(readTopic("dure", topic));
+		}
+		const [topic] = topicNames("dure");
+		const result = JSON.parse(runCli(["skills", "get", "dure", topic, "--json"], options));
+		expect(result).toMatchObject({ schemaVersion: 1, name: "dure", topic, markdown: readTopic("dure", topic) });
+		expect(existsSync(options.env.DURE_HOME)).toBe(false);
+	});
+
+	it("answers an unknown topic with the topics there are", () => {
+		const failure = (args) => {
+			try {
+				runCli(["skills", "get", ...args], { ...isolated(), stdio: "pipe" });
+			} catch (error) {
+				return { status: error.status, stdout: error.stdout, stderr: error.stderr };
+			}
+			throw new Error(`dure skills get ${args.join(" ")} was not refused`);
+		};
+		expect(failure(["dure", "extra"])).toEqual({
+			status: 2,
+			stdout: "",
+			stderr: `The 'dure' guide has no topic 'extra'. Its topics: ${topicNames("dure").join(", ")}\n`,
+		});
+		expect(topicNames("dure-cli")).toEqual([]);
+		expect(failure(["dure-cli", "run"])).toEqual({
+			status: 2,
+			stdout: "",
+			stderr: "The 'dure-cli' guide has no topics. Read it with: dure skills get dure-cli\n",
+		});
+	});
+});
+
+// The page every agent reads stays one page (#4903). What needs more room goes
+// to the command's --help or to a topic page, which only the agent that needs
+// it reads.
+describe("the dure guide", () => {
+	const guide = readFileSync(join(skillsRoot, "dure", "GUIDE.md"), "utf8");
+
+	it("is at most 12,000 characters, and its installed stub 2,500", () => {
+		expect(guide.length).toBeLessThanOrEqual(12_000);
+		expect(readSkill("dure").length).toBeLessThanOrEqual(2_500);
+	});
+
+	it("names every topic page, and no page that isn't there", () => {
+		const named = new Set();
+		for (const match of guide.matchAll(/→ ([a-z][a-z, -]*)/g)) {
+			for (const topic of match[1].split(",")) named.add(topic.trim());
+		}
+		expect([...named].sort()).toEqual(topicNames("dure"));
 	});
 });
 
