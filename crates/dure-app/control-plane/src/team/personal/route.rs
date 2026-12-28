@@ -162,7 +162,7 @@ impl Planned {
     }
 
     /// Drops one delivery whose queued input was withdrawn during hand-on, so
-    /// settlement never marks a withdrawn message as taken.
+    /// settlement never marks a withdrawn message as seen or taken.
     pub(crate) fn drop_delivery(&mut self, delivery: &DeliveryId) {
         self.settled.retain(|(id, _)| id != delivery);
         self.at_home.retain(|change| {
@@ -171,14 +171,17 @@ impl Planned {
                 HomeChange::Release {
                     held: InboxRef::Delivery(id),
                     ..
-                } if id == delivery
+                } | HomeChange::Seen(InboxRef::Delivery(id))
+                    if id == delivery
             )
         });
-        let has_release = self
-            .at_home
-            .iter()
-            .any(|change| matches!(change, HomeChange::Release { .. }));
-        if !has_release {
+        let has_delivery_work = self.at_home.iter().any(|change| {
+            matches!(
+                change,
+                HomeChange::Release { .. } | HomeChange::Seen(InboxRef::Delivery(_))
+            )
+        });
+        if !has_delivery_work {
             self.at_home
                 .retain(|change| !matches!(change, HomeChange::SetTurn { .. }));
         }

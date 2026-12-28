@@ -517,8 +517,24 @@ async fn a_deleted_message_leaves_the_queue_under_every_id() {
 
     listed.delete(gone).await;
     let left = chat.queue().await;
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert!(!left[0].starts_with(first.as_str()), "{left:?}");
+    // The deleted message had already been taken by a turn, so its stale retry
+    // and edit copies leave the queue while its single retraction notice queues
+    // beside the unrelated later message.
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(
+        left.iter().all(|id| !id.starts_with(first.as_str())),
+        "{left:?}"
+    );
+    let retraction = store
+        .inspect_agent_input(session, &AgentClientMessageIdV1::new(&left[1]).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        retraction.intent().input.contains("took message 1 back"),
+        "{:?}",
+        retraction.intent().input
+    );
 
     let notice = dure_app::refused_steer_queue_id(&left[0]);
     let several = AgentStartTurnIntentV1 {
@@ -529,7 +545,7 @@ async fn a_deleted_message_leaves_the_queue_under_every_id() {
     };
     store.enqueue_agent_turn(&several, None).await.unwrap();
     listed.delete(listed.newest().await).await;
-    assert_eq!(chat.queue().await, [notice]);
+    assert_eq!(chat.queue().await, [left[1].clone(), notice]);
 }
 
 /// Nor does one that is deleted while the route hands it on: the route
@@ -563,6 +579,16 @@ async fn a_message_deleted_while_it_is_handed_on_leaves_the_queue() {
     assert!(chat.provider.before_steer.lock().unwrap().is_none());
     assert!(chat.queue().await.is_empty());
     assert_eq!(listed.says().await, [false, false, true]);
+    let deliveries = listed
+        .opened
+        .message_deliveries(listed.dm.clone(), vec![1])
+        .await
+        .unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(
+        deliveries[0].state,
+        dure_team::conversation::DeliveryState::Cancelled
+    );
 }
 
 /// The row says it too of a message its provider took and ended without

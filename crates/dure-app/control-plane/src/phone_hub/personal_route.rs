@@ -936,41 +936,15 @@ async fn hand_on(
             return Ok(Handed::Not);
         }
     }
-    let mut dropped = Vec::new();
-    for mention in &planned.inbox {
-        let given = give(state, opened, mention, &mut planned.at_home).await;
-        let _handoff = opened.handoff.lock().await;
-        // Deleted or edited while it was on its way to the inbox: withdraw any
-        // non-retraction input that landed in the queue, never a retraction.
-        if !mention.delivery.retracted() {
-            let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
-            let stands = opened.message_stands(conversation.clone(), seq).await;
-            let revised = if !stands.unwrap_or(true) {
-                super::personal_delivery::deleted(state, opened, conversation, seq).await;
-                true
-            } else {
-                !opened.current_delivery(&mention.delivery).await?
-            };
-            if revised && let Ok(agent) = AgentIdV1::new(mention.delivery.agent.as_str()) {
-                let ids = mention_ids(&opened.organization, &mention.delivery.id);
-                let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
-                if matches!(
-                    crate::agent_inbox::queued_input(state, &agent, &ids, false).await,
-                    Ok(Some(crate::agent_inbox::Handed::Withdrawn))
-                ) {
-                    dropped.push(mention.delivery.id.clone());
-                }
-            }
-        }
-        if let Err(error) = given {
+    for (index, mention) in planned.inbox.iter().enumerate() {
+        if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
             if Away::of(&error).is_none() {
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
+            let _handoff = opened.handoff.lock().await;
             let mut confirmed = planned.confirmed_releases();
-            for id in &dropped {
-                confirmed.drop_delivery(id);
-            }
+            withdraw_revised(state, opened, &planned.inbox[..=index], &mut confirmed).await?;
             if !confirmed.keeps() {
                 return Ok(Handed::Not);
             }
@@ -979,14 +953,47 @@ async fn hand_on(
         }
     }
     let _handoff = opened.handoff.lock().await;
-    for id in &dropped {
-        planned.drop_delivery(id);
-    }
+    withdraw_revised(state, opened, &planned.inbox, &mut planned).await?;
     if !planned.keeps() {
         return Ok(Handed::Not);
     }
     opened.keep(home, planned).await?;
     Ok(Handed::Kept)
+}
+
+/// If a message was edited or deleted while its delivery was being handed on,
+/// withdraw any non-retraction input that landed in the queue and drop that
+/// delivery from the settlement plan. Never withdraw a retraction notice.
+async fn withdraw_revised(
+    state: &ServiceState,
+    opened: &Opened,
+    mentions: &[Mention],
+    planned: &mut Planned,
+) -> Result<(), PersonalError> {
+    for mention in mentions {
+        if mention.delivery.retracted() {
+            continue;
+        }
+        let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
+        let stands = opened.message_stands(conversation.clone(), seq).await;
+        let revised = if !stands.unwrap_or(true) {
+            super::personal_delivery::deleted(state, opened, conversation, seq).await;
+            true
+        } else {
+            !opened.current_delivery(&mention.delivery).await?
+        };
+        if revised && let Ok(agent) = AgentIdV1::new(mention.delivery.agent.as_str()) {
+            let ids = mention_ids(&opened.organization, &mention.delivery.id);
+            let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
+            if matches!(
+                crate::agent_inbox::queued_input(state, &agent, &ids, false).await,
+                Ok(Some(crate::agent_inbox::Handed::Withdrawn))
+            ) {
+                planned.drop_delivery(&mention.delivery.id);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A crash after the inbox accepted input but before settlement leaves

@@ -237,7 +237,7 @@ pub(super) async fn serve(
                 ) => Some((conversation.clone(), *seq)),
                 _ => None,
             };
-            let _handoff = if revising.is_some() {
+            let _handoff = if revising.is_some() || deleting.is_some() {
                 Some(opened.handoff.lock().await)
             } else {
                 None
