@@ -2625,6 +2625,10 @@ CREATE TABLE IF NOT EXISTS project_readers (
 );
 
 -- step 120 -> 121 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN start_folder TEXT;
+ALTER TABLE agent_runtime_transitions ADD COLUMN start_folder TEXT;
+
+-- step 121 -> 122 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_start_queue (
     queue_id TEXT PRIMARY KEY NOT NULL,
     idempotency_key TEXT NOT NULL UNIQUE,

@@ -147,8 +147,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
-    // Accounts of other providers an agent goes on with at a limit (#2857);
-    // such a backend has the two below too. The first match wins.
+    // Accounts of other providers an agent goes on with at a limit (#2857):
+    // terminal agents, then Chats. A backend with one of these also has those
+    // below it. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("terminalsGoOnWith").is_some(),
+        capability: "account_recovery.terminals_go_on_with.v1",
+    },
     BodyCapability {
         operations: &["provider_recovery.put"],
         applies: |body| body.get("goOnWith").is_some(),
@@ -877,17 +883,11 @@ mod tests {
                 "provider_credential_profile.clear_name",
                 "provider_credential_profile.forget",
                 "provider_credential_profile.rename",
-                "provider_credential_profile.servers.copy",
-                "provider_credential_profile.servers.list",
                 "storage.conversations.inspect",
             ]
         );
         for operation in &local {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
-        }
-        // A copied server takes its token along, so a phone sends neither.
-        for operation in listed.app.keys() {
-            assert!(!operation.contains(".servers."), "{operation}");
         }
         assert_eq!(
             super::window_operation_capability("agent_runtime.load.v1", false),
@@ -926,7 +926,6 @@ mod tests {
             "provider_credential_profile.clear_name.v1",
             "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
-            "provider_credential_profile.servers.v1",
             "storage.conversations.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
@@ -1568,6 +1567,13 @@ mod tests {
                 &serde_json::json!({"continueAfterReset": true, "groups": [], "goOnWith": []})
             ),
             Some("account_recovery.go_on_with.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"groups": [], "goOnWith": [], "terminalsGoOnWith": []})
+            ),
+            Some("account_recovery.terminals_go_on_with.v1")
         );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {

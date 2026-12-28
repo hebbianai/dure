@@ -6,6 +6,7 @@ import { act, render, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
+import * as layout from "@/lib/hub/sidebarLayout";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { forgetToldAgents, noteUntold, offerModel } from "@/lib/hub/modelOffers";
@@ -832,6 +833,46 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation("hmux-1")).toMatchObject({ displayState: "error", atLimit: true, limitResetsAtMs: resetsAtMs });
 		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: failedAt("attention-2") } }));
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBeUndefined();
+	});
+
+	it("publishes a changed Chat cause without rebuilding the layout on equivalent readings", () => {
+		const chat = { ...agent, interactionProfile: {
+			kind: "structured_protocol", backendProfileId: "server", interactionSessionId: "chat",
+		} } as Agent;
+		const tier = (status: number) => ({ server: { [chat.id]: {
+			agentId: chat.id, interactionSessionId: "chat", timelineEpoch: "epoch", turnCompletedSequence: "1",
+			lifecycle: "running", activity: "waiting", attention: "error",
+			turnFailure: { reason: "provider_error", cause: { status, error: null, requiredRuntimeVersion: null, words: null } },
+		} } } as const);
+		useAgentAttention.setState({ displayStates: { [chat.id]: "error" } });
+		useStore.setState({ agents: [chat], structuredAgentRuntimeTiers: tier(400) });
+		const send = vi.fn();
+		const build = vi.spyOn(layout, "buildSidebarLayout");
+		try {
+			renderHook(() => useHubSidebarLayout(send));
+			const shown = () => lastSent(send).placements[chat.id].presentation?.turnFailure;
+			expect(shown()).toEqual({ reason: "provider_error", status: 400 });
+			build.mockClear();
+			act(() => useStore.setState({ structuredAgentRuntimeTiers: tier(400) }));
+			expect(build).not.toHaveBeenCalled();
+			act(() => useStore.setState({ structuredAgentRuntimeTiers: tier(503) }));
+			expect(shown()).toEqual({ reason: "provider_error", status: 503 });
+		} finally {
+			build.mockRestore();
+		}
+	});
+
+	it("publishes the terminal turn reason only for a current failure", () => {
+		const send = vi.fn();
+		useStore.setState({ sessionAgentRuntimeState: {
+			[agent.sessionId]: { ...failedAt("failed-1"), turnFailure: "rate_limit" },
+		} });
+		useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } });
+		renderHook(() => useHubSidebarLayout(send));
+		const shown = () => lastSent(send).placements["hmux-1"].presentation;
+		expect(shown()).toMatchObject({ displayState: "error", atLimit: true, turnFailure: { reason: "rate_limit" } });
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(shown()).not.toHaveProperty("turnFailure");
 	});
 
 	/** #4708: Claude's own limit dialog reaches the phone as a turn the limit
