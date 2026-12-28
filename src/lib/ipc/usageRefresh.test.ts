@@ -1,5 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
+import { usageRecent, usageRefresh, usageStats } from "./system";
+import { useStore } from "@/store";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 
 const invokeMock = vi.fn();
@@ -7,10 +9,15 @@ vi.mock("@tauri-apps/api/core", () => ({
 	invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 
+afterEach(() => {
+	invokeMock.mockReset();
+});
+
 it("sends manual provider refresh through the shared native snapshot owner", async () => {
+	useStore.setState({ installedAgents: [], installedAgentsDetected: false });
+	useStore.getState().setUiPrefs({ usageScanProviders: ["claude"] });
 	const starts = pageWork.counts["read.usage_recent_snapshot"];
 	const replies = pageWork.counts["event.usageRead"];
-	const { usageRecent, usageRefresh } = await import("./system");
 	const initial = {
 		fiveHours: { marker: "old" },
 		twentyFourHours: { marker: "old-day" },
@@ -21,6 +28,9 @@ it("sends manual provider refresh through the shared native snapshot owner", asy
 	};
 	invokeMock.mockResolvedValueOnce(initial).mockResolvedValue(next);
 	await expect(usageRecent(5)).resolves.toEqual(initial.fiveHours);
+	expect(invokeMock).toHaveBeenCalledWith("usage_recent_snapshot", {
+		refresh: undefined,
+	});
 	await expect(usageRefresh("codex")).resolves.toEqual(next);
 	expect(invokeMock).toHaveBeenLastCalledWith("usage_recent_snapshot", {
 		refresh: "codex",
@@ -32,5 +42,20 @@ it("sends manual provider refresh through the shared native snapshot owner", asy
 	await usageRefresh("claude");
 	expect(invokeMock).toHaveBeenLastCalledWith("usage_recent_snapshot", {
 		refresh: "claude",
+	});
+	// Neither detection nor a statistics exclusion invalidates the recent windows.
+	useStore.getState().setInstalledAgents(["codex"]);
+	useStore.getState().setUiPrefs({ usageScanProviders: [] });
+	await expect(usageRecent(5)).resolves.toEqual(next.fiveHours);
+	expect(invokeMock).toHaveBeenCalledTimes(3);
+	useStore.getState().setUiPrefs({ usageScanProviders: undefined });
+});
+
+it("sends just the selected logs to the historical reader", async () => {
+	const report = { claude: { total: 0 }, codex: { total: 100 } };
+	invokeMock.mockResolvedValueOnce(report);
+	await expect(usageStats(7, ["codex"])).resolves.toBe(report);
+	expect(invokeMock).toHaveBeenLastCalledWith("usage_stats", {
+		days: 7, sources: { claude: false, codex: true },
 	});
 });

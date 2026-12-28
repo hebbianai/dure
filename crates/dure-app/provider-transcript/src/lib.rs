@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{BufRead, Read},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{Duration, UNIX_EPOCH},
 };
 mod accounts;
 mod antigravity;
@@ -246,12 +246,17 @@ pub fn safe_id(value: &str) -> bool {
 }
 
 pub fn mtime(path: &Path) -> u64 {
+    modified_at(path).as_secs()
+}
+
+/// Listings use seconds, but copies of one conversation can change within a
+/// second, so the newest of them is chosen by this.
+pub fn modified_at(path: &Path) -> Duration {
     fs::metadata(path)
         .ok()
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+        .unwrap_or_default()
 }
 
 /// The first `max_bytes` of a transcript's records, plain or compressed.
@@ -504,7 +509,8 @@ pub fn find_claude_conversation(root: &Path, conversation_id: &str) -> Option<(P
         .filter(|project| project.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|project| {
             let path = project.path().join(format!("{conversation_id}.jsonl"));
-            path.is_file().then(|| (mtime(&path), project.path(), path))
+            path.is_file()
+                .then(|| (modified_at(&path), project.path(), path))
         })
         .max_by_key(|(modified, _, _)| *modified)
         .map(|(_, project, path)| (project, path))
@@ -541,12 +547,22 @@ pub fn find_codex_conversation(
     depth: usize,
     inspected: &mut usize,
 ) -> Option<(u64, PathBuf)> {
+    newest_codex_rollout(directory, conversation_id, depth, inspected)
+        .map(|(modified, path)| (modified.as_secs(), path))
+}
+
+fn newest_codex_rollout(
+    directory: &Path,
+    conversation_id: &str,
+    depth: usize,
+    inspected: &mut usize,
+) -> Option<(Duration, PathBuf)> {
     if depth > 4 || *inspected >= MAX_TRANSCRIPT_DISCOVERY_ENTRIES {
         return None;
     }
     let entries = fs::read_dir(directory).ok()?;
     let suffix = format!("{conversation_id}.jsonl");
-    let mut best: Option<(u64, PathBuf)> = None;
+    let mut best: Option<(Duration, PathBuf)> = None;
     for entry in entries
         .flatten()
         .take(MAX_TRANSCRIPT_DISCOVERY_ENTRIES.saturating_sub(*inspected))
@@ -559,12 +575,12 @@ pub fn find_codex_conversation(
             continue;
         };
         let candidate = if kind.is_dir() {
-            find_codex_conversation(&entry.path(), conversation_id, depth + 1, inspected)
+            newest_codex_rollout(&entry.path(), conversation_id, depth + 1, inspected)
         } else if kind.is_file()
             && transcript_name(&entry.path()).is_some_and(|name| name.ends_with(&suffix))
             && codex_file_has_identity(&entry.path(), conversation_id)
         {
-            Some((mtime(&entry.path()), entry.path()))
+            Some((modified_at(&entry.path()), entry.path()))
         } else {
             None
         };
@@ -1121,7 +1137,10 @@ fn read_window(
                 .map_or(records_start, |record| record.offset),
         };
     }
-    let older_cursor = (more || trimmed).then(|| {
+    // Skipping an oversized record at the floor leaves nothing to page into.
+    // A read of what was appended says so instead: only a whole read helps.
+    let appended = before.is_none() && after > 0;
+    let older_cursor = (more || (trimmed && (cut > after || appended))).then(|| {
         // A record longer than the read window leaves no whole record in it;
         // the older page then starts inside that record.
         if cut >= end {
@@ -1148,7 +1167,7 @@ fn read_window(
     }
     // A read from a floor to the end continues the read that ended there,
     // which holds the calls these results end.
-    let results = if before.is_none() && after > 0 {
+    let results = if appended {
         window.take_earlier()
     } else {
         Vec::new()
@@ -1380,13 +1399,11 @@ fn conversation_path(
 /// archived copies.
 fn codex_rollout(codex_sessions: &Path, conversation_id: &str) -> Option<PathBuf> {
     let mut inspected = 0;
-    let active = find_codex_conversation(codex_sessions, conversation_id, 0, &mut inspected);
+    let active = newest_codex_rollout(codex_sessions, conversation_id, 0, &mut inspected);
     let archived = codex_sessions
         .parent()
         .map(|root| root.join("archived_sessions"))
-        .and_then(|directory| {
-            find_codex_conversation(&directory, conversation_id, 0, &mut inspected)
-        });
+        .and_then(|directory| newest_codex_rollout(&directory, conversation_id, 0, &mut inspected));
     [active, archived]
         .into_iter()
         .flatten()

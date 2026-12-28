@@ -2046,6 +2046,73 @@ async fn a_message_steered_into_a_turn_its_provider_never_read_is_given_again_be
     );
 }
 
+/// The sender of `message` deleted it: Work takes back all that waits of
+/// it, for each delivery (`phone_hub/personal_delivery.rs`).
+async fn sender_deletes(state: &ServiceState, binding: &AgentInteractionBindingV1, message: &str) {
+    let ids = crate::agent_inbox::InboxMessageIds {
+        interaction_id: format!("message.{message}"),
+        input_id: message.into(),
+    };
+    let taken_back = crate::agent_inbox::withdraw_all(state, &binding.agent_id, &ids);
+    taken_back.await.unwrap();
+}
+
+/// A message its sender deleted while a turn held it never waits again
+/// (#4937). The provider of that turn is killed before it read anything, and
+/// the replacement gives back what else the turn held: a first message that
+/// is gone no longer holds back the one steered in behind it. Where the turn
+/// held nothing else the agent hears nothing, as of a message taken back,
+/// and is not told of the cut.
+#[tokio::test]
+async fn a_message_deleted_while_its_turn_held_it_is_not_given_again() {
+    for (steered, deleted, given) in [
+        (true, "message-taken", vec!["and is the build green?"]),
+        (true, "message-steered", vec!["what is left to do?"]),
+        (false, "message-taken", vec![]),
+    ] {
+        let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+        let heard = || runtime.commands.inputs.lock().unwrap().clone();
+
+        provider_takes_a_message(&state, &binding, true).await;
+        if steered {
+            provider_takes_a_steered_message(&state, &binding, true).await;
+        }
+        sender_deletes(&state, &binding, deleted).await;
+        provider_is_killed_and_resumed(&state, &binding, "provider-killed").await;
+
+        let relaunched = eventually(async || {
+            runtime.relaunch_attempts.load(Ordering::SeqCst) > 0 && heard().len() >= given.len()
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let first = heard();
+        let again = dure_app::AgentClientMessageIdV1::new(format!("{deleted}-queued")).unwrap();
+        let conversations = &state.agent_conversations;
+        let gone = conversations.input_state(&binding.interaction_session_id, &again);
+        let gone = gone.await;
+        let current = state.store.agent_interaction_for_agent(&binding.agent_id);
+        let current = current.await.unwrap().unwrap();
+        let told = crate::agent_conversation::continuation::cut_turn::cut_to_tell(
+            &state.store,
+            &current,
+            crate::now_ms().unwrap(),
+        )
+        .await;
+        for task in loops {
+            task.abort();
+        }
+
+        relaunched.expect("the conversation never came back");
+        assert_eq!(first, given, "{deleted}");
+        assert_eq!(
+            gone.unwrap(),
+            crate::agent_conversation_api::InputState::Canceled,
+            "{deleted}"
+        );
+        assert!(matches!(told, Ok(None)), "{deleted}");
+    }
+}
+
 /// Between the row that says the provider's process ended and the step that
 /// takes its commands out of the registry, the conversation still has a
 /// provider to call. Input that waited behind the turn was started on it
@@ -2778,13 +2845,20 @@ struct ToldOfLostProvider {
 
 /// Dure only loses the provider of a turn that held nothing but the message
 /// that began it, which that provider had taken, and with `steered` a second
-/// message that joined it: one the provider acknowledged, or not.
-async fn dure_only_loses_the_provider_of_a_turn(steered: Option<bool>) -> ToldOfLostProvider {
+/// message that joined it: one the provider acknowledged, or not. With
+/// `deleted`, the sender of that message deleted it while the turn held it.
+async fn dure_only_loses_the_provider_of_a_turn(
+    steered: Option<bool>,
+    deleted: Option<&str>,
+) -> ToldOfLostProvider {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
     provider_takes_a_message(&state, &binding, true).await;
     if let Some(acknowledged) = steered {
         provider_takes_a_steered_message(&state, &binding, acknowledged).await;
+    }
+    if let Some(message) = deleted {
+        sender_deletes(&state, &binding, message).await;
     }
     provider_ends(&state, &binding, false).await;
 
@@ -2849,15 +2923,15 @@ async fn dure_only_loses_the_provider_of_a_turn(steered: Option<bool>) -> ToldOf
 /// is given under the message's second ID.
 #[tokio::test]
 async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of_its_cut() {
-    let told = dure_only_loses_the_provider_of_a_turn(None).await;
+    let told = dure_only_loses_the_provider_of_a_turn(None, None).await;
 
     assert_eq!(
         told.heard,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, so here it \
-             is again:\n\nwhat is left to do?\n\nIf you had begun on it, check what already \
-             happened before you repeat a step that changes something."
+             runtime. Nothing shows that you began on this message, so here it is again:\n\nwhat \
+             is left to do?\n\nIf you had begun on it, check what already happened before you \
+             repeat a step that changes something."
         ]
     );
     assert_eq!(
@@ -2883,7 +2957,7 @@ async fn a_message_whose_provider_dure_only_lost_is_given_again_in_the_notice_of
 /// shows them once, in the turn the notice began.
 #[tokio::test]
 async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notice_of_their_cut() {
-    let told = dure_only_loses_the_provider_of_a_turn(Some(true)).await;
+    let told = dure_only_loses_the_provider_of_a_turn(Some(true), None).await;
 
     assert_eq!(
         told.heard,
@@ -2910,6 +2984,30 @@ async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notic
     assert_eq!(told.queued_again, 1);
 }
 
+/// The sender of the first of two such messages deleted it while the turn
+/// held both (#4937). The notice of the cut gives the other alone, under that
+/// one's second ID: a deleted message's words are in no later input.
+#[tokio::test]
+async fn the_notice_of_a_cut_leaves_out_a_message_deleted_while_its_turn_held_it() {
+    let deleted = Some("message-taken");
+    let told = dure_only_loses_the_provider_of_a_turn(Some(true), deleted).await;
+
+    assert_eq!(
+        told.heard,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+             runtime. Nothing shows that you began on this message, so here it is again:\n\nand is \
+             the build green?\n\nIf you had begun on it, check what already happened before you \
+             repeat a step that changes something."
+        ]
+    );
+    assert_eq!(
+        told.turn.as_deref(),
+        Some("message-steered-queued"),
+        "the notice runs under the second ID of the message it holds"
+    );
+}
+
 /// The notice of a cut is one input: it holds every message of the turn or
 /// none. The sender of a steered message its provider never acknowledged was
 /// not told that it was delivered, and decides whether to send it again, so
@@ -2917,7 +3015,7 @@ async fn two_messages_whose_provider_dure_only_lost_are_given_again_in_the_notic
 /// it was.
 #[tokio::test]
 async fn a_turn_with_a_message_its_provider_never_acknowledged_is_told_of_in_the_plain_words() {
-    let told = dure_only_loses_the_provider_of_a_turn(Some(false)).await;
+    let told = dure_only_loses_the_provider_of_a_turn(Some(false), None).await;
 
     assert_eq!(
         told.heard,

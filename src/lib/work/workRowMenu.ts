@@ -17,9 +17,8 @@ export interface WorkRowMenuEntry {
 export interface WorkRowMenuContext {
 	/** One of this app's agents: the rest of its menu applies to it. */
 	readonly appAgent: boolean;
-	/** Its agent isn't running, and Resume brings it back (#3407). The list
-	 * draws it first of all, before the agent's own entries. */
-	readonly resumable?: boolean;
+	/** Start or Resume comes first, before the agent's own entries. */
+	readonly resumeLabel?: string;
 	/** Its agent never started (#3532): it can be tried again or removed, or
 	 * only removed. */
 	readonly failedStart?: "retry" | "remove";
@@ -43,7 +42,7 @@ export interface WorkRowMenuContext {
  * this app doesn't list has only what works without the agent's record. */
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
 	const entries: WorkRowMenuEntry[] = [];
-	if (context.appAgent && context.resumable) entries.push({ action: "resume", label: t("common.resumeContinue") });
+	if (context.appAgent && context.resumeLabel) entries.push({ action: "resume", label: context.resumeLabel });
 	if (context.failedStart === "retry") entries.push({ action: "retryStart", label: t("common.retry") });
 	if (context.appAgent) {
 		entries.push(context.pinned

@@ -5,6 +5,7 @@ import {
 	ChatSystemSeparator,
 	ChatSystemText,
 } from "@/components/agents/chat/ChatSystemRow";
+import { ChatGoOnByItself } from "@/components/agents/chat/ChatGoOnByItself";
 import { ChatSenderLine } from "@/components/agents/chat/ChatSenderLine";
 import { useNoticeChildName } from "@/components/agents/chat/useNoticeChildName";
 import { IconButton } from "@/components/ui/icon-button";
@@ -203,7 +204,7 @@ export function ChatNotice({
 			: "";
 	const opened =
 		message && !behind ? null : <ChatSystemText markdown={behind} />;
-	return (
+	const row = (
 		<ChatSystemRow
 			data-dure-notice={notice.kind}
 			{...noticeLook(notice)}
@@ -214,6 +215,15 @@ export function ChatNotice({
 		>
 			{opened}
 		</ChatSystemRow>
+	);
+	if (notice.kind !== "account_move" || !notice.provider) return row;
+	return (
+		<div className="w-full">
+			{row}
+			<div className="text-[0.92em] text-muted-foreground">
+				<ChatGoOnByItself notice={notice} />
+			</div>
+		</div>
 	);
 }
 
