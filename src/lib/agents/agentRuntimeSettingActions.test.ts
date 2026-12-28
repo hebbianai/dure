@@ -209,8 +209,10 @@ describe("shared runtime setting actions", () => {
 		expect(
 			betweenTurns.modelOptions.some((option) => "restarts" in option),
 		).toBe(false);
+		// Pick an effort this model supports, which would apply in place
+		// without the waiting restart.
 		expect(
-			await betweenTurns.actions["settings.model"]({ value: "gpt-5.6-luna" }),
+			await betweenTurns.actions["settings.effort"]({ value: "low" }),
 		).toMatchObject({ outcome: "applied" });
 		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toBeUndefined();
 
