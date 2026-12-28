@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HubProbe, HubProbeSession } from "./ipc";
 import type { ServerReport } from "./census";
@@ -18,7 +20,6 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 
 import { startApp } from "./app";
 import { HOLD_DELAY_MS } from "./pressHold";
-import workStyles from "./workList.css?raw";
 
 const hub = { id: "qa-hub", box_label: "QA computer", endpoint: "qa", relay_offered: true };
 function session(id: string, boxId = "local"): HubProbeSession {
@@ -186,10 +187,11 @@ it.each(["local", "ssh-tail"])("shows a desktop-created %s agent on visible Home
 
 it.each([".work-row__open", ".work-fold"])("guards %s against native selection while allowing scrolling", (selector) => {
   // Read the source because jsdom aliases user-select and drops the iOS callout property.
+  const workStyles = readFileSync(join(import.meta.dirname, "workList.css"), "utf8");
   const rules = workStyles.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
   const declarations = [...rules]
     .filter(([, selectors]) => selectors.split(",").some((part) => part.trim() === selector))
-    .flatMap(([, body]) => body.split(";").map((part) => part.trim()));
+    .flatMap(([,, body]) => body.split(";").map((part) => part.trim()));
   expect(declarations).toEqual(expect.arrayContaining([
     "touch-action: pan-y", "user-select: none", "-webkit-user-select: none", "-webkit-touch-callout: none",
   ]));
