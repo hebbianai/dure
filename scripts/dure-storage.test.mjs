@@ -849,7 +849,8 @@ describe("dure storage refusals", () => {
   });
 
   it("distinguishes unknown and partial build-output sizes when Phase 2 stops with empty unmeasured", async () => {
-    const unknownOnly = sample();
+    const unknownOnly = structuredClone(inspected);
+    unknownOnly.repositories.pop();
     unknownOnly.repositories[0].storage.unmeasured = [];
     unknownOnly.repositories[0].storage.checkouts = [
       {
@@ -873,7 +874,8 @@ describe("dure storage refusals", () => {
     expect(unknownText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
     expect(unknownText).not.toContain("0 KiB in 0 of 2 checkouts");
 
-    const partial = sample();
+    const partial = structuredClone(inspected);
+    partial.repositories.pop();
     partial.repositories[0].storage.unmeasured = [];
     partial.repositories[0].storage.checkouts = [
       {
