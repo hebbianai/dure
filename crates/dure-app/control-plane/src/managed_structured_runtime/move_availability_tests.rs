@@ -1,5 +1,4 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 /// A Chat agent of a provider whose moves Dure doesn't make yet is refused
 /// with the move's own code, which clients word, not a bare invalid request
@@ -11,10 +10,8 @@ async fn a_chat_runtime_without_moves_says_so_in_the_moves_own_code() {
         ManagedProviderKind::Pi,
         ManagedProviderKind::Antigravity,
     ] {
-        let root = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap();
+        let root = crate::fixture_files::private_root();
+        let executable = std::env::current_exe().unwrap();
         let store = Arc::new(
             SqliteDomainStore::open(root.path().join("domain.sqlite"))
                 .await
@@ -24,8 +21,8 @@ async fn a_chat_runtime_without_moves_says_so_in_the_moves_own_code() {
             ManagedStructuredRuntimeConfiguration::new(
                 "generation-fixture",
                 ManagedProviderExecutable::missing(provider),
-                "/bin/sh",
-                "/bin/sh",
+                &executable,
+                &executable,
                 root.path(),
                 root.path(),
                 root.path(),
