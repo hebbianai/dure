@@ -177,7 +177,12 @@ function FolderQuestionCard({
 					<ServerIdExplanation
 						notice={notice}
 						other={other}
-						first={t("agents.folderTrust.confirmServer")}
+						first={names.server && (
+							<KeepWhole
+								text={t("agents.folderTrust.confirmServer", { server: names.server })}
+								name={names.server}
+							/>
+						)}
 					/>
 				) : (
 					<KeepWhole
@@ -247,6 +252,7 @@ function FolderQuestionCard({
 						</Button>
 						{notice && names.server ? (
 							<ConfirmServerButton
+								variant="default"
 								notice={notice}
 								server={names.server}
 								answers={answers}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -40,20 +40,17 @@ export function ServerIdExplanation({
 }: {
 	notice: ServerIdNotice;
 	other?: string;
-	first?: string;
+	first?: ReactNode;
 }) {
 	return (
 		<>
-			<KeepWhole
-				text={
-					other !== undefined
-						? t("settings.backends.serverId.shared", { other })
-						: notice.news === "first" && first
-							? first
-							: t(`settings.backends.serverId.${notice.news}`)
-				}
-				name={other}
-			/>
+			{other !== undefined ? (
+				<KeepWhole text={t("settings.backends.serverId.shared", { other })} name={other} />
+			) : notice.news === "first" && first ? (
+				first
+			) : (
+				t(`settings.backends.serverId.${notice.news}`)
+			)}
 			{other === undefined && !isMainWindow() && (
 				<span className="mt-2 block text-xs text-muted-foreground">
 					{t("settings.backends.serverId.mainWindow")}
@@ -75,7 +72,9 @@ export function ConfirmServerButton({
 	onAnswered,
 	answers,
 	disabled,
+	variant = "outline",
 }: ServerAnswer & {
+	variant?: "default" | "outline";
 	answers?: (click: { detail: number }) => boolean;
 	disabled?: boolean;
 }) {
@@ -96,7 +95,7 @@ export function ConfirmServerButton({
 		<Button
 			type="button"
 			size="sm"
-			variant="outline"
+			variant={variant}
 			disabled={disabled || busy}
 			aria-label={`${t("settings.backends.serverId.confirm")}: ${server}`}
 			onClick={(click) => {

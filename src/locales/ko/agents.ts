@@ -992,7 +992,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.goneTitle": "{agent} 에이전트를 시작할 수 없습니다",
 	"agents.folderTrust.goneEffect": "이 시작에 쓰려던 계정이 그 사이 제거되었거나 다시 로그인되었습니다. 이 시작을 끝낸 뒤 에이전트를 다시 시작하세요.",
 	"agents.folderTrust.endStart": "이 시작 끝내기",
-	"agents.folderTrust.confirmServer": "직접 설정한 서버라면 먼저 확인해 주세요. 폴더 접근 허용 여부는 그다음에 정합니다.",
+	"agents.folderTrust.confirmServer": "Dure가 아직 {server}의 ID를 확인하지 않아 답이 서버에 닿지 않습니다. 직접 설정한 서버라면 먼저 확인하세요. 그다음 이 폴더를 신뢰할지 정합니다.",
 	"agents.folderTrust.trust": "신뢰",
 	"agents.folderTrust.dontTrust": "신뢰 안 함",
 	"agents.folderTrust.replace": "교체하고 신뢰",

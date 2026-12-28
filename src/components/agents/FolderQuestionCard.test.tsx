@@ -229,7 +229,8 @@ describe("the card that asks whether to trust a folder", () => {
 			await act(async () => press(button("agents.folderTrust.trust")));
 			expect(errors.show).not.toHaveBeenCalled();
 			expect(trust()).toBeNull();
-			expect(card().textContent).toContain(t("agents.folderTrust.confirmServer"));
+			expect(card().textContent).toContain(t("agents.folderTrust.confirmServer", { server }));
+			expect(confirm().getAttribute("data-variant")).toBe("default");
 			press(confirm());
 			expect(ids.confirmServerId).not.toHaveBeenCalled();
 			await act(() => vi.advanceTimersByTimeAsync(600));

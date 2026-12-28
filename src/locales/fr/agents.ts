@@ -992,7 +992,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.goneTitle": "{agent} ne peut pas démarrer",
 	"agents.folderTrust.goneEffect": "Le compte prévu pour ce démarrage a été supprimé ou reconnecté depuis. Terminez ce démarrage, puis relancez l'agent.",
 	"agents.folderTrust.endStart": "Terminer ce démarrage",
-	"agents.folderTrust.confirmServer": "Si vous avez configuré ce serveur, confirmez-le d’abord. Vous pourrez ensuite choisir d’autoriser ou non l’accès au dossier.",
+	"agents.folderTrust.confirmServer": "Dure n’a pas encore confirmé l’identifiant de {server}. Votre réponse ne peut donc pas lui parvenir. Si vous avez configuré ce serveur, confirmez-le d’abord. Vous pourrez ensuite décider de faire confiance à ce dossier.",
 	"agents.folderTrust.trust": "Faire confiance",
 	"agents.folderTrust.dontTrust": "Ne pas faire confiance",
 	"agents.folderTrust.replace": "Remplacer et faire confiance",
