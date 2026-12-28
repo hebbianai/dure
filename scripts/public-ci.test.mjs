@@ -1418,7 +1418,7 @@ describe("public CI workflow wiring", () => {
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
-  it("compiles the desktop app's Windows program on Windows, standing in for the sidecars tauri-build copies", () => {
+  it("compiles the desktop app on Windows, standing in for the sidecars tauri-build copies", () => {
     const job = workflow.jobs.windows;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
@@ -1433,7 +1433,7 @@ describe("public CI workflow wiring", () => {
     expect(partOf("pnpm app:windows:check")).toBe("matrix.part == 'app'");
     // It makes local accounts and a drive, so never on a machine that stays.
     expect(partOf("pnpm private:windows")).toBe("matrix.part == 'private' && runner.environment == 'github-hosted'");
-    // The program the installer builds; the app's tests don't build on Windows.
+    // The program the installer builds; the nightly build runs the app's tests.
     expect(packageScripts["app:windows:check"]).toBe(
       "cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins",
     );
@@ -1451,10 +1451,10 @@ describe("public CI workflow wiring", () => {
     for (const binary of windowsBundle.externalBin) {
       expect(standIn).toContain(`"src-tauri/${posix.dirname(binary)}/$program-x86_64-pc-windows-msvc.exe"`);
     }
-    // Its resource folders are in the repository, so they need none.
-    const tracked = execFileSync("git", ["ls-files", "src-tauri/resources"], { cwd: repositoryRoot, encoding: "utf8" });
+    // Its resource folders need none: the build script makes them.
+    const buildScript = readFileSync(resolve(repositoryRoot, "src-tauri/build.rs"), "utf8");
     for (const folder of Object.keys(windowsBundle.resources)) {
-      expect(tracked.split("\n").some((file) => file.startsWith(`src-tauri/${folder}`)), folder).toBe(true);
+      expect(buildScript).toContain(`create_dir_all("${folder.replace(/\/$/, "")}")`);
     }
   });
 
@@ -2441,10 +2441,10 @@ describe("public CI change planning", () => {
       });
       // The Windows compile check takes no Mac: a change to the desktop's code
       // runs it on the pull request, where the desktop checks wait for the queue.
-      expect(plan(["src-tauri/src/windows.rs"])).toMatchObject({
+      expect(plan(["src-tauri/src/windows_notifications.rs"])).toMatchObject({
         runDesktopChecks: false, runWindowsChecks: true, macosInQueue: true,
       });
-      expect(plan(["src-tauri/src/windows.rs"], { eventName: "merge_group" })).toMatchObject({
+      expect(plan(["src-tauri/src/windows_notifications.rs"], { eventName: "merge_group" })).toMatchObject({
         runDesktopChecks: true, runWindowsChecks: true,
       });
       expect(plan(["src/app.ts"]).runWindowsChecks).toBe(false);
@@ -2553,7 +2553,7 @@ describe("public CI change planning", () => {
     const leftOut = [...Object.keys(RUST_JOB_SCOPES), "runMacosTurn", "macosInQueue", "runLinuxLints"];
     const rust = [
       "src-tauri/src/lib.rs",
-      "src-tauri/src/windows.rs",
+      "src-tauri/src/windows_notifications.rs",
       "hmux/crates/hmux-host/src/lib.rs",
       "crates/dure-app/control-plane/src/lib.rs",
       "crates/dure-hub-protocol/src/lib.rs",

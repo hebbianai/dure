@@ -22,6 +22,10 @@ import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { isNewerVersion } from "@/lib/updates/version";
 import type { Agent, HmuxManagedStopFenceV1 } from "@/types";
+import type {
+	AgreedProcessesV1,
+	BackgroundProcessV1,
+} from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 // "Update agents" (#2694): a terminal agent's Host keeps the Dure build it
 // started with, so after an update the agents that were running keep the old
@@ -74,7 +78,12 @@ export type AgentUpdateRowState =
 	| { kind: "updating" }
 	/** `untold`: it was asked to end its background work for the restart, and
 	 * the message to start it again didn't reach it so far. */
-	| { kind: "updated"; untold?: true }
+	| {
+			kind: "updated";
+			untold?: true;
+			/** What became of the processes the person agreed to lose by it. */
+			agreed?: AgreedProcessesV1;
+	  }
 	/** `message` stands in for a reason this client does not know: a
 	 * sentence of the app's, or none. */
 	| { kind: "waiting"; reason: AgentUpdateWaitReason | null; message: string }
@@ -137,6 +146,8 @@ export interface AgentUpdateCandidate {
 	/** One-shot override requested by the person to restart an agent whose
 	 * foreground turn ended and only background work remains. */
 	stopBackgroundWork?: boolean;
+	/** The processes that restart stops, exactly as the person read them. */
+	stopProcesses?: readonly BackgroundProcessV1[];
 	/** The person restarts this agent by itself, a Chat too, on whatever
 	 * release its backend runs. It is no update: Update agents doesn't list
 	 * or count it, and the run lets go of it once its restart is answered. */

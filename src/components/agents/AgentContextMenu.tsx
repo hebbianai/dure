@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
+import { AgentFollowChecksItem } from "@/components/agents/AgentFollowChecksItem";
 import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
 import {
@@ -135,7 +136,12 @@ function AgentContextMenuBody({
       {label}
       {lead}
       {renameAndRestart}
-      {more ?? <AgentKeepAwakeItem agent={agent} Item={Item} />}
+      {more ?? (
+        <>
+          <AgentKeepAwakeItem agent={agent} Item={Item} />
+          <AgentFollowChecksItem agent={agent} Item={Item} />
+        </>
+      )}
       {forkItems}
       {footer}
     </>

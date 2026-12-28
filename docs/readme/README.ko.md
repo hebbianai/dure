@@ -6,14 +6,12 @@
 
 # Dure
 
-### 당신이 이끌고,<br>에이전트가 보고합니다.
+### 모든 AI 에이전트를<br>하나의 앱에.
 
-Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한곳에서.<br>
-사람에게 메시지를 보내듯, 채팅으로 에이전트에게 일을 맡기세요.<br>
-에이전트가 에이전트를 관리하고, 당신은 리드와 이야기합니다.<br>
-폰에서든 데스크톱에서든, 이 컴퓨터와 서버의 에이전트에게.
+클로드·챗지피티(Codex)·안티그래비티·제미나이·커서·그록 빌드와 여러 계정을 한곳에서.<br>
+채팅으로 일을 맡기고, 리드가 작업을 챙기며, PC·서버·iPhone 어디서든 이어 갑니다.
 
-**[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [에이전트 안내 문서](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/ko/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [에이전트 안내 문서](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux 베타 · iPhone 앱 · 평소 쓰던 코딩 에이전트 CLI와 계정 그대로</sub>
 
@@ -32,25 +30,36 @@ Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한�
 
 </div>
 
+## 기존 방식 vs. Dure를 쓰면
+
+| 상황 | 기존 방식 | Dure를 쓰면 |
+| --- | --- | --- |
+| **흩어진 AI 서비스·계정·에이전트** | 클로드·챗지피티(Codex)·안티그래비티·제미나이·커서·그록 빌드를 앱과 터미널마다 따로 켜고, 계정을 바꿀 때마다 로그아웃하거나 `CLAUDE_CONFIG_DIR`·`CODEX_HOME` 래퍼 스크립트를 관리해야 합니다. 5시간 한도에 걸리면 대화도 끊깁니다. | 여러 군데 퍼져 있는 AI 서비스·계정·에이전트를 하나의 앱에서 쓰고 관리합니다. 에이전트·프로젝트마다 계정을 지정·고정하고, 계정별 5시간·주간 남은 한도를 보며 대화 도중 끊김 없이 전환합니다(Beta 자동 복구·팀 조직 분리). |
+| **에이전트 여러 개 동시 실행** | 터미널 탭 6개를 오가며 로그를 지켜보다가, 승인 대기에 걸려 멈춘 에이전트를 한참 뒤에 발견합니다. | **Work**에서 동료에게 말하듯 채팅으로 일을 맡기고, 승인이나 답이 필요한 에이전트만 맨 위로 올라와 바로 응답합니다. |
+| **큰 작업 나눠서 진행** | 에이전트 4개를 사람이 일일이 붙잡고 지시하며, 브랜치 생성과 결과 정리를 직접 챙깁니다. | 리드 에이전트 1명과만 대화하면, 리드가 일을 나누고 작업자를 각자의 Git worktree에서 돌려 PR과 보고서로 모아 옵니다. |
+| **원격 서버와 자리 비움** | 자리를 비우면 승인 대기에서 작업이 멈추고, 서버 작업은 작은 폰 화면에서 SSH·`tmux` 명령으로 확인해야 합니다. | Mac·Linux·SSH 서버 에이전트가 한 목록에 모이고, QR 코드로 연결한 iPhone 알림으로 밖에서도 바로 확인·승인합니다. |
+| **앱 종료와 업데이트** | 창을 닫거나 앱을 업데이트하면 한창 돌던 에이전트 세션이 끊어져 다시 시작해야 합니다. | 앱을 닫거나 업데이트해도 호스트가 켜져 있으면 에이전트가 계속 일하고, 다시 열면 하던 자리 그대로 이어집니다. |
+| **비용과 종속성** | 별도 월 구독을 또 내거나, 코드를 외부 중간 클라우드에 맡기고 특정 도구에 묶입니다. | 무료·Apache-2.0 오픈소스입니다. 기존 AI 구독과 설치된 CLI를 그대로 쓰며 언제든 터미널로 돌아갈 수 있습니다. |
+
 ## Dure로 얻는 것
 
-### 가진 에이전트와 계정을 모두 한곳에서
+### 여러 군데 퍼져 있는 AI 서비스·계정·에이전트를 하나의 앱으로
 
-Claude Code, Codex, Gemini CLI 등이 한 목록에서 나란히 실행되고, 모두 당신의 로그인으로 동작합니다. Claude Code와 Codex는 가진 계정을 전부 추가해 에이전트마다 고르고, 계정별로 한도가 얼마나 남았는지 볼 수 있습니다. 한 계정이 한도에 닿으면 에이전트를 다른 계정으로 옮기세요. 같은 대화가 그대로 이어집니다. Dure가 대신 옮겨 주게 할 수도 있습니다(베타).
+클로드(Claude Code), 챗지피티(Codex), 안티그래비티(Antigravity), 제미나이(Gemini CLI), 커서(Cursor CLI), 그록 빌드(Grok Build)까지—각각 다른 앱과 터미널에 흩어져 있던 AI 서비스와 여러 계정을 하나의 앱에서 쓰고 관리합니다. Claude Code·Codex·Antigravity 계정을 모두 등록해 래퍼 스크립트 없이 에이전트·프로젝트마다 원하는 계정을 지정·고정(**Keep on this account** / `dure run --no-recovery`)하고, 계정별 5시간·주간 남은 한도를 실시간으로 확인합니다.
 
-`CLAUDE_CONFIG_DIR`나 `CODEX_HOME` 환경 변수로 클로드 다계정·Codex 여러 계정을 수동으로 나눠 쓰고 있다면, Dure에서 계정별 5시간·주간 한도 확인, 팀·기업 조직 격리, 같은 대화 유지 계정 전환과 자동 계정 복구 · Beta까지 **설정 → 에이전트**에서 관리할 수 있습니다.
+작업 도중 한 계정이 한도에 닿아도 다른 계정으로 옮겨 같은 대화를 그대로 이어 갈 수 있습니다. **자동 계정 복구(Beta)**를 켜면 팀·기업 계정은 같은 조직 안에서만 안전하게 전환되며, 한도에 걸린 계정도 초기화 몇 분 뒤 중단된 작업을 자동으로 한 번 이어서 재개할 수 있습니다.
 
-[코딩 에이전트와 계정 →](https://docs.dureai.dev/ko/providers) · [자동 계정 복구 · Beta](https://docs.dureai.dev/ko/providers#사용량과-한도-확인) · [클로드 다계정 가이드](https://www.dureai.dev/ko/guides/claude-code-multiple-accounts/) · [Codex 여러 계정 가이드](https://www.dureai.dev/ko/guides/codex-multiple-accounts/)
+[코딩 에이전트와 계정 →](https://docs.dureai.dev/ko/providers) · [자동 계정 복구 · Beta](https://docs.dureai.dev/ko/providers#사용량과-한도-확인) · [클로드 다계정 가이드](https://www.dureai.dev/ko/guides/claude-code-multiple-accounts/) · [프로젝트별 클로드 계정 분리](https://www.dureai.dev/ko/guides/claude-code-accounts-per-project/) · [Codex 여러 계정 가이드](https://www.dureai.dev/ko/guides/codex-multiple-accounts/) · [Antigravity 다계정 가이드](https://www.dureai.dev/ko/guides/antigravity-multiple-accounts/)
 
-### 사람에게 메시지를 보내듯 일 맡기기
+### 터미널을 지켜보지 않고, 메신저처럼 일 맡기기
 
-**작업**(Work) 화면에서 에이전트를 골라 동료에게 하듯 메시지를 보내세요. 할 일도, 수정할 점도, 질문도 됩니다. 에이전트는 자기 세션에서 일하고, 같은 대화에 결과나 질문, 파일로 답합니다. AI가 끝없이 말을 이어 가는 세션 안에서 일할 필요가 없습니다. 에이전트가 일하는 중에 다시 보내도 메시지는 전달됩니다. 승인 요청이나 질문은 카드로 나타나 그 자리에서 답하고, 전체를 보고 싶을 때는 **작업 보기**로 세션을 엽니다.
+로그가 계속 올라오는 터미널 탭 여러 개를 지켜볼 필요가 없습니다. **작업**(Work) 화면에서 동료에게 말하듯 채팅으로 일을 맡기고, 작업 중에도 바로 말을 걸어 방향을 바꿉니다. 승인 요청이나 질문은 카드로 나타나 그 자리에서 답하고, 필요할 때만 **작업 보기**를 눌러 전체 터미널 세션을 열어 봅니다.
 
 [답하는 방법 →](https://docs.dureai.dev/ko/introduction#답하는-방법)
 
-### 에이전트를 관리하는 에이전트
+### 에이전트 여러 개 대신, 리드 한 명과만 대화
 
-에이전트 하나에 목표를 주고, 그 에이전트하고만 이야기하세요. 리드는 일을 이슈로 나누고, 이슈마다 워커를 각자의 Git worktree에서 시작하고, 워커들이 멈추지 않게 챙기고, 통과한 풀 리퀘스트를 병합한 뒤 보고서 하나로 마무리합니다. 에이전트도 당신과 같은 `dure` CLI를 씁니다.
+큰 목표를 리드 에이전트 하나에 넘기고 그 리드하고만 이야기하세요. 리드가 일을 이슈로 나누고, 코드가 겹치지 않게 각자의 Git worktree에서 워커들을 실행해 챙긴 뒤 통과한 PR과 결과 보고서 한 장으로 정리해 가져옵니다. 에이전트도 당신과 같은 `dure` CLI를 씁니다.
 
 ```sh
 # 리드와 워커들:
@@ -65,13 +74,13 @@ dure run --provider codex --worktree readme-review \
 dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
-[리드 에이전트로 팀 운영하기 →](https://docs.dureai.dev/ko/lead-agent-team) · [CLI 실행과 예약](https://docs.dureai.dev/ko/cli-and-automation) · [메시지와 판단 요청](https://docs.dureai.dev/ko/orchestration)
+[리드 에이전트로 팀 운영하기 →](https://docs.dureai.dev/ko/lead-agent-team) · [멀티 에이전트 하네스 가이드](https://www.dureai.dev/ko/guides/build-a-multi-agent-harness/) · [CLI 실행과 예약](https://docs.dureai.dev/ko/cli-and-automation) · [메시지와 판단 요청](https://docs.dureai.dev/ko/orchestration)
 
-### 폰에서든 데스크톱에서든, 어느 컴퓨터든
+### 어느 서버에서 돌든 한 목록, 밖에서는 iPhone으로 바로 승인
 
-이 Mac의 에이전트와 SSH로 연결한 서버의 에이전트가 한 목록에 있고, 모두 같은 방식으로 일을 맡깁니다. QR 코드로 iPhone을 Mac과 페어링하면 폰에서도 됩니다. 폰이 에이전트 목록을 보여 주고, 대화를 열고, 일을 보내고, 승인 요청에 답합니다. 알림은 어떤 에이전트가 무엇을 필요로 하는지 알려 줍니다.
+내 컴퓨터와 SSH 원격 서버의 에이전트를 한 목록에서 같은 방식으로 다룹니다. QR 코드로 iPhone을 Mac과 페어링해 두면 어떤 에이전트가 기다리는지 알림을 받고, 자리를 비운 상태에서도 내용을 확인해 바로 승인하고 다음 일을 보낼 수 있습니다.
 
-[폰에서 Dure 쓰기 →](https://docs.dureai.dev/ko/settings#폰에서-dure-쓰기) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH 설정](https://docs.dureai.dev/ko/remote-and-ssh)
+[폰에서 Dure 쓰기 →](https://docs.dureai.dev/ko/settings#폰에서-dure-쓰기) · [SSH·iPhone 가이드](https://www.dureai.dev/ko/guides/run-coding-agents-over-ssh-from-iphone/) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH 설정](https://docs.dureai.dev/ko/remote-and-ssh)
 
 ### 터미널을 지켜보지 않고 여러 에이전트 실행
 
@@ -105,15 +114,15 @@ Dure는 무료이고 Apache-2.0 오픈소스입니다. 이미 설치한 코딩 �
 
 ## 지원 에이전트
 
-**Claude Code · Codex · Pi · OpenCode · Gemini CLI · Kimi Code**
+**Claude Code · Codex · Antigravity · Gemini CLI · Cursor CLI · Grok Build · Kimi Code · OpenCode · Pi**
 
 설치된 코딩 에이전트 CLI와 기존 프로바이더 계정을 그대로 사용하세요. 모델 이용권, 구독, 사용 요금은 각 프로바이더에서 관리합니다.
 
-Claude Code, Codex, OpenCode, Pi, Antigravity는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
+실시간 5시간·주간 한도 확인과 앱 내 다중 계정 전환은 현재 **Claude Code**, **Codex**, **Antigravity**를 지원하며, 다른 CLI는 설정된 로그인을 그대로 씁니다. Claude Code, Codex, OpenCode, Pi, Antigravity는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
 
 ## 쓰던 에이전트에게 물어보세요
 
-지금 쓰는 Claude Code, Codex, Gemini CLI에 붙여넣어 보세요. 짧은 [안내 문서](https://www.dureai.dev/start.md)를 읽고 내 작업 방식에 맞는지 먼저 알려 줍니다.
+지금 쓰는 Claude Code, Codex, Gemini CLI에 붙여넣어 보세요. 짧은 [안내 문서](https://www.dureai.dev/start.md)([전체 요약 문서](https://www.dureai.dev/llms-full.txt))를 읽고 내 작업 방식에 맞는지 먼저 알려 줍니다.
 
 ```text
 https://www.dureai.dev/start.md 를 읽고 Dure가 무엇인지, 내 작업 방식에 도움이 될지 한국어로 알려줘. 설치하거나 설정을 바꾸기 전에는 꼭 먼저 물어봐.
@@ -185,8 +194,8 @@ Dure 이름·로고·앱 아이콘의 사용과 커뮤니티 빌드·Hebbian AI 
 
 <div align="center">
 
-**당신이 이끌고, 에이전트가 보고합니다.**
+**모든 AI 에이전트를 하나의 앱에.**
 
-[Dure 다운로드](https://www.dureai.dev/download/mac/) · [문서 읽기](https://docs.dureai.dev/ko/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
+[Dure 다운로드](https://www.dureai.dev/download/mac/) · [문서 읽기](https://docs.dureai.dev/ko/introduction) · [dureai.dev](https://www.dureai.dev/ko/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 
 </div>

@@ -4,8 +4,6 @@ use dure_app::{
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
 };
 use std::collections::BTreeMap;
-#[cfg(unix)]
-use tauri::Manager;
 
 /// Publish native adapters against one selected runtime before advertising
 /// their launch material to either desktop or standalone control-plane callers.
@@ -21,9 +19,7 @@ pub(crate) fn publish_native_runtimes(
         }
     };
     #[cfg(unix)]
-    let codex = app
-        .path()
-        .resource_dir()
+    let codex = crate::app_resources::resource_dir(app)
         .map_err(std::io::Error::other)
         .and_then(|resources| super::publish_codex_runtime(control_dir, &runtime, &resources));
     #[cfg(not(unix))]
