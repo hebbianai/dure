@@ -1342,11 +1342,19 @@ async fn maybe_deliver_unfinished(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
-    allow_ended: bool,
+    allow_repair: bool,
 ) -> Result<(), BackendDispatchError> {
     let LinkedParent::Here(parent) = &child.parent else {
         return Ok(());
     };
+    if child.delivered.as_deref().is_some_and(|marker| {
+        marker.starts_with("error:")
+            || marker.starts_with("exited:")
+            || marker.starts_with("session_ended:")
+            || marker.starts_with("stopped:")
+    }) {
+        return Ok(());
+    }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     if now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
         || (child.unfinished_checked_at_ms > 0
@@ -1364,7 +1372,9 @@ async fn maybe_deliver_unfinished(
     child.unfinished_checked_at_ms = now;
     let eligible = match unfinished.trigger {
         dure_app::AgentUnfinishedTriggerV1::Rested => true,
-        dure_app::AgentUnfinishedTriggerV1::Ended => allow_ended,
+        dure_app::AgentUnfinishedTriggerV1::Ended => {
+            allow_repair && unfinished.episode.starts_with("repair:")
+        }
         dure_app::AgentUnfinishedTriggerV1::Stopped => false,
     };
     if !eligible || child.unfinished_delivered.as_deref() == Some(unfinished.episode.as_str()) {

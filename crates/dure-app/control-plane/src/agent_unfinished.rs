@@ -10,15 +10,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dure_app::{
-    AGENT_UNFINISHED_SCHEMA_VERSION_V1, AgentIdV1, AgentInteractionBindingV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionStateV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
-    AgentSpawnJournalStore as _, AgentSpawnWorktreePolicyV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentUnfinishedCauseV1, AgentUnfinishedDismissalV1, AgentUnfinishedTriggerV1,
-    AgentUnfinishedV1, AgentUnfinishedWorktreeV1, DomainStore as _, DomainStoreErrorV1,
-    MAX_UNFINISHED_LAST_SENTENCE_BYTES_V1, PASSING_FAULT_DECIDED_WITHIN_MS, PullRequestStateV1,
-    listed_pull_request_facts, valid_episode,
+    AGENT_UNFINISHED_SCHEMA_VERSION_V1, AgentGoalStatusV1, AgentGoalStore as _, AgentIdV1,
+    AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStateV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, AgentSpawnWorktreePolicyV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentUnfinishedCauseV1, AgentUnfinishedDismissalV1,
+    AgentUnfinishedTriggerV1, AgentUnfinishedV1, AgentUnfinishedWorktreeV1, DomainStore as _,
+    DomainStoreErrorV1, MAX_UNFINISHED_LAST_SENTENCE_BYTES_V1, PASSING_FAULT_DECIDED_WITHIN_MS,
+    PullRequestStateV1, listed_pull_request_facts, valid_episode,
 };
 use dure_backend_client::local_stream::LocalStream;
 use serde::Deserialize;
@@ -30,13 +30,16 @@ use crate::agent_conversation_outcome::{
     ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::{AnswerSource, chat_answer, cut, terminal_source};
-use crate::agent_recovery::{self, passing_fault};
+use crate::agent_recovery::{
+    self,
+    passing_fault::{self, FaultCallV1},
+};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::hmux_session_inspection::{
     AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeState, HmuxSessionInspection,
 };
 use crate::host_pass::HostReading;
-use crate::limit_stop::limit_stop;
+use crate::limit_stop::{chat_reading, terminal_reading};
 use crate::{BackendDispatchError, BackendRequest, ServiceState, now_ms};
 
 pub(crate) const LIST_OPERATION: &str = "agent_unfinished.list";
@@ -44,28 +47,59 @@ pub(crate) const DISMISS_OPERATION: &str = "agent_unfinished.dismiss";
 pub const SUBSCRIBE_OPERATION: &str = "agent_unfinished.changes.subscribe";
 pub(crate) const MAX_AGENTS: usize = 128;
 pub(crate) const REST_AFTER_MS: i64 = 60 * 60 * 1_000;
+const MAX_CACHED_AGENTS: usize = 2048;
 
-/// Live terminal observations (from the shared Host pass) and change topic.
+/// Live terminal snapshots (from the shared Host pass), scheduled rest-crossing
+/// deadlines for Chat/hibernated agents, and the change announcement topic.
 pub(crate) struct AgentUnfinished {
     changes: AgentChangeTopic,
     terminals: Mutex<BTreeMap<AgentIdV1, ObservedTerminal>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct TerminalKey {
-    epoch: String,
-    lifecycle: AgentRuntimeLifecycle,
-    attention: AgentRuntimeAttention,
-    attention_id: Option<String>,
-    turns: u64,
-    at_rest: bool,
+    /// Wall-clock ms at which a quiet Chat or hibernated Agent crosses `REST_AFTER_MS`.
+    rest_deadlines: Mutex<BTreeMap<AgentIdV1, i64>>,
 }
 
 #[derive(Clone, Debug)]
 struct ObservedTerminal {
-    key: TerminalKey,
+    epoch: String,
+    exited: bool,
+    runtime: Option<AgentRuntimeState>,
     since_ms: i64,
     announced: bool,
+}
+
+impl ObservedTerminal {
+    fn same_state(&self, other: &Self) -> bool {
+        self.epoch == other.epoch
+            && self.exited == other.exited
+            && match (&self.runtime, &other.runtime) {
+                (Some(a), Some(b)) => {
+                    a.lifecycle == b.lifecycle
+                        && a.attention == b.attention
+                        && a.attention_id() == b.attention_id()
+                        && a.turn_completed_count() == b.turn_completed_count()
+                        && (a.may_be_at_rest(&self.epoch) && !a.has_background_work())
+                            == (b.may_be_at_rest(&other.epoch) && !b.has_background_work())
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    fn is_exited(&self) -> bool {
+        self.exited
+            || self
+                .runtime
+                .as_ref()
+                .is_some_and(|r| r.lifecycle == AgentRuntimeLifecycle::Exited)
+    }
+
+    fn is_at_rest(&self) -> bool {
+        !self.exited
+            && self
+                .runtime
+                .as_ref()
+                .is_some_and(|r| r.may_be_at_rest(&self.epoch) && !r.has_background_work())
+    }
 }
 
 impl AgentUnfinished {
@@ -77,11 +111,60 @@ impl AgentUnfinished {
                 "agent_unfinished_changes_closed",
             ),
             terminals: Mutex::default(),
+            rest_deadlines: Mutex::default(),
         })
     }
 
     pub(crate) fn runtime_changed(&self, agent_id: &AgentIdV1) {
+        self.rest_deadlines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
         self.changes.announce(agent_id);
+    }
+
+    /// Announces any quiet Chat or hibernated Agents whose 1 h rest deadline
+    /// has passed. Called at the end of the shared 15 s Host pass (no extra loop).
+    pub(crate) fn sweep_due_rests(&self) {
+        let Ok(now) = now_ms() else {
+            return;
+        };
+        let due: Vec<AgentIdV1> = {
+            let mut map = self
+                .rest_deadlines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let due: Vec<_> = map
+                .iter()
+                .filter(|&(_, &at)| at <= now)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &due {
+                map.remove(id);
+            }
+            due
+        };
+        for id in &due {
+            self.changes.announce(id);
+        }
+    }
+
+    fn schedule_rest_deadline(&self, agent_id: &AgentIdV1, due_at_ms: i64) {
+        let mut map = self
+            .rest_deadlines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= MAX_CACHED_AGENTS && !map.contains_key(agent_id) {
+            return;
+        }
+        map.insert(agent_id.clone(), due_at_ms);
+    }
+
+    fn evict_terminal(&self, agent_id: &AgentIdV1) {
+        self.terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(agent_id);
     }
 
     pub(crate) fn observe_terminal(&self, reading: &HostReading) {
@@ -103,33 +186,31 @@ impl AgentUnfinished {
         host: &HmuxSessionInspection,
         now: i64,
     ) {
-        if crate::run_links::terminal_exited(host) {
-            let key = TerminalKey {
-                epoch: host.terminal_epoch.clone(),
-                lifecycle: AgentRuntimeLifecycle::Exited,
-                attention: host
-                    .agent_runtime_state
-                    .as_ref()
-                    .map_or(AgentRuntimeAttention::None, |s| s.attention),
-                attention_id: host.attention_id().map(str::to_owned),
-                turns: host.turn_completed_count().unwrap_or(0),
-                at_rest: false,
-            };
-            self.store_terminal(agent_id, key, now, now);
-        } else if let Some(runtime) = &host.agent_runtime_state {
-            let idle_since = host
-                .semantic_idle_age()
-                .ok()
-                .and_then(|age| i64::try_from(age.as_millis()).ok())
-                .map(|age| now.saturating_sub(age));
-            self.record_terminal_with_idle(
-                agent_id,
-                &host.terminal_epoch,
-                runtime,
-                idle_since,
-                now,
-            );
+        let exited = crate::run_links::terminal_exited(host);
+        let runtime = host
+            .agent_runtime_state
+            .as_ref()
+            .filter(|r| r.is_well_formed(&host.terminal_epoch))
+            .cloned();
+        if !exited && runtime.is_none() {
+            return;
         }
+        let idle_since = (!exited)
+            .then(|| {
+                host.semantic_idle_age()
+                    .ok()
+                    .and_then(|age| i64::try_from(age.as_millis()).ok())
+                    .map(|age| now.saturating_sub(age))
+            })
+            .flatten();
+        self.store_terminal(
+            agent_id,
+            &host.terminal_epoch,
+            exited,
+            runtime,
+            idle_since,
+            now,
+        );
     }
 
     pub(crate) fn record_terminal_state(
@@ -139,54 +220,58 @@ impl AgentUnfinished {
         runtime: &AgentRuntimeState,
         now: i64,
     ) {
-        self.record_terminal_with_idle(agent_id, epoch, runtime, None, now);
-    }
-
-    fn record_terminal_with_idle(
-        &self,
-        agent_id: &AgentIdV1,
-        epoch: &str,
-        runtime: &AgentRuntimeState,
-        idle_since: Option<i64>,
-        now: i64,
-    ) {
         if !runtime.is_well_formed(epoch) {
             return;
         }
-        let key = TerminalKey {
-            epoch: epoch.to_owned(),
-            lifecycle: runtime.lifecycle,
-            attention: runtime.attention,
-            attention_id: runtime.attention_id().map(str::to_owned),
-            turns: runtime.turn_completed_count(),
-            at_rest: runtime.may_be_at_rest(epoch) && !runtime.has_background_work(),
-        };
-        let initial_since = if key.attention == AgentRuntimeAttention::Error {
-            runtime
-                .attention_since_unix_ms()
-                .and_then(|ts| i64::try_from(ts).ok())
-                .map_or(now, |ts| ts.min(now))
-        } else if key.at_rest {
-            idle_since.unwrap_or(now)
-        } else {
-            now
-        };
-        self.store_terminal(agent_id, key, initial_since, now);
+        self.store_terminal(
+            agent_id,
+            epoch,
+            runtime.lifecycle == AgentRuntimeLifecycle::Exited,
+            Some(runtime.clone()),
+            None,
+            now,
+        );
     }
 
-    fn store_terminal(&self, agent_id: &AgentIdV1, key: TerminalKey, initial_since: i64, now: i64) {
+    fn store_terminal(
+        &self,
+        agent_id: &AgentIdV1,
+        epoch: &str,
+        exited: bool,
+        runtime: Option<AgentRuntimeState>,
+        idle_since: Option<i64>,
+        now: i64,
+    ) {
+        let initial_since = match &runtime {
+            Some(r) if r.attention == AgentRuntimeAttention::Error => r
+                .attention_since_unix_ms()
+                .and_then(|ts| i64::try_from(ts).ok())
+                .map_or(now, |ts| ts.min(now)),
+            Some(r) if !exited && r.may_be_at_rest(epoch) && !r.has_background_work() => {
+                idle_since.unwrap_or(now)
+            }
+            _ => now,
+        };
+        let next = ObservedTerminal {
+            epoch: epoch.to_owned(),
+            exited,
+            runtime,
+            since_ms: initial_since,
+            announced: exited,
+        };
         let mut terminals = self
             .terminals
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let announce = match terminals.get_mut(agent_id) {
-            Some(cur) if cur.key == key => {
+            Some(cur) if cur.same_state(&next) => {
+                cur.runtime = next.runtime;
                 if initial_since < cur.since_ms {
                     cur.since_ms = initial_since;
                 }
-                let wait = match (key.at_rest, key.attention) {
-                    (true, AgentRuntimeAttention::None) => Some(REST_AFTER_MS),
-                    (_, AgentRuntimeAttention::Error) => Some(PASSING_FAULT_DECIDED_WITHIN_MS),
+                let wait = match cur.runtime.as_ref().map(|r| r.attention) {
+                    Some(AgentRuntimeAttention::None) if cur.is_at_rest() => Some(REST_AFTER_MS),
+                    Some(AgentRuntimeAttention::Error) => Some(PASSING_FAULT_DECIDED_WITHIN_MS),
                     _ => None,
                 };
                 if !cur.announced && wait.is_some_and(|w| now.saturating_sub(cur.since_ms) >= w) {
@@ -198,15 +283,11 @@ impl AgentUnfinished {
             }
             prev => {
                 let was_announced = prev.as_ref().is_some_and(|obs| obs.announced);
-                let announced = key.lifecycle == AgentRuntimeLifecycle::Exited;
-                terminals.insert(
-                    agent_id.clone(),
-                    ObservedTerminal {
-                        key,
-                        since_ms: initial_since,
-                        announced,
-                    },
-                );
+                let announced = next.is_exited();
+                if terminals.len() >= MAX_CACHED_AGENTS && !terminals.contains_key(agent_id) {
+                    terminals.pop_first();
+                }
+                terminals.insert(agent_id.clone(), next);
                 was_announced || announced
             }
         };
@@ -221,7 +302,7 @@ impl AgentUnfinished {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(agent_id)
-            .filter(|obs| obs.key.epoch == epoch)
+            .filter(|obs| obs.epoch == epoch)
             .cloned()
     }
 
@@ -296,10 +377,11 @@ pub(crate) async fn list(
         .collect();
     let mut unfinished = Vec::new();
     for agent_id in &agent_ids {
+        if scheduled.contains(agent_id) {
+            continue;
+        }
         let dismissed = dismissals.get(agent_id).map(String::as_str);
-        if let Some(entry) =
-            evaluate_with(state, agent_id, &scheduled, dismissed, None, now).await?
-        {
+        if let Some(entry) = evaluate_with(state, agent_id, dismissed, None, now).await? {
             unfinished.push(entry);
         }
     }
@@ -355,11 +437,15 @@ pub(crate) async fn evaluate(
             .agent_unfinished
             .observe_inspection(agent_id, host, now);
     }
-    let scheduled = state
+    if state
         .store
-        .scheduled_agents()
+        .scheduled_spawn_for_agent(agent_id)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|_| unavailable())?
+        .is_some()
+    {
+        return Ok(None);
+    }
     let dismissal = state
         .store
         .agent_unfinished_dismissal(agent_id)
@@ -368,7 +454,6 @@ pub(crate) async fn evaluate(
     evaluate_with(
         state,
         agent_id,
-        &scheduled,
         dismissal.as_ref().map(|r| r.episode.as_str()),
         host,
         now,
@@ -412,18 +497,37 @@ struct Candidate {
 async fn evaluate_with(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-    scheduled: &BTreeSet<AgentIdV1>,
     dismissed: Option<&str>,
     host: Option<&HmuxSessionInspection>,
     now: i64,
 ) -> Result<Option<AgentUnfinishedV1>, BackendDispatchError> {
-    if scheduled.contains(agent_id) {
-        return Ok(None);
-    }
     let observed = read_from(&state.store, agent_id)
         .await
         .map_err(|_| unavailable())?;
     if matches!(observed, AgentRuntimeObservedV1::Unmanaged) || observed.is_removed() {
+        state.agent_unfinished.evict_terminal(agent_id);
+        return Ok(None);
+    }
+    if matches!(observed, AgentRuntimeObservedV1::Closed { .. })
+        || matches!(
+            &observed,
+            AgentRuntimeObservedV1::Stable { authority, .. }
+                if matches!(
+                    authority.as_ref(),
+                    AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+                )
+        )
+    {
+        state.agent_unfinished.evict_terminal(agent_id);
+    }
+    // Centralized exclusions across all runtime states (Stable, Transitioning, Closed).
+    if state
+        .store
+        .agent_goal(agent_id)
+        .await
+        .map_err(|_| unavailable())?
+        .is_some_and(|goal| goal.status == AgentGoalStatusV1::Active)
+    {
         return Ok(None);
     }
     let receipt = state
@@ -534,9 +638,23 @@ async fn classify_runtime(
                     answer,
                 }));
             }
-            if source_close.is_some()
-                || !transition.is_resting()
-                || now.saturating_sub(transition.updated_at_ms) < REST_AFTER_MS
+            if source_close.is_some() || !transition.is_resting() {
+                return Ok(None);
+            }
+            if now.saturating_sub(transition.updated_at_ms) < REST_AFTER_MS {
+                state
+                    .agent_unfinished
+                    .schedule_rest_deadline(agent_id, transition.updated_at_ms + REST_AFTER_MS);
+                return Ok(None);
+            }
+            let dormant_page = match transition.dormant_conversation() {
+                Some(binding) => read_tail(&state.store, binding, OUTCOME_TAIL_ROWS)
+                    .await
+                    .map_err(|_| unavailable())?,
+                None => None,
+            };
+            if let Some(page) = &dormant_page
+                && (!page.pending_requests.is_empty() || chat_repairing(page, now))
             {
                 return Ok(None);
             }
@@ -547,25 +665,26 @@ async fn classify_runtime(
                 {
                     return Ok(None);
                 }
-                let answer = answer_ref(
-                    &transition.intent.source,
-                    &transition.intent.source_authority,
-                    None,
-                );
+                let answer = dormant_page
+                    .as_ref()
+                    .and_then(chat_tail_text)
+                    .map(AnswerSource::Timeline)
+                    .map(AnswerRef::Ready)
+                    .or_else(|| {
+                        answer_ref(
+                            &transition.intent.source,
+                            &transition.intent.source_authority,
+                            None,
+                        )
+                    });
                 (Some(AgentUnfinishedCauseV1::Error), answer)
-            } else if let Some(binding) = transition.dormant_conversation() {
-                match read_tail(&state.store, binding, OUTCOME_TAIL_ROWS)
-                    .await
-                    .map_err(|_| unavailable())?
-                {
-                    Some(page) => (
-                        chat_quiet_cause(state, &page).await?.0,
-                        chat_tail_text(&page)
-                            .map(AnswerSource::Timeline)
-                            .map(AnswerRef::Ready),
-                    ),
-                    None => (None, None),
-                }
+            } else if let Some(page) = &dormant_page {
+                (
+                    chat_quiet_cause(state, page).await?.0,
+                    chat_tail_text(page)
+                        .map(AnswerSource::Timeline)
+                        .map(AnswerRef::Ready),
+                )
             } else {
                 let answer = answer_ref(
                     &transition.intent.source,
@@ -596,6 +715,13 @@ async fn classify_runtime(
     }
 }
 
+fn chat_repairing(page: &AgentTimelinePageV1, now: i64) -> bool {
+    page.latest_failure
+        .as_ref()
+        .and_then(|f| f.held_until_ms)
+        .is_some_and(|until| now < until)
+}
+
 async fn classify_chat(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -608,12 +734,7 @@ async fn classify_chat(
     else {
         return Ok(None);
     };
-    let repairing = page
-        .latest_failure
-        .as_ref()
-        .and_then(|f| f.held_until_ms)
-        .is_some_and(|u| now < u);
-    if !page.pending_requests.is_empty() || repairing {
+    if !page.pending_requests.is_empty() || chat_repairing(&page, now) {
         return Ok(None);
     }
     let outcome = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
@@ -633,10 +754,10 @@ async fn classify_chat(
         )
     } else if let Some(exit) = outcome.exit_to_report() {
         let cause = if outcome.activity.attention == ConversationAttention::Error {
-            if error_settling(
+            if chat_error_settling(
                 state,
                 agent_id,
-                None,
+                &page,
                 outcome.activity.last_activity_ms,
                 now,
             )
@@ -663,7 +784,7 @@ async fn classify_chat(
             .latest_failure
             .as_ref()
             .map_or(outcome.activity.last_activity_ms, |f| f.created_at_ms);
-        if error_settling(state, agent_id, None, fail_at, now).await {
+        if chat_error_settling(state, agent_id, &page, fail_at, now).await {
             return Ok(None);
         }
         let fail_id = outcome
@@ -678,6 +799,10 @@ async fn classify_chat(
         )
     } else {
         if now.saturating_sub(outcome.activity.last_activity_ms) < REST_AFTER_MS {
+            state.agent_unfinished.schedule_rest_deadline(
+                agent_id,
+                outcome.activity.last_activity_ms + REST_AFTER_MS,
+            );
             return Ok(None);
         }
         let (cause, latest) = chat_quiet_cause(state, &page).await?;
@@ -711,51 +836,58 @@ async fn classify_terminal(
 ) -> Result<Option<Candidate>, BackendDispatchError> {
     let epoch = authority.terminal_epoch.as_str();
     let host = host.filter(|h| h.terminal_epoch == epoch);
+    let cached = state.agent_unfinished.snapshot(agent_id, epoch);
     if state.host_absences.archives(&authority) {
+        // Preserve last-observed structural cause (error / 0 turns) for this
+        // exact generation even after HostAbsences archives the exited Host.
+        let (cause, observed_at_ms) = match cached.as_ref() {
+            Some(obs) => (
+                obs.runtime.as_ref().and_then(exited_terminal_cause),
+                obs.since_ms,
+            ),
+            None => (None, selection.updated_at_ms),
+        };
         return Ok(Some(Candidate {
             episode: format!("term-gone:{epoch}"),
             trigger: AgentUnfinishedTriggerV1::Ended,
-            cause: None,
-            observed_at_ms: selection.updated_at_ms,
+            cause,
+            observed_at_ms,
             answer: terminal_source(&selection, &authority, None).map(AnswerRef::Ready),
         }));
     }
-    let Some(obs) = state.agent_unfinished.snapshot(agent_id, epoch) else {
+    let Some(obs) = cached else {
         return Ok(None);
     };
-    let key = &obs.key;
-    let (episode, trigger, cause) = if key.lifecycle == AgentRuntimeLifecycle::Exited {
-        let cause = if key.attention == AgentRuntimeAttention::Error {
-            Some(AgentUnfinishedCauseV1::Error)
-        } else if key.turns == 0 {
-            Some(AgentUnfinishedCauseV1::NoCompletedTurn)
-        } else {
-            None
-        };
+    let (episode, trigger, cause) = if obs.is_exited() {
+        let cause = obs.runtime.as_ref().and_then(exited_terminal_cause);
         (
             format!("term-exit:{epoch}"),
             AgentUnfinishedTriggerV1::Ended,
             cause,
         )
-    } else if key.attention == AgentRuntimeAttention::Error {
-        if now.saturating_sub(obs.since_ms) < PASSING_FAULT_DECIDED_WITHIN_MS
-            || error_settling(state, agent_id, host, obs.since_ms, now).await
-        {
+    } else if let Some(runtime) = &obs.runtime
+        && runtime.attention == AgentRuntimeAttention::Error
+    {
+        if terminal_error_held(state, &selection, epoch, runtime, obs.since_ms, now).await {
             return Ok(None);
         }
-        let att = key.attention_id.as_deref().unwrap_or("err");
+        let att = runtime.attention_id().unwrap_or("err");
         (
-            format!("term-err:{epoch}:{}:{att}", key.turns),
+            format!("term-err:{epoch}:{}:{att}", runtime.turn_completed_count()),
             AgentUnfinishedTriggerV1::Ended,
             Some(AgentUnfinishedCauseV1::Error),
         )
-    } else if key.at_rest && key.attention == AgentRuntimeAttention::None {
+    } else if let Some(runtime) = &obs.runtime
+        && obs.is_at_rest()
+        && runtime.attention == AgentRuntimeAttention::None
+    {
         if now.saturating_sub(obs.since_ms) < REST_AFTER_MS {
             return Ok(None);
         }
-        let cause = (key.turns == 0).then_some(AgentUnfinishedCauseV1::NoCompletedTurn);
+        let turns = runtime.turn_completed_count();
+        let cause = (turns == 0).then_some(AgentUnfinishedCauseV1::NoCompletedTurn);
         (
-            format!("term-rest:{epoch}:{}", key.turns),
+            format!("term-rest:{epoch}:{turns}"),
             AgentUnfinishedTriggerV1::Rested,
             cause,
         )
@@ -769,6 +901,16 @@ async fn classify_terminal(
         observed_at_ms: obs.since_ms,
         answer: terminal_source(&selection, &authority, host).map(AnswerRef::Ready),
     }))
+}
+
+fn exited_terminal_cause(runtime: &AgentRuntimeState) -> Option<AgentUnfinishedCauseV1> {
+    if runtime.attention == AgentRuntimeAttention::Error {
+        Some(AgentUnfinishedCauseV1::Error)
+    } else if runtime.turn_completed_count() == 0 {
+        Some(AgentUnfinishedCauseV1::NoCompletedTurn)
+    } else {
+        None
+    }
 }
 
 async fn chat_quiet_cause(
@@ -803,10 +945,10 @@ async fn chat_quiet_cause(
     Ok((cause, latest))
 }
 
-async fn error_settling(
+async fn chat_error_settling(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-    host: Option<&HmuxSessionInspection>,
+    page: &AgentTimelinePageV1,
     since_ms: i64,
     now: i64,
 ) -> bool {
@@ -816,15 +958,39 @@ async fn error_settling(
     {
         return true;
     }
-    if let Some(host) = host
-        && passing_fault::is_repaired(state, agent_id, host, since_ms, now)
-            .await
-            .unwrap_or(true)
+    match chat_reading(state, page, now).await {
+        Ok(Some(reading)) => reading.stop.is_settling(since_ms, now),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+async fn terminal_error_held(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    epoch: &str,
+    runtime: &AgentRuntimeState,
+    since_ms: i64,
+    now: i64,
+) -> bool {
+    let agent_id = &selection.agent_id;
+    let age_ms = u64::try_from(now.saturating_sub(since_ms).max(0)).unwrap_or(0);
+    if let Some(attention_id) = runtime.attention_id()
+        && !matches!(
+            passing_fault::calls_person(state, agent_id, epoch, attention_id, age_ms, now).await,
+            Ok(FaultCallV1::Now)
+        )
     {
         return true;
     }
-    match limit_stop(state, agent_id, host, now).await {
-        Ok(Some(stop)) => stop.is_settling(since_ms, now),
+    if agent_recovery::holds_turn(state, agent_id)
+        .await
+        .unwrap_or(true)
+    {
+        return true;
+    }
+    match terminal_reading(state, selection, epoch, runtime, now).await {
+        Ok(Some(reading)) => reading.stop.is_settling(since_ms, now),
         Ok(None) => false,
         Err(_) => true,
     }

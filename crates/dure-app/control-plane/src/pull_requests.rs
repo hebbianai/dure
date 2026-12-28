@@ -128,10 +128,20 @@ async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Durat
                 observations: &state.pull_requests.observations,
                 exists: &exists,
             };
+            let before = observer.events.len();
             match observer.wake(&io, now_ms).await {
-                Ok(next_at_ms) => next_at_ms
-                    .map_or(MAX_SLEEP_MS, |at| at - now_ms)
-                    .clamp(MIN_SLEEP_MS, MAX_SLEEP_MS),
+                Ok(next_at_ms) => {
+                    for event in &observer.events[before..] {
+                        if event.kind == dure_app::PullRequestEventKindV1::Merged {
+                            state
+                                .agent_unfinished
+                                .runtime_changed(&event.subject.agent_id);
+                        }
+                    }
+                    next_at_ms
+                        .map_or(MAX_SLEEP_MS, |at| at - now_ms)
+                        .clamp(MIN_SLEEP_MS, MAX_SLEEP_MS)
+                }
                 Err(_) => {
                     crate::backend_log::record(crate::backend_log::event::pull_requests_not_read(
                         crate::backend_log::event::PullRequestStep::Look,

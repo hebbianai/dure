@@ -13,6 +13,7 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::agent_unfinished::{self, MAX_AGENTS, REST_AFTER_MS};
 use crate::child_result_delivery::{self, ChildResultDeliveries};
 use dure_app::{
+    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore as _, AgentGoalWriter,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentUnfinishedCauseV1,
     AgentUnfinishedTriggerV1, ChildResultNotifyV1, PullRequestEventKindV1,
     PullRequestEventSubjectV1, PullRequestEventV1, PullRequestRefV1,
@@ -642,4 +643,159 @@ async fn rested_child_with_unreported_unfinished_work_sends_one_notice_across_re
         .await
         .unwrap();
     assert_eq!(after_restart, inputs, "must not duplicate across restart");
+}
+
+#[tokio::test]
+async fn active_goal_and_archived_zero_turn_terminal_and_rest_deadline_sweep_behave_accurately() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+
+    // 1. Active goal excludes a failed Chat agent even after TurnFailed.
+    let (mut with_goal, _) = chat_agent(&state, "agent-goal", "G", "conv-g", "int-g").await;
+    with_goal
+        .commit(
+            &state,
+            vec![
+                with_goal.message("g1", AgentTimelineMessageRoleV1::User, "work"),
+                with_goal.lifecycle("g2", AgentTimelineLifecycleStateV1::TurnStarted),
+                with_goal.lifecycle("g3", AgentTimelineLifecycleStateV1::TurnFailed),
+            ],
+        )
+        .await;
+    let now = now_ms().unwrap();
+    state
+        .store
+        .put_agent_goal(
+            &AgentGoalPutRequestV1 {
+                schema_version: 1,
+                agent_id: with_goal.binding.agent_id.clone(),
+                expected_revision: 0,
+                idempotency_key: "unfinished-active-goal".into(),
+                objective: "Continue overnight".into(),
+                status: AgentGoalStatusV1::Active,
+                detail: None,
+            },
+            AgentGoalWriter::Person,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        agent_unfinished::evaluate(&state, &with_goal.binding.agent_id, None, now)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // 2. Chat agent evaluated before 1h schedules a rest deadline; sweeping past it announces once.
+    let (zero_chat, _) = chat_agent(&state, "agent-due", "D", "conv-d", "int-d").await;
+    let zero_t = zero_chat.binding.updated_at_ms;
+    let mut changes = state.agent_unfinished.feed();
+    assert_eq!(
+        agent_unfinished::evaluate(&state, &zero_chat.binding.agent_id, None, zero_t + 1_000)
+            .await
+            .unwrap(),
+        None
+    );
+    // zero_t + REST_AFTER_MS is far in the past compared to wall clock now_ms().
+    state.agent_unfinished.sweep_due_rests();
+    assert_eq!(changes.next().await.unwrap(), named("agent-due"));
+
+    // 3. Observed 0-turn terminal retains NoCompletedTurn cause after HostAbsences archives it.
+    let lead = BusyLead::start(&state, &["worker-arch"]).await;
+    let term_id = lead.children[0].binding.agent_id.clone();
+    let term_auth = &lead.children[0];
+    let runtime_state: crate::hmux_session_inspection::AgentRuntimeState =
+        serde_json::from_value(json!({
+            "terminal_epoch": term_auth.terminal_epoch,
+            "revision": "3",
+            "observed_through_output_seq": "1",
+            "turn_completed_count": "0",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "attention_id": null,
+            "background_work": false
+        }))
+        .unwrap();
+    state.agent_unfinished.record_terminal_state(
+        &term_id,
+        &term_auth.terminal_epoch,
+        &runtime_state,
+        now,
+    );
+    state.host_absences.record(term_auth);
+    let archived = agent_unfinished::evaluate(&state, &term_id, None, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(archived.trigger, AgentUnfinishedTriggerV1::Ended);
+    assert_eq!(
+        archived.cause,
+        Some(AgentUnfinishedCauseV1::NoCompletedTurn)
+    );
+}
+
+#[tokio::test]
+async fn transient_unknown_after_delivered_error_does_not_send_duplicate_unfinished_notice() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["worker-err"]).await;
+    let child_id = lead.children[0].binding.agent_id.clone();
+    let child_auth = &lead.children[0];
+
+    let past = now_ms().unwrap() - 120_000;
+    lead.report(&state, 0, "waiting", ("error", Some("err-1")), "0");
+    let runtime_state: crate::hmux_session_inspection::AgentRuntimeState =
+        serde_json::from_value(json!({
+            "terminal_epoch": child_auth.terminal_epoch,
+            "revision": "3",
+            "observed_through_output_seq": "1",
+            "turn_completed_count": "0",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "attention_id": "err-1",
+            "attention_since_unix_ms": past as u64,
+            "background_work": false
+        }))
+        .unwrap();
+    state.agent_unfinished.record_terminal_state(
+        &child_id,
+        &child_auth.terminal_epoch,
+        &runtime_state,
+        past,
+    );
+
+    // Deliver the normal Error outcome once recovery settling passes.
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    deliveries.minutes_later(2);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+
+    // Hold the agent_operations lock so observe_child returns Observation::Unknown.
+    let _busy = state.agent_operations.acquire(&child_id).await;
+    deliveries.minutes_later(10);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+
+    let inputs = state
+        .store
+        .latest_inputs_with_prefix(
+            &lead.lead.binding.interaction_session_id,
+            "child-unfinished-",
+        )
+        .await
+        .unwrap();
+    assert!(
+        inputs.is_empty(),
+        "must not send a duplicate unfinished notice on transient Unknown after Error: {inputs:?}"
+    );
 }

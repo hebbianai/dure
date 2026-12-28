@@ -492,6 +492,7 @@ impl HostPass {
         for reader in readers.iter_mut() {
             reader.finish(outcome.is_ok());
         }
+        state.agent_unfinished.sweep_due_rests();
         outcome
     }
 
@@ -1111,10 +1112,10 @@ fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
     for target in &probed.gone {
         let newly_gone = !state.host_absences.archives(&target.authority);
         turns |= newly_gone;
+        state.host_absences.record(&target.authority);
         if newly_gone {
             state.agent_unfinished.runtime_changed(&target.agent_id);
         }
-        state.host_absences.record(&target.authority);
     }
     if turns {
         state.phone_hub.personal_progress.invalidate();

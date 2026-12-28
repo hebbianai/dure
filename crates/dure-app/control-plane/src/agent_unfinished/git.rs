@@ -30,11 +30,25 @@ fn inspect_sync(root: &Path, base_commit_sha: Option<&str>) -> Option<AgentUnfin
         return None;
     }
     let reader = GitReader::new(root, Budget::new(GIT_TIMEOUT, GIT_OUTPUT_LIMIT));
-    let status = reader
-        .read(&["status", "--porcelain=v2", "--branch"])
-        .ok()?;
-    let (uncommitted_files, branch) = parse_porcelain_v2(&status);
+    // Exclude untracked files so large build/scratch trees never blow the 64 KiB
+    // read budget and hide tracked edits or unpushed commits.
+    let (uncommitted_files, mut branch) = reader
+        .read(&[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=no",
+        ])
+        .ok()
+        .map(|status| parse_porcelain_v2(&status))
+        .unwrap_or((0, None));
     let unpushed_commits = count_unpushed(&reader, base_commit_sha);
+    if unpushed_commits > 0 && branch.is_none() {
+        branch = reader
+            .read(&["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()
+            .and_then(|head| sanitize_branch(head.trim()));
+    }
     let result = AgentUnfinishedWorktreeV1 {
         uncommitted_files,
         unpushed_commits,
@@ -43,14 +57,19 @@ fn inspect_sync(root: &Path, base_commit_sha: Option<&str>) -> Option<AgentUnfin
     result.has_work().then_some(result)
 }
 
+fn sanitize_branch(head: &str) -> Option<String> {
+    if matches!(head, "" | "(detached)" | "main" | "master") {
+        return None;
+    }
+    let clean: String = head.chars().filter(|c| !c.is_control()).collect();
+    (!clean.is_empty()).then(|| cut(&clean, MAX_UNFINISHED_BRANCH_BYTES_V1).0.to_owned())
+}
+
 fn parse_porcelain_v2(output: &str) -> (u32, Option<String>) {
     let (mut tracked, mut deletions, mut branch) = (0u32, 0u32, None);
     for line in output.lines() {
         if let Some(head) = line.strip_prefix("# branch.head ").map(str::trim) {
-            if !matches!(head, "" | "(detached)" | "main" | "master") {
-                let clean: String = head.chars().filter(|c| !c.is_control()).collect();
-                branch = Some(cut(&clean, MAX_UNFINISHED_BRANCH_BYTES_V1).0.to_owned());
-            }
+            branch = sanitize_branch(head);
         } else if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("u ") {
             tracked = tracked.saturating_add(1);
             if line
@@ -211,6 +230,21 @@ mod tests {
         run_git(&work, &["push", "origin", "main"]);
         run_git(&work, &["checkout", "agent/cherry"]);
         assert_eq!(inspect_sync(&work, Some(&base)), None);
+    }
+
+    #[test]
+    fn large_untracked_tree_does_not_overflow_status_or_hide_tracked_edits() {
+        let (_tmp, _origin, work, base) = init_repo_with_origin();
+        run_git(&work, &["checkout", "-b", "agent/untracked-heavy"]);
+        let dir = work.join("untracked_dump");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..1500 {
+            let name = format!("very-long-untracked-fixture-artifact-filename-{i:04}.tmp");
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::fs::write(work.join("a.txt"), "tracked edit\n").unwrap();
+        let dirty = inspect_sync(&work, Some(&base)).unwrap();
+        assert_eq!(dirty.uncommitted_files, 1);
     }
 
     #[test]
