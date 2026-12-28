@@ -59,10 +59,8 @@ pub(super) async fn claude() -> Claude {
     let accounts = home.join("accounts");
     let folder = accounts.join("claude-account-a");
     let project = folder.join("projects/project");
+    dure_private_files::create_private_folders(&folder).unwrap();
     fs::create_dir_all(&project).unwrap();
-    for directory in [&accounts, &folder] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
     let login = hosts
         .state
         .credential_profiles
@@ -233,6 +231,7 @@ impl Claude {
                         .collect(),
                     continue_after_reset,
                     groups: Vec::new(),
+                    go_on_with: None,
                 },
                 100,
             )
@@ -287,6 +286,40 @@ impl Claude {
             })
             .collect()
     }
+}
+
+#[tokio::test]
+async fn a_typed_limit_waits_for_the_selected_models_full_week() {
+    let mut claude = claude().await;
+    claude.recover(false, true).await;
+    let now = now_ms().unwrap() / 1000;
+    let week = now + 22 * 3600;
+    fs::write(
+        claude.home.join("claude-usage-snapshots.json"),
+        json!({"schemaVersion": 1, "snapshots": [{
+            "credentialId": "account-a", "capturedAt": now - 60, "attemptedAt": now - 60,
+            "windows": [
+                {"id": "five_hour", "kind": "fiveHour", "usedPercent": 80, "resetsAt": now + 3600},
+                {"id": "seven_day", "kind": "weekly", "usedPercent": 57, "resetsAt": week},
+                {"id": "seven_day_fable", "kind": "modelWeekly", "model": "Fable", "usedPercent": 100, "resetsAt": week}
+            ]
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut failure = crate::host_pass::tests::usage_limit("attention-3");
+    failure["turn_failure"] = "rate_limit".into();
+    claude.record(&[limit_message("Fable")]);
+    claude.show(failure);
+    let hold = claude.advance().await.unwrap();
+    let AgentRecoveryHoldV1::WaitsUntil(resume) = hold else {
+        panic!("expected a wait for Fable's reset: {hold:?}");
+    };
+    assert!(
+        (week * 1000 + 60_000..=week * 1000 + 180_000).contains(&resume),
+        "resumes at {resume}, Fable resets at {}",
+        week * 1000
+    );
 }
 
 /// Claude's limit dialog at a used-up Fable window is the limit: the owner

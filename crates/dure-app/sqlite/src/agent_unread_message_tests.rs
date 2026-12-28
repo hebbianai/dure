@@ -285,6 +285,94 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
     );
 }
 
+/// The sender of a message deleted it while the turn held it, and the turn's
+/// provider was killed before reading anything (#4937). The delete left the
+/// message withdrawn under its second ID, with its edit, so the replacement
+/// queues the turn's other messages again without it, also where it began
+/// the turn: the next message stands in its place. Nothing in the timeline
+/// says that it was ever queued. What waits under a second ID is left as it
+/// is: taking that back is the queue's own withdrawal.
+#[tokio::test]
+async fn a_message_deleted_while_its_turn_held_it_does_not_wait_again() {
+    for (deleted, stands, again) in [
+        (
+            "client-message-1",
+            "client-message-steered",
+            vec!["client-message-steered-queued", "client-message-later"],
+        ),
+        (
+            "client-message-steered",
+            "client-message-1",
+            vec![
+                "client-message-1-queued",
+                "client-message-1-edited-1-queued",
+                "client-message-later",
+            ],
+        ),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unread-deleted.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        for (steered, input, at) in [
+            ("client-message-steered", "and run clippy", 112),
+            ("client-message-1-edited-1", "run the tests and fmt", 113),
+        ] {
+            let steer = AgentStartTurnIntentV1 {
+                client_message_id: id(steered),
+                input: input.into(),
+                requested_at_ms: at,
+                ..start_turn()
+            };
+            store.record_agent_steer_intent(&steer, None).await.unwrap();
+            acknowledge(&store, 1, steered).await;
+        }
+        acknowledge(&store, 1, "client-message-1").await;
+        let before = tail(&store).await;
+
+        // Asked twice, as by a delete and the route that reads it.
+        for _ in 0..2 {
+            store
+                .withdraw_held_agent_input(&session(), &id(deleted))
+                .await
+                .unwrap();
+        }
+        let withdrawn = store
+            .inspect_agent_input(&session(), &id(&format!("{deleted}-queued")))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&withdrawn, Some(dure_app::AgentInputReceiptV1::Queued { receipt })
+                if receipt.state == AgentQueuedTurnStateV1::Canceled),
+            "{withdrawn:?}"
+        );
+        assert_eq!(tail(&store).await, before, "the queue alone says so");
+
+        host_records(&store, 1, 1, exited(KILLED)).await;
+        store.enqueue_agent_turn(&later(), None).await.unwrap();
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+        assert_eq!(waiting(&store).await, again, "{deleted}");
+
+        store
+            .withdraw_held_agent_input(&session(), &id(stands))
+            .await
+            .unwrap();
+        assert_eq!(waiting(&store).await, again, "{stands} still waits");
+        provider_is_up(&store, 2, 1).await;
+        let first = store
+            .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+            .await
+            .unwrap()
+            .expect("the new runtime starts the first message that is left");
+        assert_eq!(first.intent.client_message_id, id(again[0]));
+    }
+}
+
 /// The frozen provider had taken the person's message and a second one,
 /// steered into the same turn, when it was killed: it read neither. The
 /// replacement queues both again in the order they were sent, ahead of the

@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AccountToShare } from "@/lib/agents/accountConversationSharing";
 import { t } from "@/lib/i18n";
+import { splitAfter } from "@/lib/ui/splitAfter";
 import { PROVIDERS, type Provider } from "@/types";
 
 /** Asks before a switch makes accounts share their conversations (#2046):
@@ -71,7 +72,7 @@ export function AccountSharingDialog({
 								<dd className="mt-0.5 font-mono text-[11px] text-muted-foreground select-text">
 									{/* A line ends after a slash, inside a name only when the
 									    name alone is longer than a line. */}
-									{keptFolder.split(/(?<=\/)/u).map((part, index) => (
+									{splitAfter(keptFolder, "/").map((part, index) => (
 										<span
 											// The parts of one path never change places.
 											key={`${index}:${part}`}

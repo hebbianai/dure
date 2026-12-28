@@ -549,7 +549,21 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if !told_by_host.is_empty() {
             body["toldByHost"] = json!(told_by_host);
         }
-        match self.call::<Value>("phone_hub.alert", body).await {
+        // phone_hub.v1 has no separate capability for Chat actions. An
+        // older backend rejects the unknown field before raising the alert.
+        // Never retry a missing receipt: the alert may already be on its way.
+        let mut result = self.call::<Value>("phone_hub.alert", body.clone()).await;
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code() == Some("phone_hub_request_invalid"))
+            && body["event"]
+                .as_object_mut()
+                .and_then(|event| event.remove("chatApproval"))
+                .is_some()
+        {
+            result = self.call("phone_hub.alert", body).await;
+        }
+        match result {
             Err(error) if error.code() != Some(IDENTITY_ABSENT) => Err(error),
             _ => Ok(()),
         }
@@ -861,6 +875,37 @@ mod tests {
                 attached: false
             })
         );
+    }
+
+    #[tokio::test]
+    async fn only_an_older_backends_invalid_request_retries_the_same_alert_without_chat_buttons() {
+        let plain = json!({"kind":"approval","eventId":"event-1","sessionId":"agent-1"});
+        let mut current = plain.clone();
+        current["chatApproval"] = json!({"interactionSessionId":"chat-1","requestId":"ask-1"});
+        let invalid = BackendHubError::failed("phone_hub_request_invalid", "unknown field");
+        let lost = BackendHubError::failed(ANSWER_INVALID, "unknown outcome");
+        let script = ScriptedBackend::default()
+            .then("phone_hub.alert", Err(invalid.clone()))
+            .then("phone_hub.alert", Ok(json!({})))
+            .then("phone_hub.alert", Err(lost.clone()))
+            .then("phone_hub.alert", Err(invalid.clone()));
+        let agent = hub(&script);
+        let event: PushEvent = serde_json::from_value(current.clone()).unwrap();
+        agent
+            .alert(&event, Some("codex"), &["host".into()])
+            .await
+            .unwrap();
+        assert_eq!(agent.alert(&event, None, &[]).await, Err(lost));
+        let old = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(agent.alert(&old, None, &[]).await, Err(invalid));
+        let asked = script.asked.lock().unwrap();
+        assert_eq!(asked.len(), 4);
+        for (index, event) in [current, plain].into_iter().enumerate() {
+            assert_eq!(
+                asked[index].1,
+                json!({"schemaVersion":1,"event":event,"provider":"codex","toldByHost":["host"]})
+            );
+        }
     }
 
     #[tokio::test]

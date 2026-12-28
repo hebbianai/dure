@@ -116,7 +116,7 @@ async fn a_delegated_worker_waits_only_for_an_app_that_takes_its_question() {
             "body": { "schemaVersion": 1 },
             "connection": { "mode": "persistent_v1" }
         });
-        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (client, server) = crate::fixture_stream::pair().await;
         let served = tokio::spawn(handle_connection(Arc::clone(&state), server.into()));
         let mut client = BufReader::new(client);
         let source = format!("{request}\n");

@@ -5,6 +5,7 @@
 use super::*;
 use crate::phone_hub::live_states::{self, LiveStates};
 use crate::phone_hub::team_switch::TeamSwitch;
+#[cfg(unix)]
 use dure_phone_hub::layout::SessionPlacement;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -192,6 +193,7 @@ async fn what_the_reader_cannot_vouch_for_is_not_served() {
 /// The screen takes the rows it seats over at its first published layout,
 /// not as it attaches; once it leaves, the reader's rows stand again, at
 /// once.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_screens_layout_takes_its_rows_and_gives_them_back() {
     let mut watched = Watched::new().await;
@@ -303,9 +305,12 @@ async fn the_quick_pace_needs_no_screen_and_a_phone_that_looks() {
         "the watch's alone"
     );
 
-    let _ = watched.rows(&[]).await;
-    let _screen = watched.attach_screen().await;
-    assert!(!live.reads_between(&watched.hosts.state, Between::Quick));
+    #[cfg(unix)]
+    {
+        let _ = watched.rows(&[]).await;
+        let _screen = watched.attach_screen().await;
+        assert!(!live.reads_between(&watched.hosts.state, Between::Quick));
+    }
 }
 
 /// The rows' reader serves a phone that takes no alerts what an approval
@@ -484,6 +489,7 @@ async fn a_row_says_when_recovery_continues_its_agent() {
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: policy.groups,
+                go_on_with: None,
             },
             150,
         )

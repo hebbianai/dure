@@ -261,6 +261,12 @@ pub struct ProviderRecoveryPolicyV1 {
     /// none, so clients that predate groups read an unchanged policy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ProviderRecoveryGroupV1>,
+    /// Accounts of other providers: at a usage limit a Chat Agent goes on
+    /// with one of them by itself once no account of its own is open
+    /// (#2857). A person allows each provider once, by naming an account of
+    /// it; the accounts its own policy switches between count too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub go_on_with: Vec<ProviderRecoveryAccountV1>,
     /// Enabling recovery does not automatically replay older failed work.
     pub activated_at_ms: Option<i64>,
     pub updated_at_ms: i64,
@@ -485,27 +491,47 @@ impl ProviderRecoveryPolicyV1 {
                 .is_some_and(|activated| activated <= at_ms)
     }
 
+    /// Whether a Chat Agent that stopped at a limit at `at_ms` may go on with
+    /// another provider by itself.
+    #[must_use]
+    pub fn goes_on_at(&self, at_ms: i64) -> bool {
+        !self.go_on_with.is_empty()
+            && self
+                .activated_at_ms
+                .is_some_and(|activated| activated <= at_ms)
+    }
+
     /// Whether a recovery plan for a failure at `failed_at_ms` is permitted:
     /// a switch to `target` needs the switch enabled and the account allowed;
     /// with no target, a same-account continuation after the reported reset
-    /// needs continuing after a reset turned on.
+    /// needs continuing after a reset turned on. Another provider's account
+    /// needs that provider allowed.
     pub fn permits(
         &self,
         failed_at_ms: i64,
         target: Option<&ProviderRecoveryAccountV1>,
         continues_after_reset: bool,
     ) -> bool {
-        self.active_at(failed_at_ms)
-            && match target {
-                Some(target) => {
-                    self.enabled
-                        && self
-                            .accounts
-                            .iter()
-                            .any(|account| account.profile == target.profile)
-                }
-                None => continues_after_reset && self.continue_after_reset,
+        match target {
+            Some(target) if target.profile.provider_id != self.provider_id => {
+                self.goes_on_at(failed_at_ms)
+                    && self
+                        .go_on_with
+                        .iter()
+                        .any(|account| account.profile.provider_id == target.profile.provider_id)
             }
+            Some(target) => {
+                self.active_at(failed_at_ms)
+                    && self.enabled
+                    && self
+                        .accounts
+                        .iter()
+                        .any(|account| account.profile == target.profile)
+            }
+            None => {
+                self.active_at(failed_at_ms) && continues_after_reset && self.continue_after_reset
+            }
+        }
     }
 }
 
@@ -528,6 +554,11 @@ pub struct ProviderRecoveryPolicyPutV1 {
     /// Requires the `account_recovery.organization_boundary.v1` capability.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ProviderRecoveryGroupV1>,
+    /// Absent keeps the accounts the policy has: a client that doesn't know
+    /// them, or changes something else, takes nothing back. Requires the
+    /// `account_recovery.go_on_with.v1` capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_on_with: Option<Vec<ProviderRecoveryAccountV1>>,
 }
 
 impl ProviderRecoveryPolicyPutV1 {
@@ -549,6 +580,16 @@ impl ProviderRecoveryPolicyPutV1 {
             }
             if !references.insert(&account.profile.reference_id) {
                 return Err(invalid("accounts", "profile references must be unique"));
+            }
+        }
+        let mut others = BTreeSet::new();
+        for account in self.go_on_with.iter().flatten() {
+            account.profile.validate()?;
+            if account.profile.provider_id == self.provider_id {
+                return Err(invalid("goOnWith", "names accounts of other providers"));
+            }
+            if !others.insert((&account.profile.provider_id, &account.profile.reference_id)) {
+                return Err(invalid("goOnWith", "profile references must be unique"));
             }
         }
         let mut names = BTreeSet::new();
@@ -644,6 +685,7 @@ mod tests {
             accounts: Vec::new(),
             continue_after_reset: false,
             groups,
+            go_on_with: Vec::new(),
             activated_at_ms: Some(1),
             updated_at_ms: 1,
         }
@@ -1082,6 +1124,7 @@ mod tests {
                     accounts: accounts.into_iter().map(str::to_owned).collect(),
                 })
                 .collect(),
+            go_on_with: None,
         };
         assert!(
             put(vec![("Both jobs", vec!["work", "default"])])

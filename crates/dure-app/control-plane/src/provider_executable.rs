@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dure_provider_adapter::program_files::{folders_in, programs_in};
+use dure_provider_adapter::program_files::{folders_in, programs_in, starting};
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
@@ -321,9 +321,14 @@ impl ProviderVersionRange {
             MoveProbe::Version.failed(ProbeFailure::Lookup).record();
             error.code
         })?;
-        let mut command = CommandSpec::new(executable);
-        command.arg("--version").clear_env();
-        if let Some(path) = std::env::var_os("PATH") {
+        let path = std::env::var_os("PATH");
+        let (program, script) = starting(&executable, path.as_deref()).map_err(|_| {
+            MoveProbe::Version.failed(ProbeFailure::Lookup).record();
+            "provider_executable_unavailable"
+        })?;
+        let mut command = CommandSpec::new(program);
+        command.args(script).arg("--version").clear_env();
+        if let Some(path) = path {
             command.env("PATH", path);
         }
         let version = MoveProbe::Version
@@ -430,6 +435,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolution_distinguishes_absent_unusable_and_unobserved_without_running_commands() {
         let root = tempfile::tempdir().unwrap();
@@ -460,6 +466,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_install_resolves_to_its_stable_path_entry_across_upgrades() {
         // Homebrew casks and the native installers put a stable PATH symlink in
@@ -497,6 +504,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_later_executable_wins_but_failed_lookup_is_never_reported_as_missing() {
         let root = tempfile::tempdir().unwrap();

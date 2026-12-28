@@ -77,6 +77,7 @@ it.each([
 		receipt: { state: "prompt_delivery_uncertain", plan: { agentId: "agent-1", request: { agentName: "Build" } } },
 		conversation: { conversation: "cnv-old", seq: 3 },
 		accountNotice: { reason: "planned", name: "Home" },
+		placeNotice: { kind: "here", why: { reason: "room" } },
 	} as unknown as NewResult;
 	try {
 		const started = home.started(id, result);
@@ -88,7 +89,11 @@ it.each([
 			});
 		else await expect(started).rejects.toThrow("could not be read yet");
 		// Kept for whenever the conversation opens, not only right after New.
-		if (found) expect(launchOf(recentKey(id, "cnv-old"))).toEqual({ seq: 3, notice: { reason: "planned", name: "Home" } });
+		if (found) expect(launchOf(recentKey(id, "cnv-old"))).toEqual({
+			seq: 3,
+			notice: { reason: "planned", name: "Home" },
+			place: { notice: { kind: "here", why: { reason: "room" } }, computer: "Laptop" },
+		});
 		expect(command).toHaveBeenCalledExactlyOnceWith(id, { do: "open", agentId: "agent-1" });
 	} finally {
 		home.dispose();

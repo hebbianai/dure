@@ -11,13 +11,11 @@ async fn accounts_fixture(provider: &str) -> (TempDir, Arc<ServiceState>, PathBu
     let home = state.descriptor.database_path.parent().unwrap().to_owned();
     let accounts = home.join("accounts");
     fs::create_dir_all(home.join(format!(".{provider}"))).unwrap();
-    fs::create_dir_all(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&accounts).unwrap();
     for name in ["work", "personal"] {
         let profile_directory_name = format!("{provider}-{name}");
         let folder = accounts.join(&profile_directory_name);
-        fs::create_dir(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&folder).unwrap();
         let account = provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
             schema_version: 1,
             provider_id: provider.into(),
