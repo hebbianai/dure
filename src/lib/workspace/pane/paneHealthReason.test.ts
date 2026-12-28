@@ -58,8 +58,6 @@ const SOURCES: Record<string, () => string[]> = {
 			rust("src-tauri/src/hmux"),
 			/"(?:\{error\}; )?(hmux_(?:structured|adapter)_[a-z_]+)[":]/g,
 		),
-	"the attachment on Windows": () =>
-		codes(read("src-tauri/src/windows_hmux.rs"), /"(hmux_(?:structured|windows_runtime|catalog)_[a-z_]+)[":]/g),
 	"a refusal by the Host": () =>
 		codes(
 			block(read("hmux/crates/hmux-client/src/error.rs"), "pub enum HostErrorCode {", "}"),

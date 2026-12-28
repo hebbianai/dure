@@ -5,7 +5,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import {
-	needsResetForConfirmedRefusedSteer,
+	needsResetForConfirmedDelivery,
 	reconcileSettledDeliveryRow,
 	settleConfirmedDeliveries,
 } from "@/lib/agents/chat/unconfirmedDelivery";
@@ -216,7 +216,7 @@ export function convergeAgentChatDelta(
 		throw new Error("agent_chat_delta_cursor_invalid");
 	}
 
-	if (needsResetForConfirmedRefusedSteer(current.rows, delta.rows)) {
+	if (needsResetForConfirmedDelivery(current.rows, delta.rows)) {
 		throw new Error("agent_chat_timeline_reset_required");
 	}
 	const baseRows = settleConfirmedDeliveries(current.rows, delta.rows);

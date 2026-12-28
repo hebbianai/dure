@@ -6,9 +6,9 @@
 // read (#2970); the rest on Channels. The app icon's badge counts both. An
 // agent that waits for the person and whose words wait unread counts once,
 // as unread. An agent of whom nobody knows whether it has the person's
-// message (#4301) waits in Work's list, and counts once with those. The
-// Channels list shows each row's own unread and mentions, whatever was
-// chosen there.
+// message (#4301) waits in Work's list unless it is stopped, and counts once
+// with those. The Channels list shows each row's own unread and mentions,
+// whatever was chosen there.
 import { alertsByChoice } from "@/lib/team/chatAlerts";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
 import { conversationKey, type ConversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
@@ -40,10 +40,10 @@ export interface TeamUnread {
 	/** Agent ids for the needs-person count. The team store names local
 	 * agents only. Work matches senders to app agents by backend first. */
 	unreadFrom: readonly string[];
-	/** Of whom nobody knows whether they have the person's message (#4301):
-	 * an agent the app lists by the same id, any other by its conversation.
-	 * Their rows wait in Work's list, so its count names them
-	 * (`readWorkUnread`); the team store alone can't say. */
+	/** Of whom nobody knows whether they have the person's message (#4301),
+	 * and who aren't stopped: an agent the app lists by the same id, any
+	 * other by its conversation. Their rows wait in Work's list, so its count
+	 * names them (`readWorkUnread`); the team store alone can't say. */
 	unconfirmedFrom?: readonly string[];
 	/** Work needs the last message even for conversations outside its
 	 * recent page, and even when a read leaves the unread total unchanged. */

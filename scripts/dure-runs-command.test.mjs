@@ -2270,17 +2270,101 @@ describe("Run account switching", () => {
     // Only a refusal before admission names them, so this switch changed
     // nothing, whatever else changed the Agent meanwhile.
     ["another change since", (f) => selected(f.runtime.receipt.executionProfile)(f)],
-  ])("names the entries of the new account's folder and what to do when a switch is refused for them and %s (#2733)", async (_, after) => {
+  ])("names the entries of the new account's folder and offers safe recovery when a switch is refused for them and %s (#2733, #3530)", async (_, after) => {
     const code = "provider_credential_profile_unavailable";
+    // Older backend path: no reasonCheck or alternative in details, only the folder sentence.
     const { f, report, text } = await switchRefused(code, after, "credential_overlay_wrong_type: the account " +
       "folder has its own skills where Dure links the shared ones from the provider's home; move them out of the " +
       "folder and try again");
     expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", error: { remoteCode: code } });
+    expect(report.accountSwitch.alternative).toBeUndefined();
     expect(text).toContain(`${code}: The login of work can't be used on this backend. The account folder has its ` +
-      "own skills where Dure links the shared ones from the provider's home; move them out of the folder and try " +
-      "again. Nothing was stopped or switched.");
-    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+      "own skills where Dure links the shared ones from the provider's home; leave them intact; use another account " +
+      "or add a new one. Nothing was stopped or switched.");
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --name <new-name>`);
+    expect(text).not.toContain("Switch to ");
+    expect(text).not.toContain("move them out of");
     expect(text).not.toContain("may have happened");
+  });
+
+  it("offers the backend's suggested alternative account beside separate sign-in on an occupied-folder refusal (#3530)", async () => {
+    const code = "provider_credential_profile_unavailable";
+    const { f, report, text } = await switchRefused(code, undefined, "credential_overlay_wrong_type: the account " +
+      "folder has its own sessions where Dure links the shared ones from the provider's home; leave them intact; " +
+      "use another account or add a new one", { reasonCheck: "credential_overlay_wrong_type", alternative: "Spare-1" });
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", alternative: "Spare-1",
+      error: { remoteCode: code, reasonCheck: "credential_overlay_wrong_type", alternative: "Spare-1" } });
+    expect(text).toContain(`Switch to Spare-1: dure runs switch-account ${f.entry.name} --account Spare-1 --confirm-restart`);
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --name <new-name>`);
+  });
+
+  it("discloses an occupied target folder in preview before suggesting Apply and offers backend suggestion + separate sign-in (#3530)", async () => {
+    const f = accountFixture("claude");
+    f.backend.profile.expected.capabilities = [
+      ...(f.backend.profile.expected.capabilities ?? []),
+      "account_recovery.suggestion.v1",
+    ];
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "provider_recovery.get") {
+        const res = await request(backend, r);
+        return {
+          ...res,
+          result: {
+            ...res.result,
+            profiles: [
+              ...res.result.profiles,
+              { schemaVersion: 1, providerId: f.entry.providerId, referenceId: "spare", credentialGeneration: "generation-3" },
+            ],
+            blockedProfiles: [
+              {
+                schemaVersion: 1,
+                providerId: f.entry.providerId,
+                referenceId: "work",
+                credentialGeneration: "generation-2",
+                check: "credential_overlay_wrong_type",
+                entries: ["sessions"],
+              },
+            ],
+          },
+        };
+      }
+      if (r.operation === "agent_recovery.read" && r.body?.suggest === true) {
+        return {
+          result: {
+            schemaVersion: 1,
+            recovery: null,
+            moves: [],
+            suggestion: {
+              schemaVersion: 1,
+              providerId: f.entry.providerId,
+              referenceId: "spare",
+              credentialGeneration: "generation-3",
+            },
+          },
+        };
+      }
+      return request(backend, r);
+    });
+    const report = await collectRunsCommand({
+      ...f,
+      opts: { ...f.opts, confirmRestart: false, backendSpecified: true, backend: f.backend.profile.id },
+    });
+    const text = formatRunsCommand(report);
+    expect(report.accountSwitch).toMatchObject({
+      ok: false,
+      state: "refused",
+      execution: "not_requested",
+      alternative: "spare",
+      blockedFolder: { check: "credential_overlay_wrong_type", names: ["sessions"], more: 0 },
+      error: { remoteCode: "provider_credential_profile_unavailable", reasonCheck: "credential_overlay_wrong_type" },
+    });
+    expect(text).toContain("The account folder has its own sessions where Dure links the shared ones from the " +
+      "provider's home; leave them intact; use another account or add a new one. Nothing was stopped or switched.");
+    expect(text).toContain(`Switch to spare: dure runs switch-account ${f.entry.name} --account spare --backend ${f.backend.profile.id}`);
+    expect(text).toContain(`Sign in separately: dure accounts add ${f.entry.providerId} --backend ${f.backend.profile.id} --name <new-name>`);
+    expect(text).not.toContain("Apply:");
+    expect(text).not.toContain("move them out of");
   });
 
   it("names any other check of the new account's folder a switch was refused for, and what fixes it (#2662)", async () => {
@@ -2707,7 +2791,8 @@ describe("Run account switching", () => {
           throw new BackendTransportError("backend_transport_remote_error", { details: { code: "backend_operation_unsupported" } });
         }
         return { result: { schemaVersion: 1, ...(kept.busy ? { reasonCode: kept.busy } : {}),
-          ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}) } };
+          ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}),
+          ...(kept.backgroundProcesses ? { backgroundProcesses: kept.backgroundProcesses, moreBackgroundProcesses: kept.more } : {}) } };
       }
       if (r.operation !== "agent_runtime.transition" || !r.body.atRest) return request(backend, r);
       kept.asks.push(r);
@@ -2898,6 +2983,81 @@ describe("Run account switching", () => {
       wakeAfterStop: true, stopBackgroundWork: true });
     expect(restarts[0].requiredCapabilities).toContain(LEAVES_WORK);
     expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks\nA script it started may still run.");
+  });
+
+  const process = (processId, program = "node") => ({ processId, startTime: `${processId}0`, program });
+
+  it("--when-idle names the processes the restart stops, and its command carries them (#4681)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    leavesWork(f, kept);
+    kept.backgroundProcesses = [4242, 4243, 4244, 4245, 4246, 4247, 4248, 4249, 4250].map((id) => process(id));
+    kept.more = 5;
+    const { said } = await waitMinutes(f, 45, () => {});
+    expect(said[1]).toContain("--without-background-work shell-1 --stop-processes '4242:42420,4243:42430,");
+    expect(said[1]).toContain("4250:42500' --backend local");
+    expect(said[1]).toContain("Dure stops these processes it started: node (4242), node (4243), ");
+    expect(said[1]).toContain("node (4249), node (4250). 5 more aren't stopped. Any other script it started may run on by itself.");
+  });
+
+  it.each([
+    ["a list it can't read whole", [process(4242), { processId: 4243, startTime: 7, program: "node" }]],
+    ["a program that isn't a plain name", [process(4242, "node --token hunter2")]],
+    ["none, as an older backend does", undefined],
+  ])("--when-idle names no process where the backend answers %s (#4681)", async (_label, processes) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    leavesWork(f, kept);
+    kept.backgroundProcesses = processes;
+    const { said } = await waitMinutes(f, 45, () => {});
+    expect(said[1]).toContain("--without-background-work shell-1 --backend local");
+    expect(said[1]).toContain("A script it started may run on by itself.");
+    expect(said[1]).not.toContain("hunter2");
+  });
+
+  it("--stop-processes carries exactly the list the person agreed to, and the report says what became of it (#4681)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = leavesWork(f, kept);
+    // One more started since: it was never named to the person.
+    kept.backgroundProcesses = [process(4242), process(4243), process(4300)];
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      const { result } = await answer(backend, r);
+      return { result: r.operation === "agent_runtime.hibernate" ? { ...result, agreedProcesses: {
+        stopped: [{ processId: 4242, program: "node" }], stillRunning: [{ processId: 4243, program: "node" }], others: [{ processId: 4300, program: "node" }], notice: " told" } } : result };
+    });
+    const opts = parseRunsOptions(["switch-account", f.entry.name, "--account", "work", "--confirm-restart", "--when-idle",
+      "--without-background-work", "shell-1", "--stop-processes", "4242:42420,4243:42430"]);
+    const { report } = await waitMinutes({ ...f, opts }, 60, () => { if (restarts.length && kept.change) kept.rests(); });
+    expect(restarts).toHaveLength(1);
+    expect(restarts[0].body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1,
+      wakeAfterStop: true, stopBackgroundWork: true,
+      stopProcesses: [{ processId: 4242, startTime: "42420" }, { processId: 4243, startTime: "42430" }] });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { agreedProcesses: { stopped: [{ processId: 4242 }] } } });
+    expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks\n" +
+      "Stopped its processes: node (4242).\nDure tried to stop these processes, but they still ran after the restart: node (4243).\n" +
+      "Dure stopped none of these, and they still ran after the restart: node (4300).\nAny other script it started may still run.");
+  });
+
+  it("--stop-processes isn't sent to a backend that names no processes (#4681)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = leavesWork(f, kept);
+    const opts = { ...f.opts, withoutWork: ["shell-1"], stopProcesses: "4242:42420" };
+    const { report } = await waitMinutes({ ...f, opts }, 60, () => { if (restarts.length && kept.change) kept.rests(); });
+    expect(restarts[0].body).not.toHaveProperty("stopProcesses");
+    expect(formatRunsCommand(report)).toContain("\nA script it started may still run.");
+  });
+
+  it("--stop-processes is refused without the work it belongs to and for anything but IDs with start times (#4681)", async () => {
+    const f = accountFixture("claude");
+    const run = (...extra) => collectRunsCommand({ ...f, opts: parseRunsOptions(["switch-account", f.entry.name, "--account", "work",
+      "--confirm-restart", "--when-idle", ...extra]) });
+    for (const extra of [["--stop-processes", "4242:1"], ...["", "4242", "node:1", "1:1", "0:1", "-7:1", "4242:x", "4242:1,"]
+      .map((value) => ["--without-background-work", "shell-1", `--stop-processes=${value}`])]) {
+      expect((await run(...extra)).error.code, extra.join(" ")).toBe("runs_request_invalid");
+    }
   });
 
   it.each([
@@ -4262,6 +4422,7 @@ describe("Run account switching", () => {
   it("--when-idle from inside the Agent's own session schedules the switch and returns at once", async () => {
     const f = accountFixture("claude");
     const source = f.runtime.receipt.authority.authority;
+    const clock = fakeClock();
     const deadlineMs = Date.parse("2026-12-28T00:00:00.000Z");
     const request = f.requestBackend.getMockImplementation();
     const waitingChange = {
@@ -4279,7 +4440,7 @@ describe("Run account switching", () => {
       { DURE_AGENT_ID: f.entry.agentId },
     ]) {
       f.requestBackend.mockClear();
-      const report = await collectRunsCommand({ ...f, environment, errorOutput: () => {},
+      const report = await collectRunsCommand({ ...f, now: clock.now, environment, errorOutput: () => {},
         opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
       expect(report).toMatchObject({ ok: true, accountSwitch: {
         ok: true, state: "scheduled", execution: "scheduled", atRest: waitingChange,
@@ -4329,14 +4490,14 @@ describe("Run account switching", () => {
       }
       return request(backend, r);
     });
-    const lost = await collectRunsCommand({ ...f, errorOutput: () => {},
+    const lost = await collectRunsCommand({ ...f, now: clock.now, errorOutput: () => {},
       environment: { DURE_AGENT_ID: f.entry.agentId },
       opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
     expect(lost.accountSwitch).toMatchObject({ ok: false, state: "unconfirmed" });
     expect(formatRunsCommand(lost)).toContain("The switch may have happened, or may wait at the backend.");
     // Another Session's agent still waits as usual (blocking until completed).
     f.requestBackend.mockImplementation(request);
-    const other = await collectRunsCommand({ ...f, errorOutput: () => {},
+    const other = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: () => {},
       environment: { HMUX_SESSION_ID: "session-another", HMUX_WORKSPACE_ID: source.runtimeWorkspaceId },
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
     expect(other.accountSwitch.state).toBe("completed");
@@ -6887,6 +7048,34 @@ describe("dure runs follow-checks", () => {
     });
     return f;
   }
+
+  it.each(["follow-pr", "follow-checks"])("%s reports what each backend follows in words and JSON", async action => {
+    for (const reviewsSupported of [true, false]) {
+      const f = following();
+      if (reviewsSupported) f.backend.profile.expected.capabilities.push("agent_runtime.follow_reviews.v1");
+      for (const [args, enabled] of [[[], false], [["on"], true], [[], true], [["off"], false]]) {
+        const result = await collectRunsCommand({ ...f, opts: parseRunsOptions([action, f.entry.name, ...args, "--json"]) });
+        expect(JSON.parse(JSON.stringify(result))).toMatchObject({ action, ok: true, followChecks: enabled, reviewsSupported });
+        expect(formatRunsCommand(result)).toContain(reviewsSupported ? "checks and reviews" : "checks only");
+        expect(f.requestBackend.mock.calls.at(-1)[1].requiredCapabilities).toEqual([capability]);
+      }
+      expect((await collectRunsCommand({ ...f, opts: parseRunsOptions([action, f.entry.name, "sometimes"]) })).ok).toBe(false);
+    }
+  });
+
+  it("shows outside feedback only for a person and the last review delivery separately", async () => {
+    const f = following();
+    f.backend.profile.expected.capabilities.push("agent_runtime.follow_reviews.v1");
+    const link = pr.url + "#pullrequestreview-123";
+    const botLink = pr.url + "#pullrequestreview-124";
+    f.entry.followChecks = { enabled: true, outsideReviews: [link], botReviews: [botLink], lastReview: { number: 12, state: "queued" } };
+    const shown = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(shown.run.followChecks).toEqual(f.entry.followChecks);
+    expect(formatRunsCommand(shown)).toContain("Review without confirmed push access, for a person to check: " + link);
+    expect(formatRunsCommand(shown)).toContain("Bot review, for a person to check: " + botLink);
+    expect(formatRunsCommand(shown)).toContain("Review on #12, waiting for the agent");
+    expect(formatRunsCommand(shown)).toContain("Follow checks and reviews on");
+  });
 
   it("shows the branch before a PR, then its link, and confirms both choices", async () => {
     const f = following();

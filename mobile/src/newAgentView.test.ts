@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answered, newFailed, newOffer, newResult, newUncertain } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
 import { keepNew, NEW_DRAFT_KEY, type NewResult, readNew } from "./newAgent";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 
 const settle = async () => {
 	for (let i = 0; i < 40; i++) await Promise.resolve();
@@ -201,6 +201,30 @@ describe("phone New", () => {
 			expect.objectContaining({ name: "sign-in-review" }),
 		);
 	});
+	it.each([
+		["agent_spawn_provider_preflight_failed", "provider_executable_unavailable", "programMissingThere"],
+		["agent_spawn_provider_unavailable", "provider_executable_not_executable", "programBlockedThere"],
+		["agent_spawn_provider_preflight_failed", "launch_plan_missing", "terminalUseChatThere"],
+		["agent_spawn_provider_preflight_failed", "future_check", "general"],
+		["agent_spawn_provider_preflight_failed", null, "general"],
+	])("keeps %s / %s in the details of a refused start", async (code, reasonCode, key) => {
+		const { root, write, send } = setup({
+			start: vi.fn(async () => ({
+				hub_agent_spawn_version: 1 as const,
+				error: { code, message: `refused: ${reasonCode}`, details: { reasonCode }, disposition: "retry_same" as const },
+			})),
+		});
+		await settle();
+		write("Review this");
+		send().click();
+		await settle();
+		const message = t(`agents.startFailure.${key}`, { host: "Laptop" });
+		expect(root.textContent).toContain(message);
+		expect(root.querySelector("details pre")?.textContent).toBe(reasonCode ? `${code}\n${reasonCode}` : code);
+		expect(root.querySelector("details")?.open).toBe(false);
+		expect(root.textContent).not.toContain("refused:");
+	});
+
 	it("requires an explicit edit and a missing status receipt before allowing changed settings", async () => {
 		const refused = {
 			hub_agent_spawn_version: 1 as const,
@@ -814,5 +838,77 @@ describe("phone New", () => {
 			{ name: "website-lead", label: "Laptop" },
 		);
 		expect(ports.start).not.toHaveBeenCalled();
+	});
+
+	it("orders At limit before sign-in expiry in the New Agent account picker and omits dates beyond a week or when signed out", async () => {
+		const now = Date.now();
+		const dayMs = 24 * 60 * 60 * 1000;
+		const inOneDay = now + dayMs;
+		const inThreeDays = now + 3 * dayMs;
+		const inTenDays = now + 10 * dayMs;
+		const threeDayDate = new Intl.DateTimeFormat(currentLanguage(), {
+			month: "long",
+			day: "numeric",
+		}).format(new Date(inThreeDays));
+		const offerWithExpiry = {
+			...newOffer,
+			accounts: [
+				{
+					label: "Work",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-work",
+					},
+					availability: "limit_reached",
+					usage: "100%",
+					loginExpiresAtMs: inOneDay,
+				},
+				{
+					label: "Research",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-research",
+					},
+					availability: "unknown",
+					usage: "40%",
+					loginExpiresAtMs: inThreeDays,
+				},
+				{
+					label: "Fresh",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-fresh",
+					},
+					availability: "unknown",
+					usage: "12%",
+					loginExpiresAtMs: inTenDays,
+				},
+				{
+					label: "Spare",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-spare",
+					},
+					availability: "signed_out",
+					usage: "0%",
+					loginExpiresAtMs: inOneDay,
+				},
+			],
+		};
+		const { root } = setup({ offer: async () => answered(offerWithExpiry) });
+		await settle();
+		runLine(root).click();
+		choose(root, t("new.account"));
+		const labels = [
+			...root.querySelectorAll<HTMLButtonElement>(".new-agent__choice"),
+		].map((node) => node.textContent);
+		expect(labels).toContain(
+			`Work · 100% · ${t("new.account.limit_reached")} · ${t("agents.status.signInEndsTomorrow")}`,
+		);
+		expect(labels).toContain(
+			`Research · 40% · ${t("agents.status.signInEnds", { date: threeDayDate })}`,
+		);
+		expect(labels).toContain("Fresh · 12%");
+		expect(labels).toContain(`Spare · ${t("new.account.signed_out")}`);
 	});
 });

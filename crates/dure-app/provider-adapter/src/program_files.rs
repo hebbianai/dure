@@ -1,6 +1,14 @@
-//! Which files a provider's program can be in a folder of PATH.
+//! Which folders PATH names, and which files a provider's program can be in one.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+/// The folders `path` names, in its order. On Windows an empty or relative
+/// entry names none. Elsewhere it stands for the current folder or one below
+/// it, as in a shell, and is passed on as it is.
+pub fn folders_in(path: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+    std::env::split_paths(path).filter(|folder| cfg!(not(windows)) || folder.is_absolute())
+}
 
 /// Where the program `executable` can be in the PATH folder `directory`.
 #[cfg(unix)]
@@ -31,6 +39,21 @@ pub fn programs_in(directory: &Path, executable: &str) -> Vec<PathBuf> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_or_relative_entry_names_no_folder() {
+        let folders = |path: &str| folders_in(OsStr::new(path)).collect::<Vec<_>>();
+        assert_eq!(
+            folders(r"C:\first;;tools;.;C:tools;\tools;%SystemRoot%;D:\second;"),
+            [Path::new(r"C:\first"), Path::new(r"D:\second")]
+        );
+        assert_eq!(
+            folders(r"\\server\share\tools"),
+            [Path::new(r"\\server\share\tools")]
+        );
+        assert!(folders("").is_empty());
+        assert!(folders(";").is_empty());
+    }
 
     #[test]
     fn only_a_program_that_starts_without_a_shell_is_named() {

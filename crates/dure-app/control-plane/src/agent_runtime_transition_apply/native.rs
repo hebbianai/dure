@@ -132,7 +132,11 @@ pub(super) async fn stop_source(
                     .await?;
             }
         }
-        return finish_source_stop(state, transition, authority).await;
+        let stopped = finish_source_stop(state, transition, authority).await?;
+        // Only now that the old session has ended. This stop waits for no
+        // rest, so the time it takes is taken from none.
+        left_work::stop_agreed(state, operation_id).await;
+        return Ok(stopped);
     }
 
     // The exact inspection has its own query timeout. This budget governs only
@@ -330,13 +334,14 @@ pub(crate) async fn waiting_limit(
     now: i64,
 ) -> Option<crate::provider_login_observation::LaunchLimit> {
     let general = reading.launch_limit(None, now);
-    // Only a full model-specific window needs the model's records.
-    if general.is_some()
-        && !reading
-            .usage
-            .model_weekly
-            .iter()
-            .any(|limited| limited.window.used_percent >= 100.0)
+    // Only a full window of a model or a group of them needs the model's
+    // records.
+    let usage = &reading.usage;
+    let of_models = usage.model_weekly.iter().map(|limited| &limited.window);
+    let of_groups = usage.group_windows.iter().map(|limited| &limited.usage);
+    if !of_models
+        .chain(of_groups)
+        .any(|window| window.used_percent >= 100.0)
     {
         return general;
     }

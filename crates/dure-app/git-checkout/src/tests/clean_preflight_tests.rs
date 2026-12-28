@@ -15,6 +15,111 @@ fn clean_preflight_distinguishes_clean_tracked_and_untracked_changes() {
 }
 
 #[test]
+fn clean_preflight_keeps_non_regenerable_ignored_files_and_allows_caches() {
+    let fixture = fixture();
+    std::fs::write(
+        fixture.repository.join(".gitignore"),
+        ".env\noutput/\n*.log\nnode_modules/\n__pycache__/\ntarget/\ncustom-cache/\n.DS_Store\n",
+    )
+    .unwrap();
+    git(&fixture.repository, &["add", ".gitignore"]);
+    git(&fixture.repository, &["commit", "-m", "ignore rules"]);
+    git(&fixture.linked, &["merge", "--ff-only", "main"]);
+
+    // Regenerable caches, packages, build output, valid CACHEDIR.TAG, and OS metadata keep it clean.
+    std::fs::create_dir_all(fixture.linked.join("node_modules/pkg")).unwrap();
+    std::fs::write(fixture.linked.join("node_modules/pkg/index.js"), "ok\n").unwrap();
+    std::fs::create_dir_all(fixture.linked.join("__pycache__")).unwrap();
+    std::fs::write(fixture.linked.join("__pycache__/a.pyc"), "bin\n").unwrap();
+    std::fs::create_dir_all(fixture.linked.join("target/debug")).unwrap();
+    std::fs::write(fixture.linked.join("target/debug/out"), "bin\n").unwrap();
+    std::fs::create_dir_all(fixture.linked.join("custom-cache")).unwrap();
+    std::fs::write(
+        fixture.linked.join("custom-cache/CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    std::fs::write(fixture.linked.join("custom-cache/item"), "data\n").unwrap();
+    std::fs::write(fixture.linked.join(".DS_Store"), "finder\n").unwrap();
+    assert!(
+        checkout_is_clean_for_plain_remove(&fixture.linked).unwrap(),
+        "regenerable ignored entries must not block plain removal"
+    );
+
+    // An invalid CACHEDIR.TAG counts as the person's.
+    std::fs::write(
+        fixture.linked.join("custom-cache/CACHEDIR.TAG"),
+        "not a tag\n",
+    )
+    .unwrap();
+    let CheckoutCleanliness::IgnoredFiles(invalid_tag) =
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap()
+    else {
+        panic!("invalid CACHEDIR.TAG must hold");
+    };
+    assert_eq!(invalid_tag.entries, vec!["custom-cache/"]);
+    assert_eq!(invalid_tag.more, 0);
+    assert_eq!(invalid_tag.digest.len(), 64);
+    std::fs::remove_dir_all(fixture.linked.join("custom-cache")).unwrap();
+
+    // A tracked source folder named `target` must not hide an ignored `.env` inside it.
+    std::fs::create_dir_all(fixture.repository.join("src/target")).unwrap();
+    std::fs::write(fixture.repository.join("src/target/mod.rs"), "// tracked\n").unwrap();
+    git(&fixture.repository, &["add", "-f", "src/target/mod.rs"]);
+    git(&fixture.repository, &["commit", "-m", "tracked target dir"]);
+    git(&fixture.linked, &["merge", "--ff-only", "main"]);
+    std::fs::write(fixture.linked.join("src/target/.env"), "NESTED=1\n").unwrap();
+    let CheckoutCleanliness::IgnoredFiles(nested_env) =
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap()
+    else {
+        panic!("ignored .env in tracked src/target must hold");
+    };
+    assert_eq!(nested_env.entries, vec!["src/target/.env"]);
+    assert_eq!(nested_env.more, 0);
+    std::fs::remove_file(fixture.linked.join("src/target/.env")).unwrap();
+
+    // Non-regenerable ignored files are named (first two plus remaining count).
+    std::fs::write(fixture.linked.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::create_dir_all(fixture.linked.join("output")).unwrap();
+    std::fs::write(fixture.linked.join("output/shot.png"), "png\n").unwrap();
+    std::fs::write(fixture.linked.join("a.log"), "log\n").unwrap();
+    std::fs::write(fixture.linked.join("b.log"), "log\n").unwrap();
+    let CheckoutCleanliness::IgnoredFiles(many) =
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap()
+    else {
+        panic!("non-regenerable ignored files must hold");
+    };
+    assert_eq!(many.entries, vec![".env", "a.log"]);
+    assert_eq!(many.more, 2);
+    assert_eq!(many.digest.len(), 64);
+    assert_ne!(many.digest, nested_env.digest);
+    let CheckoutCleanliness::IgnoredFiles(other_instance) =
+        checkout_cleanliness(&fixture.linked, "instance-b").unwrap()
+    else {
+        panic!("non-regenerable ignored files must hold");
+    };
+    assert_ne!(many.digest, other_instance.digest);
+    assert!(!checkout_is_clean_for_plain_remove(&fixture.linked).unwrap());
+
+    // Plain RequireClean removal refuses and preserves the ignored files.
+    let instance = capture_git_checkout_instance_at(&fixture.repository, &fixture.linked).unwrap();
+    let error = remove_git_checkout_instance_at(&fixture.repository, &instance).unwrap_err();
+    assert_eq!(error.code, "worktree_remove_failed");
+    assert!(error.message.contains(".env"), "{}", error.message);
+    assert_eq!(
+        std::fs::read_to_string(fixture.linked.join(".env")).unwrap(),
+        "SECRET=1\n"
+    );
+
+    // Dirty tracked/untracked changes still take precedence over ignored files.
+    std::fs::write(fixture.linked.join("tracked.txt"), "edited\n").unwrap();
+    assert_eq!(
+        checkout_cleanliness(&fixture.linked, "instance-a").unwrap(),
+        CheckoutCleanliness::Dirty
+    );
+}
+
+#[test]
 fn clean_preflight_rejects_a_non_repository_without_removing_files() {
     let temporary = tempfile::tempdir().unwrap();
     let file = temporary.path().join("keep.txt");

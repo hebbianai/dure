@@ -12,6 +12,7 @@ import {
 	presentStructuredRun,
 	presentStructuredRunInBackground,
 } from "@/lib/agents/structuredRunPresentation";
+import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import {
 	ManagedRunPaneCommittedError,
 	presentManagedRun,
@@ -271,10 +272,14 @@ export interface PreparedCanonicalAddAgentRun {
 /** Prepares a new agent's Run on the backend that runs its project's agents.
  * Null when the app starts this agent itself: its SSH Host has no backend, or
  * the launch is one no backend takes. A Host whose backend can't be used
- * rejects either way. */
+ * rejects either way, as does an agent this computer can't run. */
 export async function prepareCanonicalAddAgentRun(
 	input: CanonicalAddAgentRunPolicy,
 ): Promise<PreparedCanonicalAddAgentRun | null> {
+	const notHere = cannotRunHere(input.provider, {
+		hostId: input.project.kind === "ssh" ? (input.project.sshHostId ?? "") : null,
+	});
+	if (notHere) throw new Error(notHere);
 	const supported = supportsCanonicalAddAgentRun(input);
 	if (!supported && input.project.kind === "local") return null;
 	// Own the submitted values before route or credential resolution can yield.

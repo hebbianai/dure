@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
-import { t } from "@/lib/i18n";
+import { startFailureDetails } from "@/lib/agents/startStepFailure";
+import { setLang, t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { backendIsGoneHere, quickDispatchFailureCode, quickDispatchFailureMessage } from "./quickDispatchFailure";
 
 const refused = (detail: unknown, errorCode = "claude_conversation_runtime_no_room") =>
@@ -10,6 +12,79 @@ const refused = (detail: unknown, errorCode = "claude_conversation_runtime_no_ro
 		details: { errorCode, detail },
 	});
 const ROOM = "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.";
+
+describe("a provider refusing a start before a step is recorded", () => {
+	const preflight = "agent_spawn_provider_preflight_failed";
+	const unavailable = "agent_spawn_provider_unavailable";
+	beforeEach(() => setLang("en"));
+
+	it.each([
+		[preflight, "provider_executable_unavailable", "programMissing"],
+		[preflight, "permission_mode_unsupported", "permissionUnsupported"],
+		[preflight, "model_selection_unsupported", "modelUnsupported"],
+		[preflight, "effort_selection_unsupported", "effortUnsupported"],
+		[preflight, "provider_runtime_integration_unavailable", "terminalReport"],
+		[preflight, "provider_runtime_integration_invalid", "terminalReport"],
+		[preflight, "provider_runtime_integration_unsupported", "terminalReport"],
+		[preflight, "provider_launch_settings_unavailable", "settingsUnavailable"],
+		[preflight, "provider_launch_settings_unsupported", "terminalReport"],
+		[preflight, "launch_plan_missing", "terminalReport"],
+		[preflight, "conversation_resume_identity_invalid", "resumeUnsupported"],
+		[preflight, "conversation_resume_unsupported", "resumeUnsupported"],
+		[unavailable, "provider_executable_not_found", "programMissing"],
+		[unavailable, "provider_executable_not_executable", "programBlocked"],
+		[unavailable, "provider_executable_lookup_failed", "programUnreadable"],
+		[unavailable, "provider_executable_path_missing", "pathMissing"],
+		[preflight, "unrecognized_check", "general"],
+		[unavailable, "constructor", "general"],
+	])("explains %s / %s here and on the named server", (code, reasonCode, key) => {
+		const cause = new DureAgentRunError(code, `provider preflight check failed: ${reasonCode}`, { reasonCode });
+		for (const host of [null, "Build box"]) {
+			const place = /^(program|path|terminal|settings)/.test(key) ? (host ? "There" : "Here") : "";
+			const id = `agents.startFailure.${key}${place}`;
+			const message = quickDispatchFailureMessage(cause, host);
+			expect(message).toBe(t(id, { host: host ?? "" }));
+			expect(message).not.toBe(id);
+			expect(message).not.toMatch(/_|execution host|\{host\}/);
+			if (place) expect(message).toContain(host ?? "this computer");
+		}
+		expect(startFailureDetails(cause)).toBe(`${code}\n${reasonCode}`);
+		expect(quickDispatchFailureCode(cause)).toBe(reasonCode);
+	});
+
+	it.each(["integration_document_missing", "integration_provider_unpublished"])(
+		"suggests restarting Dure for %s only without a file fault", (requirement) => {
+			const reasonCode = "provider_runtime_integration_unavailable";
+			const details = { reasonCode, requirement };
+			const cause = (extra = {}) => ({ code: preflight, details: { ...details, ...extra } });
+			expect(quickDispatchFailureMessage(cause(), null)).toBe(t("agents.startFailure.terminalSetupHere"));
+			expect(quickDispatchFailureMessage(cause(), "Box")).toBe(t("agents.startFailure.terminalSetupThere", { host: "Box" }));
+			expect(quickDispatchFailureMessage(cause({ integrationFault: { problem: "invalid" } }), null))
+				.toBe(t("agents.startFailure.terminalReportHere"));
+		},
+	);
+
+	it.each([
+		["claude", "terminalUseChat"],
+		["codex", "terminalUseChat"],
+		["pi", "terminalUseChat"],
+		["cursor", "terminalReport"],
+		["not-an-agent", "terminalReport"],
+	])("offers Chat for a terminal that %s can't start in, where it has one", (providerId, key) => {
+		const cause = new DureAgentRunError(preflight, "refused", { reasonCode: "launch_plan_missing", providerId });
+		expect(quickDispatchFailureMessage(cause, null)).toBe(t(`agents.startFailure.${key}Here`));
+		expect(quickDispatchFailureMessage(cause, "Box")).toBe(t(`agents.startFailure.${key}There`, { host: "Box" }));
+	});
+
+	it("doesn't guess from a missing, malformed or unrelated reason", () => {
+		for (const reasonCode of [undefined, null, 1, "backend_transport_timeout", "provider_executable_not_found"]) {
+			const cause = Object.assign(new Error("provider preflight check failed"), { code: preflight, details: { reasonCode } });
+			expect(quickDispatchFailureMessage(cause, null)).toBe(t("agents.startFailure.general"));
+		}
+		const other = Object.assign(new Error("Unrelated"), { code: "other", details: { reasonCode: "model_selection_unsupported" } });
+		expect(quickDispatchFailureMessage(other, null)).toBe("Unrelated");
+	});
+});
 
 describe("what a person reads about a start that failed", () => {
 	it("distinguishes a late start from an unanswered status on either computer", () => {
@@ -64,6 +139,19 @@ describe("what a person reads about a start that failed", () => {
 			"Claude's program was changed.",
 		);
 		expect(quickDispatchFailureMessage(changed(undefined), null)).toBe(t("agents.startFailure.general"));
+	});
+
+	it.each([
+		String.raw`C:\Users\Kim Lee\My Dure\claude`,
+		String.raw`\\server\share\My Dure\claude`,
+	])("keeps the whole Windows folder %s in the translated sentence", (folder) => {
+		const changed = (path: string) => refused(
+			`Delete the folder ${path} on this host and start the chat again`,
+			"claude_conversation_runtime_changed",
+		);
+		expect(quickDispatchFailureMessage(changed(folder), null)).toBe(t("agents.quickDispatch.claudeChangedHere", { folder }));
+		expect(quickDispatchFailureMessage(changed(folder), "Box")).toBe(t("agents.quickDispatch.claudeChanged", { folder, host: "Box" }));
+		expect(quickDispatchFailureMessage(changed("C:relative"), null)).toBe(changed("C:relative").details.detail);
 	});
 
 	it("is the backend's own line where that says it in other words", () => {

@@ -3,6 +3,7 @@ import {
 	cloudTurnFailure,
 	parseTurnFailureReason,
 	presentTurnFailure,
+	turnFailureRowCopy,
 	stoppedByLimit,
 	type TurnFailureCause,
 	type TurnFailureReason,
@@ -222,5 +223,29 @@ describe("a limit Dure knows (#4493)", () => {
 		});
 		const today = new Date(2026, 11, 27, 18).getTime();
 		expect(stoppedByLimit(said, { resetsAtMs: today }, "ko", now).detail).toMatchObject({ vars: { time: expect.stringMatching(/^\D*6:00$/) } });
+	});
+});
+
+describe("a turn whose message nobody confirmed (#4817)", () => {
+	const nothing = { error: null, status: null, words: null, requiredRuntimeVersion: null };
+
+	it("says that its delivery is not confirmed, and offers what a plain failure offers", () => {
+		expect(presentTurnFailure("provider_error", { ...nothing, unconfirmed: true })).toEqual({
+			copy: "work.conversations.deliveryUnconfirmed",
+			detail: null,
+			unconfirmed: true,
+			recoveries: presentTurnFailure("provider_error").recoveries,
+		});
+		expect(turnFailureRowCopy("provider_error", { ...nothing, unconfirmed: true })).toBe(
+			"work.conversations.deliveryUnconfirmed",
+		);
+	});
+
+	it("leaves every other failure its own words", () => {
+		expect(presentTurnFailure("provider_error")).toEqual({
+			copy: "agents.chat.turnFailure.providerError",
+			detail: null,
+			recoveries: [],
+		});
 	});
 });

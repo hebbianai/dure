@@ -7,12 +7,14 @@ import {
 } from "@/lib/automations/scheduleContract";
 import {
 	readScheduleNotes,
+	type ScheduleNote,
 	type ScheduleNotes,
 } from "@/lib/automations/scheduleNotes";
 import {
 	DureBackendRequestError,
 	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
+import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { createGraphClient, type GraphSnapshot } from "@/lib/ipc/dureGraph";
 import {
 	createScheduleClient,
@@ -35,6 +37,25 @@ export function readScheduleInteractionPreference(): "native_cli" | undefined {
 
 const NO_NOTES: ScheduleNotes = new Map();
 
+type ReadNotes = { snapshot: ScheduleSnapshot; values: ScheduleNotes };
+
+/** While a refresh is pending, only reuse notes from this backend and revision. */
+function currentNotes(
+	snapshot: ScheduleSnapshot | undefined,
+	notes: ReadNotes | undefined,
+): ScheduleNotes {
+	if (!notes || !snapshot) return NO_NOTES;
+	if (notes.snapshot === snapshot) return notes.values;
+	if (!sameDureBackendRouteAuthority(notes.snapshot.authority, snapshot.authority)) return NO_NOTES;
+	const revisions = new Map(notes.snapshot.schedules.map((s) => [s.scheduleId, s.revision]));
+	const kept = new Map<string, ScheduleNote>();
+	for (const { scheduleId, revision } of snapshot.schedules) {
+		const note = notes.values.get(scheduleId);
+		if (note && revisions.get(scheduleId) === revision) kept.set(scheduleId, note);
+	}
+	return kept;
+}
+
 export function useAutomations() {
 	const [client] = useState(() => createScheduleClient());
 	const [graphClient] = useState(() => createGraphClient());
@@ -43,7 +64,7 @@ export function useAutomations() {
 	const [error, setError] = useState<string>();
 	const [revision, refresh] = useState(0);
 	const pro = useInterfaceMode() === "pro";
-	const [notes, setNotes] = useState(NO_NOTES);
+	const [notes, setNotes] = useState<ReadNotes>();
 	// Changes when a question about a folder came or was answered, which can
 	// pause a schedule.
 	const questions = useFailedStarts((state) => state.questions);
@@ -90,7 +111,7 @@ export function useAutomations() {
 		if (!snapshot) return;
 		let current = true;
 		void readScheduleNotes(client, snapshot).then((read) => {
-			if (current) setNotes(read);
+			if (current) setNotes({ snapshot, values: read });
 		});
 		return () => {
 			current = false;
@@ -102,7 +123,7 @@ export function useAutomations() {
 		graphs: catalog?.graphs,
 		graphError: catalog?.graphError,
 		snapshot,
-		notes,
+		notes: currentNotes(snapshot, notes),
 		loading,
 		error,
 		pro,

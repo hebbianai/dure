@@ -59,6 +59,9 @@ export interface SessionAccountChoice {
   unnamed?: boolean | null;
   /** Present when the paired computer observed this account signed out. */
   signed_out?: SessionAccountSignedOut | null;
+  /** Epoch milliseconds when the provider says this sign-in ends, when known
+   * and still signed in. */
+  login_expires_at_ms?: number | null;
 }
 
 type SessionAccountOutcomeKind =

@@ -18,7 +18,7 @@ pub(crate) use one_machine::OneMachine;
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
-    declared_form, operation_body_capability, window_may_send, WindowRefusal,
+    declared_form, operation_body_capability, schedule_progress, window_may_send, WindowRefusal,
 };
 pub(crate) use proven_servers::ProvenServer;
 
@@ -189,10 +189,12 @@ impl<'a> SupportedOperation<'a> {
         selected: &SelectedProfile,
         body: &Value,
     ) -> Result<Vec<&'static str>, DureBackendTransportError> {
-        let mut required = required_capabilities(
-            selected,
-            declared_form(self.capability, &selected.profile.expected.capabilities),
-        )?;
+        let declared = &selected.profile.expected.capabilities;
+        let mut required =
+            required_capabilities(selected, declared_form(self.capability, declared))?;
+        if let Some(progress) = schedule_progress(self.name, declared) {
+            required.push(progress);
+        }
         if let Some(choice) = launch_choice_capability(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);

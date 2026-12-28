@@ -50,6 +50,8 @@ bridge.invoke = async (command, args = {}) => {
       profiles: [{ schemaVersion: 1, providerId: provider, referenceId: accountId, credentialGeneration: "credential-1" }],
       logins: [{ credentialGeneration: "credential-1", signedIn: true, usage: { capturedAtMs: Date.now(), fiveHour: { usedPercent: 12, resetsAtMs: Date.now() + 3600000 }, weekly: { usedPercent: scene === "limit" ? 100 : 42, resetsAtMs: Date.now() + 86400000 } } }],
     });
+    if (args.operation === "agent_spawn.cloud_choice" && scene.startsWith("always")) return answer({ schemaVersion: 1,
+      repository: "sample/repository-with-a-long-name", clouds: scene.startsWith("always-on") ? ["codex", "claude"] : [] });
     if (args.operation === "agent_spawn.cloud_environments") return answer({ schemaVersion: 1, environments: [
       { id: "qa~asenvcfg_cedar", project: "cedar", at: Date.UTC(2026, 11, 18) },
       { id: "qa~asenvcfg_grove", project: "grove", at: Date.UTC(2026, 11, 15) },
@@ -59,6 +61,10 @@ bridge.invoke = async (command, args = {}) => {
       { id: "qa~asenvcfg_checks", name: "Linux checks", shared: true },
     ], lastUsed: "qa~asenvcfg_cedar" });
     if (args.operation === "provider_catalog.read") return answer({ schemaVersion: 1, models: [] });
+  }
+  if (command === "app_caps" && scene.startsWith("always")) {
+    const capabilities = await original(command, args) as { features: string[] };
+    return { ...capabilities, features: [...capabilities.features, "cloud-use.allowed-v1"] };
   }
   return original(command, args);
 };
@@ -115,9 +121,9 @@ if (scene.startsWith("chosen")) {
   const { choices, change } = useWorkNewStore.getState();
   change(withCheckout(choices!, checkout));
 }
-if (scene.startsWith("if-possible") || scene.startsWith("computers"))
+if (scene.startsWith("if-possible") || scene.startsWith("computers") || scene.startsWith("always-off"))
   useWorkNewStore.getState().change({ cloudIfPossible: true });
-if (scene.startsWith("places") || scene.startsWith("branches") || scene.startsWith("computers")) {
+if (scene.startsWith("places") || scene.startsWith("branches") || scene.startsWith("computers") || scene.startsWith("always")) {
   // Opens the run menu, then the list of places, branches or computers in it.
   const label = t(scene.startsWith("places") ? "work.new.worksIn" : scene.startsWith("branches") ? "work.new.startsFrom" : "work.new.computer");
   const enter = (element: Element) => element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

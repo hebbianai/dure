@@ -3,10 +3,13 @@ import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnF
 import type { GoOn } from "@/components/agents/chat/useGoOn";
 import { useWaitReason } from "@/components/agents/chat/useWaitReason";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
+import { type ModelWaitAfter, modelWaitAfter, modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
 import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import { noteUntold } from "@/lib/hub/modelOffers";
 import { t } from "@/lib/i18n";
 import type { TeamNotice } from "@/lib/team/teamModel";
 import { noticeKey, noticeText } from "@/lib/team/teamNotices";
@@ -17,25 +20,8 @@ import type { Agent } from "@/types";
 
 /** The groups of the login that `limit` stopped, where one beside the used-up
  * one has room. */
-export function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | undefined {
+function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | undefined {
 	return limit?.groups?.withRoom.some((group) => group !== limit.model) ? limit.groups : undefined;
-}
-
-/** That `model` waits, for what, and who tells the agent to go on then. */
-function waitsText(model: string, reason: string | undefined, tells: boolean): string {
-	const until =
-		reason === "agent_background_work"
-			? t("agents.chat.recovery.goOnWithModelAfterWork", { model })
-			: reason === "agent_input_pending"
-				? t("agents.chat.recovery.goOnWithModelAfterInput", { model })
-				: t("agents.chat.recovery.goOnWithModelAfterRest", { model });
-	// Text that is sent is what the agent goes on with, so nothing is added.
-	const then = !tells
-		? t("agents.chat.recovery.goOnWithModelThenTell")
-		: reason === "agent_input_pending"
-			? t("agents.chat.recovery.goOnWithModelThenToldIfCleared")
-			: t("agents.chat.recovery.goOnWithModelThenTold");
-	return `${until} ${then}`;
 }
 
 /** What came of a press: the model stayed, Dure doesn't know whether it
@@ -51,6 +37,8 @@ export interface GoOnWithModel extends NonNullable<ChatTurnFailureRecovery["goOn
 	readonly model: string;
 	/** What `failed` says, as a word. */
 	readonly outcome?: "unchanged" | "unconfirmed" | "untold";
+	/** What `waits` says, as facts. */
+	readonly wait?: { readonly after: ModelWaitAfter; readonly told: boolean };
 }
 
 /** That the model changed and the agent wasn't told, with the reason where one
@@ -67,7 +55,8 @@ function untoldText(model: string, notice: TeamNotice, again: boolean): string {
  * login, for an agent whose model's group reached its `limit` (#4621): the
  * model change its `launch` settings make, which keeps the conversation, then
  * `goOn`. Work's card and the agent's own Chat both offer it from here. None
- * while no group is known to have room, or once the agent was told. */
+ * while no group is known to have room, or once the agent was told. A change
+ * that already waits is said with or without room: it is still to come. */
 export function useGoOnWithModel({
 	agent,
 	limit,
@@ -75,6 +64,7 @@ export function useGoOnWithModel({
 	catalogSource,
 	busy,
 	goOn,
+	unseen = false,
 }: {
 	readonly agent: Agent;
 	readonly limit: FailureLimit | undefined;
@@ -83,14 +73,16 @@ export function useGoOnWithModel({
 	/** Its runtime changes now. */
 	readonly busy: boolean;
 	readonly goOn: GoOn | undefined;
+	/** For a surface in another app: it stays right while this one is hidden. */
+	readonly unseen?: boolean;
 }): GoOnWithModel | undefined {
-	const groups = groupsWithRoom(limit);
-	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
 	const [failed, setFailed] = useState<{ stop: string; model: string; why: Failed }>();
 	// One that ended without applying waits for nothing: the press asks again.
 	// One asked for at another stop tells the agent nothing at this one.
 	const pending = launch?.pending?.error === undefined ? launch?.pending : undefined;
-	const waitsAfter = useWaitReason(agent, groups && goOn ? pending?.requestId : undefined);
+	const groups = groupsWithRoom(limit) ?? (pending && limit?.groups);
+	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
+	const waitsAfter = useWaitReason(agent, groups && goOn ? pending?.requestId : undefined, unseen);
 	const shown = useRef(true);
 	useEffect(() => {
 		shown.current = true;
@@ -126,13 +118,16 @@ export function useGoOnWithModel({
 		const next = pending.selection.model;
 		if (group === undefined || next === null || next === launch.model) return undefined;
 		const name = modelOptions.find(({ value }) => value === next)?.label ?? next;
+		const wait = { after: modelWaitAfter(waitsAfter), told: pending.goesOnFrom === goOn.stop };
+		const [until, then] = modelWaitKeys(wait.after, wait.told);
 		return {
 			stop: goOn.stop,
 			group,
 			model: next,
 			name,
 			moving: false,
-			waits: waitsText(name, waitsAfter, pending.goesOnFrom === goOn.stop),
+			waits: `${t(until, { model: name })} ${t(then)}`,
+			wait,
 			run: () => {},
 		};
 	}
@@ -161,11 +156,21 @@ export function useGoOnWithModel({
 		// One that waits for the agent's rest hasn't changed the model yet: its
 		// backend tells the agent once it has.
 		if (outcome === "pending") return;
-		const notice = await goOn.run();
+		// One that works meanwhile was told by someone.
+		const works = () => useAgentAttention.getState().displayStates[agent.id] === "working";
+		let worked = false;
+		const unwatch = useAgentAttention.subscribe(() => {
+			worked ||= works();
+		});
+		const notice = await goOn.run().finally(unwatch);
 		if (notice === undefined) return;
 		// A terminal agent starts again with the model, and its card is gone.
 		if (shown.current && standing.current === pressed.stop) setFailed({ ...pressed, why: notice });
-		else showErrorToast(untoldText(model.label, notice, false));
+		else {
+			showErrorToast(untoldText(model.label, notice, false));
+			// Whoever pressed on the phone reads it on the agent's row there.
+			if (!worked && !works()) noteUntold(agent.id);
+		}
 	};
 	return {
 		stop: goOn.stop,

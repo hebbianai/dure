@@ -99,6 +99,7 @@ pub(crate) fn wait_for_question_answers(
             capability_token,
             authorization_proof_reference,
             initial_snapshot_profile: None,
+            input_actor: None,
         }),
     )?;
     writer.write_frame_before(&hello, budget.deadline)?;

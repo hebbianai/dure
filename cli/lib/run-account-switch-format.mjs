@@ -7,6 +7,7 @@ import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { conversationHolderSteps, runRecoverySteps } from "./run-recovery.mjs";
 import { serversStayingLine } from "./servers-staying.mjs";
 import { SHARE_CONVERSATIONS_FLAG, sharingLines, staysBehindLines } from "./account-conversation-sharing.mjs";
+import { accountFolderEntries, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { isSourceBusyRefusal, isSourceRetained, keptSourceSteps, refusalLabel } from "./runtime-source-busy.mjs";
 
@@ -44,6 +45,26 @@ export const confirmedSwitchArgs = (account, anyway, sharesConversations) =>
 const switchCommandLine = (report, reference, ...options) => runCommandLine(reference, "switch-account",
   ...confirmedSwitchArgs(report.accountLabel ?? report.account, report.anyway, report.sharesConversations), ...options);
 
+const isOccupiedFolderRefusal = (report) =>
+  Boolean(report.blockedFolder || report.occupiedFolder) ||
+  OWN_ENTRY_CHECKS.includes(report.error?.reasonCheck) ||
+  Boolean(accountFolderEntries(report.error?.message));
+
+const occupiedFolderSteps = (report, reference) => {
+  const steps = [];
+  const alt = report.alternativeLabel ?? report.alternative;
+  if (alt) {
+    const args = report.execution === "not_requested"
+      ? ["switch-account", "--account", alt]
+      : ["switch-account", "--account", alt, "--confirm-restart"];
+    steps.push(`Switch to ${alt}: ${runCommandLine(reference, ...args)}`);
+  }
+  const addArgs = ["accounts", "add", report.providerId,
+    ...(reference.backendId ? ["--backend", reference.backendId] : [])];
+  steps.push(`Sign in separately: ${dureCommandLine(addArgs)} --name <new-name>`);
+  return steps;
+};
+
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
@@ -52,18 +73,20 @@ const NEXT_STEPS = {
   not_agreed: (report, reference) => [`Apply and agree: ${switchCommandLine(report, reference)}`],
   not_shared: (report, reference) => ["Nothing was stopped or switched.",
     `Once that is resolved: ${switchCommandLine(report, reference)}`],
-  refused: (report, reference, account) => report.waited?.backendUnanswered
-    ? [`Once Dure's backend answers: ${switchCommandLine(report, reference, "--when-idle")}`]
-    : triesAgainAtOnce(report.error)
-      ? keptSourceSteps(report.error, switchCommandLine(report, reference), account)
-      : report.asksOnce
-        ? [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
-          "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
-          `To have this one wait, cancel that one first. Its preview: ${dureCommandLine(report.continuation.cancelPending)}`]
-        : report.fromSelf
-          ? [`To schedule this switch for when this turn ends: ${switchCommandLine(report, reference, "--when-idle")}`]
-          : [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
-            `Or wait and switch as soon as it is idle: ${switchCommandLine(report, reference, "--when-idle")}`],
+  refused: (report, reference, account) => isOccupiedFolderRefusal(report)
+    ? occupiedFolderSteps(report, reference)
+    : report.waited?.backendUnanswered
+      ? [`Once Dure's backend answers: ${switchCommandLine(report, reference, "--when-idle")}`]
+      : triesAgainAtOnce(report.error)
+        ? keptSourceSteps(report.error, switchCommandLine(report, reference), account)
+        : report.asksOnce
+          ? [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
+            "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
+            `To have this one wait, cancel that one first. Its preview: ${dureCommandLine(report.continuation.cancelPending)}`]
+          : report.fromSelf
+            ? [`To schedule this switch for when this turn ends: ${switchCommandLine(report, reference, "--when-idle")}`]
+            : [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
+              `Or wait and switch as soon as it is idle: ${switchCommandLine(report, reference, "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.",
     ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
@@ -146,7 +169,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
     ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
-    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork),
+    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork, report.agreedProcesses),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),

@@ -4,7 +4,6 @@ use hmux_client::gateway_invocation::runtime_invocation;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use tauri::Manager;
 
 const MAX_INSTALLER_BYTES: u64 = 256 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
@@ -708,9 +707,7 @@ pub(crate) fn ensure<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     opts: &crate::ssh::SshOptions,
 ) -> Result<Provisioned, String> {
-    let resource_dir = app
-        .path()
-        .resource_dir()
+    let resource_dir = crate::app_resources::resource_dir(app)
         .map_err(|error| format!("remote_hmux_provision_bundle_unavailable: {error}"))?;
     ensure_from_resources(&resource_dir, opts)
 }

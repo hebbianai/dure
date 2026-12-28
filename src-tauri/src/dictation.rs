@@ -46,13 +46,9 @@ fn home() -> Result<std::path::PathBuf, String> {
     Ok(root.join("dictation"))
 }
 
-#[cfg(not(windows))]
 fn record_fault(fault: DictationFault, count: u32) {
     crate::dictation_diagnostics::record_fault(fault, count);
 }
-
-#[cfg(windows)]
-fn record_fault(_fault: DictationFault, _count: u32) {}
 
 #[cfg(not(target_os = "macos"))]
 fn microphone<R: Runtime>(
@@ -73,9 +69,7 @@ fn microphone<R: Runtime>(
     home: &std::path::Path,
 ) -> Result<Box<dyn AudioSource>, String> {
     const HELPER: &str = "resources/dictation/Dure Dictation.app";
-    let bundled = app
-        .path()
-        .resource_dir()
+    let bundled = crate::app_resources::resource_dir(app)
         .map_err(|error| error.to_string())?
         .join(HELPER);
     let carried = if cfg!(debug_assertions) && !bundled.exists() {

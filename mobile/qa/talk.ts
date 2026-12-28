@@ -51,6 +51,10 @@
  *   with the model its computer offers (#4621), `&name=` for another name;
  *   `asks-failed-model-moving`: while it changes; `asks-failed-model-failed`,
  *   `asks-failed-model-untold`: after a press that came to that.
+ *   `asks-failed-model-waits`, `-input`, `-byhand`: the change waits for
+ *   background work or typed text, or the person tells the agent then.
+ * - `go-on-untold`: it runs another model after a limit and wasn't told to go
+ *   on (#4621).
  * - `goes-on`: it goes on by itself after a passing fault (#4529);
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
  *   cause its computer doesn't know. With `&choice` its computer takes the
@@ -88,7 +92,7 @@ import { talkAskCard } from "../src/talkAsk";
 import type { HubProbeSession } from "../src/ipc";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
+import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
 import { fixtureText } from "@/qa/teamChannelsTexts";
@@ -495,16 +499,26 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-model-moving": ["error", true],
 	"asks-failed-model-failed": ["error", true],
 	"asks-failed-model-untold": ["error", true],
+	"asks-failed-model-waits": ["error", true],
+	"asks-failed-model-waits-input": ["error", true],
+	"asks-failed-model-waits-byhand": ["error", true],
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
+	"go-on-untold": ["waiting", true],
 };
 /** The model the computer offers in the `asks-failed-model` scenes. */
-const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") ? {
+const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") && !scene.startsWith("asks-failed-model-waits") ? {
 	group: "Claude and GPT models", stop: "4", model: "gemini-4-neon", name: query.get("name") ?? "Gemini 4 Neon",
 	...(scene.endsWith("-moving") ? { moving: true } : {}),
 	...(scene.endsWith("-failed") ? { failed: "unchanged" } : {}),
 	...(scene.endsWith("-untold") ? { failed: "untold" } : {}),
+} : undefined;
+/** The change of model that waits in the `asks-failed-model-waits` scenes. */
+const modelWait: HubModelChangeWait | undefined = scene.startsWith("asks-failed-model-waits") ? {
+	group: "Claude and GPT models", name: query.get("name") ?? "Gemini 4 Neon",
+	after: scene.endsWith("-input") ? "input" : "work",
+	...(scene.endsWith("-byhand") ? {} : { told: true }),
 } : undefined;
 const LIMITED = { reason: "usage_limit", words: "Individual quota reached." };
 /** How the turn of each `asks-failed` scene ended, as its timeline says. */
@@ -520,6 +534,9 @@ const FAILED: Record<string, { readonly reason: string; readonly error?: string;
 	"asks-failed-model-moving": LIMITED,
 	"asks-failed-model-failed": LIMITED,
 	"asks-failed-model-untold": LIMITED,
+	"asks-failed-model-waits": LIMITED,
+	"asks-failed-model-waits-input": LIMITED,
+	"asks-failed-model-waits-byhand": LIMITED,
 };
 const failedTurn = FAILED[scene];
 const asking = scene in ASKING ? ASKING[scene] : undefined;
@@ -557,6 +574,8 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
+		...(modelWait ? { modelChangeWaits: modelWait } : {}),
+		...(scene === "go-on-untold" ? { goOnUntold: true as const } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",
@@ -619,7 +638,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer || modelWait || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
 				modelOffer: createModelOfferPresses({
 					apply: async () => ({ applied: true, code: null }),
 					hubs: () => listing().hubs,

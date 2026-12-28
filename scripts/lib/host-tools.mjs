@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { debDataArchive } from "../../cli/lib/deb-archive.mjs";
+import { debDataBytes, extractAppImageFiles } from "./linux-package-files.mjs";
 
 export const MAC_HOST = "aarch64-apple-darwin";
 const LINUX_HOSTS = Object.freeze(["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]);
@@ -84,14 +84,7 @@ function requireListsOf(version, listed) {
 /** The lists a finished Debian package carries, by platform. The Linux build
  * checks that the AppImage it made beside the package has the same (#4117). */
 export function debHostTools(deb) {
-  const { offset, size } = debDataArchive(deb);
-  const data = Buffer.alloc(size);
-  const fd = fs.openSync(deb, "r");
-  try {
-    if (fs.readSync(fd, data, 0, size, offset) !== size) throw new Error("deb_archive_invalid");
-  } finally {
-    fs.closeSync(fd);
-  }
+  const data = debDataBytes(deb);
   const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), "dure-deb-host-tools-"));
   const lists = "./usr/lib/Dure/resources/hmux-remote";
   try {
@@ -103,34 +96,11 @@ export function debHostTools(deb) {
   }
 }
 
-/** Where an AppImage's file system starts: right after the ELF program that
- * mounts it, which ends with its section headers. */
-export function appImageFileSystemOffset(image) {
-  const fd = fs.openSync(image, "r");
-  try {
-    const header = Buffer.alloc(64);
-    fs.readSync(fd, header, 0, 64, 0);
-    const offset = Number(header.readBigUInt64LE(0x28)) + header.readUInt16LE(0x3a) * header.readUInt16LE(0x3c);
-    const magic = Buffer.alloc(4);
-    if (Number.isSafeInteger(offset)) fs.readSync(fd, magic, 0, 4, offset);
-    if (header.toString("latin1", 0, 4) !== "\x7fELF" || magic.toString("latin1") !== "hsqs") {
-      throw new Error("appimage_file_system_not_found");
-    }
-    return offset;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-const unsquash = (image, output, folder) => execFileSync("unsquashfs",
-  ["-no-progress", "-offset", String(appImageFileSystemOffset(image)), "-dest", output, image, folder],
-  { stdio: ["ignore", "ignore", "inherit"] });
-
 /** Refuse unless each AppImage of `version` in `directory` lists the programs
  * the Debian package of its architecture lists. That list is compared with the
  * archives wherever a release is checked; an AppImage opens only on Linux, so
  * this runs once, on the bytes the release then signs. */
-export function checkAppImageHostTools(directory, version, extract = unsquash) {
+export function checkAppImageHostTools(directory, version, extract = extractAppImageFiles) {
   const folder = "usr/lib/Dure/resources/hmux-remote";
   for (const [image, deb] of [["amd64", "amd64"], ["aarch64", "arm64"]].map(([a, d]) =>
     [`Dure_${version}_${a}.AppImage`, `Dure_${version}_${d}.deb`])) {

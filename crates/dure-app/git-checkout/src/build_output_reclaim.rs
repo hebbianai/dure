@@ -5,8 +5,7 @@
 //! default branch and that no active session or claim uses. Code, commits and
 //! uncommitted files in the worktree stay untouched.
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +15,9 @@ use super::background::in_background;
 use super::disk_usage::{Measure, is_build_output_path, measure};
 use super::disposable::head_is_merged_into_default_branch;
 use super::git_process::{GIT_TIMEOUT, capture_git_output};
+#[cfg(all(test, unix))]
+use super::ignored_files::CACHEDIR_TAG_FILE;
+use super::ignored_files::{has_valid_cachedir_tag, is_real_directory};
 use super::reclaim::{
     GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome, Occupants,
     repository_worktrees,
@@ -25,9 +27,6 @@ use super::{
     observe_repository, path_string, read_git_checkout_claims, read_instance_token,
     read_working_directory_claims, receipt,
 };
-
-const CACHEDIR_TAG_FILE: &str = "CACHEDIR.TAG";
-const CACHEDIR_TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// One Git-ignored `CACHEDIR.TAG` build output folder in a merged, unused
 /// linked worktree that may be deleted without removing the worktree itself.
@@ -54,39 +53,6 @@ fn safe_relative_path(relative: &str) -> Option<PathBuf> {
         }
     }
     is_build_output_path(&clean).then_some(clean)
-}
-
-fn is_real_directory(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
-}
-
-fn has_valid_cachedir_tag(directory: &Path) -> bool {
-    let tag_path = directory.join(CACHEDIR_TAG_FILE);
-    let Ok(metadata) = fs::symlink_metadata(&tag_path) else {
-        return false;
-    };
-    if !metadata.file_type().is_file() {
-        return false;
-    }
-    let Ok(mut file) = open_no_follow(&tag_path) else {
-        return false;
-    };
-    let mut buffer = [0_u8; 43];
-    file.read_exact(&mut buffer).is_ok() && buffer == CACHEDIR_TAG_SIGNATURE
-}
-
-#[cfg(unix)]
-fn open_no_follow(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_no_follow(path: &Path) -> std::io::Result<File> {
-    File::open(path)
 }
 
 fn is_git_ignored(checkout: &Path, relative: &Path) -> bool {
@@ -262,16 +228,19 @@ fn reclaim_one(
     if worktree.locked {
         return Ok(GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::Locked,
+            ignored_files: None,
         });
     }
     if occupants.hold(&checkout) {
         return Ok(GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::ContainsCheckout,
+            ignored_files: None,
         });
     }
     if !checkout_is_unused(&root, &checkout, None) {
         return Ok(GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::InUse,
+            ignored_files: None,
         });
     }
     if !head_is_merged_into_default_branch(&checkout).unwrap_or(false) {
@@ -286,6 +255,7 @@ fn reclaim_one(
     if usage.holds_repository || usage.incomplete {
         return Ok(GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::ContainsCheckout,
+            ignored_files: None,
         });
     }
     // A large target can take time to walk. Recheck before removing it.

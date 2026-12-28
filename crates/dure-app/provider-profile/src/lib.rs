@@ -27,6 +27,7 @@ pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
 mod cloud_push;
+mod cloud_use;
 mod codex_sandbox;
 mod codex_trust;
 #[cfg(unix)]
@@ -52,6 +53,7 @@ mod fixture_executable;
 pub mod left_undone;
 pub mod login_usage;
 pub mod regenerated_copy;
+mod repository_grants;
 pub mod resume_settings;
 pub mod sign_in;
 mod trust_file;
@@ -65,6 +67,9 @@ pub mod usage_scan;
 
 pub use cloud_push::{
     CloudPushGrant, allow_cloud_push, cloud_push_allowed, cloud_push_grants, take_back_cloud_push,
+};
+pub use cloud_use::{
+    CloudUseGrant, allow_cloud_use, cloud_use_allowed, cloud_use_grants, take_back_cloud_use,
 };
 pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
 pub use trust_grants::{
@@ -447,8 +452,19 @@ use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
 use left_undone::{LeftUndone, report};
-pub use overlay_topology::check_provider_profile_links;
+pub use overlay_topology::{check_provider_profile_links, inspect_provider_profile_blocked_links};
 pub use platform::prepare_provider_profile_launch;
+
+/// Own entries in an account folder that block Dure's shared provider links
+/// (`credential_overlay_wrong_type` or `credential_overlay_wrong_target`),
+/// reported read-only so clients can disclose the conflict before suggesting
+/// a stop (#3530).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockedProfileLinks {
+    pub check: &'static str,
+    pub entries: Vec<String>,
+    pub more: usize,
+}
 use platform::{FileGeneration, restrict_mode};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

@@ -64,6 +64,17 @@ describe("ui:capture arguments", () => {
   });
 });
 
+it("shows schedule pauses and their runs in both languages, widths and themes", () => {
+  for (const [name, width] of [["schedule-pauses", 1000], ["schedule-pauses-narrow", 360]]) {
+    const fixture = UI_CAPTURE_FIXTURES[name];
+    expect(fixture?.viewport.width).toBe(width);
+    expect(uiCaptureViews(fixture)).toEqual(
+      ["schedules", "schedules-ko", "runs", "runs-ko"]
+        .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+    );
+  }
+});
+
 describe("ui:capture fixtures", () => {
   it("shows setup and its terminal in both themes, including narrow French accounts", () => {
     for (const width of [720, 320]) {
@@ -84,6 +95,16 @@ describe("ui:capture fixtures", () => {
           .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
     }
+  });
+
+  it("shows the messages behind a handover, at 380 px in every language", () => {
+    const { viewport, scenes } = UI_CAPTURE_FIXTURES["agent-kept-messages-narrow"];
+    expect(viewport.width).toBe(380);
+    for (const lang of ["en", "es", "fr", "ja", "ko", "pt", "zh"]) {
+      expect(scenes).toContain(`uncertain-${lang}`);
+      expect(scenes).toContain(`other-${lang}`);
+    }
+    expect(UI_CAPTURE_FIXTURES["agent-kept-messages"].scenes).toContain("long");
   });
 
   it("shows the Markdown diagram and source at both panel widths in both themes", () => {
