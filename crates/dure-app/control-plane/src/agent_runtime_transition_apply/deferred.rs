@@ -216,6 +216,7 @@ pub(crate) async fn handover_locked(
         wake_after_stop: true,
         scheduled_work_holds: true,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
     };
     change_locked(state, &action.key, body, AgentStartCauseV1::Request, true)
