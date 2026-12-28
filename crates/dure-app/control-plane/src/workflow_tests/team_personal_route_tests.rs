@@ -411,7 +411,7 @@ async fn what_was_held_is_had_once_when_handing_it_on_is_cut_short() {
 /// A message deleted while its mention waits is not given to the agent:
 /// the home lets go of its copy, and the delivery ends as dropped.
 #[tokio::test]
-async fn a_mention_whose_message_goes_while_it_waits_is_dropped() {
+async fn a_mention_whose_message_goes_while_it_waits_is_cancelled() {
     let mentioned = Mentioned::start().await;
     let turns = Turns::new(counted(3, true));
     let mut route = Route::default();
@@ -431,7 +431,7 @@ async fn a_mention_whose_message_goes_while_it_waits_is_dropped() {
     mentioned.pass(&mut route, &turns).await;
     assert_eq!(
         mentioned.state_of(&delivery).await,
-        Some(DeliveryState::Dropped)
+        Some(DeliveryState::Cancelled)
     );
     assert!(mentioned.wakes.requests().is_empty());
 }
@@ -1391,7 +1391,20 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
         signed: None,
     };
     command(&mentioned.state, None, &delete).await.unwrap();
-    let read = direct.read().await;
+    // The agent also gets a separate retraction for the quoted message.
+    let waits = mentioned.waiting().await;
+    let [(reply, _), (retraction, _)] = waits.as_slice() else {
+        panic!("{waits:?}")
+    };
+    assert!(mentioned.pass(&mut direct.route, &direct.turns).await.moved);
+    let withdrawal = mentioned.message_of(retraction).await;
+    assert!(
+        withdrawal
+            .to_string()
+            .contains(&format!("took message {own} back"))
+    );
+    let message = mentioned.message_of(reply).await;
+    let read = message["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(!read.contains("In reply to"), "{read}");
     assert!(read.contains("> Go on.\n"), "{read}");
     // It still answers one: nothing says that it answers none.
@@ -1658,4 +1671,212 @@ async fn a_persons_wake_bounds_unicode_words_and_preserves_the_full_inbox_messag
             .unwrap()
             .contains(&text)
     );
+}
+
+#[tokio::test]
+async fn an_edit_or_delete_between_route_planning_and_handover_supersedes_the_plan() {
+    for remove in [false, true] {
+        let m = Mentioned::start().await;
+        let (seq, id) = m.mention("stale words", "race").await;
+        let opened = m.opened().await;
+        let plan = opened
+            .plan_delivery(
+                &m.home(),
+                id.clone(),
+                [AgentRef::new(AGENT).unwrap()].into(),
+            )
+            .await
+            .unwrap();
+        let change = if remove {
+            Command::Delete {
+                conversation: m.notes.clone(),
+                seq,
+                signed: None,
+            }
+        } else {
+            Command::Edit {
+                conversation: m.notes.clone(),
+                seq,
+                body: "current words".into(),
+                signed: None,
+            }
+        };
+        command(&m.state, None, &change).await.unwrap();
+        hand_only(&m.state, &opened, &plan).await;
+        let mut route = m.restart().await;
+        m.pass(&mut route, &Turns::new(counted(0, false))).await;
+        assert_eq!(m.wakes.requests().len(), usize::from(!remove));
+        if !remove {
+            let current = m
+                .opened()
+                .await
+                .message_deliveries(m.notes.clone(), vec![seq])
+                .await
+                .unwrap();
+            assert_ne!(current[0].id, id);
+            let message = m.message_of(&current[0].id).await.to_string();
+            assert!(
+                message.contains("current words") && !message.contains("stale words"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn editing_after_an_interrupted_handoff_delivers_a_correction() {
+    let m = Mentioned::start().await;
+    let (seq, id) = m.mention("old input", "interrupted").await;
+    let opened = m.opened().await;
+    let plan = opened
+        .plan_delivery(&m.home(), id, [AgentRef::new(AGENT).unwrap()].into())
+        .await
+        .unwrap();
+    hand_only(&m.state, &opened, &plan).await;
+    let mut route = m.restart().await;
+    command(
+        &m.state,
+        None,
+        &Command::Edit {
+            conversation: m.notes.clone(),
+            seq,
+            body: "new input".into(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    m.pass(&mut route, &Turns::new(counted(0, false))).await;
+    let read = super::inbox_digest_tests::worker_read(
+        &m.state,
+        &m.context,
+        "after-edit",
+        &json!(0),
+        128,
+        None,
+    )
+    .await
+    .to_string();
+    let deliveries = m
+        .opened()
+        .await
+        .message_deliveries(m.notes.clone(), vec![seq])
+        .await
+        .unwrap();
+    let latest = &deliveries[0].id;
+    let ids = mention_ids(&opened.organization, latest);
+    assert!(read.contains(&ids.interaction_id), "{read}");
+    let text = m.message_of(latest).await.to_string();
+    assert!(
+        text.contains("changed message")
+            && text.contains("new input")
+            && !text.contains("old input"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn deleting_after_a_terminal_wake_delivers_a_retraction_without_erasing_inbox_state() {
+    let m = Mentioned::start().await;
+    let (seq, id) = m.mention("withdraw before read", "withdraw").await;
+    let turns = Turns::new(counted(0, false));
+    m.pass(&mut Route::default(), &turns).await;
+    let ids = mention_ids(&m.opened().await.organization, &id);
+    assert_eq!(m.state_of(&id).await, Some(DeliveryState::Taken));
+    command(
+        &m.state,
+        None,
+        &Command::Delete {
+            conversation: m.notes.clone(),
+            seq,
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut route = m.restart().await;
+    m.pass(&mut route, &turns).await;
+    assert!(m.waiting().await.is_empty());
+    let read = super::inbox_digest_tests::worker_read(
+        &m.state,
+        &m.context,
+        "after-delete",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
+    assert!(read.to_string().contains(&ids.interaction_id), "{read}");
+    let current = m
+        .opened()
+        .await
+        .message_deliveries(m.notes.clone(), vec![seq])
+        .await
+        .unwrap();
+    assert_ne!(current[0].id, id);
+    assert!(
+        m.message_of(&current[0].id)
+            .await
+            .to_string()
+            .contains("took message")
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_terminal_attempt_cannot_hide_a_correction_or_retraction() {
+    for delete in [false, true] {
+        let m = Mentioned::start().await;
+        let (seq, id) = m.mention("old typing", "interrupted").await;
+        let opened = m.opened().await;
+        let plan = opened
+            .plan_delivery(
+                &m.home(),
+                id.clone(),
+                [AgentRef::new(AGENT).unwrap()].into(),
+            )
+            .await
+            .unwrap();
+        opened
+            .keep_at_home(vec![plan.inbox[0].typing(true)])
+            .await
+            .unwrap();
+        let mut route = m.restart().await;
+        let conversation = m.notes.clone();
+        let change = if delete {
+            Command::Delete {
+                conversation,
+                seq,
+                signed: None,
+            }
+        } else {
+            Command::Edit {
+                conversation,
+                seq,
+                body: "replacement".into(),
+                signed: None,
+            }
+        };
+        command(&m.state, None, &change).await.unwrap();
+        m.pass(&mut route, &Turns::new(counted(0, false))).await;
+        let current = m
+            .opened()
+            .await
+            .message_deliveries(m.notes.clone(), vec![seq])
+            .await
+            .unwrap();
+        assert_eq!(current[0].state, DeliveryState::Taken);
+        assert_eq!(
+            current[0].update.as_ref().unwrap().previous.as_ref(),
+            Some(&id)
+        );
+        let text = m.message_of(&current[0].id).await.to_string();
+        assert!(
+            text.contains(if delete {
+                "took message"
+            } else {
+                "replacement"
+            }),
+            "{text}"
+        );
+    }
 }

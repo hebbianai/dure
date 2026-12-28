@@ -34,6 +34,10 @@ const READS: &[(&str, Read)] = &[
     ("audit.for_whom", read::<Vec<PrincipalId>>),
     ("conversation.kind", read_name::<ConversationKind>),
     ("conversation.visibility", read_name::<Visibility>),
+    (
+        "delivery.message_update",
+        read::<dure_team::conversation::DeliveryUpdate>,
+    ),
     ("delivery.sender", read::<Sender>),
     ("delivery.state", read_name::<DeliveryState>),
     ("device.certificate", read::<DeviceCertificate>),

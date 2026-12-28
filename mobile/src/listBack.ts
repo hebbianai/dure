@@ -5,12 +5,19 @@ import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 
-export function listBack(back: () => void, waiting = 0, className = "icon-tap"): HTMLButtonElement {
-	const button = element("button", `${className} list-back`);
+/** A plain chevron back button to another screen (not the Work list). */
+export function backButton(back: () => void, className = "icon-tap"): HTMLButtonElement {
+	const button = element("button", className);
 	button.type = "button";
+	button.setAttribute("aria-label", t("뒤로"));
 	button.append(glyph(iconChevronLeft, 20));
-	countListBack(button, waiting);
 	button.addEventListener("click", back);
+	return button;
+}
+
+export function listBack(back: () => void, waiting = 0, className = "icon-tap"): HTMLButtonElement {
+	const button = backButton(back, `${className} list-back`);
+	countListBack(button, waiting);
 	return button;
 }
 

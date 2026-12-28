@@ -21,12 +21,12 @@ use super::store::StoreFuture;
 use super::watch::tests::branch_run;
 use super::*;
 
-const T0: i64 = 1_796_515_200_000; // 2026-12-06T00:00:00Z
-const MINUTE: i64 = 60_000;
+pub(crate) const T0: i64 = 1_796_515_200_000; // 2026-12-06T00:00:00Z
+pub(crate) const MINUTE: i64 = 60_000;
 
 /// A host that answers from a script and remembers every request.
 #[derive(Default)]
-struct ScriptedForge {
+pub(crate) struct ScriptedForge {
     /// Pull requests by branch.
     pull_requests: Mutex<BTreeMap<String, Vec<HeadPullRequest>>>,
     /// Refusals by repository.
@@ -37,7 +37,7 @@ struct ScriptedForge {
 }
 
 impl ScriptedForge {
-    fn show(&self, branch: &str, pull_request: HeadPullRequest) {
+    pub(crate) fn show(&self, branch: &str, pull_request: HeadPullRequest) {
         self.pull_requests
             .lock()
             .unwrap()
@@ -52,7 +52,7 @@ impl ScriptedForge {
         };
     }
 
-    fn requests(&self) -> Vec<(PathBuf, Vec<String>)> {
+    pub(crate) fn requests(&self) -> Vec<(PathBuf, Vec<String>)> {
         std::mem::take(&mut self.requests.lock().unwrap())
     }
 }
@@ -71,6 +71,16 @@ impl PullRequestForge for ScriptedForge {
             .lock()
             .unwrap()
             .push((repository.into(), query.branches().to_vec()));
+        if self
+            .pull_requests
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .any(|p| p.state == "OFFLINE")
+        {
+            return Box::pin(async { Err(ForgeUnavailable::Failed.into()) });
+        }
         let answer = match self.refusals.lock().unwrap().get(repository) {
             Some(refusal) => Err(*refusal),
             None => {
@@ -140,6 +150,21 @@ impl CountedStore {
 }
 
 impl PullRequestStore for CountedStore {
+    fn removed_branch_agents<'a>(
+        &'a self,
+        agents: &'a [&'a str],
+    ) -> StoreFuture<'a, std::collections::BTreeSet<String>> {
+        Box::pin(self.store.removed_branch_agents(agents))
+    }
+
+    fn branch_claims<'a>(
+        &'a self,
+        since_ms: i64,
+        agent: Option<&'a dure_app::AgentIdV1>,
+    ) -> StoreFuture<'a, Vec<(BranchRunV1, i64)>> {
+        self.store.branch_claims(since_ms, agent)
+    }
+
     fn following_agents(&self) -> StoreFuture<'_, std::collections::BTreeSet<String>> {
         Box::pin(self.store.following_agents())
     }
@@ -178,7 +203,7 @@ impl PullRequestStore for CountedStore {
     }
 }
 
-fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
+pub(crate) fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
     HeadPullRequest {
         number,
         url: format!("https://github.com/example/app/pull/{number}"),
@@ -193,6 +218,7 @@ fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
         closed_at: merged_at.map(Into::into),
         timeline_items: Default::default(),
         is_cross_repository: false,
+        revision: None,
         checks: None,
         reviews: None,
     }
@@ -251,7 +277,7 @@ impl Backend {
     }
 }
 
-fn checked(state: &str, head: &str) -> HeadPullRequest {
+pub(crate) fn checked(state: &str, head: &str) -> HeadPullRequest {
     let mut pr = pull_request(12, None);
     pr.checks = Some(dure_source_control::forge::HeadPullRequestChecks {
         head_commit: head.into(),
@@ -1655,4 +1681,16 @@ async fn a_complete_decision_page_rules_out_a_stale_request_even_in_recent_revie
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains("#pullrequestreview-2"));
     assert!(!messages[0].contains("#pullrequestreview-1"));
+}
+pub(crate) fn review_forge(
+    state: &mut ServiceState,
+) -> impl Fn(&str, dure_source_control::forge::HeadRevision) + use<> {
+    let forge = Arc::new(ScriptedForge::default());
+    state.pull_requests.forge = forge.clone();
+    move |status, revision| {
+        let mut pr = pull_request(12, None);
+        pr.state = status.into();
+        pr.revision = Some(revision);
+        forge.show("agent/untrusted", pr);
+    }
 }

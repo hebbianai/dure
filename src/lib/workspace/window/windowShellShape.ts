@@ -12,7 +12,7 @@ import { subscribeCurrentWindowResize } from "@/lib/workspace/window/currentWind
  * 조각), 테두리·그림자도 그릴 자리가 없다.
  *
  * 네이티브 모서리는 창의 `windowEffects.radius`가 깎는다
- * (`windows.ts`의 `GLASS_WINDOW_NATIVE_OPTIONS`). 여기 CSS 반경은 그 값과 같아야
+ * (`src-tauri/tauri.macos.conf.json`). 여기 CSS 반경은 그 값과 같아야
  * 한다 — 어긋난 만큼 모서리에 쐐기가 생기고, `windows.test.ts`가 그걸 잡는다.
  * 창을 만든 뒤에는 둘 다 shellCornerRadius를 따른다(CSS 변수와 useNativeShellGlass).
  */

@@ -11,6 +11,7 @@ import {
 } from "./contracts/agent-dispatch-stop.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { SCHEDULE_CLEANUP_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 import { listedNow, namesChanged, staleListMatches, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import {
@@ -251,13 +252,25 @@ function knownLocalTarget({ backendId, choice, registry, selector, agentId }) {
 async function removeSelectedAgent(request) {
   const { appServer, requestApp = loopbackFetch, selector, agentId, resolveBackend, requestBackend, command,
     registry, strict, scopedBackend, environment = process.env, identify = identifyCaller } = request;
+  // The app can't pass a schedule's revision. Confirm it on the owning
+  // backend first, then let the app reconcile that receipt and close panes.
+  const guarded = request.cleanup && await collectRunRecordRemoval({ ...request, appReceipt: appServerMissingReceipt() });
+  if (guarded && (!guarded.ok || !appServer)) return agentStopReport(guarded, true);
   const caller = appServer ? callerClaim(environment) : null;
   const local = request.targetKnownLocal ?? knownLocalTarget({ backendId: request.backendId, registry, selector, agentId });
   const callerClient = caller && !local ? await identify({ caller }).catch(() => undefined) : undefined;
   const { receipt, httpOk } = appServer
     ? await requestAppStop(appServer, { ...request, caller: caller ?? undefined, callerClient }, requestApp)
     : { receipt: appServerMissingReceipt(), httpOk: false };
-  if (!removesRunRecord(receipt, request)) return agentStopReport(receipt, httpOk);
+  const unlisted = removesRunRecord(receipt, request);
+  if (guarded) {
+    const report = agentStopReport(guarded, true);
+    if (!unlisted && !agentStopReport(receipt, httpOk).ok) {
+      report.note = "The app could not confirm closing the agent's panes.";
+    }
+    return report;
+  }
+  if (!unlisted) return agentStopReport(receipt, httpOk);
   return agentStopReport(await collectRunRecordRemoval({ selector, agentId, appReceipt: receipt, resolveBackend,
     requestBackend, command, registry, strict, scopedBackend, environment, identify }), true);
 }
@@ -342,7 +355,7 @@ function noRunRecord(appReceipt, backendId, selector) {
  * selector. */
 export async function collectRunRecordRemoval({
   agentId, selector = agentId, appReceipt, resolveBackend, requestBackend = performBackendProfileRequest, command = "remove",
-  registry, strict = false, scopedBackend = false, environment = process.env, identify,
+  registry, strict = false, scopedBackend = false, environment = process.env, identify, cleanup,
 }) {
   let backend;
   let agent;
@@ -367,6 +380,9 @@ export async function collectRunRecordRemoval({
     if (strict && !agentId && runMatchedByName(run, selector)) {
       const unconfirmed = unconfirmedNameBackend(registry, scopedBackend ? { backend } : {});
       if (unconfirmed) return { ok: false, error: uncheckedName({ id: run.agentId }, selector, retry, unconfirmed.backend) };
+    }
+    if (cleanup && (run.operationId !== cleanup.operationId || run.agentId !== agentId || run.launchState !== "succeeded")) {
+      return { ok: false, error: { code: "agent_dispatch_stop_conflict", message: "The scheduled Run changed." } };
     }
     agent = { id: run.agentId, name: run.name };
     const { discarded, ...left } = await discardRun(run, backend, requestBackend);
@@ -397,7 +413,8 @@ export async function collectRunRecordRemoval({
         schemaVersion: 1, operationId: planned.operationId, planToken: planned.planToken,
         expectedJournalRevision: canonicalAgentStopApplyRevisionV1(planned),
         ...stopCaller.body,
-      }, stopCaller.capabilities);
+        ...(cleanup ? { cleanup: cleanup.revision } : {}),
+      }, cleanup ? [...stopCaller.capabilities, SCHEDULE_CLEANUP_CAPABILITY] : stopCaller.capabilities);
       return applied ?? planned;
     };
 
@@ -430,6 +447,7 @@ export async function collectRunRecordRemoval({
     const failure = error instanceof RunRecordStopError
       ? { code: error.code, message: error.message }
       : backendRequestFailure(error, backend?.profile);
+    if (cleanup && refusedAsStalePlan(error)) failure.message = "The agent changed or is in use. Run schedule prune again to review it.";
     return {
       ok: false,
       error: removalFailure(failure, undiscarded, backend?.profile),
@@ -455,7 +473,10 @@ export function formatAgentRemovalReport(report, name) {
       ...formatRunCandidates(report.error?.candidates, { short: true, besides: [name] })].join("\n");
   }
   const label = report.agent?.name ?? name;
-  if (report.dispatchStop) return `${label} stopped and removed (${report.dispatchStop.status})${report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : ""}`;
+  if (report.dispatchStop) {
+    const kept = report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : "";
+    return `${label} stopped and removed (${report.dispatchStop.status})${kept}${report.note ? " — " + report.note : ""}`;
+  }
   if (report.discarded) return `${label} removed; it never started. Its worktree and branch are kept.`;
   if (report.cleanup) return `${label} exited registration cleaned (${report.cleanup.sourceState || report.cleanup.reason}, ${report.cleanup.sessionId}, ${report.cleanup.workspaceId})`;
   return `${label} provider stopped (${report.stop.outcome}, ${report.stop.sessionId}, ${report.stop.workspaceId})`;

@@ -785,6 +785,7 @@ async fn open_message(
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
     PullRequest(&'a Delivery),
+    Review(i64),
     Context {
         before: &'a dure_app_sqlite::ContextAction,
         after: &'a dure_app_sqlite::ContextAction,
@@ -801,6 +802,19 @@ impl Typing<'_> {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Work(work) => work.record(sending).await,
+            Self::Review(id) => {
+                let status = if sending { "uncertain" } else { "waiting" };
+                if !state.is_mutation_authority()
+                    || !state
+                        .store
+                        .review_delivery(*id, status, 0)
+                        .await
+                        .map_err(|_| "agent_runtime_store_failed")?
+                {
+                    return Err("agent_inbox_busy".into());
+                }
+                Ok(())
+            }
             Self::PullRequest(f) => f.typing(state, sending).await,
             // As with Work, commit the claim immediately before typing and
             // restore it only on a definite refusal.
@@ -908,6 +922,10 @@ async fn type_message(
                             key,
                             attempt: HeldAttempt::Work(work.attempt()),
                         }),
+                        Some(Typing::Review(id)) => HeldFor::Note(HeldNote {
+                            key,
+                            attempt: HeldAttempt::Review(id),
+                        }),
                         Some(Typing::PullRequest(f)) => HeldFor::Note(HeldNote {
                             key,
                             attempt: HeldAttempt::PullRequest(f.clone()),
@@ -966,6 +984,7 @@ pub(crate) async fn prompt_host(
 enum HeldAttempt {
     Work(TypingAttempt),
     PullRequest(Delivery),
+    Review(i64),
 }
 
 /// A tracked message the Host holds as the agent's first prompt.
@@ -998,6 +1017,9 @@ impl HeldNote {
         if arrived {
             match self.attempt {
                 HeldAttempt::Work(work) => work.arrived(state).await,
+                HeldAttempt::Review(id) => {
+                    let _ = state.store.review_delivery(id, "told", 0).await;
+                }
                 HeldAttempt::PullRequest(f) => {
                     let _ = f.record(state, "told").await;
                 }

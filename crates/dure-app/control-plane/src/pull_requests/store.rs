@@ -14,6 +14,17 @@ pub(crate) type StoreFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, DomainStoreErrorV1>> + Send + 'a>>;
 
 pub(crate) trait PullRequestStore: Send + Sync {
+    fn branch_claims<'a>(
+        &'a self,
+        since_ms: i64,
+        agent: Option<&'a dure_app::AgentIdV1>,
+    ) -> StoreFuture<'a, Vec<(dure_app::BranchRunV1, i64)>>;
+
+    fn removed_branch_agents<'a>(
+        &'a self,
+        agents: &'a [&'a str],
+    ) -> StoreFuture<'a, std::collections::BTreeSet<String>>;
+
     fn following_agents(&self) -> StoreFuture<'_, std::collections::BTreeSet<String>>;
 
     /// See [`SqliteDomainStore::branch_runs_changed_since`].
@@ -35,6 +46,21 @@ pub(crate) trait PullRequestStore: Send + Sync {
 }
 
 impl PullRequestStore for SqliteDomainStore {
+    fn removed_branch_agents<'a>(
+        &'a self,
+        agents: &'a [&'a str],
+    ) -> StoreFuture<'a, std::collections::BTreeSet<String>> {
+        Box::pin(self.removed_branch_agents(agents))
+    }
+
+    fn branch_claims<'a>(
+        &'a self,
+        since_ms: i64,
+        agent: Option<&'a dure_app::AgentIdV1>,
+    ) -> StoreFuture<'a, Vec<(dure_app::BranchRunV1, i64)>> {
+        Box::pin(self.branch_claim_candidates(since_ms, agent))
+    }
+
     fn following_agents(&self) -> StoreFuture<'_, std::collections::BTreeSet<String>> {
         Box::pin(self.following_agents())
     }

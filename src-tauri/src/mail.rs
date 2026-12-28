@@ -1,4 +1,4 @@
-//! Mail belongs to the signed desktop. Only account labels, stable IDs and
+//! App access belongs to the signed desktop. Only account labels, stable IDs and
 //! project choices reach Settings. Only approved reads reach the service.
 
 mod accounts;
@@ -7,11 +7,18 @@ mod relay;
 
 use crate::app_sign_in::SystemSignIns;
 use accounts::{Accounts, Result, STORAGE};
-use dure_app::app_sign_in::ConnectionIdV1;
+use dure_app::app_sign_in::{
+    relay::{ActionV1 as Action, QueryV1 as Query, ServiceV1 as Service},
+    ConnectionIdV1,
+};
 use relay::Answer;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Webview};
+
+// One tracker connection. Never exchange the same refresh token twice or
+// revoke its predecessor while the replacement is being saved.
+static RENEWAL: Mutex<()> = Mutex::new(());
 
 struct Owner {
     accounts: Accounts<SystemSignIns>,
@@ -73,6 +80,7 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
             .iter()
             .filter(|a| a.active())
             .map(|a| relay::Grant {
+                service: a.service,
                 connection_id: a.id.clone(),
                 account: a.label(),
                 projects: a.projects.clone(),
@@ -83,32 +91,93 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 
 // The service call never holds the state lock. A grant or session change
 // during the call discards even a successful result.
-fn read(
-    app: &AppHandle,
-    id: &ConnectionIdV1,
-    project: &relay::Project,
-    call: impl FnOnce(&[u8]) -> std::result::Result<Answer, oauth::Error>,
-) -> Answer {
-    // The relay itself writes an expiration refusal before dropping its
-    // registration. Waking it here would cancel that reply. Settings
-    // changes still interrupt a read immediately.
-    let loaded = access(
-        app,
-        || {},
-        |book| {
-            let row = book.find(id)?;
-            if !row.active() || !row.projects.contains(project) {
-                return Err("unavailable");
+fn read(app: &AppHandle, query: Query) -> Answer {
+    let id = &query.connection_id;
+    let service = query.action.service();
+    let mut revision = None;
+    let mut load_failure = Answer::Retry;
+    let prepare = |force| {
+        let _guard = match service {
+            Service::Mail => None,
+            Service::Issues => Some(RENEWAL.lock().map_err(|_| oauth::Error::Unavailable)?),
+        };
+        let (before, token) = access(
+            app,
+            || {},
+            |book| {
+                if revision.is_some_and(|previous| previous != book.revision) {
+                    return Err("unavailable");
+                }
+                book.for_read(id, service, &query.project)
+            },
+        )
+        .map_err(|cause| {
+            if cause == "unavailable" {
+                load_failure = Answer::Unavailable;
             }
-            Ok((book.revision, book.token(id)?))
+            oauth::Error::Unavailable
+        })?;
+        revision = Some(before);
+        if service.is_mail() {
+            return Ok(token);
+        }
+        let Some(fresh) = oauth::refresh_issues(&token, force)? else {
+            return Ok(token);
+        };
+        // A concurrent project change cancels this request but the rotated
+        // grant must survive for the next read or a pending revocation.
+        access(
+            app,
+            || {},
+            |book| {
+                let unchanged = book.revision == before;
+                if book.renew(id, fresh).is_err() && !book.find(id)?.renewal_pending() {
+                    return Err(STORAGE);
+                }
+                if !unchanged || !book.find(id)?.permits(service, &query.project) {
+                    return Err("unavailable");
+                }
+                revision = Some(book.revision);
+                book.token(id)
+            },
+        )
+        .map_err(|_| oauth::Error::Unavailable)
+    };
+    let answer = with_token(
+        service,
+        prepare,
+        |token: zeroize::Zeroizing<Vec<u8>>| match &query.action {
+            Action::Read(thread) => oauth::get_thread(&token, thread).map(Answer::Messages),
+            Action::Search(text) => oauth::search_threads(&token, text).map(Answer::Threads),
+            action => oauth::read_issues(&token, action).map(Answer::Issues),
         },
     );
-    let (revision, token) = match loaded {
-        Ok(pair) => pair,
-        Err("unavailable") => return Answer::Unavailable,
-        Err(_) => return Answer::Retry,
+    let Some(revision) = revision else {
+        return load_failure;
     };
-    let answer = call(&token);
+    finish(app, id, revision, answer)
+}
+
+// Only an unauthorized resource response merits one forced exchange.
+// Never retry a failed token exchange or a workspace mismatch.
+fn with_token<T>(
+    service: Service,
+    mut prepare: impl FnMut(bool) -> std::result::Result<T, oauth::Error>,
+    mut call: impl FnMut(T) -> std::result::Result<Answer, oauth::Error>,
+) -> std::result::Result<Answer, oauth::Error> {
+    match call(prepare(false)?) {
+        Err(oauth::Error::Reconnect) if service == Service::Issues => call(prepare(true)?),
+        other => other,
+    }
+}
+
+fn finish(
+    app: &AppHandle,
+    id: &ConnectionIdV1,
+    revision: u64,
+    answer: std::result::Result<Answer, oauth::Error>,
+) -> Answer {
+    // The relay writes the expiration refusal before dropping its registration.
     access(
         app,
         || {},
@@ -128,28 +197,6 @@ fn read(
         },
     )
     .unwrap_or(Answer::Retry)
-}
-
-fn get_thread(
-    app: &AppHandle,
-    id: &ConnectionIdV1,
-    project: &relay::Project,
-    thread: &str,
-) -> Answer {
-    read(app, id, project, |token| {
-        oauth::get_thread(token, thread).map(Answer::Messages)
-    })
-}
-
-fn search_threads(
-    app: &AppHandle,
-    id: &ConnectionIdV1,
-    project: &relay::Project,
-    query: &str,
-) -> Answer {
-    read(app, id, project, |token| {
-        oauth::search_threads(token, query).map(Answer::Threads)
-    })
 }
 
 fn reason(error: oauth::Error) -> &'static str {
@@ -190,13 +237,14 @@ async fn settings(
                 .iter()
                 .map(|row| {
                     json!({
+                        "service":row.service, "renewalPending": row.renewal_pending(),
                         "id": row.id, "name": row.name, "address": row.address,
                         "projects": row.projects, "temporary": row.temporary,
                         "needsSignIn": row.needs_sign_in, "removing": row.removing, "unsaved": row.unsaved
                     })
                 })
                 .collect();
-            Ok(json!({"connections":connections,"missingSignIn":missing}))
+            Ok(json!({"connections":connections,"missingSignIn":missing,"issuesHost":oauth::ISSUES_HOST}))
         })
     })
     .await
@@ -217,7 +265,50 @@ pub(crate) async fn mail_connect(
     settings(app, webview, move |app| {
         with_accounts(app, |_| Ok(()))?;
         let auth = oauth::connect(app).map_err(reason)?;
-        with_accounts(app, |book| book.connect(None, name, auth))
+        with_accounts(app, |book| book.connect(Service::Mail, None, name, auth))
+    })
+    .await
+}
+
+fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<()> {
+    let confirmed = if let Some(id) = previous {
+        // An expired access token can still have a valid refresh grant.
+        // Keep the old row for retry until the service confirms revocation.
+        let _guard = RENEWAL.lock().map_err(|_| STORAGE)?;
+        let token = with_accounts(app, |book| {
+            let row = book.find(id)?;
+            if row.service != Service::Issues || !row.needs_sign_in || row.removing {
+                return Err("unavailable");
+            }
+            book.token(id)
+        })?;
+        oauth::revoke_issues(&token).map_err(reason)?
+    } else {
+        true
+    };
+    let auth = oauth::connect_issues(app).map_err(reason)?;
+    let issued = auth.token.clone();
+    let result = with_accounts(app, |book| {
+        book.connect(Service::Issues, previous, None, auth)
+    });
+    if result.is_err() {
+        let _ = oauth::revoke_issues(&issued);
+    } else if !confirmed {
+        return Err("missing_sign_in");
+    }
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn issues_connect(app: AppHandle, webview: Webview) -> Result<Value> {
+    settings(app, webview, |app| {
+        with_accounts(app, |book| {
+            if book.rows().iter().any(|row| row.service == Service::Issues) {
+                return Err("duplicate");
+            }
+            Ok(())
+        })?;
+        sign_in_issues(app, None)
     })
     .await
 }
@@ -258,7 +349,10 @@ pub(crate) async fn mail_project(
     settings(app, webview, move |app| {
         with_accounts(app, |book| {
             let row = book.find(&id)?;
-            if row.removing || row.unsaved {
+            if row.removing
+                || row.unsaved
+                || (allow && row.service == Service::Issues && row.needs_sign_in)
+            {
                 return Err(STORAGE);
             }
             if allow {
@@ -287,13 +381,26 @@ pub(crate) async fn mail_reconnect(
 ) -> Result<Value> {
     settings(app, webview, move |app| {
         let token = with_accounts(app, |book| {
-            if book.find(&id)?.removing {
+            let row = book.find(&id)?;
+            if row.removing || row.unsaved {
                 return Err(STORAGE);
             }
-            book.token(&id)
+            if row.service == Service::Issues {
+                return if row.needs_sign_in {
+                    Ok(None)
+                } else {
+                    Err("duplicate")
+                };
+            }
+            book.token(&id).map(Some)
         })?;
+        let Some(token) = token else {
+            return sign_in_issues(app, Some(&id));
+        };
         let auth = oauth::reconnect(app, &token).map_err(reason)?;
-        with_accounts(app, |book| book.connect(Some(&id), None, auth))
+        with_accounts(app, |book| {
+            book.connect(Service::Mail, Some(&id), None, auth)
+        })
     })
     .await
 }
@@ -323,8 +430,16 @@ pub(crate) async fn mail_retry(
 // Keep a retry row on an inconclusive service or storage failure. The
 // account is already disabled, so a slow service never blocks other reads.
 fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
+    // Persist the disabled row before waiting on any network operation.
+    let Ok(service) = with_accounts(app, |book| book.persist_restriction(id)) else {
+        return Ok(());
+    };
+    let _guard = match service {
+        Service::Mail => None,
+        Service::Issues => Some(RENEWAL.lock().map_err(|_| STORAGE)?),
+    };
     let ready = with_accounts(app, |book| {
-        book.save_restrictions(id)?;
+        book.save_renewal(id)?;
         let row = book.find(id)?;
         if !row.removing {
             return Ok(None);
@@ -334,13 +449,62 @@ fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
     let Ok(Some((revoked, token))) = ready else {
         return Ok(());
     };
-    let missing = !revoked && token.is_none();
-    if token.is_some_and(|bytes| oauth::revoke(&bytes).is_err()) {
+    let confirmed = match token {
+        None => Ok(revoked),
+        Some(bytes) => match service {
+            Service::Mail => oauth::revoke(&bytes).map(|()| true),
+            Service::Issues => oauth::revoke_issues(&bytes),
+        },
+    };
+    let Ok(confirmed) = confirmed else {
         return Ok(());
-    }
+    };
     let _ = with_accounts(app, |book| book.finish_removal(id));
-    if missing {
+    if !confirmed {
         return Err("missing_sign_in");
     }
     Ok(())
+}
+
+#[test]
+fn a_tracker_unauthorized_response_gets_one_renewal_but_an_exchange_failure_gets_none() {
+    use oauth::Error;
+    let mut attempts = vec![];
+    let result = with_token(
+        Service::Issues,
+        |force| {
+            attempts.push(force);
+            Ok(force)
+        },
+        |fresh| {
+            if fresh {
+                Ok(Answer::Issues(vec![]))
+            } else {
+                Err(Error::Reconnect)
+            }
+        },
+    );
+    assert!(matches!(result, Ok(Answer::Issues(_))));
+    assert_eq!(attempts, [false, true]);
+    for (service, exchange_fails, expected) in [
+        (Service::Issues, false, 2),
+        (Service::Issues, true, 1),
+        (Service::Mail, false, 1),
+    ] {
+        let mut exchanges = 0;
+        let result = with_token(
+            service,
+            |_| {
+                exchanges += 1;
+                if exchange_fails {
+                    Err(Error::Reconnect)
+                } else {
+                    Ok(())
+                }
+            },
+            |()| Err(Error::Reconnect),
+        );
+        assert!(matches!(result, Err(Error::Reconnect)));
+        assert_eq!(exchanges, expected);
+    }
 }

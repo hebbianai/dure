@@ -55,7 +55,7 @@ async function agentRefusalText({ code, message, candidates }) {
   return ambiguousSelectionText({ message, candidates }, "No schedule was saved.");
 }
 
-export async function runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry, removeAgent }) {
+export async function runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry, loadServer }) {
   const sub = opts.rest[0];
   if (sub === "create" || sub === "put") {
     const settings = { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1 };
@@ -73,7 +73,7 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
   }
   if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
   if (sub === "prune") {
-    await runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent });
+    await runSchedulePrune(opts, { backendProfileQueryContext, fail, loadServer });
     return;
   }
   const action =
@@ -208,13 +208,17 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
   await writeScheduleReport(report, opts);
 }
 
-/** `prune` lists a schedule's idle Runs; with --yes it stops each one. */
-async function runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent }) {
+async function runSchedulePrune(opts, { backendProfileQueryContext, fail, loadServer }) {
   const scheduleId = opts.rest[1];
-  if (opts.rest.length !== 2 || !scheduleId) {
+  if (opts.rest.length !== 2 || !scheduleId || opts.all || opts.allBackends) {
     fail(`${oneSchedule("prune", opts)}\n${subcommandUsage("prune")}`);
   }
   const { collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode } = await import("./schedule-prune.mjs");
+  const removeAgent = async (selector, backend, cleanup) => {
+    const { collectAgentRemoval } = await import("./agent-remove-command.mjs");
+    const target = cleanup ? { agentId: selector, backendId: backend.profile.id, cleanup } : { selector };
+    return collectAgentRemoval({ ...target, appServer: loadServer(), resolveBackend: async () => backend });
+  };
   const report = await collectSchedulePrune({
     scheduleId,
     apply: Boolean(opts.yes),
