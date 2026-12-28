@@ -564,7 +564,7 @@ pub(crate) fn is_fallback_rest_episode(episode: &str) -> bool {
 
 enum AnswerRef {
     Ready(AnswerSource),
-    Chat(AgentInteractionBindingV1),
+    Chat(Box<AgentInteractionBindingV1>),
 }
 
 struct Candidate {
@@ -1334,7 +1334,7 @@ fn answer_ref(
             terminal_source(selection, authority, host).map(AnswerRef::Ready)
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            Some(AnswerRef::Chat(binding.clone()))
+            Some(AnswerRef::Chat(Box::new(binding.clone())))
         }
     }
 }

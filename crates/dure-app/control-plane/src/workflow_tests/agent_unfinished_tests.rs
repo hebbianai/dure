@@ -188,7 +188,9 @@ async fn move_native_agent_to_new_host(
     };
     let op = OperationIdV1::new(format!("unfinished-move-{op_suffix}")).unwrap();
     let target_id = agent_runtime_native_launch_identity_v1(&op);
-    let at_ms = at_ms.max(selection.updated_at_ms + 1);
+    let at_ms = at_ms
+        .max(selection.updated_at_ms + 1)
+        .max(source_auth.updated_at_ms + 1);
     let mut target_auth = source_auth.clone();
     target_auth.binding.session_id = target_id.session_id;
     target_auth.binding.credential_reference_id = Some(account.into());
@@ -659,7 +661,7 @@ async fn explicit_stop_reports_only_with_dirty_worktree_excludes_pr_merged_and_e
             "idempotencyKey": "unfinished-dirty-stop",
             "worktree": {
                 "kind": "dedicated",
-                "baseCommitSha": base_sha,
+                "base_commit_sha": base_sha,
                 "branch": "agent/unfinished-dirty"
             }
         }),
@@ -1046,7 +1048,7 @@ async fn rest_then_hibernate_or_move_preserves_dismissal_and_parent_notice_until
             "idempotencyKey": "unfinished-dismiss-hib",
             "worktree": {
                 "kind": "dedicated",
-                "baseCommitSha": base_sha,
+                "base_commit_sha": base_sha,
                 "branch": "agent/unfinished-dismiss-hib"
             }
         }),
@@ -1136,7 +1138,7 @@ async fn rest_then_hibernate_or_move_preserves_dismissal_and_parent_notice_until
             "idempotencyKey": "unfinished-move-dismiss",
             "worktree": {
                 "kind": "dedicated",
-                "baseCommitSha": base_sha,
+                "base_commit_sha": base_sha,
                 "branch": "agent/unfinished-move-dismiss"
             }
         }),
@@ -1230,7 +1232,7 @@ async fn rest_then_hibernate_or_move_preserves_dismissal_and_parent_notice_until
             "idempotencyKey": "unfinished-notice-hib",
             "worktree": {
                 "kind": "dedicated",
-                "baseCommitSha": base_sha,
+                "base_commit_sha": base_sha,
                 "branch": "agent/unfinished-notice-hib"
             }
         }),
@@ -1381,7 +1383,7 @@ async fn reported_turn_then_hibernate_sends_no_unfinished_notice_across_restart(
             "idempotencyKey": "unfinished-reported-term-parent",
             "worktree": {
                 "kind": "dedicated",
-                "baseCommitSha": base_sha,
+                "base_commit_sha": base_sha,
                 "branch": "agent/unfinished-reported-term"
             }
         }),
@@ -1458,7 +1460,7 @@ async fn reported_turn_then_hibernate_sends_no_unfinished_notice_across_restart(
             "idempotencyKey": "unfinished-reported-chat-parent",
             "worktree": {
                 "kind": "dedicated",
-                "baseCommitSha": base_sha,
+                "base_commit_sha": base_sha,
                 "branch": "agent/unfinished-reported-chat"
             }
         }),
