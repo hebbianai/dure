@@ -1,14 +1,4 @@
-// Repository head-row quick add — the three actions SpacesRepositoryGroup's
-// '+' menu can take, wired once for the whole pane.
-//
-// Where the session starts is already decided by the time these run: the group
-// resolved it with repositoryQuickAddTargets. These only open a pane there, or
-// hand the same location to the canonical add-agent run.
-//
-// Every store read is handler-time (the accessors in useSpacesPaneState), so
-// all three callbacks keep one identity for the pane's life — a memoized
-// repository group must not re-render because an account or host record moved.
-
+// Shared launch actions for pane launchers and the SSH fallback in Spaces.
 import { useCallback, useRef } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
@@ -20,7 +10,6 @@ import {
 	readSpaceById,
 	readSshHosts,
 } from "@/components/spaces/useSpacesPaneState";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import {
 	type PreparedCanonicalAddAgentRun,
 	prepareCanonicalAddAgentRun,
@@ -89,14 +78,13 @@ interface PendingRepositoryAgentAction {
 }
 
 export function useRepositoryQuickAdd(
-	openAddAgentDialog: (target: RepositoryAddAgentDialogTarget) => void,
+	openAddAgentDialog?: (target: RepositoryAddAgentDialogTarget) => void,
 	position?: PanelPosition,
 	/** The pane the quick add runs in (a launcher pane), so a failure lands
 	 * there; the sidebar and the watermark have no pane and report to the
 	 * workspace. */
 	paneId?: string,
 ) {
-	const interfaceMode = useInterfaceMode();
 	const pendingAgentActions = useRef(
 		new Map<string, PendingRepositoryAgentAction>(),
 	);
@@ -113,23 +101,6 @@ export function useRepositoryQuickAdd(
 			);
 		},
 		[],
-	);
-
-	const onAddRepositoryAgentWithOptions = useCallback(
-		(
-			desktopId: string,
-			target: RepositoryQuickAddTarget,
-			provider?: Provider,
-		) => {
-			const host = targetHost(target);
-			openAddAgentDialog({
-				desktopId,
-				...(host ? { host: { id: host.id, name: host.name } } : {}),
-				initialPath: target.path,
-				...(provider ? { initialProvider: provider } : {}),
-			});
-		},
-		[openAddAgentDialog],
 	);
 
 	const onAddRepositoryAgent = useCallback(
@@ -159,7 +130,7 @@ export function useRepositoryQuickAdd(
 						interactionPreference: agentSpawnInteractionPreference(readAgentPanePreferences()),
 					});
 					if (project.kind !== "ssh" && !supportsCanonicalAddAgentRun(policy)) {
-						onAddRepositoryAgentWithOptions(desktopId, target, provider);
+						openAddAgentDialog?.({ desktopId, initialPath: target.path, initialProvider: provider });
 						return;
 					}
 					action = {
@@ -275,12 +246,11 @@ export function useRepositoryQuickAdd(
 				);
 			}
 		},
-		[onAddRepositoryAgentWithOptions, interfaceMode, position, paneId],
+		[openAddAgentDialog, position, paneId],
 	);
 
 	return {
 		onAddRepositoryTerminal,
 		onAddRepositoryAgent,
-		onAddRepositoryAgentWithOptions,
 	};
 }

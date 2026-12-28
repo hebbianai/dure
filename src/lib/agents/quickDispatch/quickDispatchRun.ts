@@ -122,7 +122,7 @@ export interface QuickDispatchRunDependencies {
 	probeSetup: (project: Project) => Promise<string | null>;
 	/** Where the spawned agent's pane should open — the space active at
 	 *  presentation time. `null` (no space resolvable) means the run projects
-	 *  into the store only and the agent lands in the Spaces unopened list. */
+	 *  into the store only and the agent appears in Work. */
 	resolvePaneTarget: () => CanonicalRunPaneTarget | null;
 	/** Null when the app starts the agent itself, with `runRemote`. */
 	prepareCanonical: typeof prepareCanonicalAddAgentRun;

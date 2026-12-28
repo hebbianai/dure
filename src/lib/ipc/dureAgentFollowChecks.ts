@@ -14,13 +14,17 @@ export function createAgentFollowChecksClient(profileId: string, invokeCommand?:
 		set: "agent_runtime.follow_checks.set",
 		field: "followChecks",
 		code: "agent_follow_checks",
-		answer: (followChecks, routeAuthority) => ({ followChecks, routeAuthority }),
+		answer: (followChecks, routeAuthority, result) => ({ followChecks, routeAuthority, canFollow: result.canFollow }),
 	});
 	return {
 		async get(agent: Agent) {
 			const { id, branch } = agent;
 			const choice = await client.get(id);
 			const authority = choice.routeAuthority;
+			if (typeof choice.canFollow === "boolean") {
+				return choice.followChecks || choice.canFollow ? choice : undefined;
+			}
+			// Older backends only report the switch.
 			const refused = noBranch.get(key(id));
 			if (refused) {
 				const { backend } = authority;
