@@ -2058,11 +2058,11 @@ describe("talkView", () => {
 			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
 			input().value = "For B";
 			input().dispatchEvent(new Event("input"));
-			const fileInput = host.querySelector<HTMLInputElement>('.chat__field input[type="file"]')!;
+			const fileInput = host.querySelector<HTMLInputElement>("input[type=file]")!;
 			const bFile = new File(["notes"], "b.txt", { type: "text/plain" });
 			Object.defineProperty(fileInput, "files", { configurable: true, value: [bFile] });
 			fileInput.dispatchEvent(new Event("change"));
-			await vi.waitFor(() => expect(host.querySelectorAll(".chat__file")).toHaveLength(1));
+			await vi.waitFor(() => expect(host.querySelector(".chat__picture-name")?.textContent).toBe("b.txt"));
 
 			// A arrives on refresh: settle() clears A's unconfirmed state while keeping B's text, file, and quote.
 			query.mockResolvedValue(
@@ -2071,7 +2071,7 @@ describe("talkView", () => {
 			view!.told();
 			await settle();
 			expect(input().value).toBe("For B");
-			expect(host.querySelectorAll(".chat__file")).toHaveLength(1);
+			expect(host.querySelector(".chat__picture-name")?.textContent).toBe("b.txt");
 			expect(replyBar().hidden).toBe(false);
 			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
 			expect(left?.replyTo).toBe(2);
