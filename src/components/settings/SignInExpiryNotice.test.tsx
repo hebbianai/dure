@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
@@ -212,17 +212,23 @@ describe("SignInExpiryNotice", () => {
 			});
 
 			render(<Harness />);
-			// Flush initial microtasks for backend reads.
-			await vi.advanceTimersByTimeAsync(10);
+			// Flush initial backend reads and effect scheduling.
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(10);
+			});
 			// 5 days away: not yet within 3-day trigger window.
 			expect(screen.queryByText("Claude Code sign-in ending soon")).toBeNull();
 
 			// Step 1 (24h clamp): still 4 days away, timer must re-arm.
-			await vi.advanceTimersByTimeAsync(DAY_MS);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(DAY_MS);
+			});
 			expect(screen.queryByText("Claude Code sign-in ending soon")).toBeNull();
 
 			// Step 2 (48h total): crosses into 3-day trigger window and displays SSH host name.
-			await vi.advanceTimersByTimeAsync(DAY_MS);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(DAY_MS);
+			});
 			expect(screen.getByText("Claude Code sign-in ending soon")).toBeTruthy();
 			expect(screen.getByText("ci-runner · Build Box")).toBeTruthy();
 		} finally {
