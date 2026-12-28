@@ -616,6 +616,21 @@ impl RegisteredAccounts {
     pub(crate) fn login(&self, stored: &AgentExecutionProfileV1) -> RegisteredLogin {
         RegisteredLogin(stored.claiming(|reference_id| self.0.get(reference_id).cloned()))
     }
+
+    /// Every registered profile for `provider_id`, for alias-aware group checks.
+    pub(crate) fn profiles(&self, provider_id: &ProviderIdV1) -> Vec<ProviderCredentialProfileV1> {
+        self.0
+            .iter()
+            .map(
+                |(reference_id, credential_generation)| ProviderCredentialProfileV1 {
+                    schema_version: 1,
+                    provider_id: provider_id.clone(),
+                    reference_id: reference_id.clone(),
+                    credential_generation: credential_generation.clone(),
+                },
+            )
+            .collect()
+    }
 }
 
 pub(crate) async fn profile_on(

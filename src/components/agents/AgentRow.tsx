@@ -80,6 +80,7 @@ export function agentRecoveryText(
 const HELD_ROW_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	pinned: "agents.row.heldPinned",
 	unlisted: "agents.row.heldUnlisted",
+	outside_group: "agents.row.heldOutsideGroup",
 	other_organization: "agents.row.heldOtherOrganization",
 };
 

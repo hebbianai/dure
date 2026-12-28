@@ -4,6 +4,7 @@ import {
 	parseRecoveryFaults,
 	parseRecoveryFaultsOver,
 	parseRecoveryHeld,
+	parseRecoveryHeldDetail,
 	parseRecoveryLimitsReached,
 	parseRecoveryMoves,
 	parseRecoveryPin,
@@ -378,12 +379,17 @@ export function createAccountRecoveryClient(
 				{ schemaVersion: 1, agentId },
 				{ kind: "complete_selected_snapshot" },
 			);
-			const { held } = response.result;
+			const { held, heldDetail } = response.result;
 			const moves = parseRecoveryMoves(response.result.moves);
 			if (!moves) invalid();
 			// A reason a newer backend adds reads as a plain wait, as in the
 			// waits list, so it never costs the moves beside it.
-			return { held: isRecoveryHold(held) ? held : null, moves };
+			const detail = parseRecoveryHeldDetail(heldDetail);
+			return {
+				held: isRecoveryHold(held) ? held : null,
+				...(detail ? { heldDetail: detail } : {}),
+				moves,
+			};
 		},
 		/** The account a move of the Agent at its limit takes first, by the
 		 * order every automatic choice has. Null where the backend may not
