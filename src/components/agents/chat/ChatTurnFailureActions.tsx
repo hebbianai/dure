@@ -110,11 +110,11 @@ interface ChatTurnFailureSurface {
 	/** Sends the latest failed turn's message again; none while the session
 	 * cannot, or once it did. */
 	readonly resend: (() => void) | undefined;
-	/** The message whose delivery Dure could not confirm that the session
+	/** The messages whose delivery Dure could not confirm that the session
 	 * can send again now (`unconfirmedToSendAgain`), and the send. */
-	readonly sendAgainFor: string | undefined;
-	/** The message it sent again last (`sentAgainMessageId`). */
-	readonly sentAgain: string | undefined;
+	readonly sendAgainFor: ReadonlySet<string> | undefined;
+	/** Messages whose copies already stand in the conversation or queue. */
+	readonly sentAgain: ReadonlySet<string> | undefined;
 	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
 	readonly goOn: ChatGoOn | undefined;
 	/** Its latest failed turn stands in a box among the messages. */
@@ -164,8 +164,8 @@ export function ChatTurnFailureSurfaceProvider({
 	resend?: () => void;
 	goOn?: ChatGoOn;
 	boxed?: boolean;
-	sendAgainFor?: string;
-	sentAgain?: string;
+	sendAgainFor?: ReadonlySet<string>;
+	sentAgain?: ReadonlySet<string>;
 	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
 }) {
@@ -191,7 +191,7 @@ export function useSendUnconfirmedAgain(
 ): (() => void) | undefined {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const sendAgain = surface?.sendAgain;
-	return sendAgain && clientMessageId && surface.sendAgainFor === clientMessageId
+	return sendAgain && clientMessageId && surface.sendAgainFor?.has(clientMessageId)
 		? () => sendAgain(clientMessageId)
 		: undefined;
 }
@@ -284,7 +284,7 @@ export function UnconfirmedTurnAdvice({
 }) {
 	const sendAgain = useSendUnconfirmedAgain(clientMessageId);
 	const sentAgain = useContext(ChatTurnFailureSurfaceContext)?.sentAgain;
-	return failure?.unconfirmed && !(clientMessageId && sentAgain === clientMessageId) ? (
+	return failure?.unconfirmed && !(clientMessageId && sentAgain?.has(clientMessageId)) ? (
 		<span className="mt-0.5 basis-full text-pretty text-muted-foreground">
 			{t(sendAgain ? "agents.chat.turnFailure.sendAgainIfUnanswered" : "agents.chat.turnFailure.writeAgainIfUnanswered")}
 		</span>
