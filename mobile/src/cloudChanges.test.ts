@@ -141,6 +141,7 @@ describe("a cloud agent's changes on the phone (#4429)", () => {
 		const again = await shown([...TURN, waiting]);
 		expect(again.button("chat.cloudChanges.bring")).toBeUndefined();
 		arrive({ state: "unknown" });
+		await vi.advanceTimersByTimeAsync(0);
 		controller?.dispose();
 		const later = await shown([...TURN, waiting], { actionId: () => "another" });
 		await later.press("chat.cloudChanges.bring");
