@@ -198,10 +198,18 @@ impl PullRequestObserver {
         if !changed && self.next_ask_ms.is_none_or(|at| at > now_ms) {
             return Ok(self.next_ask_ms);
         }
+        // A removed agent's Run keeps its branch, and the merge on it, until
+        // another agent claims that branch.
+        let taken_over = |run: &BranchRunV1| {
+            self.removed.contains(run.agent_id.as_str())
+                && self.claims.iter().any(|claim| {
+                    claim.git_common_dir == run.git_common_dir && claim.branch == run.branch
+                })
+        };
         let watches = watch::watches(
             self.runs
                 .values()
-                .filter(|run| !self.removed.contains(run.agent_id.as_str()))
+                .filter(|run| !taken_over(run))
                 .chain(&self.claims),
             &self.events,
             &io.observations.learned(),

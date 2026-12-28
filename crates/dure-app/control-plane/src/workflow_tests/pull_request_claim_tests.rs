@@ -611,6 +611,60 @@ async fn a_rebound_session_can_release_its_claim_without_writing_it_again() {
     release_after_rebinding(false).await;
 }
 
+/// Otherwise the merge is never recorded, or an older Run on the branch gets
+/// it, and its agent can be cleared away for a merge that wasn't its own.
+#[tokio::test]
+async fn a_removed_run_gets_the_merge_on_its_branch_unless_a_claim_holds_it() {
+    for claimed_meanwhile in [false, true] {
+        let mut f = Fixture::new().await;
+        f.second_agent("owner").await;
+        f.run("older", Some("topic")).await;
+        sqlx::query(
+            "UPDATE agent_spawn_receipts SET created_at_ms=?1 WHERE operation_id='run-older'",
+        )
+        .bind(T0 - MINUTE)
+        .execute(&f.db)
+        .await
+        .unwrap();
+        f.run("second", Some("topic")).await;
+        f.forge.show("topic", pull_request(12, None));
+        assert_eq!(f.wake(T0 + 61 * MINUTE).await, ["topic"]);
+        f.remove_agent("second").await;
+        if claimed_meanwhile {
+            f.put(f.claim("topic"), T0 + 62 * MINUTE).await;
+            assert_eq!(f.wake(T0 + 63 * MINUTE).await, ["topic"]);
+            f.state
+                .store
+                .release_work_claim(&f.dir, "coordinator-session")
+                .await
+                .unwrap();
+        }
+        f.forge
+            .show("topic", pull_request(12, Some("2026-12-06T02:00:00Z")));
+        assert_eq!(f.wake(T0 + 121 * MINUTE).await, ["topic"]);
+        let runs = ["run-second", "run-older"].map(|run| OperationIdV1::new(run).unwrap());
+        let events = f
+            .state
+            .store
+            .pull_request_events_of_runs(&runs)
+            .await
+            .unwrap();
+        let of = |agent: &str| -> Vec<_> {
+            events
+                .iter()
+                .filter(|record| record.event.subject.agent_id.as_str() == agent)
+                .map(|record| record.event.kind.code())
+                .collect()
+        };
+        assert_eq!(
+            of("second"),
+            ["pr.opened", "pr.merged"],
+            "{claimed_meanwhile}"
+        );
+        assert!(of("older").is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_claim_takes_over_a_removed_runs_branch_without_losing_the_run_history() {
     let mut f = Fixture::new().await;
