@@ -16,7 +16,7 @@
 //! (#4448), and so is their list of projects they added before. That signature
 //! names the projects; which folder each means is judged here.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use dure_app::{AgentSpawnJournalStore, OperationIdV1};
 use dure_phone_hub::signed_answers::{

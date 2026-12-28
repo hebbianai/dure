@@ -171,7 +171,6 @@ mod private_driver_socket;
 #[cfg(windows)]
 #[path = "private_driver_socket_windows.rs"]
 mod private_driver_socket;
-/// Bounded owner-only records shared by descriptors and backend policy.
 mod private_record;
 mod project_catalog;
 mod project_resolve;

@@ -18,7 +18,7 @@ mod fixture_executable;
     dead_code,
     reason = "the library uses the remaining private_record helpers"
 )]
-#[path = "provider_extension/private_record.rs"]
+#[path = "../src/private_record.rs"]
 mod private_record;
 
 #[allow(dead_code, reason = "workflow fixtures use the remaining test helpers")]
