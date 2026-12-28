@@ -664,6 +664,12 @@ If the command reports `uncertain`, the new conversation started but the
 handover may not have arrived. Check the conversation before choosing
 **Send it again** in Dure. The × discards the saved copy.
 
+Messages sent from Dure meanwhile wait and follow in their order, also when
+the agent's terminal is replaced. `dure runs show AGENT` says how many wait. A
+message that may not have arrived, or that was for another conversation, is
+never sent again by itself: the person reads it above the message box and
+chooses.
+
 ### How to hand work over
 
 Hand over one part at a time, and see whether it helped before you hand over

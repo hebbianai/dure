@@ -40,6 +40,7 @@ const DEFAULT_SCHEDULE_COMMAND_DEADLINE_MS = 2_500;
 const MAX_SCHEDULE_COMMAND_DEADLINE_MS = 10_000;
 const MAX_SCHEDULE_ITEMS = 128;
 export const MAX_SCHEDULE_OCCURRENCES = 256;
+export const OCCURRENCE_LIMIT_NOTICE = `Read the newest ${MAX_SCHEDULE_OCCURRENCES} occurrences only; older Runs are not included.`;
 const MAX_SCHEDULE_OUTPUT_BYTES = 256 * 1024;
 
 const PERMISSION_MODES = new Set(["default", "skip_permissions"]);
@@ -223,7 +224,8 @@ function parseBackendPayload(value, action, scheduleId, cleanup) {
     ) {
       return { error: "backend_schedule_payload_invalid" };
     }
-    return { occurrences: value.occurrences };
+    // The backend caps the newest occurrences without telling us whether older ones exist.
+    return { occurrences: value.occurrences, complete: value.occurrences.length < MAX_SCHEDULE_OCCURRENCES };
   }
   if (
     !exactKeys(value, ["schemaVersion", "schedule"]) ||
@@ -438,7 +440,7 @@ export async function collectScheduleCommand(options = {}) {
     apiVersion: "dure.schedules/v1",
     kind: `dure.schedules.${normalized.action}`,
     action: normalized.action,
-    complete: normalized.action === "list" ? parsed.complete : true,
+    complete: parsed.complete ?? true,
     observedAtMs,
     durationMs,
     source: {
@@ -561,10 +563,12 @@ export function formatScheduleCommand(report) {
           item.runtime?.session?.workspaceId ?? "-",
         ].join("\t"),
       ),
+      ...(report.complete === false ? [OCCURRENCE_LIMIT_NOTICE] : []),
     ].join("\n");
   }
   const schedules = report.kind === "dure.schedules.list" ? report.schedules : [report.schedule];
-  if (schedules.length === 0) return "No Dure schedules.";
+  const partial = report.kind === "dure.schedules.list" && report.complete === false ? ["Not all schedules are shown."] : [];
+  if (schedules.length === 0) return partial[0] ?? "No Dure schedules.";
   // Project IDs as text shows them, told apart from each other (short-id.mjs).
   const project = shortIds(schedules.flatMap((item) => (item.runTemplate ? [item.runTemplate.projectId] : [])));
   return [
@@ -580,6 +584,7 @@ export function formatScheduleCommand(report) {
         item.name,
       ].join("\t") + pauseLine(item, report.source),
     ),
+    ...partial,
   ].join("\n");
 }
 

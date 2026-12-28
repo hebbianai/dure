@@ -26,6 +26,15 @@ describe("the line about where Dure started an agent", () => {
 		expect(note({ kind: "cloud" })).toBe(t("work.place.cloud", { cloud }));
 	});
 
+	it("names the repository whose choice sent it there", () => {
+		const said = startNote({ placeNotice: { place: { kind: "cloud", setFor: "owner/name" }, provider: "codex", account: "Work" } }, false, false);
+		expect(said?.text).toBe(sentences([
+			t("work.place.cloudAccount", { cloud, chosen: "Work" }),
+			t("work.place.setFor", { repository: "owner/name" }),
+		]));
+		expect(said?.whole).toEqual(["Work", "owner/name"]);
+	});
+
 	it("says what kept the task on this computer", () => {
 		expect(why({ reason: "files" })).toBe(here("work.place.why.files", { cloud }));
 		expect(why({ reason: "unpublished", files: 1, commits: 0 })).toBe(here("work.place.why.file"));

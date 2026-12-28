@@ -16,11 +16,12 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
 import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
-import { pressModelOffer, useModelOffers } from "@/lib/hub/modelOffers";
+import { pressModelOffer, useModelOffers, useUntoldAgents } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -1012,7 +1013,7 @@ it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and
 	expect(calls.tell).toHaveBeenCalledTimes(2);
 });
 
-it("says on the desktop that a restarted terminal agent wasn't told, where a phone pressed (#4621)", async () => {
+it("says on the desktop and on the phone's row that a restarted terminal agent wasn't told (#4621)", async () => {
 	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
 	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
 	groupLimit(2);
@@ -1027,6 +1028,32 @@ it("says on the desktop that a restarted terminal agent wasn't told, where a pho
 	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
 	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
 	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
+	// The phone's row says it too, until the agent works again.
+	const untold = () => useUntoldAgents.getState().chatty;
+	expect(untold()).toBe(true);
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" } }));
+	expect(untold()).toBeDefined();
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "working" } }));
+	expect(untold()).toBeUndefined();
+});
+
+it.each([
+	["works", ["working"], 14_038],
+	["worked and rests again", ["working", "waiting"], 14_039],
+] as const)("keeps nothing for the phone where the agent %s by the time its message is refused (#4621)", async (_, states, at) => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	const card = stoppedAtGroup(at);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+	// Someone told it in its terminal meanwhile.
+	for (const state of states) act(() => useAgentAttention.setState({ displayStates: { chatty: state } }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalled();
+	expect(useUntoldAgents.getState().chatty).toBeUndefined();
 });
 
 it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {
@@ -1568,4 +1595,55 @@ it("keeps an unchanged Chat limit's reference when another agent's changes (#474
 	expect(useAgentAttention.getState().chatLimits).toBe(first);
 	setRecoveryFacts({ ...noFacts, chatLimits: { a: limit("a"), b: limit("b") } });
 	expect(useAgentAttention.getState().chatLimits.a).toBe(first.a);
+});
+
+/** The session of a start its backend closed: one nobody confirmed, or one its
+ * host refused (#4817). */
+function closedStart(unconfirmed: boolean) {
+	const { page } = chatComposerSessionFixture("claude");
+	const row = page?.rows[0];
+	if (!page || !row) throw new Error("the fixture has a row");
+	const at = (sequence: number, body: typeof row.item.body) => ({
+		cursor: { ...row.cursor, sequence },
+		item: { ...row.item, itemId: `start-${sequence}`, clientMessageId: "message-1", body },
+	});
+	return {
+		page: {
+			...page,
+			// Its own time: an earlier test answered the failure of another.
+			latestFailure: { itemId: "start-2", createdAtMs: 15_030, reason: "provider_error" as const, userInput: "Review the login" },
+			rows: [
+				at(0, { type: "message", role: "user", markdown: "Review the login" }),
+				...(unconfirmed ? [at(1, { type: "error", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS })] : []),
+				at(2, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+			],
+		},
+	};
+}
+
+it("says that a message's delivery is not confirmed, without a failure's colour, and sends it again", async () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	failed("provider_error", closedStart(false));
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.providerError"));
+	expect(names()).toContain(t("agents.chat.recovery.goOn"));
+	cleanup();
+	const sendUnconfirmedAgain = vi.fn(async () => {});
+	failed("provider_error", { ...closedStart(true), sendUnconfirmedAgain });
+	expect(screen.getByRole("status").textContent).toContain(t("work.conversations.deliveryUnconfirmed"));
+	expect(screen.getByRole("status").className).not.toContain("text-status-error");
+	expect(document.querySelector('[data-tone="danger"]')).toBeNull();
+	expect(screen.getByText(t("agents.chat.turnFailure.sendAgainIfUnanswered"))).toBeTruthy();
+	expect(names()).toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
+	await press(t("team.notDelivered.sendAgain"));
+	expect(sendUnconfirmedAgain).toHaveBeenCalledWith("message-1");
+});
+
+it("says to write such a message again where the page doesn't hold it", () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	const start = closedStart(true);
+	failed("provider_error", { page: { ...start.page, rows: start.page.rows.slice(1) } });
+	expect(screen.getByText(t("agents.chat.turnFailure.writeAgainIfUnanswered"))).toBeTruthy();
+	expect(names()).not.toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
 });

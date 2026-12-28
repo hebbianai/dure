@@ -1142,7 +1142,7 @@ dependencies = [
  "hmux-local-platform",
  "mach2 0.6.0",
  "objc2",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "tempfile",
  "whisper-rs",
 ]

@@ -1228,10 +1228,12 @@ where
                     .await?
             };
         self.accepted(binding, &completed);
-        if outcome.is_err() && matches!(command, Steer(_)) {
+        // The effect of an unconfirmed input names the message's own row, and
+        // other rows were written after it.
+        if outcome.is_err() {
             self.announce_queue_change(&intent.interaction_session_id)
                 .await;
-        } else if outcome.is_err() || admission.is_some() || provider.turn_replies().is_some() {
+        } else if admission.is_some() || provider.turn_replies().is_some() {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
                 completed.timeline_cursor.clone(),

@@ -1606,6 +1606,7 @@ async fn check_first_message(during_first_turn: bool) {
         taken: true,
         client_message_id: None,
         origin: InputOrigin::InboxWake(wake),
+        by_person: false,
     });
     assert!(answer(&state, &opened, &home, agent, &turn).await.unwrap());
     let kept = messages(&state, dm).await;
