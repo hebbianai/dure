@@ -89,8 +89,13 @@ fn project(id: &str) -> Project {
 
 fn granted() -> (Accounts<Fixture>, ConnectionIdV1) {
     let mut book = Accounts::open(Fixture::default()).unwrap();
-    book.connect(None, Some("Work".into()), auth("work@example.invalid"))
-        .unwrap();
+    book.connect(
+        Service::Mail,
+        None,
+        Some("Work".into()),
+        auth("work@example.invalid"),
+    )
+    .unwrap();
     let id = book.rows()[0].id.clone();
     assert!(!book.find(&id).unwrap().active());
     book.edit(&id, |a| {
@@ -105,17 +110,22 @@ fn a_restart_and_a_renewal_preserve_only_the_selected_mailbox_and_projects() {
     let (book, id) = granted();
     let mut book = Accounts::open(book.store).unwrap();
     assert_eq!(
-        book.connect(Some(&id), None, auth("other@example.invalid")),
+        book.connect(
+            Service::Mail,
+            Some(&id),
+            None,
+            auth("other@example.invalid")
+        ),
         Err("wrong_account")
     );
     assert_eq!(
-        book.connect(None, None, auth("work@example.invalid")),
+        book.connect(Service::Mail, None, None, auth("work@example.invalid")),
         Err("duplicate")
     );
-    book.connect(None, None, auth("other@example.invalid"))
+    book.connect(Service::Mail, None, None, auth("other@example.invalid"))
         .unwrap();
     assert!(!book.rows()[1].active());
-    book.connect(Some(&id), None, auth("work@example.invalid"))
+    book.connect(Service::Mail, Some(&id), None, auth("work@example.invalid"))
         .unwrap();
     assert_eq!(book.store.tokens.borrow().len(), 2);
     let row = book.find(&id).unwrap();
@@ -164,7 +174,7 @@ fn no_store_means_no_writes_and_no_state_after_quit() {
         ..Fixture::default()
     })
     .unwrap();
-    book.connect(None, None, auth("work@example.invalid"))
+    book.connect(Service::Mail, None, None, auth("work@example.invalid"))
         .unwrap();
     let row = &book.rows()[0];
     assert!(row.temporary);
@@ -307,4 +317,94 @@ fn a_failed_cleanup_can_be_retried_without_restarting_or_restoring_access() {
     let reopened = Accounts::open(book.store).unwrap();
     assert!(reopened.find(&id).unwrap().removing);
     assert!(!reopened.find(&id).unwrap().active());
+}
+
+fn tracker() -> (Accounts<Fixture>, ConnectionIdV1) {
+    let (mut book, mail) = granted();
+    assert!(serde_json::to_value(book.find(&mail).unwrap())
+        .unwrap()
+        .get("service")
+        .is_none());
+    book.connect(Service::Issues, None, None, auth("studio"))
+        .unwrap();
+    let id = book.rows()[1].id.clone();
+    assert!(!book.find(&id).unwrap().active());
+    book.edit(&id, |a| {
+        a.projects.insert(project("project"));
+    })
+    .unwrap();
+    let issue = book.find(&id).unwrap();
+    assert!(issue.permits(Service::Issues, &project("project")));
+    assert!(!issue.permits(Service::Issues, &project("another")));
+    assert!(!issue.permits(Service::Mail, &project("project")));
+    assert!(!book
+        .find(&mail)
+        .unwrap()
+        .permits(Service::Issues, &project("project")));
+    (book, id)
+}
+
+#[test]
+fn a_new_tracker_grant_gets_a_fresh_id_and_no_projects_even_for_the_same_workspace() {
+    for workspace in ["studio", "garden"] {
+        let (mut book, id) = tracker();
+        assert_eq!(
+            book.connect(Service::Issues, None, None, auth(workspace)),
+            Err("duplicate")
+        );
+        assert!(book
+            .connect(Service::Mail, Some(&id), None, auth("studio"))
+            .is_err());
+        book.edit(&id, |a| a.needs_sign_in = true).unwrap();
+        book.connect(Service::Issues, Some(&id), None, auth(workspace))
+            .unwrap();
+        let book = Accounts::open(book.store).unwrap();
+        assert!(book.find(&id).is_err());
+        let row = &book.rows()[1];
+        assert_eq!(row.service, Service::Issues);
+        assert_eq!(row.name, workspace);
+        assert!(row.projects.is_empty());
+        assert!(book.rows()[0].active());
+        assert_eq!(book.store.tokens.borrow().len(), 2);
+    }
+}
+
+fn rotated() -> oauth::Authorized {
+    oauth::Authorized {
+        email: "studio".into(),
+        token: Zeroizing::new(b"new-credential-value".to_vec()),
+    }
+}
+
+#[test]
+fn failed_renewal_save_uses_the_latest_token_and_retries_without_exchanging_again() {
+    let (mut book, id) = tracker();
+    book.store.refuse_write.set(true);
+    assert!(book.renew(&id, rotated()).is_err());
+    assert!(book.find(&id).unwrap().renewal_pending());
+    assert_eq!(book.token(&id).unwrap(), rotated().token);
+    assert_eq!(book.store.tokens.borrow().len(), 2);
+    book.store.refuse_write.set(false);
+    book.save_renewal(&id).unwrap();
+    let mut book = Accounts::open(book.store).unwrap();
+    assert!(!book.find(&id).unwrap().renewal_pending());
+    assert!(book
+        .find(&id)
+        .unwrap()
+        .permits(Service::Issues, &project("project")));
+    assert_eq!(book.token(&id).unwrap(), rotated().token);
+    assert_eq!(book.store.tokens.borrow().len(), 2);
+}
+
+#[test]
+fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
+    let (mut book, id) = tracker();
+    book.begin_removal(&id).unwrap();
+    book.renew(&id, rotated()).unwrap();
+    assert!(!book.find(&id).unwrap().active());
+    book.save_restrictions(&id).unwrap();
+    assert_eq!(book.revocation(&id).unwrap().unwrap(), rotated().token);
+    book.finish_removal(&id).unwrap();
+    assert_eq!(book.store.tokens.borrow().len(), 1);
+    assert!(Accounts::open(book.store).unwrap().find(&id).is_err());
 }

@@ -1,4 +1,4 @@
-//! Mail belongs to the signed desktop. Only account labels, stable IDs and
+//! App access belongs to the signed desktop. Only account labels, stable IDs and
 //! project choices reach Settings. Only approved reads reach the service.
 
 mod accounts;
@@ -7,11 +7,18 @@ mod relay;
 
 use crate::app_sign_in::SystemSignIns;
 use accounts::{Accounts, Result, STORAGE};
-use dure_app::app_sign_in::ConnectionIdV1;
+use dure_app::app_sign_in::{
+    relay::{ActionV1 as Action, QueryV1 as Query, ServiceV1 as Service},
+    ConnectionIdV1,
+};
 use relay::Answer;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Webview};
+
+// One tracker connection. Never exchange the same refresh token twice or
+// revoke its predecessor while the replacement is being saved.
+static RENEWAL: Mutex<()> = Mutex::new(());
 
 struct Owner {
     accounts: Accounts<SystemSignIns>,
@@ -73,6 +80,7 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
             .iter()
             .filter(|a| a.active())
             .map(|a| relay::Grant {
+                service: a.service,
                 connection_id: a.id.clone(),
                 account: a.label(),
                 projects: a.projects.clone(),
@@ -83,32 +91,71 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 
 // The service call never holds the state lock. A grant or session change
 // during the call discards even a successful result.
-fn read(
-    app: &AppHandle,
-    id: &ConnectionIdV1,
-    project: &relay::Project,
-    call: impl FnOnce(&[u8]) -> std::result::Result<Answer, oauth::Error>,
-) -> Answer {
-    // The relay itself writes an expiration refusal before dropping its
-    // registration. Waking it here would cancel that reply. Settings
-    // changes still interrupt a read immediately.
-    let loaded = access(
-        app,
-        || {},
-        |book| {
-            let row = book.find(id)?;
-            if !row.active() || !row.projects.contains(project) {
-                return Err("unavailable");
-            }
-            Ok((book.revision, book.token(id)?))
+fn read(app: &AppHandle, query: Query) -> Answer {
+    let id = &query.connection_id;
+    let service = query.action.service();
+    let guard = match service {
+        Service::Mail => None,
+        Service::Issues => match RENEWAL.lock() {
+            Ok(lock) => Some(lock),
+            Err(_) => return Answer::Retry,
         },
-    );
-    let (revision, token) = match loaded {
+    };
+    let permitted = |book: &mut Accounts<SystemSignIns>| {
+        if !book.find(id)?.permits(service, &query.project) {
+            return Err("unavailable");
+        }
+        Ok((book.revision, book.token(id)?))
+    };
+    let (mut revision, mut token) = match access(app, || {}, permitted) {
         Ok(pair) => pair,
         Err("unavailable") => return Answer::Unavailable,
         Err(_) => return Answer::Retry,
     };
-    let answer = call(&token);
+    if service == Service::Issues {
+        match oauth::refresh_issues(&token) {
+            Ok(Some(fresh)) => {
+                // Keep the new token even if a project changed mid-exchange.
+                // In that case this particular request must not continue.
+                let renewed = access(
+                    app,
+                    || {},
+                    |book| {
+                        let unchanged = book.revision == revision;
+                        if book.renew(id, fresh).is_err() && !book.find(id)?.renewal_pending() {
+                            return Err(STORAGE);
+                        }
+                        if !unchanged {
+                            return Err("unavailable");
+                        }
+                        permitted(book)
+                    },
+                );
+                let Ok(pair) = renewed else {
+                    return Answer::Retry;
+                };
+                (revision, token) = pair;
+            }
+            Ok(None) => {}
+            Err(error) => return finish(app, id, revision, Err(error)),
+        }
+    }
+    drop(guard);
+    let answer = match &query.action {
+        Action::Read(thread) => oauth::get_thread(&token, thread).map(Answer::Messages),
+        Action::Search(text) => oauth::search_threads(&token, text).map(Answer::Threads),
+        action => oauth::read_issues(&token, action).map(Answer::Issues),
+    };
+    finish(app, id, revision, answer)
+}
+
+fn finish(
+    app: &AppHandle,
+    id: &ConnectionIdV1,
+    revision: u64,
+    answer: std::result::Result<Answer, oauth::Error>,
+) -> Answer {
+    // The relay writes the expiration refusal before dropping its registration.
     access(
         app,
         || {},
@@ -128,28 +175,6 @@ fn read(
         },
     )
     .unwrap_or(Answer::Retry)
-}
-
-fn get_thread(
-    app: &AppHandle,
-    id: &ConnectionIdV1,
-    project: &relay::Project,
-    thread: &str,
-) -> Answer {
-    read(app, id, project, |token| {
-        oauth::get_thread(token, thread).map(Answer::Messages)
-    })
-}
-
-fn search_threads(
-    app: &AppHandle,
-    id: &ConnectionIdV1,
-    project: &relay::Project,
-    query: &str,
-) -> Answer {
-    read(app, id, project, |token| {
-        oauth::search_threads(token, query).map(Answer::Threads)
-    })
 }
 
 fn reason(error: oauth::Error) -> &'static str {
@@ -190,13 +215,14 @@ async fn settings(
                 .iter()
                 .map(|row| {
                     json!({
+                        "service":row.service, "renewalPending": row.renewal_pending(),
                         "id": row.id, "name": row.name, "address": row.address,
                         "projects": row.projects, "temporary": row.temporary,
                         "needsSignIn": row.needs_sign_in, "removing": row.removing, "unsaved": row.unsaved
                     })
                 })
                 .collect();
-            Ok(json!({"connections":connections,"missingSignIn":missing}))
+            Ok(json!({"connections":connections,"missingSignIn":missing,"issuesHost":oauth::ISSUES_HOST}))
         })
     })
     .await
@@ -217,7 +243,33 @@ pub(crate) async fn mail_connect(
     settings(app, webview, move |app| {
         with_accounts(app, |_| Ok(()))?;
         let auth = oauth::connect(app).map_err(reason)?;
-        with_accounts(app, |book| book.connect(None, name, auth))
+        with_accounts(app, |book| book.connect(Service::Mail, None, name, auth))
+    })
+    .await
+}
+
+fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<()> {
+    let auth = oauth::connect_issues(app).map_err(reason)?;
+    let issued = auth.token.clone();
+    let result = with_accounts(app, |book| {
+        book.connect(Service::Issues, previous, None, auth)
+    });
+    if result.is_err() {
+        let _ = oauth::revoke_issues(&issued);
+    }
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn issues_connect(app: AppHandle, webview: Webview) -> Result<Value> {
+    settings(app, webview, |app| {
+        with_accounts(app, |book| {
+            if book.rows().iter().any(|row| row.service == Service::Issues) {
+                return Err("duplicate");
+            }
+            Ok(())
+        })?;
+        sign_in_issues(app, None)
     })
     .await
 }
@@ -287,13 +339,26 @@ pub(crate) async fn mail_reconnect(
 ) -> Result<Value> {
     settings(app, webview, move |app| {
         let token = with_accounts(app, |book| {
-            if book.find(&id)?.removing {
+            let row = book.find(&id)?;
+            if row.removing || row.unsaved {
                 return Err(STORAGE);
             }
-            book.token(&id)
+            if row.service == Service::Issues {
+                return if row.needs_sign_in {
+                    Ok(None)
+                } else {
+                    Err("duplicate")
+                };
+            }
+            book.token(&id).map(Some)
         })?;
+        let Some(token) = token else {
+            return sign_in_issues(app, Some(&id));
+        };
         let auth = oauth::reconnect(app, &token).map_err(reason)?;
-        with_accounts(app, |book| book.connect(Some(&id), None, auth))
+        with_accounts(app, |book| {
+            book.connect(Service::Mail, Some(&id), None, auth)
+        })
     })
     .await
 }
@@ -323,8 +388,14 @@ pub(crate) async fn mail_retry(
 // Keep a retry row on an inconclusive service or storage failure. The
 // account is already disabled, so a slow service never blocks other reads.
 fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
+    let service = with_accounts(app, |book| Ok(book.find(id)?.service))?;
+    let _guard = match service {
+        Service::Mail => None,
+        Service::Issues => Some(RENEWAL.lock().map_err(|_| STORAGE)?),
+    };
     let ready = with_accounts(app, |book| {
         book.save_restrictions(id)?;
+        book.save_renewal(id)?;
         let row = book.find(id)?;
         if !row.removing {
             return Ok(None);
@@ -335,7 +406,11 @@ fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
         return Ok(());
     };
     let missing = !revoked && token.is_none();
-    if token.is_some_and(|bytes| oauth::revoke(&bytes).is_err()) {
+    let revoke = match service {
+        Service::Mail => oauth::revoke,
+        Service::Issues => oauth::revoke_issues,
+    };
+    if token.is_some_and(|bytes| revoke(&bytes).is_err()) {
         return Ok(());
     }
     let _ = with_accounts(app, |book| book.finish_removal(id));

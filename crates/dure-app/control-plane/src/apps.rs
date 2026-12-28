@@ -8,8 +8,9 @@ use std::sync::{Arc, RwLock};
 use dure_app::app_sign_in::{
     ConnectionIdV1,
     relay::{
-        ActionV1 as Action, AnswerV1 as Answer, MAX_HEADER_BYTES, MAX_THREADS,
-        ProjectV1 as Project, QueryV1 as Query, messages_fit,
+        ActionV1 as Action, AnswerV1 as Answer, ISSUES_CAPABILITY, MAX_HEADER_BYTES, MAX_THREADS,
+        ProjectV1 as Project, QueryV1 as Query, ServiceV1 as Service, issues_fit, messages_fit,
+        valid_issue_id, valid_search,
     },
 };
 use dure_app::{
@@ -32,6 +33,8 @@ pub(super) use relay::register;
 
 const LIST: &str = "apps.list";
 const SEARCH: &str = "apps.search";
+const GET_ISSUE: &str = "apps.get_issue";
+const SEARCH_ISSUES: &str = "apps.search_issues";
 pub(super) const OPERATION: &str = "apps.read";
 pub(super) const CAPABILITY: &str = "apps.read.v1";
 
@@ -48,13 +51,14 @@ pub(super) fn queue() -> (mpsc::Sender<Job>, mpsc::Receiver<Job>) {
 }
 
 pub(super) struct Connection {
+    pub service: Service,
     pub account: String,
     pub projects: BTreeSet<Project>,
     pub desktop: mpsc::Sender<Job>,
 }
 
 pub(super) fn operation(name: &str) -> bool {
-    matches!(name, OPERATION | LIST | SEARCH)
+    matches!(name, OPERATION | LIST | SEARCH | GET_ISSUE | SEARCH_ISSUES)
 }
 
 #[derive(Deserialize)]
@@ -64,6 +68,7 @@ struct Request {
     session: AgentSpawnParentV1,
     connection_id: Option<ConnectionIdV1>,
     thread_id: Option<String>,
+    issue_id: Option<String>,
     query: Option<String>,
 }
 
@@ -187,7 +192,7 @@ fn unavailable() -> BackendDispatchError {
 }
 
 fn retry() -> BackendDispatchError {
-    BackendDispatchError::retry_same("backend_busy", "mail is busy or temporarily unavailable")
+    BackendDispatchError::retry_same("backend_busy", "app is busy or temporarily unavailable")
 }
 
 fn too_long() -> BackendDispatchError {
@@ -205,13 +210,17 @@ pub(super) async fn read(
         LIST => "apps.list.v1",
         SEARCH => "apps.search.v1",
         OPERATION => CAPABILITY,
+        GET_ISSUE | SEARCH_ISSUES => ISSUES_CAPABILITY,
         _ => return Err(retry()),
     };
-    if !request
-        .expected
-        .required_capabilities
-        .iter()
-        .any(|cap| cap == capability)
+    let requested = |capability: &str| {
+        request
+            .expected
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == capability)
+    };
+    if !requested(capability)
         || request
             .body
             .as_object()
@@ -224,31 +233,49 @@ pub(super) async fn read(
         return Err(retry());
     }
     let before = caller(state, peer, &body.session).await.ok_or_else(retry)?;
-    let (id, action) = match (name, body.connection_id, body.thread_id, body.query) {
-        (LIST, None, None, None) => {
-            let mail = state.mail.read().map_err(|_| retry())?;
-            let connections = mail
+    let (id, action) = match (
+        name,
+        body.connection_id,
+        body.thread_id,
+        body.issue_id,
+        body.query,
+    ) {
+        (LIST, None, None, None, None) => {
+            // A mail-only bridge would present an issue tracker as a mailbox.
+            let services = requested(ISSUES_CAPABILITY);
+            let apps = state.mail.read().map_err(|_| retry())?;
+            let connections = apps
                 .iter()
-                .filter(|(_, connection)| connection.projects.contains(&before.project))
-                .map(|(id, connection)| json!({"connectionId":id, "account":connection.account}))
+                .filter(|(_, c)| {
+                    (services || c.service.is_mail()) && c.projects.contains(&before.project)
+                })
+                .map(|(id, c)| {
+                    let mut row = json!({"connectionId":id, "account":c.account});
+                    if services {
+                        row["service"] = json!(c.service);
+                    }
+                    row
+                })
                 .collect::<Vec<_>>();
             return Ok(json!({"schemaVersion":1, "connections":connections}));
         }
-        (SEARCH, Some(id), None, Some(query))
-            if !query.trim().is_empty()
-                && query.len() <= 1024
-                && !query.contains(char::is_control) =>
-        {
+        (SEARCH, Some(id), None, None, Some(query)) if valid_search(&query) => {
             (id, Action::Search(query))
         }
-        (OPERATION, Some(id), Some(thread), None) if thread_id(&thread) => {
+        (OPERATION, Some(id), Some(thread), None, None) if thread_id(&thread) => {
             (id, Action::Read(thread))
+        }
+        (SEARCH_ISSUES, Some(id), None, None, Some(query)) if valid_search(&query) => {
+            (id, Action::SearchIssues(query))
+        }
+        (GET_ISSUE, Some(id), None, Some(issue), None) if valid_issue_id(&issue) => {
+            (id, Action::GetIssue(issue))
         }
         _ => return Err(retry()),
     };
     let active = || state.mail.read().ok()?.get(&id).cloned();
     let connection = active()
-        .filter(|connection| connection.projects.contains(&before.project))
+        .filter(|c| c.service == action.service() && c.projects.contains(&before.project))
         .ok_or_else(unavailable)?;
     let job = Query {
         connection_id: id.clone(),
@@ -275,6 +302,17 @@ pub(super) async fn read(
     let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
     match (name, answer) {
         (_, Answer::TooLong) => return Err(too_long()),
+        (GET_ISSUE | SEARCH_ISSUES, Answer::Issues(issues)) if issues_fit(&issues) => {
+            match (name, issues.as_slice()) {
+                (GET_ISSUE, [issue])
+                    if request.body["issueId"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&issue.id)) => {}
+                (SEARCH_ISSUES, _) if issues.iter().all(|issue| issue.text.is_empty()) => {}
+                _ => return Err(retry()),
+            }
+            result["issues"] = json!(issues);
+        }
         (OPERATION, Answer::Messages(messages)) if !messages.is_empty() => {
             if !messages_fit(&messages) {
                 return Err(too_long());

@@ -10,7 +10,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import { localMailProjects, type MailAction, type MailConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
+import { localMailProjects, type AppAction, type AppConnection, mailConnections, mailError, mailProjectOptions, onMailConnectionsChanged } from "@/lib/ipc/mailConnections";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
 const DESKTOP_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -44,25 +44,29 @@ function Setup({ busy, connect, cancel }: {
 type Projects = Awaited<ReturnType<typeof localMailProjects>>;
 type Confirmation = { id: string; grant?: ReturnType<typeof mailProjectOptions>[number] };
 
-function MailRow({ connection, projects, disabled, confirm, ask, change }: {
-	connection: MailConnection;
+function ConnectionRow({ connection, issuesHost, projects, disabled, confirm, ask, change }: {
+	connection: AppConnection;
+	issuesHost?: string;
 	projects?: Projects;
 	disabled: boolean;
 	confirm?: Confirmation;
 	ask: (choice?: Confirmation) => void;
-	change: (action: MailAction) => void;
+	change: (action: AppAction) => void;
 }) {
 	const { id, name, address, needsSignIn, temporary, removing, unsaved } = connection;
+	const issues = connection.service === "issues";
 	const recovering = unsaved || removing;
 	const options = mailProjectOptions(connection.projects, projects);
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
 	const grant = confirm?.grant;
 	const selected = granted.map(option => option.label).join(", ");
-	const disconnect = selected ? t("settings.mail.disconnectProjects", { projects: selected }) : t("settings.mail.disconnectEmpty");
+	const disconnect = issues
+		? t("settings.issues.disconnect", { name })
+		: `${selected ? t("settings.mail.disconnectProjects", { projects: selected }) : t("settings.mail.disconnectEmpty")} ${t("settings.mail.revoke", { name })}`;
 	return (
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
-			<SettingRow title={name} desc={name !== address && address}>
+			<SettingRow title={name} desc={issues ? issuesHost : name !== address && address}>
 				{!recovering && !confirm && (
 					<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => ask({ id })}>
 						{t("settings.mail.disconnect")}
@@ -71,14 +75,14 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 			</SettingRow>
 			{recovering ? (
 				<div className="flex flex-wrap items-center justify-between gap-2">
-					<span className="text-status-warn">{t(unsaved ? "settings.mail.unsaved" : "settings.mail.removing")}</span>
+					<span className="text-status-warn">{t(unsaved ? "settings.apps.unsaved" : "settings.mail.removing")}</span>
 					<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: unsaved ? "mail_retry" : "mail_disconnect", id })}>
 						{t(unsaved ? "common.retry" : "settings.mail.finish")}
 					</Button>
 				</div>
 			) : confirm ? (
 				<InlineConfirmRow wholeQuestion busy={disabled}
-					question={grant ? t("settings.mail.grant", { project: grant.label, address }) : `${disconnect} ${t("settings.mail.revoke", { name })}`}
+					question={grant ? t(issues ? "settings.issues.grant" : "settings.mail.grant", { project: grant.label, address }) : disconnect}
 					confirmVariant={grant ? "default" : "destructive"}
 					confirmLabel={t(grant ? "settings.mail.add" : "settings.mail.disconnect")}
 					onCancel={() => ask()}
@@ -86,9 +90,17 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 			) : (
 				<>
 					{temporary && <p className="text-muted-foreground">{t("settings.mail.temporary")}</p>}
+					{!needsSignIn && connection.renewalPending && (
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<span className="text-status-warn">{t("settings.issues.renewal")}</span>
+							<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_retry", id })}>
+								{t("common.retry")}
+							</Button>
+						</div>
+					)}
 					{needsSignIn && (
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span className="text-status-warn">{t("settings.mail.ended")}</span>
+							<span className="text-status-warn">{t(issues ? "settings.issues.ended" : "settings.mail.ended")}</span>
 							<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: "mail_reconnect", id })}>
 								{t("agents.signIn.again")}
 							</Button>
@@ -98,7 +110,7 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 			)}
 			{!confirm && (
 				<div className="flex flex-wrap items-center gap-2">
-					{!selected && <span className="text-muted-foreground">{t("settings.mail.none")}</span>}
+					{!selected && <span className="text-muted-foreground">{t("settings.apps.none")}</span>}
 					{granted.map(({ key, label, project }) => (
 						<span key={key} className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
 							<span className={recovering ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
@@ -110,7 +122,7 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 							)}
 						</span>
 					))}
-					{!recovering && available.length > 0 && (
+					{!recovering && !(issues && needsSignIn) && available.length > 0 && (
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
 								<Button size="xs" variant="ghost" disabled={disabled}><Plus />{t("settings.mail.add")}</Button>
@@ -131,7 +143,8 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 }
 
 export function AppsPage() {
-	const [connections, setConnections] = useState<readonly MailConnection[]>();
+	const [apps, setApps] = useState<NonNullable<Awaited<ReturnType<typeof mailConnections>>>>();
+	const connections = apps?.connections;
 	const [projects, setProjects] = useState<Projects>();
 	const [projectError, setProjectError] = useState(false);
 	const [attempt, setAttempt] = useState(0);
@@ -139,7 +152,7 @@ export function AppsPage() {
 	const latest = useRef(0);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
-	const [missingAddress, setMissingAddress] = useState<string>();
+	const [missing, setMissing] = useState<AppConnection>();
 	const [adding, setAdding] = useState(false);
 	const [confirm, ask] = useState<Confirmation>();
 	useEffect(() => {
@@ -149,7 +162,7 @@ export function AppsPage() {
 			ask(undefined);
 			setError(undefined);
 			setProjectError(false);
-			setConnections(undefined);
+			setApps(undefined);
 			setProjects(undefined);
 			setRevision(++latest.current);
 		}
@@ -169,13 +182,15 @@ export function AppsPage() {
 		mailConnections({ command: "mail_connections" }).then(
 			list => {
 				if (!current || revision !== latest.current || !list) return;
-				setConnections(list.connections);
+				setApps(list);
 			},
 			failure => { if (current && revision === latest.current) setError(mailError(failure)); },
 		);
 		return () => { current = false; };
 	}, [attempt, connections, busy, revision]);
-	const connected = Boolean(connections?.length);
+	const mail = connections?.filter(connection => connection.service === "mail");
+	const hasMail = Boolean(mail?.length);
+	const tracker = connections?.find(connection => connection.service === "issues");
 	const showProjects = connections?.some(connection => connection.projects.length > 0 || (!connection.removing && !connection.unsaved));
 	useEffect(() => {
 		if (!showProjects) {
@@ -191,17 +206,17 @@ export function AppsPage() {
 		return () => { current = false; };
 	}, [showProjects, attempt, revision]);
 
-	async function change(action: MailAction) {
+	async function change(action: AppAction) {
 		if (revision !== latest.current) return;
-		const address = "id" in action ? connections?.find(connection => connection.id === action.id)?.address : undefined;
+		const current = "id" in action ? connections?.find(connection => connection.id === action.id) : undefined;
 		setBusy(true);
-		setMissingAddress(undefined);
+		setMissing(undefined);
 		setError(undefined);
 		try {
 			const list = await mailConnections(action);
 			if (!list) return;
-			if (list.missingSignIn) setMissingAddress(address);
-			if (revision === latest.current) setConnections(list.connections);
+			if (list.missingSignIn) setMissing(current);
+			if (revision === latest.current) setApps(list);
 			setAdding(false);
 			ask(undefined);
 		} catch (failure) {
@@ -211,19 +226,31 @@ export function AppsPage() {
 		}
 	}
 
-	return (
-		<div data-section="apps" className="flex flex-col gap-5">
+	function row(connection: AppConnection) {
+		return <ConnectionRow key={connection.id} connection={connection} issuesHost={apps?.issuesHost} projects={projects} disabled={busy}
+			confirm={confirm?.id === connection.id ? confirm : undefined} ask={ask} change={change} />;
+	}
+
+	const issues = apps?.issuesHost && (
+		<section className="flex flex-col gap-3" aria-label={t("settings.issues.title")}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<PageTitle title={t("settings.mail.title")} />
-				{connected && !adding && (
-					<Button size="sm" variant="outline" disabled={busy} onClick={() => { ask(undefined); setAdding(true); }}>
-						{t("settings.mail.another")}
+				<PageTitle title={t("settings.issues.title")} />
+				{!tracker && (
+					<Button size="sm" variant="outline" disabled={busy} onClick={() => { ask(undefined); void change({ command: "issues_connect" }); }}>
+						{t("settings.issues.connect")}
 					</Button>
 				)}
 			</div>
-			<p className="text-sm text-muted-foreground">{t("settings.mail.description")}</p>
+			{!tracker && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{t("settings.issues.browser", { host: apps.issuesHost })}</span>}
+			<p className="text-sm text-muted-foreground">{t("settings.issues.description")}</p>
+			{tracker && row(tracker)}
+		</section>
+	);
+
+	return (
+		<div data-section="apps" className="flex flex-col gap-5">
 			{(busy || (!connections && !error)) && <p role="status" className="text-xs">{t("common.loading")}</p>}
-			{missingAddress && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t("settings.mail.missingSignIn", { address: missingAddress })}</p>}
+			{missing && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t(missing.service === "issues" ? "settings.issues.missingSignIn" : "settings.mail.missingSignIn", { address: missing.address })}</p>}
 			<ErrorText>{error && t(error)}</ErrorText>
 			{projectError && <ErrorText>{t("settings.mail.projectsFailed")}</ErrorText>}
 			{(!connections && error || projectError) && (
@@ -232,15 +259,23 @@ export function AppsPage() {
 					{t("common.retry")}
 				</Button>
 			)}
-			{connections && (!connected || adding) && (
+			{!hasMail && issues && <>{issues}<hr /></>}
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<PageTitle title={t("settings.mail.title")} />
+				{hasMail && !adding && (
+					<Button size="sm" variant="outline" disabled={busy} onClick={() => { ask(undefined); setAdding(true); }}>
+						{t("settings.mail.another")}
+					</Button>
+				)}
+			</div>
+			<p className="text-sm text-muted-foreground">{t("settings.mail.description")}</p>
+			{connections && (!hasMail || adding) && (
 				<Setup busy={busy} connect={name => void change({ command: "mail_connect", name })}
-					cancel={connected ? () => { setAdding(false); setError(undefined); } : undefined} />
+					cancel={hasMail ? () => { setAdding(false); setError(undefined); } : undefined} />
 			)}
-			{connections?.map(connection => (
-				<MailRow key={connection.id} connection={connection} projects={projects} disabled={busy}
-					confirm={confirm?.id === connection.id ? confirm : undefined} ask={ask} change={change} />
-			))}
-			{connected && projects && projects.length === 0 && <p className="text-xs text-muted-foreground">{t("settings.mail.noLocal", { page: t("work.title") })}</p>}
+			{mail?.map(row)}
+			{hasMail && issues && <><hr />{issues}</>}
+			{Boolean(connections?.length) && projects && projects.length === 0 && <p className="text-xs text-muted-foreground">{t("settings.mail.noLocal", { page: t("work.title") })}</p>}
 		</div>
 	);
 }
