@@ -110,6 +110,11 @@ pub(crate) async fn run(
     if let Some(provider) = account {
         on_account(&mut command, &provider)?;
     }
+    // Chat reads the agent over its stdio, so no hook of a terminal launch
+    // that this process inherited reports for it.
+    for selection in dure_app::managed_launch_selections_v1() {
+        command.env_remove(selection);
+    }
     command.envs(secret);
     let mut child = command
         .args(arguments)
