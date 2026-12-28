@@ -121,6 +121,13 @@
       "body": "",
       "clientId": "c-ans-5",
       "answers": { "seq": 7, "value": { "kind": "fields", "values": [{ "id": "branch", "value": "main" }] } }
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "Yes, that one.",
+      "clientId": "c-ans-6",
+      "answers": { "seq": 7 }
     }
   ],
   "refused_commands": [
@@ -159,13 +166,6 @@
     { "do": "post", "conversation": "cnv-0b", "body": "B, please." },
     { "do": "mark_read", "conversation": "cnv-0b" },
     { "read": "recent", "kinds": ["dm"], "limit": 50 },
-    {
-      "do": "post",
-      "conversation": "cnv-0b",
-      "body": "Yes, that one.",
-      "clientId": "c-ans-6",
-      "answers": { "seq": 7 }
-    },
     {
       "do": "post",
       "conversation": "cnv-0b",
