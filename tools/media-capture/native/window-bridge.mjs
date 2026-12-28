@@ -3,7 +3,7 @@ export const NATIVE_WINDOW_BRIDGE_SCHEMA_VERSION = 1;
 const CHANNEL = "dure-native-media-window-v1";
 const PROOF = /^[0-9a-f]{32}$/u;
 const COMMANDS = new Set([
-  "plugin:webview|create_webview_window",
+  "open_secondary_window",
   "plugin:window|get_all_windows",
   "plugin:window|set_focus",
   "plugin:window|show",

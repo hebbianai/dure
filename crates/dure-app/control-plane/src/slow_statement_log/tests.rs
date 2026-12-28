@@ -1,13 +1,10 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
 /// A backend root as `backend_runtime_root::ensure` leaves it: owner-only.
 fn backend_root() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    root
+    crate::fixture_files::private_root()
 }
 
 fn lines(log: &SlowStatementLog) -> Vec<serde_json::Value> {

@@ -810,16 +810,16 @@ fn rpc_result(value: &Value) -> Result<Value, JsonRpcSocketClientError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::UnixListener;
+    use dure_backend_client::local_stream::LocalListener;
     use tokio_tungstenite::accept_async;
 
     #[tokio::test]
     async fn correlates_responses_and_delivers_server_requests() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let request = socket.next().await.expect("request").expect("frame");
             let request: Value =
@@ -868,10 +868,10 @@ mod tests {
     #[tokio::test]
     async fn a_reply_names_the_incoming_messages_that_arrived_before_it() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let request = socket.next().await.expect("request").expect("frame");
             let request: Value =
@@ -921,10 +921,10 @@ mod tests {
     #[tokio::test]
     async fn a_client_that_lets_go_delivers_what_came_before_the_peer_took_its_close() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             for index in 1..=50 {
                 let message =
@@ -974,10 +974,10 @@ mod tests {
     #[tokio::test]
     async fn a_connection_that_ends_before_its_client_lets_go_ends_closed() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             drop(accept_async(stream).await.expect("websocket"));
         });
 
@@ -993,9 +993,9 @@ mod tests {
     /// A fixture that answers one request after `before` notifications with
     /// a server request among them, then sends one more notification.
     fn backlog_fixture(socket_path: &Path, before: usize) -> tokio::task::JoinHandle<()> {
-        let listener = UnixListener::bind(socket_path).expect("bind fixture");
+        let listener = LocalListener::bind(socket_path).expect("bind fixture");
         tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let request = socket.next().await.expect("request").expect("frame");
             let request: Value =
@@ -1035,7 +1035,7 @@ mod tests {
     #[tokio::test]
     async fn early_messages_are_taken_out_while_a_request_waits() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
         let fixture = backlog_fixture(&socket_path, 1000);
         let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
@@ -1067,7 +1067,7 @@ mod tests {
     #[tokio::test]
     async fn an_early_backlog_past_its_bound_fails_the_waiting_request() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
         let fixture = backlog_fixture(&socket_path, 1000);
         let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
@@ -1093,10 +1093,10 @@ mod tests {
     #[tokio::test]
     async fn accepts_a_large_single_frame_thread_snapshot() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let request = socket.next().await.expect("request").expect("frame");
             let request: Value =
@@ -1136,10 +1136,10 @@ mod tests {
     #[tokio::test]
     async fn a_request_the_app_server_never_answered_says_so() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let request = socket.next().await.expect("request").expect("frame");
             let request: Value =
@@ -1187,10 +1187,10 @@ mod tests {
     #[tokio::test]
     async fn a_request_that_timed_out_after_it_left_says_so() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let _request = socket.next().await.expect("request").expect("frame");
             socket.next().await
@@ -1219,11 +1219,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unanswered_requests_are_bounded_before_writing_any_more() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("rpc.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+        let path = crate::fixture_stream::endpoint(root.path(), "rpc.sock");
+        let listener = LocalListener::bind(&path).unwrap();
         let (read, mut reads) = mpsc::unbounded_channel();
         let peer = tokio::spawn(async move {
-            let mut socket = accept_async(listener.accept().await.unwrap().0)
+            let mut socket = accept_async(crate::fixture_stream::accepted(&listener).await)
                 .await
                 .unwrap();
             while let Some(Ok(Message::Text(_))) = socket.next().await {
@@ -1255,10 +1255,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn late_and_unknown_ids_cannot_answer_the_next_request() {
         let root = tempfile::tempdir().unwrap();
-        let socket_path = root.path().join("rpc.sock");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "rpc.sock");
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let peer = tokio::spawn(async move {
-            let mut socket = accept_async(listener.accept().await.unwrap().0)
+            let mut socket = accept_async(crate::fixture_stream::accepted(&listener).await)
                 .await
                 .unwrap();
             let mut ids = Vec::new();
@@ -1306,10 +1306,10 @@ mod tests {
     #[tokio::test]
     async fn an_explicit_long_request_limit_still_retires_the_connection() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let _request = socket.next().await.expect("request").expect("frame");
             socket.next().await
@@ -1333,10 +1333,10 @@ mod tests {
     #[tokio::test]
     async fn an_unanswered_question_leaves_the_connection_as_it_is() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             let mut ids = Vec::new();
             while let Some(Ok(Message::Text(request))) = socket.next().await {
@@ -1379,10 +1379,10 @@ mod tests {
     async fn a_patient_connection_waits_until_its_moment() {
         for (patience, waits) in [(90, 90), (10, 30), (0, 30)] {
             let root = tempfile::tempdir().expect("tempdir");
-            let socket_path = root.path().join("app.sock");
-            let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+            let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+            let listener = LocalListener::bind(&socket_path).expect("bind fixture");
             let fixture = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.expect("accept");
+                let stream = crate::fixture_stream::accepted(&listener).await;
                 let mut socket = accept_async(stream).await.expect("websocket");
                 while let Some(Ok(_)) = socket.next().await {}
             });
@@ -1405,10 +1405,10 @@ mod tests {
     #[tokio::test]
     async fn responding_to_a_server_request_waits_for_the_socket_write() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             socket
                 .send(Message::Text(
@@ -1448,11 +1448,11 @@ mod tests {
     #[tokio::test]
     async fn responding_to_a_server_request_does_not_wait_behind_a_full_incoming_channel() {
         let root = tempfile::tempdir().expect("tempdir");
-        let socket_path = root.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let socket_path = crate::fixture_stream::endpoint(root.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).expect("bind fixture");
         let backlog = INCOMING_CAPACITY + 64;
         let fixture = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.expect("websocket");
             socket
                 .send(Message::Text(

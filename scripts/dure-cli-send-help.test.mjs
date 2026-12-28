@@ -38,6 +38,7 @@ describe("dure send help", () => {
     ["send", "worker", "--project", "app", "--help"],
     ["send", "worker", "--project", "app", "--help", "--stdin"],
     ["send", "--to-client", "worker", "--help"],
+    ["send", "--to-client", "worker", "--wait-for-room", "--help"],
     ["send", "--to-client", "--parent", "--help"],
     ["help", "send"],
   ])("prints command help before reading the registry: %s %s %s %s %s %s", (...args) => {
@@ -49,6 +50,8 @@ describe("dure send help", () => {
 
     expect(result).toMatchObject({ status: 0, stderr: "" });
     expect(result.stdout).toContain("Usage: dure send <name> [options] [--] <text...>");
+    expect(result.stdout).toContain("--wait-for-room");
+    expect(result.stdout).toContain("in the background");
     expect(existsSync(marker)).toBe(false);
     expect(readFileSync(registry, "utf8")).toBe("invalid registry");
   });
