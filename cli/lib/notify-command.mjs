@@ -134,8 +134,9 @@ desktop and the phones.
 
 Exit 0 when the message was kept for the person, shown, or queued for a phone;
 1 when none of those (notifications off, rate limited, failed, nothing to show
-it, or an app that did not say in time whether it did: "unconfirmed"); 2 for a
-usage error; 3 when a question waits for you to read what the person decided.
+it, or an app that did not say in time whether it did: "unconfirmed", which
+may have shown it, so don't send it again); 2 for a usage error; 3 when a
+question waits for you to read what the person decided.
 --json prints the receipt: status (delivered, kept for kept with no
 notification known of, not_delivered, or rate_limited with retryAfterMs), kept
 (where the message is kept, or null with the reason in notKept), desktop.status

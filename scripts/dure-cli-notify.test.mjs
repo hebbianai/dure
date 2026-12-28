@@ -526,7 +526,8 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(await waiting.run(["hi"])).toBe(0);
     expect(waiting.appRequests).toEqual([]);
     expect(waiting.output.stdout).toBe(
-      "Kept for the person from Builder. Alert bundled in the Work summary scheduled for 13:10:00 UTC.\n");
+      "Kept for the person from Builder. Alert bundled in the Work summary scheduled for 13:10:00 UTC."
+      + " The person reads it in your conversation: don't send it again.\n");
 
     const summary = { count: 2, atMs, pending: false };
     const noApp = { ...result, summary, desktop: notSent("no_app"), phone: notSent("no_phone"),

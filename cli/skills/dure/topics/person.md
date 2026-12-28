@@ -13,15 +13,15 @@ dure notify --progress -- "Running the full check, about four minutes"
 ```
 
 Your message is kept in your conversation with the person in Work, on the
-computer and the phone, and they are notified. Their answer comes to you as a
-message after your turn. Begin with a plain sentence that says what you need:
+computer and the phone, and they are notified unless the receipt says why
+not. Their answer comes to you as a message after your turn. Begin with a plain sentence that says what you need:
 the notification shows the beginning. The conversation shows Markdown. A
 command they should run goes in a fenced code block of its own, as the exact
 text to paste, with the reason before it.
 
-Write when the person has to act or would want to know now: a decision only
-they can make, a blocker you cannot clear, the end of long work they wait
-for. Progress goes in the one quiet line of `--progress`, which is not your
+Write when the person has to act or would want to know now, once for each
+outcome: a decision only they can make, a blocker you cannot clear, the end
+of long work they wait for. Progress goes in the one quiet line of `--progress`, which is not your
 answer. Once any other message of yours was kept, your final response is not
 sent, so that message carries the whole answer. A finished turn and an
 approval prompt need nothing: Dure notifies those.
@@ -60,7 +60,8 @@ response can ask too. End it with one fenced code block marked `dure` and
 nothing after it: a line `question: TEXT` with 2 to 6 lines `- CHOICE`
 (`many: yes` for more than one) or 1 to 4 lines `field: NAME = VALUE`, and a
 line `file: PATH` for each file in your working folder, up to 10. The answer
-says which file was not sent and why. A question that asks leave, or one
+says which file was not sent and why. A block that holds anything else stays
+in your answer as text and asks nothing. A question that asks leave, or one
 with `--otherwise`, goes with `dure notify`.
 
 ## A password, a key or a code
@@ -83,9 +84,10 @@ twice.
 The receipt says what the desktop and the phone came to, and why. A message
 that was kept is in your conversation for the person to read, also when no
 app or phone could be notified: say that it was kept, and don't send it
-again. Limits, a mute and notifications that are off are the person's:
-don't retry around them, and never turn a report into a question to get past
-a limit.
+again. A message that was rate limited and not kept is sent once more after
+the time the receipt gives. A mute, notifications that are off and this
+computer's limits are the person's: don't go around them, and never turn a
+report into a question to get past a limit.
 
 ## Channels
 

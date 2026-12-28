@@ -41,9 +41,21 @@ describe("the dure notify receipt in words (#2943)", () => {
       "desktop not shown (the app could not show it), phone queued."],
     [{ status: "unconfirmed", reason: "no_answer" }, notSent("off"),
       "desktop unconfirmed (the app was told and has not said whether it showed it), "
-      + "phone not alerted (these notifications are off in Settings)."],
+      + "phone not alerted (these notifications are off in Settings). It may have been shown: don't send it again."],
   ])("says what %j and %j came to, and why", (desktop, phone, words) => {
     expect(parts(desktop, phone)).toBe(words);
+  });
+
+  it("holds back no message that Dure should have kept and didn't", () => {
+    const lost = { status: "not_delivered", alerted: false, agent: builder, kept: null, notKept: "store_unavailable",
+      desktop: { status: "unconfirmed", reason: "no_answer" }, phone: notSent("off") };
+    expect(describeNotifyReceipt(lost, { appHere: true })).not.toContain("don't send it again");
+    // A command's message is never kept: an app that took it may have shown it.
+    expect(describeNotifyReceipt({ ...lost, agent: null, notKept: "not_an_agent" }, { appHere: true }))
+      .toContain("It may have been shown: don't send it again.");
+    // Shown or queued somewhere: nothing to hold back.
+    expect(describeNotifyReceipt({ ...lost, status: "delivered", agent: null, notKept: "not_an_agent", phone: { status: "queued" } },
+      { appHere: true })).not.toContain("don't send it again");
   });
 
   it.each([
