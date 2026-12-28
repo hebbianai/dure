@@ -424,6 +424,7 @@ fn read(
         agent_id: agent_id.to_string(),
         before,
         limit,
+        person_views: None,
     };
     read_timeline(&mut served(Some(chats), BoxRoute::Local, request).as_slice()).expect("reads")
 }
@@ -486,6 +487,7 @@ fn only_this_desktops_box_is_served() {
         agent_id: "agent-1".to_string(),
         before: None,
         limit: None,
+        person_views: None,
     };
     let send = || HubRequest::AgentChatSendV1 {
         box_id: "elsewhere".to_string(),
@@ -2193,6 +2195,7 @@ fn a_cloud_agents_changes_cross_as_their_row() {
         agent_id: "agent-1".into(),
         before: None,
         limit: None,
+        person_views: None,
     };
     let permission = crate::permission::PhonePermission::always();
     let sent = answer_request(
@@ -3246,6 +3249,7 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
         agent_id: "agent-1".into(),
         before: None,
         limit: None,
+        person_views: Some(true),
     });
     let card = &shown(read_timeline(&mut timeline.as_slice()).unwrap()).pending[0];
     let AgentChatPendingKind::Permission {
@@ -3327,6 +3331,7 @@ fn a_separate_request_for_alert_answers() {
                 agent_id: "agent-1".into(),
                 before: None,
                 limit: Some(1),
+                person_views: Some(false),
             },
             &crate::permission::PhonePermission::always(),
             PhoneTakes {
@@ -3609,6 +3614,7 @@ fn watch(backend: &Arc<Scripted>, phone: &mut Phone, pace: WatchPace) {
         BoxRoute::Local,
         "agent-1",
         pace,
+        None,
     );
 }
 
@@ -3685,6 +3691,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
             route,
             agent_id,
             PACE,
+            None,
         );
         let mut reader = phone.received.as_slice();
         let event = read_watch_event(&mut reader).expect("a frame");
@@ -3790,4 +3797,136 @@ fn a_removed_phone_writes_nothing_to_a_chat() {
         assert_ne!(result.state, AgentChatActionState::Done, "{result:?}");
     }
     assert!(!backend.operations().is_empty(), "each was looked into");
+}
+
+#[test]
+fn background_timeline_reads_leave_phone_eligible_for_answer_alert() {
+    use crate::test_hub::{BOX_ID, TestHub};
+    use dure_hub_protocol::{frame, hello};
+
+    let store = Arc::new(crate::notice::NoticeStore::default());
+    let backend = backend(true, |operation, _| match operation {
+        "agent_conversation.read" => Ok(json!({
+            "schemaVersion": 1,
+            "read": { "kind": "page", "page": page(false) }
+        })),
+        other => panic!("unexpected {other}"),
+    });
+    let hub = TestHub::start({
+        let store = Arc::clone(&store);
+        let backend = Arc::clone(&backend);
+        move |services| {
+            services
+                .keeping_notices(store)
+                .serving_agent_chats(Arc::new(chats(&backend)))
+        }
+    });
+    let finished_at_ms = 0;
+
+    // Home (waiting: limit 1, failed: limit 60), alert words (limit 8), and
+    // paging older history all leave the phone eligible for a finished-answer alert.
+    for (label, before, limit, person_views) in [
+        ("home waiting read", None, Some(1), Some(false)),
+        ("home failed read", None, Some(60), Some(false)),
+        ("alert words read", None, Some(8), Some(false)),
+        ("older history page", Some(10), Some(60), Some(true)),
+    ] {
+        let mut tls = hub.ask(HubRequest::AgentChatTimelineV1 {
+            box_id: BOX_ID.to_string(),
+            agent_id: "agent-1".to_string(),
+            before,
+            limit,
+            person_views,
+        });
+        assert_eq!(
+            read_timeline(&mut tls).unwrap().outcome,
+            AgentChatTimelineOutcome::Timeline,
+            "{label}"
+        );
+        assert!(
+            store
+                .activity()
+                .quiet_devices("agent-1", finished_at_ms)
+                .is_empty(),
+            "{label} must not silence an answer alert"
+        );
+    }
+
+    // An open Chat newest-page read with person_views=true takes the phone out.
+    let mut tls = hub.ask(HubRequest::AgentChatTimelineV1 {
+        box_id: BOX_ID.to_string(),
+        agent_id: "agent-1".to_string(),
+        before: None,
+        limit: Some(60),
+        person_views: Some(true),
+    });
+    assert_eq!(
+        read_timeline(&mut tls).unwrap().outcome,
+        AgentChatTimelineOutcome::Timeline
+    );
+    assert_eq!(
+        store.activity().quiet_devices("agent-1", finished_at_ms),
+        vec![hub.phone_id()]
+    );
+
+    // An older phone omits `person_views` on the wire and keeps today's rule.
+    let older_store = Arc::new(crate::notice::NoticeStore::default());
+    let older_hub = TestHub::start({
+        let store = Arc::clone(&older_store);
+        move |services| {
+            services
+                .keeping_notices(store)
+                .serving_agent_chats(Arc::new(chats(&backend)))
+        }
+    });
+    let older_greeting = frame::encode(
+        &json!({
+            "hub_hello_version": hello::HUB_HELLO_VERSION,
+            "token": older_hub.token(),
+            "request": {
+                "kind": "agent_chat_timeline_v1",
+                "box_id": BOX_ID,
+                "agent_id": "agent-1",
+                "limit": 60,
+            }
+        }),
+        frame::MAX_HELLO_BYTES,
+    )
+    .unwrap();
+    let mut tls = older_hub.send(&older_greeting);
+    hello::read_ack(&mut tls).unwrap();
+    assert_eq!(
+        read_timeline(&mut tls).unwrap().outcome,
+        AgentChatTimelineOutcome::Timeline
+    );
+    assert_eq!(
+        older_store
+            .activity()
+            .quiet_devices("agent-1", finished_at_ms),
+        vec![older_hub.phone_id()]
+    );
+}
+
+#[test]
+fn phone_context_repeats_no_load_on_conversation_changes() {
+    use crate::agent_context::LoadChanges;
+    use dure_hub_protocol::agent_context::{AgentLoad, LoadUpdate, LongLine};
+    let load = AgentLoad {
+        can_compact: true,
+        can_handover: true,
+        handover: None,
+        line: Some(LongLine {
+            episode: "c:1".into(),
+            held_up_seconds: 3000,
+        }),
+    };
+    let mut seen = LoadChanges::default();
+    assert_eq!(seen.update(None), LoadUpdate::Same);
+    assert_eq!(
+        seen.update(Some(load.clone())),
+        LoadUpdate::Changed(Some(load.clone()))
+    );
+    assert_eq!(seen.update(Some(load)), LoadUpdate::Same);
+    assert_eq!(seen.update(None), LoadUpdate::Changed(None));
+    assert_eq!(seen.update(None), LoadUpdate::Same);
 }

@@ -165,6 +165,39 @@ describe("repository identity and patterns", () => {
 });
 
 describe("dure claim", () => {
+  it("accepts a backend agent ID beside the claim in put and list answers", async () => {
+    const claim = { ...record({ holder: "1290", branch: "topic" }), agentId: "agent-chat" };
+    const put = harness({ schemaVersion: 1, claim, recorded: true, overlaps: [] });
+    expect(await put.run("claim", ["1290", "--branch", "topic"])).toBe(0);
+    expect(put.text()).toContain("Claimed for 1290");
+    const list = harness({ schemaVersion: 1, claims: [claim], complete: true });
+    expect(await list.run("claims", [])).toBe(0);
+    expect(list.text()).toContain("1290 (branch topic)");
+  });
+
+  it("uses a Chat's agent ID only as a default holder without inventing a terminal session", async () => {
+    const environment = { DURE_AGENT_ID: "agent-chat" };
+    const run = harness({ claim: record({ holder: "agent-chat" }), recorded: true, overlaps: [] }, { environment });
+    expect(await run.run("claim", ["--issue", "1290", "--branch", "topic"])).toBe(0);
+    expect(run.body().body).toEqual({
+      schemaVersion: 1, dryRun: false,
+      claim: { repository, holder: "agent-chat", issue: "1290", branch: "topic", worktree, paths: [] },
+    });
+    const release = harness({ released: record({ holder: "agent-chat" }) }, { environment });
+    expect(await release.run("claim", ["--release"])).toBe(0);
+    expect(release.body().body).toEqual({ schemaVersion: 1, repository, holder: "agent-chat" });
+  });
+
+  it("keeps the named holder and v1 wire shape inside a managed Chat", async () => {
+    const run = harness({ claim: record({ holder: "1290" }), recorded: true, overlaps: [] }, {
+      environment: { DURE_AGENT_ID: "agent-chat", HMUX_SESSION_ID: "relay", HMUX_WORKSPACE_ID: "w" },
+    });
+    expect(await run.run("claim", ["1290", "--branch", "topic"])).toBe(0);
+    expect(run.body().body).toEqual({
+      schemaVersion: 1, dryRun: false, claim: { repository, holder: "1290", branch: "topic", paths: [] },
+    });
+  });
+
   it("claims for the current session with its branch and worktree and reports overlaps", async () => {
     const held = record({
       holder: "engine-1",

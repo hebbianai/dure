@@ -436,3 +436,149 @@ fn a_phone_reads_a_kept_notice_and_a_hub_without_notices_answers_nothing() {
     assert_eq!(read("n.unknown"), HubNoticeAnswer::gone());
     assert_eq!(read("n.2"), HubNoticeAnswer::gone(), "another phone's");
 }
+
+#[test]
+fn transcript_person_views_controls_quiet_devices() {
+    use crate::conversation::{
+        ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest,
+        QuestionAnswerRequest, Refusal, SessionRequest, TranscriptRequest,
+    };
+    use crate::permission::PhonePermission;
+    use crate::test_hub::BOX_ID;
+    use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
+    use dure_hub_protocol::conversation::{
+        ConversationCursor, HubAgentPromptResult, HubConversationImageResult,
+        HubConversationTranscriptResult, TranscriptOutcome, TranscriptParts, read_transcript,
+    };
+    use dure_hub_protocol::hello;
+    use dure_hub_protocol::watch::Changes;
+
+    struct StubConversation;
+
+    impl ConversationSink for StubConversation {
+        fn transcript(&self, request: TranscriptRequest) -> HubConversationTranscriptResult {
+            HubConversationTranscriptResult::transcript(
+                TranscriptParts {
+                    provider: "claude".to_string(),
+                    conversation_id: "conv-1".to_string(),
+                    entries: Vec::new(),
+                    tools: Vec::new(),
+                    tool_results: Vec::new(),
+                    final_response: Some("Done.".to_string()),
+                    history_complete: true,
+                    cursor: ConversationCursor {
+                        terminal_epoch: "epoch-1".to_string(),
+                        conversation_id: "conv-1".to_string(),
+                        turn_completed_count: 1,
+                        turn_open: false,
+                        runtime_revision: 1,
+                        transcript: None,
+                    },
+                },
+                request.limit,
+            )
+        }
+        fn prompt(&self, _: PromptRequest, _: &PhonePermission) -> HubAgentPromptResult {
+            unreachable!()
+        }
+        fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
+            unreachable!()
+        }
+        fn approval_answer(
+            &self,
+            _: ApprovalAnswerRequest,
+            _: &PhonePermission,
+        ) -> HubAgentPromptResult {
+            unreachable!()
+        }
+        fn question_answer(
+            &self,
+            _: QuestionAnswerRequest,
+            _: &PhonePermission,
+        ) -> HubAgentPromptResult {
+            unreachable!()
+        }
+        fn image(&self, _: ImageRequest) -> HubConversationImageResult {
+            unreachable!()
+        }
+        fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
+            unreachable!()
+        }
+    }
+
+    let store = Arc::new(crate::notice::NoticeStore::default());
+    let hub = TestHub::start({
+        let store = Arc::clone(&store);
+        move |services| {
+            services
+                .keeping_notices(store)
+                .serving_conversations(Arc::new(StubConversation))
+        }
+    });
+    let finished_at_ms = 0;
+
+    // Alert content's final_response read (person_views: Some(false)) does not quiet the phone.
+    let mut tls = hub.ask(HubRequest::ConversationTranscriptV1 {
+        box_id: BOX_ID.into(),
+        workspace_id: "ws-1".into(),
+        session_id: "sess-1".into(),
+        limit: Some(0),
+        after: None,
+        person_views: Some(false),
+    });
+    assert_eq!(
+        read_transcript(&mut tls).unwrap().outcome,
+        TranscriptOutcome::Transcript
+    );
+    assert!(
+        store
+            .activity()
+            .quiet_devices("sess-1", finished_at_ms)
+            .is_empty()
+    );
+
+    // Opening the Chat tab (person_views: Some(true)) marks the phone quiet.
+    let mut tls = hub.ask(HubRequest::ConversationTranscriptV1 {
+        box_id: BOX_ID.into(),
+        workspace_id: "ws-1".into(),
+        session_id: "sess-1".into(),
+        limit: Some(50),
+        after: None,
+        person_views: Some(true),
+    });
+    assert_eq!(
+        read_transcript(&mut tls).unwrap().outcome,
+        TranscriptOutcome::Transcript
+    );
+    assert_eq!(
+        store.activity().quiet_devices("sess-1", finished_at_ms),
+        vec![hub.phone_id()]
+    );
+
+    // An older phone omits `person_views` and keeps today's rule.
+    let older_greeting = frame::encode(
+        &serde_json::json!({
+            "hub_hello_version": hello::HUB_HELLO_VERSION,
+            "token": hub.token(),
+            "request": {
+                "kind": "conversation_transcript_v1",
+                "box_id": BOX_ID,
+                "workspace_id": "ws-1",
+                "session_id": "sess-older",
+                "limit": 50,
+            }
+        }),
+        frame::MAX_HELLO_BYTES,
+    )
+    .unwrap();
+    let mut tls = hub.send(&older_greeting);
+    hello::read_ack(&mut tls).unwrap();
+    assert_eq!(
+        read_transcript(&mut tls).unwrap().outcome,
+        TranscriptOutcome::Transcript
+    );
+    assert_eq!(
+        store.activity().quiet_devices("sess-older", finished_at_ms),
+        vec![hub.phone_id()]
+    );
+}

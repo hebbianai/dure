@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::DomainStoreErrorV1;
+use crate::{AgentIdV1, DomainStoreErrorV1};
 
 pub const WORK_CLAIM_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_WORK_CLAIM_PATHS_V1: usize = 32;
@@ -84,6 +84,9 @@ impl WorkClaimV1 {
 pub struct WorkClaimRecordV1 {
     pub schema_version: u16,
     pub claim: WorkClaimV1,
+    /// Present in answers only when the backend verified the caller's process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentIdV1>,
     pub claimed_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -340,8 +343,28 @@ mod tests {
         WorkClaimRecordV1 {
             schema_version: WORK_CLAIM_SCHEMA_VERSION_V1,
             claim,
+            agent_id: None,
             claimed_at_ms: 1,
             updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn work_claim_answers_only_name_a_proven_agent() {
+        let old = serde_json::to_value(held(claim("holder"))).unwrap();
+        assert!(old.get("agentId").is_none());
+        for agent in [
+            None,
+            Some(serde_json::Value::Null),
+            Some(serde_json::json!("chat")),
+        ] {
+            let mut row = old.clone();
+            if let Some(agent) = agent {
+                row["agentId"] = agent;
+            }
+            let record: WorkClaimRecordV1 = serde_json::from_value(row.clone()).unwrap();
+            let expected = if row["agentId"].is_null() { &old } else { &row };
+            assert_eq!(&serde_json::to_value(record).unwrap(), expected);
         }
     }
 

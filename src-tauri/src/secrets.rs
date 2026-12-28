@@ -32,6 +32,15 @@ impl SecretId {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn entry(id: &SecretId) -> Result<crate::keystore::linux::Entry<'_>, String> {
+    Ok(crate::keystore::linux::Entry::new(
+        SSH_SECRET_SERVICE,
+        id.as_str(),
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
 fn entry(id: &SecretId) -> Result<keyring::Entry, String> {
     keyring::Entry::new(SSH_SECRET_SERVICE, id.as_str())
         .map_err(|error| format!("open system credential store: {error}"))
