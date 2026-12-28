@@ -1456,13 +1456,15 @@ pub(super) async fn validate_replay(
             && transition.intent.source_stop_policy != body.source_stop_policy)
         || !execution_matches
         || !names_target_provider(body, &transition.intent)
-        // A move stores the launch it picked (#2857) or the one the
-        // conversation last ran on (#1925), which its request asks for only in
-        // part.
-        || if transition.intent.moves_provider()
-            || super::session_settings::enters_chat(&transition.intent)
-        {
+        // A move stores the launch it picked (#2857), which its request asks
+        // for only in part. One into Chat that names none stores the one the
+        // conversation last ran on (#1925).
+        || if transition.intent.moves_provider() {
             !asks_admitted_launch(body, &transition.intent)
+        } else if body.target_launch_selection.is_none()
+            && super::session_settings::enters_chat(&transition.intent)
+        {
+            false
         } else {
             transition.intent.target_launch_selection != body.target_launch_selection
         }

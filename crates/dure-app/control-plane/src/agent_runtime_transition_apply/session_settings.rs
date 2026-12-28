@@ -73,7 +73,7 @@ pub(super) async fn with_recorded_chat_selection(
     state: &ServiceState,
     intent: AgentRuntimeTransitionIntentV1,
 ) -> AgentRuntimeTransitionIntentV1 {
-    if !enters_chat(&intent) {
+    if !enters_chat(&intent) || intent.target_launch_selection.is_some() {
         return intent;
     }
     let source = &intent.source;
