@@ -17,7 +17,7 @@ use std::{
 
 use crate::{
     ConversationTurnRole, MAX_TRANSCRIPT_DISCOVERY_ENTRIES, MAX_TRANSCRIPT_SOURCE_BYTES,
-    TranscriptFile, bounded_prefix, mtime, safe_id, text_content,
+    TranscriptFile, bounded_prefix, modified_at, safe_id, text_content,
 };
 
 /// The longest session header a lookup reads, as the Pi Chat runtime does.
@@ -80,7 +80,7 @@ pub fn find_pi_conversation(sessions: &Path, conversation_id: &str) -> Option<Pa
     }
     let suffix = format!("_{conversation_id}.jsonl");
     let mut inspected = 0;
-    let mut newest: Option<(u64, PathBuf)> = None;
+    let mut newest: Option<(std::time::Duration, PathBuf)> = None;
     let mut directories = vec![sessions.to_path_buf()];
     let mut index = 0;
     while let Some(directory) = directories.get(index).cloned() {
@@ -110,7 +110,7 @@ pub fn find_pi_conversation(sessions: &Path, conversation_id: &str) -> Option<Pa
             {
                 continue;
             }
-            let modified = mtime(&path);
+            let modified = modified_at(&path);
             if newest
                 .as_ref()
                 .is_none_or(|(current, _)| modified > *current)
