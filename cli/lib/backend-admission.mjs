@@ -33,16 +33,20 @@ function stillRefused(error, refusal, pauses) {
  * refusal says how long it lasted. A refusal at admission ran nothing, so a
  * request that changes something may be sent again as well, when its
  * operation answers these codes only there and never after it acted. */
-export async function requestPastAdmission(request, { pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep } = {}) {
+export async function requestPastAdmission(request, {
+  pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep, canRetry = () => true,
+} = {}) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await request();
     } catch (error) {
       const refusal = backendRefusalCode(error);
-      if (!BACKEND_ADMISSION_REFUSALS.has(refusal)) throw error;
+      if (!BACKEND_ADMISSION_REFUSALS.has(refusal) || !canRetry(refusal)) throw error;
       if (attempt === pauses.length) throw stillRefused(error, refusal, pauses);
+      if (!canRetry(refusal, pauses[attempt])) throw error;
+      await pause(pauses[attempt]);
+      if (!canRetry(refusal)) throw error;
     }
-    await pause(pauses[attempt]);
   }
 }
 
@@ -187,4 +191,23 @@ export async function readPastBackendSwitch(
       }
     }
   }
+}
+
+// These operations report backend_busy only from admit_request, before
+// dispatch. Retry that one request with its original ID, never the switch.
+const SWITCH_ADMISSION = new Set(["agent_spawn.list", "agent_runtime.projection.inspect",
+  "provider_recovery.get", "agent_runtime.transition"]);
+
+export function switchAdmissionRequest(requestOnce, { pause, signal, now = Date.now }) {
+  return (profile, request, options) => {
+    if (!SWITCH_ADMISSION.has(request.operation)) return requestOnce(profile, request, options);
+    // Admission time comes out of the change's own deadline. A retry
+    // must never leave a switch that can apply after the promised wait.
+    const atRest = request.body?.atRest;
+    const deadline = atRest?.withinMs ? now() + atRest.withinMs : undefined;
+    const remaining = () => deadline === undefined ? Infinity : deadline - now();
+    return requestPastAdmission(() => requestOnce(profile, deadline === undefined ? request : {
+      ...request, body: { ...request.body, atRest: { ...atRest, withinMs: Math.max(1, remaining()) } },
+    }, options), { pause, canRetry: (code, ms = 0) => code === "backend_busy" && !signal?.aborted && remaining() > ms });
+  };
 }

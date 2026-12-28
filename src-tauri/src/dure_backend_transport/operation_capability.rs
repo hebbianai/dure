@@ -147,8 +147,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
-    // Accounts of other providers an agent goes on with at a limit (#2857);
-    // such a backend has the two below too. The first match wins.
+    // Accounts of other providers an agent goes on with at a limit (#2857):
+    // terminal agents, then Chats. A backend with one of these also has those
+    // below it. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("terminalsGoOnWith").is_some(),
+        capability: "account_recovery.terminals_go_on_with.v1",
+    },
     BodyCapability {
         operations: &["provider_recovery.put"],
         applies: |body| body.get("goOnWith").is_some(),
@@ -1183,6 +1189,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_selection_is_asked_only_with_its_hint_and_only_of_a_backend_that_has_it() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use dure_phone_hub::agent_chat::{ChatHint, SELECTION_CAPABILITY};
+        use serde_json::json;
+
+        let body = json!({});
+        for (name, hint, asks) in [
+            ("agent_conversation.read", Some(ChatHint::Selection), true),
+            ("agent_conversation.read", None, false),
+            (
+                "agent_conversation.inspect",
+                Some(ChatHint::Selection),
+                false,
+            ),
+        ] {
+            let mut operation = SupportedOperation::parse(name, &body).unwrap();
+            operation.hint = hint;
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            let capabilities = &mut selected.profile.expected.capabilities;
+            capabilities.push(operation.capability.into());
+            let older = operation.required(&selected, &body).unwrap();
+            assert!(!older.contains(&SELECTION_CAPABILITY), "{name}");
+            selected
+                .profile
+                .expected
+                .capabilities
+                .push(SELECTION_CAPABILITY.into());
+            let mut expected = older;
+            if asks {
+                expected.push(SELECTION_CAPABILITY);
+            }
+            assert_eq!(
+                operation.required(&selected, &body).unwrap(),
+                expected,
+                "{name} {hint:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn provider_suggestion_and_start_require_their_own_capabilities() {
         use super::super::{ProfileEndpoint, SupportedOperation};
         use dure_backend_client::test_support::ssh_selected;
@@ -1523,6 +1574,13 @@ mod tests {
                 &serde_json::json!({"continueAfterReset": true, "groups": [], "goOnWith": []})
             ),
             Some("account_recovery.go_on_with.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"groups": [], "goOnWith": [], "terminalsGoOnWith": []})
+            ),
+            Some("account_recovery.terminals_go_on_with.v1")
         );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {

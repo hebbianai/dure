@@ -1,0 +1,15 @@
+────────────────────────────────────────────────────────────────────────────────
+
+● Color | ◯ Review
+
+Which color?
+
+❯ 1. Red
+     Red option
+  2. Blue
+     Blue option
+  3. Green
+     Green option
+  4. Yellow
+     Yellow option
+  5. Type something...

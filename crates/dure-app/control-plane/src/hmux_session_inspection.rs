@@ -254,7 +254,7 @@ impl HmuxSessionInspection {
     /// When the pending question, approval or error began, where the Host
     /// says it.
     pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
-        self.agent_runtime_state.as_ref()?.attention_since_unix_ms
+        self.agent_runtime_state.as_ref()?.attention_since_unix_ms()
     }
 
     /// Whether the provider is stopped at its sign-in now, whatever else is
@@ -398,9 +398,14 @@ impl HmuxSessionInspection {
     /// Host negotiated, and no typed input is pending. Recovery acts on that
     /// reason, and the Host admits a fenced stop there.
     pub(crate) fn settled_turn_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
-        if self.controller_input_pending != Some(false) {
-            return None;
-        }
+        self.turn_failure_beside_text()
+            .filter(|_| self.controller_input_pending == Some(false))
+    }
+
+    /// [`Self::settled_turn_failure`], whatever stands unsent in the terminal:
+    /// nothing may stop or type there, but a move that waits for that text
+    /// still has its failure (#2857).
+    pub(crate) fn turn_failure_beside_text(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
         let (reason, capability) = self.agent_runtime_state.as_ref()?.settled_reason()?;
         self.supports(capability).then_some(reason)
     }
@@ -934,6 +939,11 @@ impl AgentRuntimeState {
         self.turn_failure
             .as_deref()
             .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
+    }
+
+    /// See [`HmuxSessionInspection::attention_since_unix_ms`].
+    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
+        self.attention_since_unix_ms
     }
 
     /// Why the provider's turn cannot go on without someone, from the

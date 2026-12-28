@@ -6,6 +6,7 @@ import { type DraftPlace, draftAt, useComposerDrafts, writeFirstPlace } from "@/
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
 import { writeFirst } from "@/lib/work/writeFirst";
+import { currentWorkTerminal, writeWorkTerminal } from "@/lib/work/writeWorkTerminal";
 import type { ComposerSent } from "@/lib/team/composerSend";
 
 export { writeFirstPlace };
@@ -27,7 +28,10 @@ export async function sendWriteFirstDraft(
 	const { body, files, sending } = draftAt(useComposerDrafts.getState(), place);
 	if (sending || (!body.trim() && files.length === 0)) return undefined;
 	change(place, () => ({ sending: true, notice: undefined }));
-	const outcome = await writeFirst(list, to, body, crypto.randomUUID(), files);
+	const terminal = currentWorkTerminal(to);
+	const outcome = terminal
+		? await writeWorkTerminal(terminal, body, files)
+		: await writeFirst(list, to, body, crypto.randomUUID(), files);
 	const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
 	change(place, (now) => ({
 		sending: false,

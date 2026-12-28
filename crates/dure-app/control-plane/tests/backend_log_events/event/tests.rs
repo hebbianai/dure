@@ -1,4 +1,6 @@
-use super::*;
+use crate::support::backend_log::event::*;
+use serde_json::Value;
+use std::time::Duration;
 
 /// Compiles only while none of these is a [`LogField`]: with one, `probe`
 /// would be there twice, and the call could not choose. A new type made

@@ -57,10 +57,10 @@ impl std::error::Error for ClaudeSdkHostSupervisorError {}
 
 #[derive(Clone)]
 pub struct ClaudeSdkHostLease {
-    pub(super) capability: String,
-    pub(super) endpoint: PathBuf,
-    pub(super) host_generation: String,
-    pub(super) process_id: u32,
+    pub(crate) capability: String,
+    pub(crate) endpoint: PathBuf,
+    pub(crate) host_generation: String,
+    pub(crate) process_id: u32,
 }
 
 impl ClaudeSdkHostLease {
@@ -124,13 +124,13 @@ pub struct ClaudeSdkHostPredecessors {
 
 /// Builds before leases were keyed published their host under this one name,
 /// and adopt whatever live host it names for every Query. It is only read.
-const LEGACY_RECORD: &str = "current-host.json";
+pub(crate) const LEGACY_RECORD: &str = "current-host.json";
 const RECORD_PREFIX: &str = "host-";
 const RECORD_SUFFIX: &str = ".json";
 
 /// The lease a build publishes its host under. Keying it by the build keeps
 /// one build from adopting a host another build launched.
-pub(super) fn record_name(launch_identity: &str) -> String {
+pub(crate) fn record_name(launch_identity: &str) -> String {
     format!("{RECORD_PREFIX}{launch_identity}{RECORD_SUFFIX}")
 }
 
@@ -148,7 +148,7 @@ fn is_record_name(name: &str) -> bool {
 /// The OS generation proves absence before a successor may be published.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct PublishedHost {
+pub(crate) struct PublishedHost {
     schema_version: u32,
     capability: String,
     endpoint: PathBuf,
@@ -203,7 +203,7 @@ pub(super) fn process_is_live(
 }
 
 /// Serializes only discovery/spawn publication, never conversation work.
-pub(super) struct HostLaunchLock {
+pub(crate) struct HostLaunchLock {
     _file: File,
     root: PathBuf,
 }
@@ -351,78 +351,4 @@ fn owner_file(file: &File) -> Result<(), ClaudeSdkHostSupervisorError> {
         return Err(ClaudeSdkHostSupervisorError::contract("host_lease_unsafe"));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hmux_client::exact_local_process_generation;
-
-    fn fixture(root: &Path) -> PublishedHost {
-        let process = exact_local_process_generation(std::process::id()).unwrap();
-        let runtime_directory = root.join("ch.0123456789abcdef");
-        PublishedHost::new(
-            ClaudeSdkHostLease {
-                capability: "a".repeat(64),
-                endpoint: endpoint_in(root, "ch.0123456789abcdef", "host.sock"),
-                host_generation: "independent-host-generation".into(),
-                process_id: process.process_id,
-            },
-            process,
-            runtime_directory,
-        )
-    }
-
-    const RECORD: &str = "host-0123456789abcdef.json";
-
-    #[test]
-    fn private_lease_round_trips_one_exact_native_generation() {
-        let root = tempfile::tempdir().unwrap();
-        let lock = HostLaunchLock::acquire(root.path()).unwrap();
-        let original = fixture(root.path());
-        lock.publish(RECORD, &original).unwrap();
-        let adopted = lock.read(RECORD, root.path()).unwrap().unwrap();
-        assert!(adopted.live().unwrap());
-        assert_eq!(adopted.process, original.process);
-        assert_eq!(adopted.lease().capability(), original.lease().capability());
-        assert!(!format!("{:?}", adopted.lease()).contains(&"a".repeat(64)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unsafe_or_retargeted_lease_never_becomes_an_adopted_handle() {
-        let root = tempfile::tempdir().unwrap();
-        let lock = HostLaunchLock::acquire(root.path()).unwrap();
-        lock.publish(RECORD, &fixture(root.path())).unwrap();
-        assert!(
-            lock.read(RECORD, &root.path().join("another-backend"))
-                .is_err()
-        );
-        let path = root.path().join(RECORD);
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(lock.read(RECORD, root.path()).is_err());
-        fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(root.path().join("missing"), &path).unwrap();
-        assert!(lock.read(RECORD, root.path()).is_err());
-    }
-
-    #[test]
-    fn records_name_each_builds_lease_and_the_legacy_one_only() {
-        let root = tempfile::tempdir().unwrap();
-        let lock = HostLaunchLock::acquire(root.path()).unwrap();
-        lock.publish(RECORD, &fixture(root.path())).unwrap();
-        lock.publish(LEGACY_RECORD, &fixture(root.path())).unwrap();
-        for unrelated in ["host-stderr.log", "host-short.json", ".host-0123.json.tmp"] {
-            fs::write(root.path().join(unrelated), b"").unwrap();
-        }
-        assert_eq!(
-            lock.records().unwrap(),
-            vec![LEGACY_RECORD.to_owned(), RECORD.to_owned()]
-        );
-        assert_eq!(record_name("0123456789abcdef"), RECORD);
-        lock.remove(RECORD).unwrap();
-        lock.remove(RECORD).unwrap();
-        assert_eq!(lock.records().unwrap(), vec![LEGACY_RECORD.to_owned()]);
-    }
 }

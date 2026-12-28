@@ -25,6 +25,9 @@ import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import "./toast.css";
 
+/** How long a plain report stays up: the desktop toast's own clock. */
+export const REPORT_MS = 2500;
+
 type ToastTone = "neutral" | "destructive";
 
 export interface Notice {
