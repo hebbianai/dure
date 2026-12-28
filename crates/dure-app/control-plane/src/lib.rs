@@ -221,6 +221,7 @@ mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
 mod timeline_turns;
+mod wall_clock;
 mod work_claim;
 mod workspace_git;
 
@@ -232,7 +233,6 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_orchestration::contract::{
     AnswerDecisionReceipt, AnswerDecisionRequest, CompleteDispatchRequest, CreateRunRequest,
@@ -295,6 +295,7 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
 use project_catalog::{register_project, valid_project_id, valid_project_path};
+use wall_clock::now_ms;
 mod control_plane_build_identity;
 mod provider_extension;
 pub use provider_extension::provider_runtime_integration_status;
@@ -1303,14 +1304,6 @@ impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for Ba
             None => refused,
         }
     }
-}
-
-fn now_ms() -> Result<i64, ControlPlaneError> {
-    let value = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ControlPlaneError::Invalid("system clock is before the Unix epoch"))?
-        .as_millis();
-    i64::try_from(value).map_err(|_| ControlPlaneError::Invalid("system clock is out of range"))
 }
 
 /// A moment as the text Dure writes for an agent names it.
