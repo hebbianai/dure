@@ -251,6 +251,20 @@ describe("the menu of a Work row (#2965)", () => {
 		expect(named("far").textContent).not.toContain(t("work.conversations.unread", { count: 1 }));
 	});
 
+	it("keeps the unread reminder when there is no room to open the row beside another", () => {
+		mocks.rows = [row("mine", true), row("other", true)];
+		render(<WorkConversationList />);
+		fireEvent.click(named("mine"));
+		act(() => useWorkConversationStore.getState().fits(1));
+		fireEvent.contextMenu(named("other"));
+		fireEvent.click(screen.getByText(t("work.row.markUnread")));
+		const unread = t("work.conversations.unread", { count: 1 });
+		expect(named("other").textContent).toContain(unread);
+		fireEvent.click(named("other"), { ctrlKey: true });
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["mine"], selected: "mine" });
+		expect(named("other").textContent).toContain(unread);
+	});
+
 	it("offers nothing beside where there is no room: the entry says so, and the platform's key opens nothing", () => {
 		mocks.rows = [row("mine", true), row("other", true)];
 		render(<WorkConversationList />);

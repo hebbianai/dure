@@ -347,6 +347,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.authenticationFailed": "ターン失敗: このアカウントのサインインは無効になりました。",
 	"agents.chat.turnFailure.contextWindowExceeded": "ターン失敗: 会話がモデルのコンテキストウィンドウを超えています。",
 	"agents.chat.turnFailure.providerError": "ターン失敗: プロバイダーがエラーを報告しました。",
+	"agents.chat.turnFailure.sendAgainIfUnanswered": "エージェントが返答していなければ、もう一度送信してください。",
+	"agents.chat.turnFailure.writeAgainIfUnanswered": "エージェントが返答していなければ、もう一度書いて送信してください。",
 	"agents.chat.turnFailure.modelUnavailable": "ターン失敗: 選択したモデルは利用できません。",
 	"agents.chat.turnFailure.requestRejected": "ターン失敗: プロバイダーがリクエストを拒否しました。",
 	"agents.chat.turnFailure.providerUnavailable": "ターン失敗: プロバイダーは現在利用できません。",

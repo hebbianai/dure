@@ -7,6 +7,12 @@ const BAR = "flex w-full min-w-0 rounded-lg border px-3 py-2 text-foreground";
 const TONE = {
 	attention: "border-status-warn/45 bg-status-warn/12",
 	danger: "border-status-error/45 bg-status-error/12",
+	neutral: "border-border bg-muted/50",
+} as const;
+const SIGN = {
+	attention: "text-status-warn",
+	danger: "text-status-error",
+	neutral: "text-muted-foreground",
 } as const;
 const BUTTON =
 	"group/agent-wait cursor-pointer text-left transition-colors hover:border-status-warn/65 hover:bg-status-warn/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-warn/50";
@@ -62,7 +68,7 @@ export function WaitBar({
 				className={cn(
 					"shrink-0",
 					inTranscript ? "h-[1lh] w-[1.15em]" : "size-4",
-					tone === "danger" ? "text-status-error" : "text-status-warn",
+					SIGN[tone],
 				)}
 			/>
 			{children}

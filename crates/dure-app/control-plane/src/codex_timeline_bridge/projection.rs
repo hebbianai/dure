@@ -207,6 +207,10 @@ pub(super) struct CodexTimelineProjection {
     pub(super) compacting: Option<String>,
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
+    /// The starts of Dure's that Codex has not answered, or whose answer was
+    /// lost. Codex reports no acceptance: it has the message once its history
+    /// or an event names it.
+    pub(super) unanswered: BTreeSet<AgentClientMessageIdV1>,
     pub(super) text: BTreeMap<String, ProjectedText>,
     /// The answer that a page's running turn ended with. Its own end may
     /// never be told: the backend before this one can have taken that message
