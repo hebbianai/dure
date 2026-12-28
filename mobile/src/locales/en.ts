@@ -840,6 +840,7 @@ export const en: Record<string, string> = {
   "work.search.scopes": "Search in",
   "work.search.rows": "Conversations",
   "work.conversations.yours": "You: {text}",
+  "work.conversations.noMatches": "No matching agents or messages",
   "work.search.messages": "Messages",
   "work.search.searching": "Searching messages…",
   "work.search.old": "{computer} needs a Dure update before its messages can be searched.",

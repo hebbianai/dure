@@ -1640,7 +1640,7 @@ describe("Search", () => {
     expect(screen.querySelector<HTMLInputElement>(".work-search__input")?.maxLength).toBe(80);
   });
 
-  it("shows an empty search together with every computer it missed", () => {
+  it("shows an empty search together with every computer it missed, without a zero-matches heading", () => {
     const missed = [
       { computer: "Workshop", why: "unreachable" },
       { computer: "Studio", why: "old" },
@@ -1651,9 +1651,32 @@ describe("Search", () => {
       messages: { look: (_, show) => show({ hits: [], pending: false, more: false, missed }), stop: vi.fn() },
     }, noActions, NOW);
     const results = screen.querySelector(".work-results")!;
-    expect(results.querySelector(".work-search__none")?.textContent).toBe(t("work.search.none"));
+    expect(results.querySelector(".work-heading")).toBeNull();
+    expect(results.querySelector(".work-search__none")?.textContent).toBe(t("work.conversations.noMatches"));
     expect([...results.querySelectorAll("[role=status]")].map((line) => line.textContent))
       .toEqual(missed.map(({ computer, why }) => t(`work.search.${why}`, { computer })));
+  });
+
+  it("uses the Conversations heading alongside Messages when message search is active", () => {
+    const row = said("other", "Done", 1, {
+      with: [{ principal: "other", kind: "agent", name: "review" }],
+    });
+    const hit = {
+      talk: { key: recentKey("h1", row.conversation), row, source: inbox([row])[0] },
+      message: { id: "m1", conversation: row.conversation, seq: 1, author: "other", body: "Fixed billing timeout.", mentions: [], clientId: "post", createdAtMs: NOW, replies: 0 },
+    };
+    const screen = renderHomeScreen({
+      ...both({ query: "billing" }),
+      messages: { look: (_, show) => show({ hits: [hit], pending: false, more: false, missed: [] }), stop: vi.fn() },
+    }, noActions, NOW);
+    const headings = [...screen.querySelectorAll(".work-results .group-heading")].map((h) => [
+      h.firstElementChild?.textContent,
+      h.querySelector(".group-heading__count")?.textContent,
+    ]);
+    expect(headings).toEqual([
+      [t("work.search.rows"), "1"],
+      [t("work.search.messages"), "1"],
+    ]);
   });
 
   it("offers to narrow a search only while matching messages are visible in the scope", () => {
@@ -1670,7 +1693,7 @@ describe("Search", () => {
     }, noActions, NOW).querySelector(".work-results")!.textContent;
     expect(results(false)).toContain(t("work.search.more"));
     const empty = results(true);
-    expect(empty).toContain(t("work.search.none"));
+    expect(empty).toContain(t("work.conversations.noMatches"));
     expect(empty).not.toContain(t("work.search.more"));
   });
 

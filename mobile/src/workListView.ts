@@ -612,19 +612,22 @@ export function renderSearchResults(
 	const found = searchWork(model.list, search);
 	const heading = element("div", "work-heading");
 	const typed = search.query.trim() !== "";
+	const rowsOnly = typed && !messages;
 	heading.append(
 		groupHeading(
-			typed
+			rowsOnly
 				? t(found.length === 1 ? "work.search.matches.one" : "work.search.matches.other", { n: found.length })
 				: t("work.search.rows"),
-			typed ? undefined : found.length,
+			rowsOnly ? undefined : found.length,
 		),
 	);
 	const rows = found.length ? [heading, renderWorkRows("found", found, model, actions)] : [];
 	const matches = messages?.hits.length ? messageRows(messages.hits, search, model, actions) : [];
 	rows.push(...matches);
-	if (!rows.length && !messages?.pending)
-		rows.push(heading, element("p", "work-search__none", t("work.search.none")));
+	if (!rows.length && !messages?.pending) {
+		if (typed && messages) rows.push(element("p", "work-search__none", t("work.conversations.noMatches")));
+		else rows.push(heading, element("p", "work-search__none", t("work.search.none")));
+	}
 	const status = (words: string) => {
 		const line = element("p", "work-search__none", words);
 		line.setAttribute("role", "status");

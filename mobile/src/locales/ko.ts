@@ -499,6 +499,7 @@ export const ko: Record<string, string> = {
   "work.search.scopes": "검색 범위",
   "work.search.rows": "대화",
   "work.conversations.yours": "나: {text}",
+  "work.conversations.noMatches": "일치하는 에이전트나 메시지가 없습니다",
   "work.search.messages": "메시지",
   "work.search.searching": "메시지 검색 중…",
   "work.search.old": "{computer}: Dure를 업데이트해야 메시지를 검색할 수 있습니다.",
