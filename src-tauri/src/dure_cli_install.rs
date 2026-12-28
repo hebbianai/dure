@@ -496,6 +496,12 @@ fn channel_install_root(channel: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// The folder that holds the channel's `dure` on Windows.
+#[cfg(windows)]
+pub(crate) fn command_folder(channel: &str, home: &Path) -> PathBuf {
+    channel_install_root(channel, home).join("bin")
+}
+
 fn canonicalize_optional(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
     match dunce::canonicalize(path) {
         Ok(path) => Ok(Some(path)),

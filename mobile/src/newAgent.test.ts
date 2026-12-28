@@ -33,6 +33,20 @@ const result = (value: NewResult): NewAnswer<NewResult> => ({
 });
 
 describe("New attempt recovery", () => {
+	it("keeps Reports to separate from who started the worker", () => {
+		const { input } = freezeNew(
+			{
+				hubId: "computer",
+				note: "Release notes",
+				place: { kind: "no_project" },
+				parentClaim: { agentId: "lead" },
+			},
+			"press-reports-to",
+		);
+		expect(input.parentClaim).toEqual({ agentId: "lead" });
+		expect(input).not.toHaveProperty("startedByAgent");
+	});
+
 	it("keeps the key and every input across a lost response and an app restart", async () => {
 		localStorage.clear();
 		const draft = {
