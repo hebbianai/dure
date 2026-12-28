@@ -104,6 +104,13 @@ pub struct HubHello {
     /// Sent with a chat timeline request; older hubs ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_cloud_changes: bool,
+    /// This app says of a message in a Chat that its sender deleted it
+    /// ([`crate::agent_chat::AgentChatItem::MessageDeleted`]). Without it the
+    /// row stays out of the timeline, for the same reason: an older phone
+    /// reads no answer behind a row it doesn't know. Sent with a chat
+    /// timeline request; older hubs ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_deleted_messages: bool,
     /// This app answers a Chat's request from its alert, so a timeline tells
     /// it which conversation the request is in. Absent on older phones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -980,6 +987,7 @@ impl std::fmt::Debug for HubHello {
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
             .field("shows_cloud_changes", &self.shows_cloud_changes)
+            .field("shows_deleted_messages", &self.shows_deleted_messages)
             .field("answers_chat_alerts", &self.answers_chat_alerts)
             .finish()
     }
@@ -1045,7 +1053,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
 /// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`])
 /// and, for a timeline, that it shows a cloud agent's changes
-/// ([`HubHello::shows_cloud_changes`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
+/// ([`HubHello::shows_cloud_changes`]), says which messages were deleted
+/// ([`HubHello::shows_deleted_messages`]) and answers alerts ([`HubHello::answers_chat_alerts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true)
 }
@@ -1066,6 +1075,8 @@ fn encode_greeting(
                         | HubRequest::AgentChatAlertAnswerV1 { .. }
                 ),
             shows_cloud_changes: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
+            shows_deleted_messages: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             answers_chat_alerts: from_the_phone_app
                 && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
@@ -1179,7 +1190,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_phone_that_reads_a_timeline_says_it_draws_cloud_changes() {
+    fn only_a_phone_that_reads_a_timeline_says_which_rows_it_draws() {
         for request in agent_chat_requests() {
             let reads = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
             let phone = encode_phone_hello_for("token", request.clone()).unwrap();
@@ -1187,8 +1198,10 @@ mod tests {
             for (frame, says) in [(old, false), (phone, reads)] {
                 let hello = read_hello(&mut frame.as_slice()).unwrap();
                 assert_eq!(hello.shows_cloud_changes, says);
+                assert_eq!(hello.shows_deleted_messages, says);
                 let wire = serde_json::to_value(hello).unwrap();
                 assert_eq!(wire.get("shows_cloud_changes").is_some(), says);
+                assert_eq!(wire.get("shows_deleted_messages").is_some(), says);
             }
         }
     }
@@ -2207,6 +2220,7 @@ mod tests {
                 tells_held_hosts: false,
                 shows_chat_diffs: false,
                 shows_cloud_changes: false,
+                shows_deleted_messages: false,
                 answers_chat_alerts: false,
             },
             MAX_HELLO_BYTES,
@@ -2254,6 +2268,7 @@ mod tests {
             tells_held_hosts: true,
             shows_chat_diffs: false,
             shows_cloud_changes: false,
+            shows_deleted_messages: false,
             answers_chat_alerts: false,
         };
         let rendered = format!("{hello:?}");

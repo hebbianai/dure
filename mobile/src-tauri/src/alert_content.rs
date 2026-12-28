@@ -270,6 +270,7 @@ fn is_trailing_chat_meta(item: &AgentChatItem) -> bool {
         AgentChatItem::ConversationSummary { .. }
             | AgentChatItem::SkippedHooks { .. }
             | AgentChatItem::CloudChanges { .. }
+            | AgentChatItem::MessageDeleted { .. }
             | AgentChatItem::Status {
                 state: AgentChatStatus::SessionExited,
                 ..
@@ -381,17 +382,25 @@ fn is_provider_failure_cause(item: &AgentChatItem, prompt: &str) -> bool {
 }
 
 fn is_dure_unconfirmed_row(item: &AgentChatItem, prompt: &str) -> bool {
-    matches!(
-        item,
+    match item {
         AgentChatItem::Error {
             code: Some(code),
             message,
             client_message_id: Some(id),
             ..
-        } if id == prompt
-            && code == DELIVERY_UNCONFIRMED_CODE
-            && message == DELIVERY_UNCONFIRMED_WORDS
-    )
+        } => {
+            id == prompt
+                && code == DELIVERY_UNCONFIRMED_CODE
+                && message == DELIVERY_UNCONFIRMED_WORDS
+        }
+        // The message was deleted since, and the row reads so (#5097).
+        AgentChatItem::MessageDeleted {
+            client_message_id,
+            unconfirmed: true,
+            ..
+        } => client_message_id == prompt,
+        _ => false,
+    }
 }
 
 /// The notice `notice` as the computer that keeps it answers, asked by its
@@ -1903,6 +1912,28 @@ pub(super) mod tests {
         chat_alert("done", timeline(finished("Fixed.")), Some("Fixed."));
     }
 
+    /// A message its sender deleted crosses without its words (#5097). The
+    /// turn it opened ended without an answer, and the one before it is not
+    /// that turn's.
+    #[test]
+    fn chat_turn_a_deleted_message_opened_says_no_earlier_answer() {
+        let page = timeline(json!({"items": [
+            {"sequence": 1, "kind": "message", "role": "agent", "text": "An older answer"},
+            {"sequence": 3, "kind": "message", "role": "user", "text": "", "client_message_id": "m-1"},
+        ]}));
+        chat_alert("done", page, None);
+    }
+
+    #[test]
+    fn chat_answer_stands_before_a_row_that_says_a_message_was_deleted() {
+        let mut page = finished("Fixed the login");
+        page["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "message_deleted", "sequence": 9, "client_message_id": "m-1"}));
+        chat_alert("done", timeline(page), Some("Fixed the login"));
+    }
+
     #[test]
     fn chat_finished_answer_survives_a_summary_or_session_exit() {
         let page = timeline(json!({"items": [
@@ -2194,6 +2225,20 @@ pub(super) mod tests {
             "Delivery not confirmed",
             Duration::ZERO,
             Some("exited"),
+            en,
+        );
+        // The message was deleted since (#5097): its rows read so, and the
+        // turn still failed because nobody confirmed it.
+        let mut deleted = unconfirmed_page();
+        let items = deleted["items"].as_array_mut().unwrap();
+        items[0]["text"] = "".into();
+        items[1] = json!({"sequence": 5, "kind": "message_deleted", "client_message_id": "m-1", "unconfirmed": true});
+        items.push(json!({"sequence": 7, "kind": "message_deleted", "client_message_id": "m-1"}));
+        check_chat_failure(
+            timeline(deleted),
+            "Delivery not confirmed",
+            Duration::ZERO,
+            Some("error"),
             en,
         );
     }

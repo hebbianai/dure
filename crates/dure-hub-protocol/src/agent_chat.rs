@@ -438,6 +438,21 @@ pub enum AgentChatItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen_by: Option<AgentChatBranchSeenBy>,
     },
+    /// The person deleted the message `client_message_id`
+    /// (`dure_app::AgentDeletedMessageV1`). The row draws nothing of its own:
+    /// the phone says in that message's place that it was deleted, also
+    /// where it read the message's words before. The message itself crosses
+    /// to every phone as the person's, with an empty `text`. Sent only to a
+    /// phone that says it draws it
+    /// ([`crate::hello::HubHello::shows_deleted_messages`]).
+    MessageDeleted {
+        sequence: u64,
+        client_message_id: String,
+        /// The row stands where Dure had said that nobody knows whether the
+        /// agent has the message: a turn that failed for that still says so.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unconfirmed: bool,
+    },
     /// A kind of row a later build sends.
     #[serde(other)]
     Unknown,
@@ -497,7 +512,8 @@ impl AgentChatItem {
             | Self::TurnFailureCause { sequence, .. }
             | Self::ConversationSummary { sequence, .. }
             | Self::SkippedHooks { sequence, .. }
-            | Self::CloudChanges { sequence, .. } => Some(*sequence),
+            | Self::CloudChanges { sequence, .. }
+            | Self::MessageDeleted { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
     }
@@ -1093,6 +1109,7 @@ fn bound_item(item: &mut AgentChatItem) {
         }
         AgentChatItem::Status { .. }
         | AgentChatItem::TurnFailureCause { .. }
+        | AgentChatItem::MessageDeleted { .. }
         | AgentChatItem::Unknown => {}
     }
 }
@@ -1454,6 +1471,30 @@ mod tests {
                 branch: "main".into(),
                 seen_by: Some(AgentChatBranchSeenBy::Unknown),
             }
+        );
+    }
+
+    #[test]
+    fn a_deleted_message_crosses_by_its_id() {
+        let deleted = |unconfirmed| AgentChatItem::MessageDeleted {
+            sequence: 9,
+            client_message_id: "message-1".into(),
+            unconfirmed,
+        };
+        let wire = serde_json::json!({"kind": "message_deleted", "sequence": 9,
+            "client_message_id": "message-1"});
+        assert_eq!(serde_json::to_value(deleted(false)).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(wire).expect("reads"),
+            deleted(false)
+        );
+        assert_eq!(deleted(false).sequence(), Some(9));
+        let under = serde_json::json!({"kind": "message_deleted", "sequence": 9,
+            "client_message_id": "message-1", "unconfirmed": true});
+        assert_eq!(serde_json::to_value(deleted(true)).expect("encodes"), under);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(under).expect("reads"),
+            deleted(true)
         );
     }
 

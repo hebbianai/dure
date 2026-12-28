@@ -134,6 +134,7 @@ pub fn authenticate(
         takes: crate::agent_chat::PhoneTakes {
             chat_diffs: hello.shows_chat_diffs,
             cloud_changes: hello.shows_cloud_changes,
+            deleted_messages: hello.shows_deleted_messages,
             chat_alerts: hello.answers_chat_alerts,
         },
     })

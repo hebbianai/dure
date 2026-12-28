@@ -2529,6 +2529,119 @@ describe("a chat the computer tells of changes", () => {
   });
 });
 
+describe("a message its sender deleted (#5097)", () => {
+  type Items = AgentChatTimeline["items"];
+  const said: Items[number] = { kind: "message", sequence: 3, role: "user", text: "Also run lint", client_message_id: "steered" };
+  /** The message as its computer sends it once it was deleted: without its words. */
+  const gone: Items[number] = { ...said, text: "" };
+  /** The row that says so, where the delete happened. */
+  const deleted: Items[number] = { kind: "message_deleted", sequence: 8, client_message_id: "steered" };
+  const fixed: Items[number] = { kind: "message", sequence: 7, role: "agent", text: "Fixed." };
+  const conversation = (message: Items[number], ...more: Items): Items => [
+    { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "first" },
+    { kind: "tool", sequence: 2, name: "Bash", state: "completed" },
+    message,
+    { kind: "tool", sequence: 4, name: "Read", state: "completed" },
+    fixed,
+    ...more,
+  ];
+  const unconfirmed: Items[number] = {
+    kind: "error",
+    sequence: 6,
+    code: "agent_conversation_turn_unconfirmed",
+    message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+    client_message_id: "steered",
+  };
+  const sequenceOf = (item: Items[number]) => (item.kind === "unknown" ? 0 : item.sequence);
+  const read = (container: HTMLElement) =>
+    [...(container.querySelector('[role="log"]')?.children ?? [])].map((row) =>
+      row.classList.contains("chat__tools") ? runLine(row) : (row.textContent ?? ""),
+    );
+  const openOn = async (value: AgentChatTimeline) => {
+    const { container } = open({ fetch: vi.fn(async () => answer(value)) });
+    await vi.waitFor(() => expect(read(container)).not.toEqual([]));
+    return container;
+  };
+
+  afterEach(() => saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES));
+
+  it.each([
+    ["en", "This message was deleted."],
+    ["ko", "삭제된 메시지입니다."],
+  ] as const)("reads as deleted in its place, as the person's, with nothing under it (%s)", async (language, words) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    const container = await openOn(timeline({ items: conversation(gone, deleted), latest: 8 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", words, "Read", "Fixed."]);
+    const [, row] = container.querySelectorAll(".chat__row--user");
+    expect(row.textContent).toBe(words);
+    expect(row.querySelector(".chat__meta")).toBeNull();
+    expect(row.classList.contains("chat__row--queued")).toBe(false);
+  });
+
+  it("is no row where the delete happened, also between two tool calls", async () => {
+    const container = await openOn(timeline({
+      items: [
+        gone,
+        { kind: "tool", sequence: 4, name: "Read", state: "completed" },
+        { ...deleted, sequence: 5 },
+        { kind: "tool", sequence: 6, name: "Grep", state: "completed" },
+        fixed,
+      ],
+      latest: 7,
+    }));
+    expect(container.querySelectorAll('[role="log"] > *')).toHaveLength(3);
+    expect(container.querySelectorAll(".chat__tools")).toHaveLength(1);
+  });
+
+  it("draws nothing for a message without words that no row says was deleted, as before", async () => {
+    const container = await openOn(timeline({ items: conversation(gone), latest: 7 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", "Read", "Fixed."]);
+  });
+
+  it("reads as deleted where the chat had read its words, once a newer page says so", async () => {
+    const { watch, notify } = watchable();
+    let page = timeline({ items: conversation(said), latest: 7 });
+    const { container } = open({ fetch: vi.fn(async () => answer(page)), watch });
+    await vi.waitFor(() => expect(read(container)).toEqual(["Fix the build", "Bash", "Also run lint", "Read", "Fixed."]));
+    // The newest page no longer reaches back to the message.
+    page = timeline({ items: [fixed, deleted], latest: 8, older: 7, history_complete: false });
+    notify[0]?.("changed");
+    await vi.waitFor(() =>
+      expect(read(container)).toEqual(["Fix the build", "Bash", t("talk.deleted"), "Read", "Fixed."]));
+  });
+
+  it("no longer says that its delivery could not be confirmed, under it or as a row", async () => {
+    const line = t("ipc.agentConversation.deliveryUnconfirmed");
+    // Rows the chat read before the delete: the message with its words, and
+    // what the computer had written about it.
+    const container = await openOn(timeline({ items: conversation(said, unconfirmed, deleted).sort((a, b) => sequenceOf(a) - sequenceOf(b)), latest: 8 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", t("talk.deleted"), "Read", "Fixed."]);
+    expect(container.textContent).not.toContain(line);
+    controller?.dispose();
+    // The same where the message is on an earlier page.
+    const alone = await openOn(timeline({ items: [unconfirmed, fixed, deleted], latest: 8, older: 6, history_complete: false }));
+    expect(read(alone)).toEqual(["Fixed."]);
+    expect(alone.querySelector(".agent-chat__status-row")).toBeNull();
+  });
+
+  it("leaves a turn that failed because nobody confirmed it saying so (#4817)", async () => {
+    const container = await openOn(timeline({
+      items: [
+        { ...gone, sequence: 4 },
+        { kind: "message_deleted", sequence: 5, client_message_id: "steered", unconfirmed: true },
+        { kind: "status", sequence: 6, state: "turn_failed", reason: "provider_error", client_message_id: "steered" },
+        { ...deleted, sequence: 7 },
+      ],
+      latest: 7,
+      latest_failure: { sequence: 6, user_input: null },
+    }));
+    expect(read(container)).toEqual([t("talk.deleted"), t("ipc.agentConversation.deliveryUnconfirmed")]);
+    const row = container.querySelector(".agent-chat__failure");
+    expect(row?.classList.contains("agent-chat__failure--unconfirmed")).toBe(true);
+    expect(row?.querySelector("button")).toBeNull();
+  });
+});
+
 describe("the chat-owned agent screen", () => {
   it("has a back button and the chat, and no terminal", () => {
     const back = vi.fn();

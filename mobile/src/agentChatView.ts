@@ -39,6 +39,7 @@ import {
   agentChatResponding,
   applyTimelineAnswer,
   choose,
+  deletedMessages,
   lastTurnFailure,
   standingFailure,
   mergeOlder,
@@ -261,6 +262,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     rowsDrawn = drawn;
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
     const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
+    const deleted = deletedMessages(timeline?.items ?? []);
     frame.keepPlace(() =>
       frame.showRows(
         gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
@@ -283,6 +285,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             }),
             presses: goesOnPresses,
             unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
+            deleted: item.kind === "message" && deleted.has(item.client_message_id ?? ""),
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },

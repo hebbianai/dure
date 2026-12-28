@@ -406,6 +406,7 @@ fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest
         &permission,
         PhoneTakes {
             cloud_changes: true,
+            deleted_messages: true,
             ..PhoneTakes::default()
         },
     )
@@ -2208,6 +2209,79 @@ fn a_cloud_agents_changes_cross_as_their_row() {
     assert_eq!(older.items, timeline.items[..3]);
 }
 
+/// A message its sender deleted (#5097) crosses to every phone as the
+/// person's message without its words, where it stood: the turn it opened
+/// still begins there. That it was deleted crosses as rows of their own, by
+/// the message's ID, only to a phone that says so in the message's place.
+#[test]
+fn a_deleted_message_crosses_without_its_words() {
+    let deleted = |sequence: i64, was: Option<&str>| {
+        let mut value = json!({"clientMessageId": "first-1"});
+        if let Some(was) = was {
+            value[was] = json!(true);
+        }
+        let mut row = row(
+            sequence,
+            json!({"type": "provider_evidence", "namespace": "dure.delivery",
+                "kind": "deleted", "value": value}),
+        );
+        row["item"]["clientMessageId"] = json!("first-1");
+        row
+    };
+    let backend = backend_with_rows(
+        vec![
+            row(1, said("assistant", "An older answer")),
+            // Where the message stood, where Dure had said that its delivery
+            // could not be confirmed, and where the delete happened.
+            deleted(2, Some("message")),
+            deleted(3, Some("unconfirmed")),
+            deleted(4, None),
+        ],
+        None,
+    );
+    let chats = chats(&backend);
+    let timeline = shown(read(&chats, "agent-1", None, None));
+    let message = AgentChatItem::Message {
+        sequence: 2,
+        role: AgentChatRole::User,
+        text: String::new(),
+        truncated: false,
+        held: false,
+        client_message_id: Some("first-1".into()),
+        notice: None,
+    };
+    let says = |sequence, unconfirmed| AgentChatItem::MessageDeleted {
+        sequence,
+        client_message_id: "first-1".into(),
+        unconfirmed,
+    };
+    assert_eq!(
+        timeline.items[1..],
+        [message.clone(), says(3, true), says(4, false)]
+    );
+
+    // A phone from before the row gets the message alone, and draws nothing
+    // for one without words.
+    let request = HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: None,
+    };
+    let permission = crate::permission::PhonePermission::always();
+    let sent = answer_request(
+        Some(&chats),
+        |_| BoxRoute::Local,
+        &request,
+        &permission,
+        PhoneTakes::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let older = shown(read_timeline(&mut sent.as_slice()).unwrap());
+    assert_eq!(older.items[1..], [message]);
+}
+
 /// What a Codex Chat's runtime runs at (#2718) stays on the desktop: the
 /// hub, this one and one that predates the row, draws nothing for it,
 /// leaves the messages around it whole, and counts it as no activity.
@@ -3235,7 +3309,7 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
             PhoneTakes {
                 chat_diffs: true,
                 cloud_changes: true,
-                chat_alerts: false,
+                ..PhoneTakes::default()
             },
         )
         .unwrap()

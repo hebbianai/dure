@@ -32,8 +32,9 @@ use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
     AgentClientMessageIdV1, AgentCloudChangesWaitingV1, AgentCloudRepositoryV1,
     AgentCloudResultStateV1, AgentCloudResultV1, AgentCompactionTriggerV1,
-    AgentConversationSummaryV1, AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1,
-    AgentNoticeKindV1, AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
+    AgentConversationSummaryV1, AgentDeletedMessageV1, AgentDeletedMessageWasV1,
+    AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
+    AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
@@ -265,6 +266,7 @@ fn admitted(
 pub struct PhoneTakes {
     pub chat_diffs: bool,
     pub cloud_changes: bool,
+    pub deleted_messages: bool,
     pub chat_alerts: bool,
 }
 
@@ -326,12 +328,12 @@ pub(crate) fn answer_request_for_device(
                 Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
-            if !takes.cloud_changes
-                && let Some(timeline) = &mut result.timeline
-            {
-                timeline
-                    .items
-                    .retain(|item| !matches!(item, AgentChatItem::CloudChanges { .. }));
+            if let Some(timeline) = &mut result.timeline {
+                timeline.items.retain(|item| match item {
+                    AgentChatItem::CloudChanges { .. } => takes.cloud_changes,
+                    AgentChatItem::MessageDeleted { .. } => takes.deleted_messages,
+                    _ => true,
+                });
             }
             if !takes.chat_alerts
                 && let Some(timeline) = &mut result.timeline
@@ -1205,6 +1207,10 @@ fn project(
             items.push(changes);
             continue;
         }
+        if let Some(deleted) = AgentDeletedMessageV1::read(&row.item.body) {
+            items.push(deleted_message(at, deleted));
+            continue;
+        }
         // What the provider reported about a failed turn crosses as its
         // class, status and required version only, each a word drawn as
         // written.
@@ -1371,6 +1377,33 @@ fn project(
 /// Where a cloud agent's turn left its changes, from what the backend kept in
 /// that turn. `None` for any other body, and for a branch name too long to
 /// cross whole: a cut one would name another branch.
+/// A row that says the person deleted a message (#5097). In the message's
+/// place it crosses as that message without its words, to every phone: the
+/// turn the message opened still begins there, so neither the chat nor an
+/// alert takes the answer before it for that turn's, and a phone from before
+/// the fact draws no message without words. Any other such row names the
+/// message for a phone that says so in its place.
+fn deleted_message(sequence: u64, deleted: AgentDeletedMessageV1) -> AgentChatItem {
+    let client_message_id = deleted.client_message_id.to_string();
+    match deleted.was {
+        Some(AgentDeletedMessageWasV1::Message) => AgentChatItem::Message {
+            sequence,
+            role: AgentChatRole::User,
+            text: String::new(),
+            truncated: false,
+            // Nothing stands under a deleted message.
+            held: false,
+            client_message_id: Some(client_message_id),
+            notice: None,
+        },
+        was => AgentChatItem::MessageDeleted {
+            sequence,
+            client_message_id,
+            unconfirmed: was == Some(AgentDeletedMessageWasV1::Unconfirmed),
+        },
+    }
+}
+
 fn cloud_changes(sequence: u64, body: &AgentTimelineItemBodyV1) -> Option<AgentChatItem> {
     let (place, branch, seen_by) = if let Some(waiting) = AgentCloudChangesWaitingV1::read(body) {
         let seen_by = match waiting.repository {

@@ -56,9 +56,9 @@
  *   was cut shows again, with its failure.
  * - `notice-withdrawn`: Dure withdrew its notice of a cut turn, as it could
  *   not go on without a message its sender deleted (#5068): the turn shows
- *   with its failure, and each message that is left says that its delivery
- *   could not be confirmed. The computer's session is ready again, so it
- *   names no failure to act on.
+ *   with its failure, that message reads as deleted in its place (#5097), and
+ *   each message that is left says that its delivery could not be confirmed.
+ *   The computer's session is ready again, so it names no failure to act on.
  * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
@@ -342,11 +342,13 @@ if (shown === "notices" || shown === "diff") {
   });
   items.push(
     said("user", "Run the login suite now.", "prompt-2"),
-    said("user", "Also run the signup suite.", "steered"),
+    // The deleted one crosses without its words.
+    said("user", "", "steered"),
     said("user", "And send me the numbers.", "later"),
     { kind: "status", sequence: ++sequence, state: "turn_failed", reason: "runtime_replaced", client_message_id: "prompt-2" },
     unconfirmed("prompt-2"),
     unconfirmed("later"),
+    { kind: "message_deleted", sequence: ++sequence, client_message_id: "steered" },
   );
 } else if (shown === "unconfirmed" && query.has("start")) {
   items.push(...turn("prompt-2", "Run the login suite now.", {

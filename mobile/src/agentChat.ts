@@ -110,7 +110,8 @@ export function mergeNewest(
  * chat shares with them: which message a summary stands in for
  * (`summarizedPrompt`), what a failed turn's provider reported
  * (`turnFailureCause`), and that a message's delivery could not be confirmed
- * (`isDeliveryUnconfirmedRow`). None for an item none of them reads.
+ * (`isDeliveryUnconfirmedRow`), also once that message was deleted
+ * (`saidUnconfirmedOfDeleted`). None for an item none of them reads.
  */
 function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
   const row = (prompt: string | null | undefined, body: AgentTimelineItemBodyV1): TurnFailureCauseRow => ({
@@ -142,9 +143,23 @@ function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
           requiredRuntimeVersion: item.required_runtime_version ?? null,
         },
       });
+    case "message_deleted":
+      return row(item.client_message_id, {
+        type: "provider_evidence",
+        namespace: "dure.delivery",
+        kind: "deleted",
+        value: { clientMessageId: item.client_message_id, ...(item.unconfirmed && { unconfirmed: true }) },
+      });
     default:
       return undefined;
   }
+}
+
+/** The messages whose sender deleted them (#5097), by client message ID: a row
+ * says so where the delete happened. It reads every page the chat holds, so a
+ * message that was read with its words before reads as deleted too. */
+export function deletedMessages(items: readonly AgentChatItem[]): ReadonlySet<string> {
+  return new Set(items.flatMap((item) => (item.kind === "message_deleted" ? [item.client_message_id] : [])));
 }
 
 /** A failed turn as the chat reads it: its status row, how it reads, and
@@ -266,7 +281,9 @@ function withCurrentSkippedHooks(items: readonly AgentChatItem[]): readonly Agen
  * that nobody knows whether the agent has the turn's message. Of the
  * hooks a provider skips, only what is true now (`withCurrentSkippedHooks`).
  * That a message's delivery could not be confirmed is said under that message,
- * and is a row of its own only while the message is not among the rows.
+ * and is a row of its own only while the message is not among the rows, and
+ * never of a message that was deleted since. That a message was deleted is
+ * said in its place (`deletedMessages`), and is no row.
  * It reads every page the chat holds, so the rows of one rule may arrive in
  * different answers.
  */
@@ -276,11 +293,15 @@ export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatI
   const folded = foldedItems(items, rows);
   const shown = items.filter((item, index) => {
     const row = rows[index];
-    return !folded.has(item) && !(row && stands(row.item));
+    return item.kind !== "message_deleted" && !folded.has(item) && !(row && stands(row.item));
   });
   const messages = new Set(shown.flatMap((item) => (item.kind === "message" ? (item.client_message_id ?? []) : [])));
+  const deleted = deletedMessages(items);
   return withoutUnpushedLines(
-    withCurrentSkippedHooks(shown.filter((item) => !messages.has(unconfirmedMessage(item) ?? ""))),
+    withCurrentSkippedHooks(shown.filter((item) => {
+      const about = unconfirmedMessage(item) ?? "";
+      return !messages.has(about) && !deleted.has(about);
+    })),
   );
 }
 

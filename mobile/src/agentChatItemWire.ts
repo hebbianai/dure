@@ -89,5 +89,13 @@ export type AgentChatItem =
       branch: string;
       seen_by?: "private" | "internal" | "public" | "unknown" | null;
     }
+  /**
+   * The person deleted the message `client_message_id`. It draws nothing of
+   * its own: that message reads as deleted among the rows the chat holds
+   * (`agentChat.deletedMessages`), and comes without its words from then on.
+   * `unconfirmed`: it stands where the computer had said that the message's
+   * delivery could not be confirmed.
+   */
+  | { kind: "message_deleted"; sequence: number; client_message_id: string; unconfirmed?: boolean }
   /** A kind of row a later computer sends. */
   | { kind: "unknown" };
