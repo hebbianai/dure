@@ -177,6 +177,7 @@
       "schedule.interaction_preference_v1",
       "schedule.agent_target_v1",
       "schedule.progress_v1",
+      "schedule.cleanup_v1",
       "schedule.inspect",
       "schedule.run_once",
       "schedule.show",
