@@ -532,6 +532,7 @@ mod tests {
         use super::{verified_existing_writer_recipe, ExistingManagedWriterRequest};
         use hmux_client::{
             ManagedCreateRequest, ManagedRehostRecipe, ManagedRehostSourceRecipe, PermissionMode,
+            MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
         };
         use std::fs;
         use std::path::Path;
@@ -564,7 +565,11 @@ mod tests {
             .unwrap()
             .with_managed_rehost_recipe(
                 ManagedRehostRecipe::new(
-                    vec!["claude".into(), "--resume".into(), "conv-1".into()],
+                    vec![
+                        "claude".into(),
+                        "--resume".into(),
+                        MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                    ],
                     Some("work".into()),
                 )
                 .unwrap(),
