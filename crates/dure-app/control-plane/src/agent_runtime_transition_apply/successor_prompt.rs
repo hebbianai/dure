@@ -594,7 +594,7 @@ pub(super) async fn moved_target_handover(
         },
     };
     let by_itself = recovery_continues(state, intent).await;
-    let mut notice = moved_target_notice(intent, by_itself, rows.as_deref());
+    let mut ended = String::new();
     if let Some(conversation) = conversation {
         // At a limit nothing named the prompts before the stop.
         let prompts = match &intent.pending_scheduled_prompts {
@@ -608,41 +608,80 @@ pub(super) async fn moved_target_handover(
         let wakeup = dropped_wakeup(state, source, None, conversation, as_of).await;
         let workflows =
             cut_off_workflows(state, source, None, conversation, as_of, started_at).await;
-        notice.text += &ended_work_notice(&prompts, wakeup.as_ref(), &workflows);
+        ended = ended_work_notice(&prompts, wakeup.as_ref(), &workflows);
     }
-    notice.text += &left_work::look_again(state, committed).await.text();
-    Some(notice)
+    let left = left_work::look_again(state, committed).await.text();
+    Some(moved_target_notice(
+        intent,
+        by_itself,
+        rows.as_deref(),
+        &ended,
+        &left,
+    ))
 }
 
 /// The handover `intent` gives the provider it moved the Agent to, which the
 /// person sees as one line naming that provider: a move's notice, with why
 /// the turn it continues stopped when it continues one. `by_itself` is a move
-/// recovery made.
+/// recovery made; `ended` and `left` say what ended with the source and what
+/// it left running. A terminal gets no more than it takes as one prompt.
 fn moved_target_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     by_itself: bool,
     rows: Option<&[dure_app::AgentTimelineItemBodyV1]>,
+    ended: &str,
+    left: &str,
 ) -> SuccessorNotice {
+    let mut rest = format!("{ended}{left}");
+    let whole = match intent.target_interaction_profile {
+        AgentInteractionProfileV1::StructuredProtocol => handover::Whole::Chat {
+            agent: intent.source.agent_id.as_str(),
+        },
+        AgentInteractionProfileV1::NativeCli => {
+            rest = within(ended, ENDED_BYTES) + &within(left, LEFT_BYTES);
+            handover::Whole::Terminal {
+                room: dure_app::MAX_WORKFLOW_HANDOFF_BYTES_V1 - rest.len(),
+            }
+        }
+    };
+    let told = handover::text(
+        intent.source.provider_id.as_str(),
+        intent.target_provider_id().as_str(),
+        whole,
+        by_itself,
+        rows,
+    ) + &rest;
+    // The keys a terminal refuses, as in a pasted log.
+    let mut text = told.replace("\r\n", "\n").replace('\r', "\n");
+    text.retain(|one| !one.is_control() || matches!(one, '\n' | '\t'));
     SuccessorNotice {
         title: "Your work goes on here",
-        text: handover::text(
-            intent.source.provider_id.as_str(),
-            intent.target_provider_id().as_str(),
-            match intent.target_interaction_profile {
-                AgentInteractionProfileV1::StructuredProtocol => handover::Whole::Chat {
-                    agent: intent.source.agent_id.as_str(),
-                },
-                AgentInteractionProfileV1::NativeCli => handover::Whole::Terminal,
-            },
-            by_itself,
-            rows,
-        ),
+        text,
         chat_notice: Some(dure_app::AgentNoticeV1::provider_move(
             intent.source.provider_id.clone(),
             intent.target_provider_id().clone(),
             intent.continues_turn_stopped_by,
         )),
     }
+}
+
+/// The most a terminal's handover says of what ended and of what still runs,
+/// which leaves the conversation the larger part of the prompt.
+const ENDED_BYTES: usize = 10 * 1024;
+const LEFT_BYTES: usize = 2 * 1024;
+
+/// `text` within `bytes`, an ellipsis marking what was cut.
+fn within(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let kept = text
+        .char_indices()
+        .map(|(start, one)| start + one.len_utf8())
+        .take_while(|end| *end <= bytes - '…'.len_utf8())
+        .last()
+        .unwrap_or_default();
+    format!("{}…", &text[..kept])
 }
 
 /// Gives `notice` to the Chat as Dure's own input, read as its move's notice

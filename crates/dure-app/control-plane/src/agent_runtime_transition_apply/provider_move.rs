@@ -39,14 +39,20 @@ pub(super) async fn admit(
                      to terminal, and only right away. Nothing was stopped or changed.",
         ));
     }
-    if !starts_moved_agents(state, source.interaction_profile, target_provider) {
-        return Err(crate::BackendDispatchError::terminal(
-            "agent_runtime_structured_profile_unavailable",
-        )
-        .with_message(
-            "That provider's Chat here can't take an agent from another provider yet. \
-                     Nothing was stopped or changed.",
-        ));
+    if !starts_moved_agents(state, source, target_provider) {
+        let (code, message) = match source.interaction_profile {
+            AgentInteractionProfileV1::StructuredProtocol => (
+                "agent_runtime_structured_profile_unavailable",
+                "That provider's Chat here can't take an agent from another provider yet. \
+                 Nothing was stopped or changed.",
+            ),
+            AgentInteractionProfileV1::NativeCli => (
+                "agent_runtime_native_profile_unavailable",
+                "A terminal agent goes on with another provider only from Claude Code to Codex \
+                 so far. Nothing was stopped or changed.",
+            ),
+        };
+        return Err(crate::BackendDispatchError::terminal(code).with_message(message));
     }
     let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
     let read_refused = |error: dure_app::DomainStoreErrorV1| {
@@ -201,18 +207,22 @@ pub(super) async fn admit_conversation(
     )))
 }
 
-/// Whether `provider` takes a moved Agent in `view`. A terminal needs only
-/// its launch, which `launch_selection` plans.
+/// Whether `provider` takes the Agent of `source` in the view it has. Between
+/// terminals that is Claude Code to Codex alone so far.
 fn starts_moved_agents(
     state: &ServiceState,
-    view: AgentInteractionProfileV1,
+    source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
 ) -> bool {
-    view == AgentInteractionProfileV1::NativeCli
-        || state
+    match source.interaction_profile {
+        AgentInteractionProfileV1::NativeCli => {
+            source.provider_id.as_str() == "claude" && provider.as_str() == "codex"
+        }
+        AgentInteractionProfileV1::StructuredProtocol => state
             .structured_runtimes
             .resolve(provider)
-            .is_some_and(|runtime| runtime.starts_moved_conversations())
+            .is_some_and(|runtime| runtime.starts_moved_conversations()),
+    }
 }
 
 /// Whether `provider` can go on with the Agent `source` runs on `login`: its
@@ -225,7 +235,7 @@ pub(crate) fn takes_agent(
     provider: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> bool {
-    starts_moved_agents(state, source.interaction_profile, provider)
+    starts_moved_agents(state, source, provider)
         && launch_selection(&state.agent_providers, source, provider, login, None).is_ok()
 }
 

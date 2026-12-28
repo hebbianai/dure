@@ -2954,6 +2954,82 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
     fixture.close("provider-move").await;
 }
 
+/// After a change whose new session didn't start, a move to Codex (#2857) is
+/// refused while the conversation can't be read, and goes on once it can.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminals_move_after_a_failed_change_needs_its_conversation_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("parked-move", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let state = &fixture.state;
+    let original = fixture.hmux.session(&fixture.source);
+    fixture
+        .hmux
+        .refuse_next_launch("initial_prompt_launch_unsupported");
+    let failed = agent_runtime_transition_apply::apply(
+        state,
+        "failed-change",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            target_execution_profile: None,
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(
+                    dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-5-5").unwrap(),
+                ),
+                effort: None,
+                permission_mode: None,
+            }),
+            target_provider_id: None,
+            ..ask()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failed.code, "agent_runtime_repair_required", "{failed:?}");
+    RealHmux::assert_exited(&original).await;
+    let parked = async || {
+        state
+            .store
+            .active_agent_runtime_transition(&fixture.agent_id)
+            .await
+            .unwrap()
+    };
+    let waiting = parked().await.unwrap();
+    let launches = fixture.hmux.requests().len();
+    let after = || agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        expected_operation_id: Some(waiting.intent.operation_id.clone()),
+        ..ask()
+    };
+
+    let unread = agent_runtime_transition_apply::apply(state, "parked-unread", after())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unread.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
+    assert_eq!(
+        parked().await.unwrap().intent.operation_id,
+        waiting.intent.operation_id
+    );
+    assert_eq!(fixture.hmux.requests().len(), launches);
+
+    fixture.write_records(&[asked_for_semicolons()]);
+    agent_runtime_transition_apply::apply(state, "parked-move", after())
+        .await
+        .unwrap();
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.last().unwrap().provider_id.as_str(), "codex");
+    let typed = fixture.prompts.requests();
+    assert!(
+        typed
+            .last()
+            .unwrap()
+            .handoff
+            .contains("Export as CSV with semicolons.")
+    );
+    fixture.close("parked-move").await;
+}
+
 /// A backend that quits between the source's stop and the target's start
 /// (#2857) finishes the move once one is back: in Codex's terminal, told once,
 /// and the source never starts again. Where the new terminal's Host still
@@ -2964,7 +3040,15 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
 async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_uses_real_hmux() {
     let mut fixture = claude_at_a_limit("cut-move", 3 * 60 * 60 * 1000).await;
     let ask = codex_to_go_on_with(&mut fixture).await;
-    fixture.write_records(&[asked_for_semicolons()]);
+    // More than a terminal takes as one prompt, with keys it refuses.
+    let long = |n: usize| {
+        let text = format!("{n}번 \u{1b}[31m빨강\r\n{}", "가".repeat(4000));
+        json!({ "type": "user", "sessionId": CONVERSATION,
+            "message": { "role": "user", "content": text } })
+    };
+    let mut records: Vec<_> = (1..=8).map(long).collect();
+    records.push(asked_for_semicolons());
+    fixture.write_records(&records);
     let ClaudeAtALimit {
         hmux,
         mut state,
@@ -2972,10 +3056,10 @@ async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_use
         source,
         ..
     } = fixture;
-    let prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Fail(
-        workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
-        true,
-    )]);
+    let prompts = FakePromptDeliverer::new(vec![
+        DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+        DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+    ]);
     state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let original = hmux.session(&source);
     hmux.defer_next_launch("qa_target_launch_deferred");
@@ -3012,6 +3096,8 @@ async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_use
     assert_eq!(typed.len(), 1);
     assert_eq!(typed[0].session.provider_id.as_str(), "codex");
     assert!(typed[0].handoff.contains("Export as CSV with semicolons."));
+    typed[0].validate().unwrap();
+    assert!(typed[0].handoff.contains("8번 [31m빨강\n가"));
     let notice = async |state: &ServiceState| {
         inspect(state, &agent_id).await["receipt"]["scheduleNotice"].clone()
     };
@@ -3023,6 +3109,27 @@ async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_use
         notice(&state).await,
         json!({ "state": "uncertain", "revision": 1, "handover": true })
     );
+    // Told again, it is as short.
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    agent_runtime_transition_apply::schedule_notice::retry(&state, &selection, &authority, 1)
+        .await
+        .unwrap_err();
+    let again = prompts.requests();
+    assert_eq!(again.len(), 2);
+    again[1].validate().unwrap();
+    assert!(again[1].handoff.contains("Export as CSV with semicolons."));
+    assert_eq!(notice(&state).await["state"], "uncertain");
     // The Host typed it after that backend had ended.
     state
         .first_prompts

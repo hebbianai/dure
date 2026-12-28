@@ -808,6 +808,41 @@ async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
     );
 }
 
+/// Between terminals an agent goes from Claude Code to Codex alone, and any
+/// other move is refused before its terminal is looked at.
+#[tokio::test]
+async fn a_terminal_goes_on_with_no_other_provider() {
+    let terminal = AgentInteractionProfileV1::NativeCli;
+    for (source, target) in [("codex", "claude"), ("claude", "gemini")] {
+        let (_root, _destination, mut state, launcher) =
+            super::project_move_tests::setup_provider_mode(Vec::new(), source, terminal).await;
+        make_fixture_mutation_authority(&mut state);
+        let refused = agent_runtime_transition_apply::apply(
+            &state,
+            "other-direction",
+            AgentRuntimeTransitionApplyBodyV1 {
+                target_interaction_profile: terminal,
+                target_provider_id: Some(ProviderIdV1::new(target).unwrap()),
+                ..go_on_with_codex(&AgentExecutionProfileV1::ProviderDefault)
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "agent_runtime_native_profile_unavailable");
+        assert!(refused.message.contains("only from Claude Code to Codex"));
+        assert_eq!(selected_provider(&state).await, source);
+        assert!(launcher.requests().is_empty());
+        assert!(
+            state
+                .store
+                .active_agent_runtime_transition(&agent())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
 /// The source's provider stops the source and the target's starts the
 /// target: a backend that ends after the source stopped and Codex took the
 /// conversation, but before the move committed, finishes it on Codex when

@@ -115,13 +115,15 @@ pub enum Whole<'a> {
     /// The Chat goes on in the same timeline, which `dure transcript` reads
     /// under the Agent's name.
     Chat { agent: &'a str },
-    /// `dure transcript` now reads the terminal's new conversation.
-    Terminal,
+    /// `dure transcript` now reads the terminal's new conversation. The text
+    /// has `room` bytes there.
+    Terminal { room: usize },
 }
 
 /// The text the new provider is told first: `rows` are the conversation's,
 /// oldest first; `whole` says where the rest of it is, and `by_itself` that
-/// Dure moved it at a limit rather than its person.
+/// Dure moved it at a limit rather than its person. Where it has too little
+/// room, the oldest messages go first, then the earliest steps.
 #[must_use]
 pub fn text(
     source_provider: &str,
@@ -131,6 +133,53 @@ pub fn text(
     rows: Option<&[AgentTimelineItemBodyV1]>,
 ) -> String {
     let rows = rows.unwrap_or_default();
+    let told = |messages, steps, chars| {
+        let carried = Carried {
+            messages,
+            steps,
+            chars,
+        };
+        text_with(
+            source_provider,
+            target_provider,
+            whole,
+            by_itself,
+            rows,
+            carried,
+        )
+    };
+    let all = told(MESSAGES, STEPS, MESSAGE_CHARS);
+    let Whole::Terminal { room } = whole else {
+        return all;
+    };
+    if all.len() <= room {
+        return all;
+    }
+    (1..MESSAGES)
+        .rev()
+        .map(|messages| (messages, STEPS))
+        .chain((0..STEPS).rev().map(|steps| (1, steps)))
+        .map(|(messages, steps)| told(messages, steps, MESSAGE_CHARS))
+        .find(|text| text.len() <= room)
+        .unwrap_or_else(|| told(1, 0, MESSAGE_CHARS / 4))
+}
+
+/// How much of the conversation the text carries.
+struct Carried {
+    messages: usize,
+    steps: usize,
+    /// Of each message.
+    chars: usize,
+}
+
+fn text_with(
+    source_provider: &str,
+    target_provider: &str,
+    whole: Whole<'_>,
+    by_itself: bool,
+    rows: &[AgentTimelineItemBodyV1],
+    carried: Carried,
+) -> String {
     let source = dure_app::provider_display_name(source_provider);
     let target = dure_app::provider_display_name(target_provider);
     let moved = if by_itself {
@@ -144,7 +193,7 @@ pub fn text(
     )];
     let messages: Vec<&str> = rows.iter().filter_map(person_message).collect();
     if !messages.is_empty() {
-        let kept = &messages[messages.len().saturating_sub(MESSAGES)..];
+        let kept = &messages[messages.len().saturating_sub(carried.messages)..];
         let left_out = messages.len() - kept.len();
         let mut part = String::from("The person's messages, in their words, oldest first");
         if left_out > 0 {
@@ -152,7 +201,7 @@ pub fn text(
                 Whole::Chat { .. } => {
                     format!(" (the {left_out} before them are in the transcript)")
                 }
-                Whole::Terminal => format!(" ({left_out} came before them)"),
+                Whole::Terminal { .. } => format!(" ({left_out} came before them)"),
             });
         }
         part.push_str(":\n");
@@ -160,7 +209,7 @@ pub fn text(
             part.push_str(&format!(
                 "--- message {} ---\n{}\n",
                 index + 1,
-                cut(message, MESSAGE_CHARS, CutAt::End)
+                cut(message, carried.chars, CutAt::End)
             ));
         }
         part.push_str("--- end of messages ---");
@@ -178,7 +227,7 @@ pub fn text(
                 " and stopped before it finished"
             },
         );
-        let shown = &turn.steps[turn.steps.len().saturating_sub(STEPS)..];
+        let shown = &turn.steps[turn.steps.len().saturating_sub(carried.steps)..];
         if shown.len() < turn.steps.len() {
             part.push_str(&format!(
                 "\n- … {} earlier steps",
@@ -214,7 +263,7 @@ pub fn text(
             "The whole conversation, every step with its result: `dure transcript {agent} \
              --all`. Read it when you need more than this."
         ),
-        Whole::Terminal => format!(
+        Whole::Terminal { .. } => format!(
             "This is all you have of the conversation on {source}. If the work needs something \
              from it that is not here, ask the person."
         ),
@@ -671,6 +720,34 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_gets_the_newest_words_that_fit() {
+        let long = |n: usize| format!("{n}번 {}", "가".repeat(MESSAGE_CHARS));
+        let mut bodies: Vec<_> = (1..=8).map(|n| person(&long(n))).collect();
+        bodies.push(lifecycle(AgentTimelineLifecycleStateV1::TurnStarted));
+        for n in 0..STEPS {
+            bodies.push(tool(
+                &format!("{n} {}", "나".repeat(STEP_CHARS)),
+                AgentTimelineToolStateV1::Completed,
+                Some("OK"),
+            ));
+        }
+        for room in [32 * 1024, 22 * 1024, 16 * 1024] {
+            let told = text(
+                "claude",
+                "codex",
+                Whole::Terminal { room },
+                false,
+                Some(&bodies),
+            );
+            assert!(told.len() <= room, "{} of {room}", told.len());
+            assert!(told.contains("8번 가"));
+            assert!(!told.contains("1번 가"));
+            assert!(told.contains("came before them):"));
+            assert!(told.ends_with("Go on from where the last turn stopped."));
+        }
+    }
+
+    #[test]
     fn unread_rows_still_point_to_the_transcript() {
         let told = text(
             "claude",
@@ -724,7 +801,8 @@ mod tests {
                 "tool_use",
             );
         let told = |bodies: &[AgentTimelineItemBodyV1]| {
-            text("claude", "codex", Whole::Terminal, false, Some(bodies))
+            let whole = Whole::Terminal { room: 32 * 1024 };
+            text("claude", "codex", whole, false, Some(bodies))
         };
         let stopped = told(&read(started.clone()));
         assert!(stopped.contains("--- message 1 ---\nFix the refund bug.\n"));
