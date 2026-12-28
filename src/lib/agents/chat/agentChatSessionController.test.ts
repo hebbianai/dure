@@ -10,6 +10,7 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { resendIds } from "@/lib/agents/chat/unconfirmedResend";
 import { unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import type {
 	AgentConversationInvalidationV1,
@@ -4821,6 +4822,8 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		await controller.sendUnconfirmedAgain("message-1");
 		const sent = asked(fixture);
 		expect(sent).toMatchObject([{ input: "and run clippy", origin: "person" }]);
+		const phone = resendIds("message-1");
+		expect(sent[0]).toMatchObject({ clientMessageId: phone.clientMessageId, turnId: phone.turnId });
 		expect(sent[0]?.clientMessageId).not.toBe("message-1");
 		controller.stop();
 	});
@@ -4836,13 +4839,55 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		const controller = await started(fixture);
 		await expect(controller.sendUnconfirmedAgain("message-1")).rejects.toThrow();
 		expect(asked(fixture)).toEqual([]);
-		const { actionError, sentAgainMessageId, sending } = controller.getSnapshot();
+		const { actionError, sending } = controller.getSnapshot();
 		expect(actionError).toBeTruthy();
-		expect(sentAgainMessageId).toBeUndefined();
 		expect(sending).toBe(false);
-		expect(unconfirmedToSendAgain(controller.getSnapshot())).toMatchObject({
-			clientMessageId: "message-1",
-		});
+		expect(unconfirmedToSendAgain(controller.getSnapshot()).available.has("message-1")).toBe(true);
+		controller.stop();
+	});
+
+	it("reports a missing delivery operation before an older backend can pick unrelated steer IDs", async () => {
+		const value = unconfirmedMessage();
+		if (value.type !== "page") throw new Error("expected page");
+		value.page.activeTurn = { turnId: "turn-2", clientMessageId: "another" };
+		const fixture = client(value);
+		const controller = await started(fixture);
+		await expect(controller.sendUnconfirmedAgain("message-1")).rejects.toThrow();
+		untouched(fixture);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		expect(controller.getSnapshot().actionError).toBeTruthy();
+		controller.stop();
+	});
+
+	it("uses a fresh identity only after a recorded provider refusal", async () => {
+		const fixture = client(unconfirmedMessage());
+		vi.mocked(fixture.transport.deliverInput)
+			.mockRejectedValueOnce(terminalProviderFailure())
+			.mockResolvedValue("started");
+		const controller = await started(fixture);
+		await expect(controller.sendUnconfirmedAgain("message-1")).rejects.toThrow("provider failed");
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		await controller.sendUnconfirmedAgain("message-1");
+		const [first, second] = asked(fixture);
+		expect(second?.input).toBe("and run clippy");
+		expect(second?.clientMessageId).not.toBe(first?.clientMessageId);
+		controller.stop();
+	});
+
+	it("retains the same resend for Retry when the answer never arrives", async () => {
+		const fixture = client(unconfirmedMessage());
+		vi.mocked(fixture.transport.deliverInput)
+			.mockRejectedValueOnce(new DureBackendRequestError("backend_unreachable", "lost", { kind: "transport" }))
+			.mockResolvedValue("steered");
+		const controller = await started(fixture);
+		await expect(controller.sendUnconfirmedAgain("message-1")).rejects.toThrow("lost");
+		await settle();
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		await controller.sendUnconfirmedAgain("message-1");
+		expect(asked(fixture)).toHaveLength(1);
+		await controller.retryTurn();
+		const [first, second] = asked(fixture);
+		expect(second).toEqual(first);
 		controller.stop();
 	});
 

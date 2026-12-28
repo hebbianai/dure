@@ -101,6 +101,8 @@ pub(crate) struct PullRequestService {
     observations: PullRequestObservations,
     runs_changed: Notify,
     review_changed: Notify,
+    #[cfg(test)]
+    pub(crate) comparisons: std::sync::atomic::AtomicUsize,
 }
 
 impl PullRequestService {
@@ -111,6 +113,8 @@ impl PullRequestService {
             observations: PullRequestObservations::default(),
             runs_changed: Notify::new(),
             review_changed: Notify::new(),
+            #[cfg(test)]
+            comparisons: Default::default(),
         }
     }
 
@@ -155,6 +159,7 @@ async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Durat
         Ok(now_ms) => {
             let exists = |path: &str| Path::new(path).is_dir();
             let io = PassIo {
+                reviews: Some(state),
                 store: state.store.as_ref(),
                 forge: state.pull_requests.forge.as_ref(),
                 observations: &state.pull_requests.observations,
@@ -179,6 +184,7 @@ async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Durat
 
 /// What a wake reads from and writes to.
 pub(super) struct PassIo<'a> {
+    pub(super) reviews: Option<&'a ServiceState>,
     pub(super) store: &'a dyn PullRequestStore,
     pub(super) forge: &'a dyn PullRequestForge,
     pub(super) observations: &'a PullRequestObservations,
@@ -195,6 +201,7 @@ pub(super) struct PullRequestObserver {
     runs: BTreeMap<OperationIdV1, BranchRunV1>,
     removed: BTreeSet<String>,
     claims: Vec<BranchRunV1>,
+    review_heads: BTreeMap<String, review::automatic::Seen>,
     /// Lifecycle history and the last checks per pull request.
     events: Vec<PullRequestEventV1>,
     /// Where the next Run read starts; `None` before the first.
@@ -418,6 +425,8 @@ impl PullRequestObserver {
                 .collect();
             self.events
                 .retain(|event| urls.contains(&event.pull_request.url));
+            let openings: BTreeSet<_> = self.events.iter().map(|e| &e.event_id).collect();
+            self.review_heads.retain(|id, _| openings.contains(id));
         }
         // Everything committed up to the newest change has been read; a
         // receipt stamped earlier may still be committing.
@@ -479,6 +488,11 @@ impl PullRequestObserver {
             .collect();
         let mut query =
             HeadPullRequestQuery::new(asked.iter().map(|watched| watched.branch.as_str()));
+        if let Some(state) = io.reviews
+            && state.store.observes_reviews().await.unwrap_or(false)
+        {
+            query = query.with_revision();
+        }
         for branch in &asked {
             if branch
                 .runs
@@ -545,6 +559,16 @@ impl PullRequestObserver {
                 );
                 // Even a failed write must invalidate an obsolete head.
                 let recorded = recorded?;
+                if let Some(state) = io.reviews {
+                    review::automatic::observed(
+                        state,
+                        &events,
+                        &answer.branches,
+                        &mut self.review_heads,
+                        now_ms,
+                    )
+                    .await;
+                }
                 // An expired Run may already own an opening in the store.
                 // Keep this Run's lifecycle evidence for the watch, but only
                 // update checks when the store accepted a change.
