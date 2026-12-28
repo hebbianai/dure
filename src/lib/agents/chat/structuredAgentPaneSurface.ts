@@ -71,6 +71,8 @@ interface StructuredAgentPaneRecoveryV1 {
 	readonly goOnWithModel?: {
 		readonly name: string;
 		readonly moving: boolean;
+		/** It changes later, and after what. */
+		readonly waits?: string;
 		readonly failed?: string;
 	};
 	/** Why the person's press didn't move the agent, in words, and where to.
@@ -334,9 +336,10 @@ function goOnWithModel(value: unknown): boolean {
 	const offer = record(value);
 	return (
 		!!offer &&
-		hasOnlyKeys(offer, ["name", "moving", "failed"]) &&
+		hasOnlyKeys(offer, ["name", "moving", "waits", "failed"]) &&
 		identifier(offer.name) &&
 		typeof offer.moving === "boolean" &&
+		(offer.waits === undefined || boundedText(offer.waits)) &&
 		(offer.failed === undefined || boundedText(offer.failed))
 	);
 }

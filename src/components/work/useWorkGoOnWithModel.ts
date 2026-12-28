@@ -13,5 +13,5 @@ export function useWorkGoOnWithModel(
 	goOn: GoOn | undefined,
 ): GoOnWithModel | undefined {
 	const settings = useWorkLaunchSelection(agent, groupsWithRoom(limit) !== undefined);
-	return useGoOnWithModel({ provider: agent.provider, limit, goOn, ...settings });
+	return useGoOnWithModel({ agent, limit, goOn, ...settings });
 }

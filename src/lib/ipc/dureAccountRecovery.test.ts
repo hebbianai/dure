@@ -662,3 +662,16 @@ it("lists the waits after a passing fault, and settles one", async () => {
 		code: "provider_recovery_response_invalid",
 	});
 });
+
+it.each([true, false, undefined, "true"])("reads only boolean first setup observations (%s)", async (open) => {
+	const invoke = vi.fn().mockResolvedValue(envelope({
+		policy: null,
+		profiles: [{ ...profile, providerId: "antigravity" }],
+		defaultFirstSetupOpen: open,
+		logins: [{ credentialGeneration: profile.credentialGeneration, firstSetupOpen: open }],
+	}));
+	const result = await createAccountRecoveryClient("team", invoke).get("antigravity", undefined, { observeLogins: true });
+	const expected = typeof open === "boolean" ? open : undefined;
+	expect(result.logins?.get(profile.credentialGeneration)?.firstSetupOpen).toBe(expected);
+	expect(result.defaultFirstSetupOpen).toBe(expected);
+});

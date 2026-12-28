@@ -40,6 +40,18 @@ pub fn continue_stopped_turn(cause: crate::AccountRecoveryCauseV1) -> String {
     )
 }
 
+/// The providers whose terminals say that a passing fault cut a turn off
+/// (#4529): Claude in its records, and Codex to the driver Dure runs it under.
+/// What other programs report doesn't tell a lost connection from an error
+/// that lasts.
+pub const PASSING_FAULT_PROVIDERS: &[&str] = &["claude", "codex"];
+
+/// Whether `provider` is one of [`PASSING_FAULT_PROVIDERS`].
+#[must_use]
+pub fn repairs_terminal_faults(provider: &str) -> bool {
+    PASSING_FAULT_PROVIDERS.contains(&provider)
+}
+
 /// How long after it a passing fault is still taken up (#4529). The work has
 /// moved on from an older one, such as one from before Dure went on by itself.
 pub const PASSING_FAULT_TAKEN_WITHIN_MS: i64 = 60 * 60_000;

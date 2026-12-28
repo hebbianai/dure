@@ -1183,12 +1183,7 @@ impl Advice {
         match receipt.state {
             Effect::Accepted => Self::Accepted,
             Effect::Failed
-                if !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref())
-                    && receipt
-                        .provider_receipt
-                        .as_ref()
-                        .and_then(|r| r["errorCode"].as_str())
-                        != Some(crate::agent_conversation::STEER_UNANSWERED) =>
+                if !dure_app::agent_input_is_unanswered(receipt.provider_receipt.as_ref()) =>
             {
                 Self::Refused(receipt.intent.turn_id.clone())
             }
