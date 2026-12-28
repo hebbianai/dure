@@ -81,6 +81,8 @@ export const work: Record<string, string> = {
 	"work.scheduleNotice.handoverFailed": "{name} a été déplacé et Dure n’a pas pu lui dire quoi poursuivre.",
 	"work.scheduleNotice.handoverUncertain": "{name} a été déplacé et n’a peut-être pas reçu ce qu’il doit poursuivre.",
 	"work.scheduleNotice.retry": "Prévenir à nouveau l’agent",
+	"work.turnNotice.failed": "{name} a redémarré, mais n’a pas reçu le message lui demandant de continuer.",
+	"work.turnNotice.uncertain": "{name} a redémarré, mais n’a peut-être pas reçu le message lui demandant de continuer.",
 	"work.failedStart.cutOff": "Le démarrage a été interrompu avant que l’agent ne s’exécute.",
 	"work.failedStart.onlyRemove": "Ce démarrage ne peut pas être réessayé. Supprimez-le et démarrez un nouvel agent.",
 	"work.failedStart.removeQuestion": "Supprimer {name} ? Son worktree et sa branche sont conservés.",

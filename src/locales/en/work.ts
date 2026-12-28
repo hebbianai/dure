@@ -82,6 +82,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.scheduleNotice.handoverFailed": "{name} moved, and Dure couldn't tell it what to go on with.",
 	"work.scheduleNotice.handoverUncertain": "{name} moved and may not have been told what to go on with.",
 	"work.scheduleNotice.retry": "Tell the agent again",
+	"work.turnNotice.failed": "{name} started again, but the message to go on didn't reach it.",
+	"work.turnNotice.uncertain": "{name} started again, but the message to go on may not have reached it.",
 	"work.failedStart.cutOff": "The start was cut off before the agent ran.",
 	"work.failedStart.onlyRemove": "This start can't be tried again. Remove it and start a new agent.",
 	"work.failedStart.removeQuestion": "Remove {name}? Its worktree and branch are kept.",

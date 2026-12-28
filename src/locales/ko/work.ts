@@ -81,6 +81,8 @@ export const work: Record<string, string> = {
 	"work.scheduleNotice.handoverFailed": "{name} 이동 후 Dure가 무엇을 이어서 할지 알리지 못했습니다.",
 	"work.scheduleNotice.handoverUncertain": "{name} 이동 후 무엇을 이어서 할지 전달되지 않았을 수 있습니다.",
 	"work.scheduleNotice.retry": "에이전트에게 다시 알리기",
+	"work.turnNotice.failed": "{name} 재시작 후 이어가라는 메시지가 전달되지 않았습니다.",
+	"work.turnNotice.uncertain": "{name} 재시작 후 이어가라는 메시지가 전달되지 않았을 수 있습니다.",
 	"work.failedStart.cutOff": "에이전트가 실행되기 전에 시작이 중단되었습니다.",
 	"work.failedStart.onlyRemove": "이 시작은 다시 시도할 수 없습니다. 제거하고 새 에이전트를 시작하세요.",
 	"work.failedStart.removeQuestion": "{name} 에이전트를 제거할까요? 워크트리와 브랜치는 남습니다.",

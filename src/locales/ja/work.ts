@@ -81,6 +81,8 @@ export const work: Record<string, string> = {
 	"work.scheduleNotice.handoverFailed": "{name} の移動後、Dure は続きの内容を伝えられませんでした。",
 	"work.scheduleNotice.handoverUncertain": "{name} の移動後、続きの内容が伝わらなかった可能性があります。",
 	"work.scheduleNotice.retry": "エージェントにもう一度伝える",
+	"work.turnNotice.failed": "{name} は再開しましたが、作業を続けるよう伝えるメッセージが届きませんでした。",
+	"work.turnNotice.uncertain": "{name} は再開しましたが、作業を続けるよう伝えるメッセージが届いていない可能性があります。",
 	"work.failedStart.cutOff": "エージェントが実行される前に開始が中断されました。",
 	"work.failedStart.onlyRemove": "この開始は再試行できません。削除して、新しいエージェントを開始してください。",
 	"work.failedStart.removeQuestion": "{name} を削除しますか？ワークツリーとブランチは残ります。",
