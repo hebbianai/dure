@@ -14,6 +14,7 @@ import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
 const signIn = vi.hoisted(() => ({
@@ -34,8 +35,28 @@ vi.mock("@/components/agents/AccountsDialog", () => ({
 vi.mock("@/lib/agents/repoBranchLoad", () => ({
 	readRepoBranchState: async () => ({ branches: [], worktrees: [] }),
 }));
+const cloudUse = vi.hoisted(() => ({
+	allow: vi.fn(async (_repository: string, _clouds: readonly string[]) => {}),
+	takeBack: vi.fn(async (_repository: string) => {}),
+	main: true,
+}));
+vi.mock("@/lib/ipc/dureCloudUse", () => ({
+	allowCloudUse: cloudUse.allow,
+	takeBackCloudUse: cloudUse.takeBack,
+}));
+vi.mock("@/lib/ipc", async (original) => ({
+	...(await original<typeof import("@/lib/ipc")>()),
+	backendSupports: vi.fn(async () => true),
+}));
+vi.mock("@/lib/workspace/window/windows", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/windows")>()),
+	isMainWindow: () => cloudUse.main,
+}));
 afterEach(() => {
 	cleanup();
+	cloudUse.main = true;
+	cloudUse.allow.mockClear();
+	cloudUse.takeBack.mockClear();
 	signIn.localOpen.mockReset();
 });
 
@@ -51,6 +72,7 @@ function newState(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = 
 		providers: ["codex"],
 		catalog: { onOpenChange: vi.fn() },
 		environments: { choices: {} },
+		cloudChoice: { refresh: vi.fn(async () => undefined) },
 		logins: {},
 		repository: {},
 		conversations: { rows },
@@ -112,7 +134,57 @@ it("keeps the project and account when a start leaves the cloud for this compute
 	if (!computer) throw new Error("no computer menu");
 	fireEvent.keyDown(computer, { key: "ArrowRight" });
 	fireEvent.click(await screen.findByRole("menuitemradio", { name: t("common.backend.thisComputer") }));
-	expect(state.change).toHaveBeenCalledWith({ cloud: undefined, cloudIfPossible: undefined });
+	expect(state.change).toHaveBeenCalledWith({ cloud: undefined, cloudIfPossible: undefined, placeChosen: true });
+});
+
+describe("Always for a repository", () => {
+	async function open(clouds: string[], cloudIfPossible = true) {
+		const state = newState(true, { kind: "new" });
+		Object.assign(state.choices, cloudIfPossible ? { cloudIfPossible } : {});
+		state.cloudChoice.choice = { repository: "owner/name", clouds };
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+		fireEvent.keyDown(item(t("work.new.computer"))!, { key: "ArrowRight" });
+		await screen.findByRole("menuitemradio", { name: t("common.backend.thisComputer") });
+		await act(async () => undefined);
+		return state;
+	}
+	const always = () => screen.queryByRole("menuitemcheckbox", { name: new RegExp(t("work.place.always", { repository: "owner/name" })) });
+
+	it("is offered below the picked entry, says what it sends, and names both clouds in the yes", async () => {
+		const state = await open([]);
+		useWorkNewStore.setState({ choices: state.choices });
+		vi.mocked(state.cloudChoice.refresh).mockResolvedValue({ repository: "owner/name", clouds: ["codex", "claude"] });
+		const entry = always();
+		expect(entry?.getAttribute("aria-checked")).toBe("false");
+		expect(entry?.textContent).toContain(t("work.place.alwaysDesc"));
+		await act(async () => void fireEvent.click(entry!));
+		expect(cloudUse.allow).toHaveBeenCalledWith("owner/name", ["codex", "claude"]);
+		// The repository's choice takes over from the pick, which would go along to another project.
+		expect(state.change).toHaveBeenCalledWith({ cloudIfPossible: undefined, placeChosen: undefined });
+		expect(always()).not.toBeNull();
+	});
+
+	it("turns off, and asks again for a cloud that the yes didn't name", async () => {
+		const state = await open(["codex"]);
+		await act(async () => void fireEvent.click(always()!));
+		expect(cloudUse.takeBack).toHaveBeenCalledWith("owner/name");
+		expect(state.cloudChoice.refresh).toHaveBeenCalled();
+		// No pick is made of it, so this start follows the choice too.
+		expect(state.change).not.toHaveBeenCalled();
+		cleanup();
+		await open(["claude"]);
+		expect(always()?.getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("isn't there for another place, or outside the main window", async () => {
+		await open([], false);
+		expect(always()).toBeNull();
+		cleanup();
+		cloudUse.main = false;
+		await open([]);
+		expect(always()).toBeNull();
+	});
 });
 
 it("offers no worktree or branch in a folder that is no repository", () => {
