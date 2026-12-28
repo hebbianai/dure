@@ -582,7 +582,7 @@ async fn add_left_accounts(
 /// Whether a move's target is still the project it was admitted for. This is
 /// all a target that already runs needs: that its provider started proves the
 /// rest, and an upgrade may take the provider's program away for a moment.
-pub(super) async fn verify_target_project(
+pub(crate) async fn verify_target_project(
     state: &ServiceState,
     intent: &AgentRuntimeTransitionIntentV1,
 ) -> Result<(), String> {

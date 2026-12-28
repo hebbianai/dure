@@ -363,6 +363,37 @@ async fn project_move_resumes_exact_history_at_destination_and_replays_one_write
             .as_str()
             .unwrap()
     );
+
+    // Agent access follows the committed move, never a new registration
+    // using the same name and path after the repository was replaced.
+    let workspace = state
+        .store
+        .workspace(&agent.workspace_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::apps::project_of(&state, &agent.agent_id, &workspace)
+            .await
+            .is_some()
+    );
+    fs::rename(
+        destination.path().join(".git"),
+        destination.path().join("old.git"),
+    )
+    .unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "destination".into(),
+        "Destination".into(),
+        workspace.root_path.clone(),
+    )
+    .unwrap();
+    assert!(
+        crate::apps::project_of(&state, &agent.agent_id, &workspace)
+            .await
+            .is_none()
+    );
 }
 
 #[tokio::test]
