@@ -1,12 +1,8 @@
-import {
-	getCurrentWebviewWindow,
-	WebviewWindow,
-} from "@tauri-apps/api/webviewWindow";
-import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type DockviewApi, DockviewReact } from "dockview-react";
 import { createRoot } from "react-dom/client";
 import { MobileSimulatorPanel } from "@/components/panels/mobile/MobileSimulatorPanel";
-import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import {
 	type MobileRunProfile,
 	readMobileRunProfiles,
@@ -192,13 +188,9 @@ export async function runFeedbackPaneProbe() {
 		},
 	});
 	if (role === "main") {
-		new WebviewWindow(`win-${Date.now()}-584`, {
-			...(await webviewStorageOptions()),
+		await openQaWindow({
+			label: `win-${Date.now()}-584`,
 			url: `index.html?qaWindowSmokeController=1&qaFeedbackPanes=${proof}&peer=1`,
-			visible: false,
-			focus: false,
-			focusable: false,
-			backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
 		});
 	}
 	qaLog(`feedback-pane-${role}`, {

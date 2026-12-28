@@ -145,6 +145,9 @@ const NEXT_STEPS = Object.freeze({
     "Run it with DURE_ORCHESTRATION_HOME unset or set to the app's folder, or start the app " +
     "with DURE_HOME set to this CLI's folder",
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
+  backend_profiles_add_profile_exists:
+    "Add it under another ID, or first take the old profile out with `dure profiles remove` and that ID, " +
+    "which also drops the consents given for it",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
   backend_profiles_repin_gone:
     "Nothing was written. Set it up again with `dure backend install` with the same ID and --host, " +

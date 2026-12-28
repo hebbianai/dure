@@ -470,6 +470,91 @@ describe("deriveAttentionResolution", () => {
       expect(look(failed({}, "usage_limit")).displayStates.a).toBe("limit");
       expect(look(failed({ faultOver: undefined })).bumps).toHaveLength(1);
     });
+
+    it("holds a Claude terminal_dialog episode until recovery classifies it as a limit or rules it out (#4724)", () => {
+      const dialog = (tiers: Partial<AgentAttentionSource["tiers"]> = {}) =>
+        src("a", {
+          hmux: {
+            terminalEpoch: "epoch-1",
+            lifecycle: "running",
+            activity: "waiting",
+            attention: "input_required",
+            attentionId: "dialog-1",
+            inputReason: "terminal_dialog",
+          },
+          faultOver: null,
+          ...tiers,
+        });
+      // While recovery has not decided, display stays amber ("input") and the
+      // generic question alert is held back while recovery is polled.
+      const held = look(dialog(), 1_000);
+      expect(held).toMatchObject({
+        displayStates: { a: "input" },
+        bumps: [],
+        heldEpisodes: ["a"],
+        faultsHeld: ["a"],
+      });
+      expect(held.recheckAtMs).toBe(6_000);
+
+      // Confirmed as a limit dialog -> resolves "limit" and emits a failure
+      // episode (which the notifier routes through ownsLimit).
+      const limited = deriveAttentionResolution(
+        prev({ a: "working" }),
+        [
+          dialog({
+            limitReached: {
+              terminalEpoch: "epoch-1",
+              attentionId: "dialog-1",
+            },
+          }),
+        ],
+        {},
+        { nowMs: 2_000, episodesSeen: held.episodesSeen },
+      );
+      expect(limited.displayStates.a).toBe("limit");
+      expect(limited.bumps).toEqual([
+        expect.objectContaining({ agentId: "a", kind: "failure" }),
+      ]);
+
+      // Confirmed NOT a limit dialog (NeverALimit -> outcome: "lasts") ->
+      // releases the normal input question alert at once.
+      const ruledOut = deriveAttentionResolution(
+        prev({ a: "working" }),
+        [
+          dialog({
+            faultOver: {
+              terminalEpoch: "epoch-1",
+              attentionId: "dialog-1",
+              outcome: "lasts",
+            },
+          }),
+        ],
+        {},
+        { nowMs: 2_000, episodesSeen: held.episodesSeen },
+      );
+      expect(ruledOut.displayStates.a).toBe("input");
+      expect(ruledOut.bumps).toEqual([
+        expect.objectContaining({ agentId: "a", kind: "input" }),
+      ]);
+
+      // Fails open after SIGN_OUT_RECOVERY_GRACE_MS (45 s) if recovery never answers.
+      const timedOut = deriveAttentionResolution(
+        prev({ a: "working" }),
+        [dialog()],
+        {},
+        { nowMs: 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, episodesSeen: held.episodesSeen },
+      );
+      expect(timedOut.bumps).toEqual([
+        expect.objectContaining({ agentId: "a", kind: "input" }),
+      ]);
+
+      // A provider whose backend does not classify Claude limit dialogs
+      // (faultOver === undefined) alerts immediately.
+      const otherProvider = look(dialog({ faultOver: undefined }), 1_000);
+      expect(otherProvider.bumps).toEqual([
+        expect.objectContaining({ agentId: "a", kind: "input" }),
+      ]);
+    });
   });
 
   /** #976 review: not known is not "no move". */

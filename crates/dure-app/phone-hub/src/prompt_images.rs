@@ -349,6 +349,7 @@ mod tests {
             text: text.into(),
             expected_terminal_epoch: "terminal-1".into(),
             expected_conversation_id: None,
+            keep_during_handover: false,
             attachments: Vec::new(),
         }
     }

@@ -6,32 +6,29 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import {
-  CACHE_PREFIX,
+  ARCHIVE,
   CACHED_PARTS,
-  HELD_BYTES,
-  MARGIN_BYTES,
+  CACHE_PREFIX,
+  DOWNLOAD,
   STAGING,
-  aheadSizes,
-  archiveSize,
+  WORKFLOW,
   cacheKeys,
   cleanNight,
   dependencyNames,
-  folderSize,
   leasedTarget,
   moveContents,
-  packedSize,
+  newestCopy,
+  packFolder,
   prune,
-  readBudget,
   reportLine,
-  roomDecision,
   run,
+  unpackArchive,
   weekOf,
 } from "./full-verification-cache.mjs";
 
 const MiB = 1024 ** 2;
-const GB = 1e9;
-const nightly = parse(fs.readFileSync(new URL("../.github/workflows/full-verification-of-main.yml", import.meta.url), "utf8"));
 const RUST = "0123456789abcdef";
+const ZSTD = spawnSync("zstd", ["--version"]).status === 0;
 // Tuesday, 22 December 2026, at the night's start; that week began on Sunday the 20th.
 const TUESDAY = new Date("2026-12-22T14:23:00Z");
 const SUNDAY = new Date("2026-12-27T14:23:00Z");
@@ -119,6 +116,11 @@ describe("the keys of a part's copy", () => {
     expect(cleanNight({ event: "workflow_dispatch", now: SUNDAY })).toBe(false);
   });
 
+  it("keeps a copy for each Mac part of the nightly", () => {
+    const nightly = parse(fs.readFileSync(new URL(`../${WORKFLOW}`, import.meta.url), "utf8"));
+    expect(nightly.jobs.macos.strategy.matrix.part).toEqual([...CACHED_PARTS]);
+  });
+
   it("uses only the Cargo target that the lease gave", () => {
     const target = `/runner/_hebbian-ci-targets-v1/verify/${RUST}/target`;
     expect(leasedTarget({ CARGO_TARGET_DIR: target })).toBe(target);
@@ -196,118 +198,118 @@ describe("what a copy keeps", () => {
     expect(fs.statSync(to).mode & 0o777).toBe(0o700);
   });
 
-  it("measures the packed copy, or the folder when it can't be packed", async () => {
-    const folder = scratch();
-    write(path.join(folder, "debug/deps/libserde-1.rlib"), "x".repeat(4096));
-    expect(await archiveSize(folder, { pack: async () => 812 })).toBe(812);
-    expect(await archiveSize(folder, { pack: async () => Number.NaN })).toBe(4096);
-    expect(folderSize(folder)).toBe(4096);
-    // As the Mac runs it, where zstd is.
-    const packed = await packedSize(folder);
-    if (spawnSync("zstd", ["--version"]).status === 0) expect(packed).toBeLessThan(4096);
-    else expect(packed).toBeNaN();
+  it("packs a copy with zstd and unpacks it whole, and says why when it can't", async () => {
+    const root = scratch();
+    const from = path.join(root, "staging");
+    write(path.join(from, "debug/deps/libserde-1.rlib"), "x".repeat(4096));
+    write(path.join(from, "CACHEDIR.TAG"), "tag");
+    const archive = path.join(root, ARCHIVE);
+    // As the Mac runs it, where zstd is; without it the part keeps no copy.
+    if (!ZSTD) {
+      await expect(packFolder(from, archive)).rejects.toThrow();
+      return;
+    }
+    await packFolder(from, archive);
+    expect(fs.statSync(archive).size).toBeLessThan(4096);
+    const to = path.join(root, "unpacked");
+    await unpackArchive(archive, to);
+    expect(tree(to)).toEqual(["CACHEDIR.TAG", "debug/deps/libserde-1.rlib"]);
+    expect(fs.readFileSync(path.join(to, "debug/deps/libserde-1.rlib"), "utf8")).toBe("x".repeat(4096));
+    await expect(unpackArchive(path.join(root, "missing.tar.zst"), path.join(root, "none"))).rejects.toThrow(/missing\.tar\.zst/);
+    write(path.join(root, "broken.tar.zst"), "not zstd");
+    await expect(unpackArchive(path.join(root, "broken.tar.zst"), path.join(root, "none"))).rejects.toThrow();
   });
 });
 
-describe("whether a part saves its copy", () => {
-  const key = (part) => `${CACHE_PREFIX}-${part}-aaaaaaaaaaaa-${RUST}-w20261220-bbbbbbbbbbbb`;
-  const budget = (usageGb, keys = []) => ({ limitBytes: 15 * GB, usageBytes: usageGb * GB, copies: keys.map((name) => ({ key: name, size: MiB })) });
-  const decide = (part, size, changes = {}) => roomDecision({ part, key: key(part), size, budget: budget(9), byHand: false, ...changes });
-
-  it("saves when the copy fits under the limit beside every other cache", () => {
-    const free = 6 * GB - MARGIN_BYTES;
-    expect(decide("app-core", free)).toEqual({ save: true, free, reason: expect.stringContaining("free under the 15 GB limit") });
-    expect(decide("app-core", free + 1)).toMatchObject({ save: false, reason: expect.stringMatching(/^Skipped for room: tonight's copy takes/) });
+describe("the week's newest copy", () => {
+  const repository = "hebbianai/dure";
+  const environment = { GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: "9", GH_TOKEN: "t" };
+  const restoreKey = `${CACHE_PREFIX}-app-core-aaaaaaaaaaaa-${RUST}-w20261220-`;
+  const key = `${restoreKey}bbbbbbbbbbbb`;
+  const night = (id, changes = {}) => ({
+    id,
+    event: "schedule",
+    head_branch: "main",
+    path: WORKFLOW,
+    repository: { full_name: repository },
+    head_repository: { full_name: repository },
+    ...changes,
   });
-
-  it("keeps free as much as another workflow's largest cache, which may be saved again meanwhile", () => {
-    const free = 6 * GB - 2000 * MiB;
-    const wide = { ...budget(9), largestBytes: 2000 * MiB };
-    expect(decide("app-core", free, { budget: wide })).toMatchObject({ save: true, free });
-    expect(decide("app-core", free + 1, { budget: wide }).save).toBe(false);
-    // Under the least margin, the least margin.
-    expect(decide("app-core", 6 * GB - MARGIN_BYTES, { budget: { ...budget(9), largestBytes: MiB } }).save).toBe(true);
-  });
-
-  it("leaves room for app-core's copy until app-core has saved tonight's", () => {
-    const free = 6 * GB - MARGIN_BYTES;
-    expect(decide("hmux-and-desktop", free - HELD_BYTES)).toMatchObject({ save: true, reason: expect.stringContaining("kept for app-core") });
-    expect(decide("hmux-and-desktop", free - HELD_BYTES + 1)).toMatchObject({ save: false, reason: expect.stringContaining("kept for app-core") });
-    const saved = budget(9, [key("app-core")]);
-    expect(decide("hmux-and-desktop", free, { budget: saved })).toMatchObject({ save: true, reason: expect.not.stringContaining("kept for") });
-  });
-
-  it("keeps for app-core as much as its last copy took, when that is more than the least it keeps", () => {
-    const free = 6 * GB - MARGIN_BYTES;
-    const ahead = aheadSizes("hmux-and-desktop", {
-      copies: [
-        { key: `${CACHE_PREFIX}-app-core-old-1`, size: 2000 * MiB },
-        { key: `${CACHE_PREFIX}-app-core-old-2`, size: 1500 * MiB },
-        { key: `${CACHE_PREFIX}-hmux-and-desktop-old`, size: 9000 * MiB },
-      ],
-    });
-    expect(ahead).toEqual({ "app-core": 2000 * MiB });
-    expect(aheadSizes("app-core", { copies: [] })).toEqual({});
-    expect(decide("hmux-and-desktop", free - 2000 * MiB, { ahead }).save).toBe(true);
-    expect(decide("hmux-and-desktop", free - 2000 * MiB + 1, { ahead }).save).toBe(false);
-    expect(decide("hmux-and-desktop", free - HELD_BYTES, { ahead: { "app-core": 10 } }).save).toBe(true);
-  });
-
-  it("saves nothing from a run started by hand, and says what it would take", () => {
-    expect(decide("app-core", 812 * MiB, { byHand: true })).toMatchObject({
-      save: false,
-      reason: expect.stringMatching(/^No copy saved: a run started by hand saves none\. Tonight's would take 812 MiB, with /),
-    });
-  });
-
-  it("saves nothing when the room can't be read or tonight's copy is saved already", () => {
-    expect(decide("app-core", 1, { budget: { error: "GET /actions/cache/usage answered 500" } })).toEqual({
-      save: false,
-      reason: "No copy saved: the room under the cache limit could not be read (GET /actions/cache/usage answered 500)",
-    });
-    expect(decide("app-core", 1, { budget: budget(9, [key("app-core")]) })).toEqual({ save: false, reason: "No copy saved: tonight's copy is saved already" });
-  });
-
-  it("adds up every cache of every ref, page by page", async () => {
-    const environment = { GITHUB_REPOSITORY: "hebbianai/dure", GITHUB_REF: "refs/heads/main", GH_TOKEN: "t" };
-    const caches = [
-      { key: key("app-core"), ref: "refs/heads/main", size_in_bytes: 4 * GB },
-      { key: key("app-core"), ref: "refs/heads/other", size_in_bytes: 2 * GB },
-      { key: "v0-rust-desktop-Darwin-arm64-1", ref: "refs/heads/main", size_in_bytes: 2 * GB },
-      { key: "full-verification", ref: "refs/heads/main", size_in_bytes: 1 * GB },
-    ];
-    const answers = (pages = { 1: caches.slice(0, 3), 2: caches.slice(3) }, total = caches.length) => async (url) => {
+  const copy = (id, run, name = key, changes = {}) => ({ id, name, expired: false, workflow_run: { id: run }, ...changes });
+  const answers = (runs, artifacts) => {
+    const asked = [];
+    const fetch = async (url) => {
       const { pathname, searchParams } = new URL(url);
-      expect(pathname).toBe("/repos/hebbianai/dure/actions/caches");
-      expect(searchParams.get("per_page")).toBe("100");
-      return Response.json({ total_count: total, actions_caches: pages[searchParams.get("page")] ?? [] });
+      asked.push(`${pathname}?${searchParams}`);
+      if (pathname === `/repos/${repository}/actions/workflows/full-verification-of-main.yml/runs`) {
+        expect(Object.fromEntries(searchParams)).toEqual({ event: "schedule", branch: "main", per_page: "10" });
+        return Response.json({ workflow_runs: runs });
+      }
+      const run = /^\/repos\/hebbianai\/dure\/actions\/runs\/(\d+)\/artifacts$/.exec(pathname)?.[1];
+      if (run && artifacts[run] !== undefined) return Response.json({ artifacts: artifacts[run] });
+      return new Response("", { status: 404 });
     };
-    expect(await readBudget(environment, { fetch: answers() })).toEqual({
-      limitBytes: 15 * GB,
-      usageBytes: 9 * GB,
-      largestBytes: 2 * GB,
-      copies: [{ key: key("app-core"), ref: "refs/heads/main", size: 4 * GB }],
+    return { fetch, asked };
+  };
+
+  it("takes the newest earlier night of main that keeps a copy of the week, and says whether it is for these dependencies", async () => {
+    const { fetch, asked } = answers([night(9), night(8), night(7)], {
+      8: [copy(81, 8, `${CACHE_PREFIX}-hmux-and-desktop-aaaaaaaaaaaa-${RUST}-w20261220-bbbbbbbbbbbb`)],
+      7: [copy(71, 7, `${restoreKey}cccccccccccc`), copy(72, 7, `${restoreKey}dddddddddddd`)],
     });
-    // A list that can't be read whole, or a cache without its size, gives no room.
-    expect(await readBudget(environment, { fetch: answers({ 1: caches.slice(0, 3) }) })).toEqual({
-      error: "the cache list changed while it was read",
-    });
-    const unsized = { 1: [{ key: "v0-rust-x", ref: "refs/heads/main" }] };
-    expect(await readBudget(environment, { fetch: answers(unsized, 1) })).toEqual({ error: "the cache list answered a cache without its size" });
-    const down = async () => new Response("", { status: 503 });
-    expect(await readBudget(environment, { fetch: down })).toEqual({ error: "GET /actions/caches?per_page=100&page=1 answered 503" });
+    // Tonight's own run is not read; the night before keeps only another part's copy.
+    expect(await newestCopy(environment, { key, restoreKey, fetch })).toEqual({ runId: "7", artifactId: "71", exact: false });
+    expect(asked.filter((route) => route.includes("/artifacts"))).toEqual([
+      "/repos/hebbianai/dure/actions/runs/8/artifacts?per_page=100",
+      "/repos/hebbianai/dure/actions/runs/7/artifacts?per_page=100",
+    ]);
+    const exact = answers([night(8)], { 8: [copy(81, 8)] });
+    expect(await newestCopy(environment, { key, restoreKey, fetch: exact.fetch })).toEqual({ runId: "8", artifactId: "81", exact: true });
+  });
+
+  it("uses no copy of a run by hand, another branch, workflow or repository, nor one that expired or that another run lists", async () => {
+    const runs = [
+      night(18, { event: "workflow_dispatch" }),
+      night(17, { head_branch: "agent/probe" }),
+      night(16, { path: ".github/workflows/release.yml" }),
+      night(15, { head_repository: { full_name: "someone/dure" } }),
+      night(14, { repository: { full_name: "someone/dure" } }),
+      night(13),
+      night("1; rm"),
+    ];
+    const artifacts = Object.fromEntries([18, 17, 16, 15, 14].map((id) => [id, [copy(id * 10, id)]]));
+    artifacts[13] = [
+      copy(131, 13, key, { expired: true }),
+      copy(132, 12),
+      copy(133, 13, `${CACHE_PREFIX}-app-core-aaaaaaaaaaaa-${RUST}-w20261213-bbbbbbbbbbbb`),
+      copy("x", 13),
+    ];
+    const { fetch, asked } = answers(runs, artifacts);
+    expect(await newestCopy(environment, { key, restoreKey, fetch })).toBeNull();
+    expect(asked.filter((route) => route.includes("/artifacts"))).toEqual(["/repos/hebbianai/dure/actions/runs/13/artifacts?per_page=100"]);
+  });
+
+  it("throws when the runs or a run's artifacts can't be read", async () => {
+    await expect(newestCopy(environment, { key, restoreKey, fetch: async () => new Response("", { status: 503 }) })).rejects.toThrow(
+      "GET /actions/workflows/full-verification-of-main.yml/runs?event=schedule&branch=main&per_page=10 answered 503",
+    );
+    await expect(newestCopy(environment, { key, restoreKey, fetch: async () => Response.json({}) })).rejects.toThrow(
+      "the run list answered without its runs",
+    );
+    const { fetch } = answers([night(8)], {});
+    await expect(newestCopy(environment, { key, restoreKey, fetch })).rejects.toThrow("GET /actions/runs/8/artifacts?per_page=100 answered 404");
   });
 });
 
 describe("the part's summary line", () => {
-  it("says whether the copy was used, and whether tonight's was saved, skipped for room or not saved", () => {
+  it("says whether the copy was used, and whether tonight's was saved or why not", () => {
     const used = "Used the week's newest copy; cargo rebuilt what changed since";
-    expect(reportLine({ state: { used, save: true, room: "5,000 MiB free under the 15 GB limit" }, saved: { size: 812 * MiB } })).toBe(
-      `**Build cache:** ${used}. Saved tonight's copy, 812 MiB; there was 5,000 MiB free under the 15 GB limit.`,
+    expect(reportLine({ state: { used, save: true, size: 812 * MiB }, saved: true })).toBe(`**Build cache:** ${used}. Saved tonight's copy, 812 MiB.`);
+    expect(reportLine({ state: { used, save: true, size: 812 * MiB }, saved: false })).toBe(
+      `**Build cache:** ${used}. The save of tonight's copy did not finish.`,
     );
-    expect(reportLine({ state: { used, save: true, room: "x" }, saved: null })).toContain("The save of tonight's copy did not finish");
-    expect(reportLine({ state: { used, save: false, room: "Skipped for room: tonight's copy takes 3 MiB" } })).toBe(
-      `**Build cache:** ${used}. Skipped for room: tonight's copy takes 3 MiB.`,
+    expect(reportLine({ state: { used, save: false, reason: "No copy saved: a run started by hand saves none" } })).toBe(
+      `**Build cache:** ${used}. No copy saved: a run started by hand saves none.`,
     );
     expect(reportLine({ state: { used }, jobStatus: "cancelled" })).toBe(`**Build cache:** ${used}. No copy saved: the part did not run to its end.`);
     expect(reportLine({ state: {}, jobStatus: "success" })).toBe("**Build cache:** Not used: the cache step failed. No copy saved: the cache step failed.");
@@ -315,10 +317,23 @@ describe("the part's summary line", () => {
 });
 
 describe("a night of a Mac part", () => {
-  const night = ({ event = "schedule", now = TUESDAY, listed = [] } = {}) => {
+  // The archive as tar alone, so that these run where zstd is not; the test
+  // above packs with zstd.
+  const tarred = (args) =>
+    new Promise((resolve, reject) => {
+      const { status, stderr } = spawnSync("tar", args, { encoding: "utf8" });
+      if (status === 0) resolve();
+      else reject(new Error(stderr.trim().split("\n")[0] || `tar exited with ${status}`));
+    });
+  const pack = (folder, archive) => tarred(["-cf", archive, "-C", folder, "."]);
+  const unpack = (archive, folder) => {
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    return tarred(["-xf", archive, "-C", folder]);
+  };
+  const night = ({ event = "schedule", now = TUESDAY, copies = [] } = {}) => {
     const root = scratch();
     const cwd = path.join(root, "repository");
-    write(path.join(cwd, ".github/workflows/full-verification-of-main.yml"), "name: Full verification of main\n");
+    write(path.join(cwd, WORKFLOW), "name: Full verification of main\n");
     write(path.join(cwd, "crates/dure-app/Cargo.lock"), appLock());
     execFileSync("git", ["init", "-q"], { cwd });
     execFileSync("git", ["add", "."], { cwd });
@@ -331,28 +346,23 @@ describe("a night of a Mac part", () => {
       CARGO_TARGET_DIR: target,
       GITHUB_EVENT_NAME: event,
       GITHUB_REPOSITORY: "hebbianai/dure",
-      GITHUB_REF: "refs/heads/main",
-      GITHUB_RUN_ID: "7",
-      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_RUN_ID: "9",
       GITHUB_OUTPUT: path.join(temp, "output"),
       GITHUB_STEP_SUMMARY: path.join(temp, "summary"),
       GH_TOKEN: "t",
     };
-    // Other workflows' caches take 9 GB.
-    const others = Array.from({ length: 9 }, (_, index) => ({ key: `v0-rust-${index}`, ref: "refs/heads/main", size_in_bytes: GB }));
+    // Last night's run, 8, keeps `copies`, by name.
     const network = { down: false };
-    const fetch = async () => {
+    const fetch = async (url) => {
       if (network.down) return new Response("", { status: 503 });
-      const caches = [...others, ...listed];
-      return Response.json({ total_count: caches.length, actions_caches: caches });
+      const { pathname } = new URL(url);
+      if (pathname.endsWith("/runs")) {
+        const run = { id: 8, event: "schedule", head_branch: "main", path: WORKFLOW };
+        return Response.json({ workflow_runs: [{ ...run, repository: { full_name: "hebbianai/dure" }, head_repository: { full_name: "hebbianai/dure" } }] });
+      }
+      return Response.json({ artifacts: copies.map((name, index) => ({ id: 80 + index, name, expired: false, workflow_run: { id: 8 } })) });
     };
-    const packed = [];
-    const pack = async (folder) => {
-      packed.push(folder);
-      return Number.NaN;
-    };
-    const step = (command, extra = {}) =>
-      run(command, "app-core", { environment: { ...environment, ...extra }, now, fetch, cwd, pack, pause: async () => {} });
+    const step = (command, extra = {}) => run(command, "app-core", { environment: { ...environment, ...extra }, now, fetch, cwd, pack, unpack });
     const outputs = () =>
       Object.fromEntries(
         fs
@@ -362,89 +372,108 @@ describe("a night of a Mac part", () => {
           .map((line) => line.split(/=(.*)/s).slice(0, 2)),
       );
     const summary = () => fs.readFileSync(environment.GITHUB_STEP_SUMMARY, "utf8").trim();
-    return { step, outputs, summary, target, staging: path.join(temp, STAGING), listed, packed, network };
+    // What the restore step downloads: a copy packed as the pack step packs it.
+    const download = async (files) => {
+      const from = path.join(root, "last-night");
+      for (const [file, text] of Object.entries(files)) write(path.join(from, file), text);
+      fs.mkdirSync(path.join(temp, DOWNLOAD));
+      await pack(from, path.join(temp, DOWNLOAD, ARCHIVE));
+    };
+    const keys = cacheKeys({ part: "app-core", workflowText: "name: Full verification of main\n", lockfiles: [], target, now });
+    return { step, outputs, summary, target, temp, download, network, restoreKey: keys.restoreKey };
   };
 
   it("takes in the week's newest copy, builds, and saves the dependencies' builds", async () => {
-    const { step, outputs, summary, target, staging, listed, packed } = night();
+    const { restoreKey } = night();
+    const { step, outputs, summary, target, temp, download } = night({ copies: [`${restoreKey}000000000000`] });
     await step("plan");
-    const { restore, key, "restore-from": from, "restore-key": restoreKey } = outputs();
-    expect(restore).toBe("true");
-    expect(from).toBe(key);
-    expect(key.startsWith(restoreKey)).toBe(true);
-    // What the restore step put in the copy's folder.
-    write(path.join(staging, "debug/deps/libserde-1.rlib"), "restored");
-    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: `${restoreKey}000000000000` });
+    expect(outputs()).toEqual({ restore: "true", key: expect.stringMatching(new RegExp(`^${restoreKey}[0-9a-f]{12}$`)), "run-id": "8", "artifact-id": "80" });
+    await download({ "debug/deps/libserde-1.rlib": "restored" });
+    await step("adopt");
     expect(tree(target)).toEqual(["debug/deps/libserde-1.rlib"]);
-    // The Linux job may delete the older copies now.
-    expect(outputs().done).toBe("true");
+    // The download and the unpacked folder are gone.
+    expect(fs.readdirSync(temp).sort()).toEqual([`${STAGING}.json`, "output"]);
     // The night's build.
     write(path.join(target, "debug/deps/libdure_control_plane-2.rlib"), "own");
     write(path.join(target, "debug/deps/libproc_macro2-3.rlib"), "built");
-    await step("room");
+    await step("pack");
     expect(outputs().save).toBe("true");
-    expect(tree(staging)).toEqual(["debug/deps/libproc_macro2-3.rlib", "debug/deps/libserde-1.rlib"]);
-    // A folder that fits is not packed twice.
-    expect(packed).toEqual([]);
-    listed.push({ key, ref: "refs/heads/main", size_in_bytes: 2 * MiB });
-    await step("report", { JOB_STATUS: "success" });
-    expect(summary()).toMatch(
-      /^\*\*Build cache:\*\* Used the week's newest copy; cargo rebuilt what changed since\. Saved tonight's copy, 2 MiB; there was [\d,]+ MiB free under the 15 GB limit\.$/,
-    );
+    const unpacked = path.join(temp, "check");
+    await unpack(path.join(temp, ARCHIVE), unpacked);
+    expect(tree(unpacked)).toEqual(["debug/deps/libproc_macro2-3.rlib", "debug/deps/libserde-1.rlib"]);
+    // The unpacked folder goes once it is packed, for room on the runner's disk.
+    expect(fs.existsSync(path.join(temp, STAGING))).toBe(false);
+    await step("report", { JOB_STATUS: "success", ARTIFACT_ID: "91" });
+    expect(summary()).toBe("**Build cache:** Used the week's newest copy; cargo rebuilt what changed since. Saved tonight's copy, 0 MiB.");
   });
 
-  it("builds clean on the Sunday night run, with a restore that can find no copy, and still saves the week's first copy", async () => {
-    const { step, outputs, summary, target, staging, listed } = night({ now: SUNDAY });
+  it("builds clean in a week without a copy, and saves the week's first", async () => {
+    const { step, outputs, summary, target, temp, restoreKey } = night();
+    await step("plan");
+    expect(outputs()).toEqual({ restore: "false", key: expect.stringMatching(new RegExp(`^${restoreKey}[0-9a-f]{12}$`)), "run-id": "", "artifact-id": "" });
+    write(path.join(target, "debug/deps/libserde-1.rlib"), "built");
+    await step("pack");
+    expect(fs.existsSync(path.join(temp, ARCHIVE))).toBe(true);
+    await step("report", { JOB_STATUS: "success", ARTIFACT_ID: "92" });
+    expect(summary()).toBe(
+      "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. Saved tonight's copy, 0 MiB.",
+    );
+    // A save that did not finish says so.
+    await step("report", { JOB_STATUS: "success", ARTIFACT_ID: "" });
+    expect(summary()).toMatch(/The save of tonight's copy did not finish\.$/);
+  });
+
+  it("uses the copy for tonight's exact dependencies, and saves tonight's own", async () => {
+    const probe = night();
+    await probe.step("plan");
+    const { step, outputs, summary, target, download } = night({ copies: [probe.outputs().key] });
+    await step("plan");
+    expect(outputs()).toMatchObject({ restore: "true", "artifact-id": "80" });
+    await download({ "debug/deps/libserde-1.rlib": "restored" });
+    await step("adopt");
+    expect(tree(target)).toEqual(["debug/deps/libserde-1.rlib"]);
+    await step("pack");
+    expect(outputs().save).toBe("true");
+    await step("report", { JOB_STATUS: "success", ARTIFACT_ID: "93" });
+    expect(summary()).toBe("**Build cache:** Used the copy for these exact dependencies. Saved tonight's copy, 0 MiB.");
+  });
+
+  it("builds clean on the Sunday night run, reads no copy, and saves the week's first", async () => {
+    // A copy that would fit the week is there, and is not read.
+    const week = night({ now: SUNDAY }).restoreKey;
+    const { step, outputs, summary, target, restoreKey } = night({ now: SUNDAY, copies: [`${week}000000000000`] });
     await step("plan");
     expect(outputs()).toEqual({
-      restore: "true",
+      restore: "false",
       key: expect.stringMatching(new RegExp(`^${CACHE_PREFIX}-app-core-[0-9a-f]{12}-${RUST}-w20261227-[0-9a-f]{12}$`)),
-      "restore-from": `${CACHE_PREFIX}-app-core-clean-7-1`,
-      "restore-key": "",
+      "run-id": "",
+      "artifact-id": "",
     });
-    const { key } = outputs();
-    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
-    expect(fs.existsSync(staging)).toBe(false);
-    // Last week's copies go, as on other nights.
-    expect(outputs().done).toBe("true");
+    expect(restoreKey).toContain("-w20261227-");
     write(path.join(target, "debug/deps/libserde-1.rlib"), "built");
-    await step("room");
+    await step("pack");
     expect(outputs().save).toBe("true");
-    listed.push({ key, ref: "refs/heads/main", size_in_bytes: MiB });
-    await step("report", { JOB_STATUS: "success" });
-    expect(summary()).toMatch(
-      /^\*\*Build cache:\*\* Not restored: the Sunday night run builds without the cache\. Saved tonight's copy, 1 MiB; there was [\d,]+ MiB free under the 15 GB limit\.$/,
-    );
+    await step("report", { JOB_STATUS: "success", ARTIFACT_ID: "94" });
+    expect(summary()).toBe("**Build cache:** Not restored: the Sunday night run builds without the cache. Saved tonight's copy, 0 MiB.");
   });
 
-  it("says a part that found no copy built clean, and saves the copy of a part that failed", async () => {
-    const { step, outputs, summary, target, staging, listed } = night();
-    await step("plan");
-    const { key } = outputs();
-    write(path.join(staging, "partial"), "half a download");
-    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
-    expect(fs.existsSync(staging)).toBe(false);
-    // The week had no copy, so the older ones are other weeks'.
-    expect(outputs().done).toBe("true");
+  it("saves the copy of a part that failed, but none that keeps no build", async () => {
+    const failed = night();
+    await failed.step("plan");
     // A command failed; the part went on and built its dependencies whole.
-    write(path.join(target, "debug/deps/libserde-1.rlib"), "built");
-    await step("room");
-    expect(outputs().save).toBe("true");
-    listed.push({ key, ref: "refs/heads/main", size_in_bytes: 2 * MiB });
-    await step("report", { JOB_STATUS: "failure" });
-    expect(summary()).toMatch(
-      /^\*\*Build cache:\*\* Not used: no copy yet this week for this part, toolchain and workflow, so a clean build\. Saved tonight's copy, 2 MiB; there was [\d,]+ MiB free under the 15 GB limit\.$/,
+    write(path.join(failed.target, "debug/deps/libserde-1.rlib"), "built");
+    await failed.step("pack");
+    expect(failed.outputs().save).toBe("true");
+    await failed.step("report", { JOB_STATUS: "failure", ARTIFACT_ID: "95" });
+    expect(failed.summary()).toBe(
+      "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. Saved tonight's copy, 0 MiB.",
     );
-  });
-
-  it("saves no copy that keeps no build", async () => {
     const { step, outputs, summary, target } = night();
     await step("plan");
-    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
     // The part stopped before cargo built anything but the target's tag.
     write(path.join(target, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
     write(path.join(target, "debug/.cargo-lock"), "");
-    await step("room");
+    await step("pack");
     expect(outputs().save).toBe("false");
     await step("report", { JOB_STATUS: "failure" });
     expect(summary()).toBe(
@@ -452,51 +481,41 @@ describe("a night of a Mac part", () => {
     );
   });
 
-  it("keeps the week's copies when the week had one that the restore did not bring", async () => {
-    // actions/cache answers a download that failed with a warning and no match.
-    const { step, outputs, summary, listed, network } = night();
-    await step("plan");
-    listed.push({ key: `${outputs()["restore-key"]}ffffffffffff`, ref: "refs/heads/main", size_in_bytes: MiB });
-    await step("plan");
-    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
-    expect(outputs().done).toBe("false");
-    await step("report", { JOB_STATUS: "cancelled" });
-    expect(summary()).toBe("**Build cache:** Not used: the week's copy could not be restored, so a clean build. No copy saved: the part did not run to its end.");
-    // Nor when the plan could not see whether the week had one.
-    network.down = true;
-    await step("plan");
-    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
-    expect(outputs().done).toBe("false");
+  it("builds clean when the copies can't be listed, downloaded or unpacked, and fails nothing", async () => {
+    const down = night();
+    down.network.down = true;
+    await down.step("plan");
+    expect(down.outputs().restore).toBe("false");
+    await down.step("report", { JOB_STATUS: "cancelled" });
+    expect(down.summary()).toBe(
+      "**Build cache:** Not used: the week's copies could not be listed (GET /actions/workflows/full-verification-of-main.yml/runs?event=schedule&branch=main&per_page=10 answered 503), so a clean build. No copy saved: the part did not run to its end.",
+    );
+    // The download failed, so the step that takes the copy in never ran.
+    const lost = night({ copies: [`${down.restoreKey}000000000000`] });
+    await lost.step("plan");
+    expect(lost.outputs().restore).toBe("true");
+    await lost.step("report", { JOB_STATUS: "success" });
+    expect(lost.summary()).toMatch(/^\*\*Build cache:\*\* Not used: the week's newest copy could not be downloaded, so a clean build\./);
+    // A download that is no archive.
+    const broken = night({ copies: [`${down.restoreKey}000000000000`] });
+    await broken.step("plan");
+    write(path.join(broken.temp, DOWNLOAD, ARCHIVE), "not zstd");
+    await broken.step("adopt");
+    expect(tree(broken.target)).toEqual([]);
+    await broken.step("report", { JOB_STATUS: "success" });
+    expect(broken.summary()).toMatch(/^\*\*Build cache:\*\* Not used: the week's newest copy could not be unpacked \(.+\S\), so a clean build\./);
   });
 
-  it("keeps the copy for tonight's exact dependencies, and does not save it again", async () => {
-    const { step, outputs, summary, target, staging, listed } = night();
-    // The copy a night of the week saved for these dependencies.
+  it("saves nothing from a run started by hand", async () => {
+    const { step, outputs, summary, target, temp } = night({ event: "workflow_dispatch" });
     await step("plan");
-    const { key } = outputs();
-    listed.push({ key, ref: "refs/heads/main", size_in_bytes: 2 * MiB });
-    await step("plan");
-    write(path.join(staging, "debug/deps/libserde-1.rlib"), "restored");
-    await step("adopt", { CACHE_HIT: "true", MATCHED_KEY: key });
-    expect(tree(target)).toEqual(["debug/deps/libserde-1.rlib"]);
-    // The Linux job deletes nothing: the copy is tonight's, and none older is read.
-    expect(outputs().done).toBe("false");
-    await step("room");
+    write(path.join(target, "debug/deps/libserde-1.rlib"), "built");
+    await step("pack");
     expect(outputs().save).toBe("false");
+    expect(fs.existsSync(path.join(temp, ARCHIVE))).toBe(false);
     await step("report", { JOB_STATUS: "success" });
-    expect(summary()).toBe("**Build cache:** Used the copy for these exact dependencies. No copy saved: tonight's copy is saved already.");
-  });
-
-  it("measures a run by hand's copy, keeps it, and says what it would take", async () => {
-    const { step, outputs, summary, target, packed, staging } = night({ event: "workflow_dispatch" });
-    await step("plan");
-    write(path.join(target, "debug/deps/libserde-1.rlib"), "x".repeat(2 * MiB));
-    await step("room");
-    expect(outputs().save).toBe("false");
-    expect(packed).toEqual([staging]);
-    await step("report", { JOB_STATUS: "success" });
-    expect(summary()).toMatch(
-      /^\*\*Build cache:\*\* Not used: the cache step failed\. No copy saved: a run started by hand saves none\. Tonight's would take 2 MiB, with [\d,]+ MiB free under the 15 GB limit\.$/,
+    expect(summary()).toBe(
+      "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. No copy saved: a run started by hand saves none.",
     );
   });
 
@@ -504,146 +523,11 @@ describe("a night of a Mac part", () => {
     const { step, outputs, summary } = night();
     await step("plan", { CARGO_TARGET_DIR: "/tmp/elsewhere" });
     expect(outputs()).toEqual({ restore: "false" });
-    await step("room", { CARGO_TARGET_DIR: "/tmp/elsewhere" });
+    await step("pack", { CARGO_TARGET_DIR: "/tmp/elsewhere" });
     expect(outputs().save).toBe("false");
     await step("report", { JOB_STATUS: "success" });
     expect(summary()).toBe(
       '**Build cache:** Not used: the cache could not be planned (the Cargo target "/tmp/elsewhere" is not a leased one). No copy saved: the cache could not be planned.',
     );
-  });
-});
-
-describe("the job that deletes a part's older copies", () => {
-  const job = nightly.jobs["cache-room"];
-  const script = job.steps[0].run;
-  const STARTED = "2026-12-22T14:25:00Z";
-  const done = { status: "completed", conclusion: "success" };
-  const running = { status: "in_progress", conclusion: null };
-  const pending = { status: "pending", conclusion: null };
-  // Each part's job: its status, then its plan's step and its go-ahead's.
-  const jobsAnswer = (parts) => ({
-    jobs: Object.entries(parts).map(([part, [status, plan, go]]) => ({
-      name: `Mac part (${part})`,
-      status,
-      steps: plan
-        ? [
-            { name: "Plan the build cache", ...plan },
-            { name: "Restore the build cache", ...pending },
-            { name: "Let the older copies of the build cache go", ...(go ?? pending) },
-          ]
-        : [],
-    })),
-  });
-  const copy = (part, workflow, week) => `${CACHE_PREFIX}-${part}-${workflow}-${RUST}-w${week}-0123456789ab`;
-  const main = "refs/heads/main";
-  const caches = [
-    { id: 1, ref: main, key: copy("app-core", "a".repeat(12), "20261213"), created_at: "2026-12-14T15:40:12.123Z" },
-    { id: 2, ref: main, key: copy("app-core", "b".repeat(12), "20261220"), created_at: "2026-12-21T15:41:00.5Z" },
-    { id: 3, ref: main, key: copy("hmux-and-desktop", "c".repeat(12), "20261220"), created_at: "2026-12-21T15:30:00Z" },
-    // Saved after this run started, the keys of other workflows, of a part
-    // whose name starts with another's, and a copy of another ref.
-    { id: 4, ref: main, key: copy("app-core", "d".repeat(12), "20261220"), created_at: "2026-12-22T15:50:00Z" },
-    { id: 5, ref: main, key: "v0-rust-app-core-Darwin-arm64-eee", created_at: "2026-12-20T10:00:00Z" },
-    { id: 6, ref: main, key: copy("app-core-lints", "e".repeat(12), "20261220"), created_at: "2026-12-20T10:00:00Z" },
-    { id: 7, ref: main, key: `${CACHE_PREFIX}-app-core-clean-7-1`, created_at: "2026-12-20T10:00:00Z" },
-    { id: 8, ref: "refs/heads/other", key: copy("app-core", "f".repeat(12), "20261220"), created_at: "2026-12-20T10:00:00Z" },
-  ];
-  const poll = (answers, environment = {}, failing = []) => {
-    const root = scratch();
-    const bin = path.join(root, "bin");
-    write(path.join(root, "scenario.json"), JSON.stringify({ run: { run_started_at: STARTED }, answers, caches, failing }));
-    // Answers this run's jobs from the scenario, one answer a call, the last repeated.
-    write(
-      path.join(bin, "gh"),
-      `#!/usr/bin/env node
-const fs = require("node:fs");
-const root = ${JSON.stringify(root)};
-const args = process.argv.slice(2);
-fs.appendFileSync(root + "/calls", args.join(" ") + "\\n");
-const scenario = JSON.parse(fs.readFileSync(root + "/scenario.json", "utf8"));
-const route = args.at(-1);
-if (scenario.failing.some((pattern) => new RegExp(pattern).test(route))) process.exit(1);
-if (args.includes("DELETE")) process.exit(0);
-if (route.includes("/jobs")) {
-  const count = fs.readFileSync(root + "/calls", "utf8").split("\\n").filter((line) => line.includes("/jobs")).length;
-  process.stdout.write(JSON.stringify(scenario.answers[Math.min(count, scenario.answers.length) - 1]));
-} else if (route.includes("/actions/caches")) process.stdout.write(JSON.stringify({ actions_caches: scenario.caches }));
-else process.stdout.write(JSON.stringify(scenario.run));
-`,
-    );
-    fs.chmodSync(path.join(bin, "gh"), 0o755);
-    const result = spawnSync("bash", ["-e", "-c", script], {
-      encoding: "utf8",
-      env: {
-        ...job.steps[0].env,
-        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-        GITHUB_REPOSITORY: "hebbianai/dure",
-        GITHUB_RUN_ID: "7",
-        GITHUB_RUN_ATTEMPT: "1",
-        GITHUB_REF: "refs/heads/main",
-        POLL_SECONDS: "0",
-        WAIT_MINUTES: "1",
-        ...environment,
-      },
-    });
-    const calls = fs.readFileSync(path.join(root, "calls"), "utf8").trim().split("\n");
-    return { ...result, calls, deleted: calls.filter((call) => call.includes("DELETE")).map((call) => Number(call.split("/").at(-1))) };
-  };
-
-  it("waits for each part's go-ahead and every part's plan, then deletes only that part's older nightly copies", () => {
-    const { status, stdout, deleted, calls } = poll([
-      jobsAnswer({ "app-core": ["queued"], "hmux-and-desktop": ["queued"] }),
-      jobsAnswer({ "app-core": ["in_progress", done, running], "hmux-and-desktop": ["queued"] }),
-      // app-core's go-ahead, while hmux-and-desktop still reads what app-core took.
-      jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", running] }),
-      jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", done] }),
-      jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", done, done] }),
-    ]);
-    expect(status).toBe(0);
-    expect(deleted).toEqual([1, 2, 3]);
-    expect(stdout).toContain("app-core: deleted copy 1.");
-    // Each read of the jobs, and each delete, in order.
-    const order = calls.filter((call) => /\/jobs|DELETE/.test(call)).map((call) => (call.includes("DELETE") ? call.split("/").at(-1) : "jobs"));
-    expect(order).toEqual(["jobs", "jobs", "jobs", "jobs", "1", "2", "jobs", "3"]);
-  });
-
-  it("deletes nothing for a part whose go-ahead was skipped, failed or never ran", () => {
-    const { status, stdout, deleted } = poll([
-      jobsAnswer({
-        "app-core": ["in_progress", done, { status: "completed", conclusion: "skipped" }],
-        "hmux-and-desktop": ["in_progress", done, { status: "completed", conclusion: "failure" }],
-      }),
-    ]);
-    expect(status).toBe(0);
-    expect(deleted).toEqual([]);
-    expect(stdout).toContain("app-core: no go-ahead from its restore (skipped); nothing deleted.");
-    expect(stdout).toContain("hmux-and-desktop: no go-ahead from its restore (failure); nothing deleted.");
-    const ended = poll([jobsAnswer({ "app-core": ["completed"], "hmux-and-desktop": ["completed"] })]);
-    expect(ended.deleted).toEqual([]);
-    expect(ended.stdout).toContain("app-core: no go-ahead from its restore (never ran); nothing deleted.");
-  });
-
-  it("gives up after its wait, and a give-up fails nothing", () => {
-    const { status, stdout, deleted } = poll([jobsAnswer({ "app-core": ["queued"], "hmux-and-desktop": ["queued"] })], { WAIT_MINUTES: "0" });
-    expect(status).toBe(0);
-    expect(deleted).toEqual([]);
-    expect(stdout).toContain("No restore finished in time for: app-core hmux-and-desktop; nothing deleted for it.");
-  });
-
-  it("deletes nothing when the run or the copies can't be read, and fails nothing", () => {
-    const restored = jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", done, done] });
-    const noRun = poll([restored], {}, ["/actions/runs/7$"]);
-    expect(noRun).toMatchObject({ status: 0, deleted: [], stdout: "The run could not be read; nothing deleted.\n" });
-    const noCopies = poll([restored], {}, ["/actions/caches\\?"]);
-    expect(noCopies).toMatchObject({ status: 0, deleted: [] });
-    expect(noCopies.stdout).toContain("app-core: its copies could not be listed; nothing deleted.");
-  });
-
-  it("knows the Mac parts and their steps by the names the Mac job gives them", () => {
-    expect(job.steps[0].env.PARTS.split(" ")).toEqual([...CACHED_PARTS]);
-    expect(nightly.jobs.macos.strategy.matrix.part).toEqual([...CACHED_PARTS]);
-    expect(job.steps[0].env.PREFIX).toBe(`${CACHE_PREFIX}-`);
-    expect(nightly.jobs.macos.steps.map(({ name }) => name)).toEqual(expect.arrayContaining([job.steps[0].env.STEP, job.steps[0].env.PLAN_STEP]));
-    expect(nightly.jobs.macos.name).toBe("Mac part");
   });
 });

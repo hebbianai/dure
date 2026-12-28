@@ -9,7 +9,9 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use dure_provider_profile::transcript::{claude_project_key, codex_turn, safe_id, text_content};
+use dure_provider_profile::transcript::{
+    claude_project_key, codex_turn, pi_project_directory_name, safe_id, text_content,
+};
 use message_title::last_message_title_from_windows;
 use serde::{Deserialize, Serialize};
 
@@ -508,22 +510,6 @@ pub fn list_gemini(cwd: &str) -> Vec<Conversation> {
 
 fn pi_sessions_root() -> PathBuf {
     transcript_locations().roots.pi_sessions
-}
-
-fn pi_project_directory_name(cwd: &Path) -> String {
-    let cwd = cwd.to_string_lossy();
-    let without_root = cwd.trim_start_matches(['/', '\\']);
-    let encoded = without_root
-        .chars()
-        .map(|character| {
-            if matches!(character, '/' | '\\' | ':') {
-                '-'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    format!("--{encoded}--")
 }
 
 fn pi_session(path: &Path, cwd: &Path) -> Option<Conversation> {
