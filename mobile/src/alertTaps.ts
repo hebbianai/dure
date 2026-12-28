@@ -9,8 +9,11 @@
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
+import { sendChatAction } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
 import { homeRows, type NeedsYouCard, openRequests } from "./homeProjection";
 import { t } from "./i18n";
+import { ipc } from "./ipc";
 import type { Unsent } from "./personalKept";
 import { activatedApproval, activatedRow, type PushActivation, saidTheWhole } from "./pushActivation";
 import { askingTalk, type WorkListing, workNow } from "./talkAsk";
@@ -41,7 +44,7 @@ interface AlertTapsApp {
 
 /** @returns what the app does with each tap. It does nothing once the app is
  * gone, which `screen` says by `undefined`. */
-export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation) => Promise<void> {
+export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTapsApp): (activation: PushActivation) => Promise<void> {
 	/** Taps so far. */
 	let taps = 0;
 
@@ -109,9 +112,60 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 		else await app.answer(card, press.choice);
 	}
 
+	async function answerChat(activation: PushActivation, press: NonNullable<PushActivation["chatAnswer"]>) {
+		if (app.screen() === undefined) return;
+		const tap = taps;
+		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
+		if (tap !== taps || row === undefined) return;
+		if (row?.source.kind !== "hub" || !row.source.session.agent_chat) {
+			app.say(t("notifications.push.answer.gone"));
+			return;
+		}
+		const before = app.screen();
+		const here = () => {
+			const screen = app.screen();
+			return tap === taps && screen !== undefined && (screen === before || app.shows(activation));
+		};
+		if (!app.shows(activation)) app.openAgent(row.source);
+		if (!row.source.reachable) {
+			app.say(t("notifications.push.answer.failed"));
+			return;
+		}
+		try {
+			const checked = await ipc.prepareChatAlert(activation.hub, activation.sessionId, press);
+			if (!here()) return;
+			if (
+				!checked ||
+				checked.agentId !== activation.sessionId ||
+				checked.boxId !== row.source.session.box_id ||
+				checked.requestId !== press.approval.requestId ||
+				checked.expectedInteractionSessionId !== press.approval.interactionSessionId ||
+				checked.answer.kind !== "permission" ||
+				checked.answer.allow !== (press.choice === "approve")
+			) {
+				app.say(t("notifications.push.answer.gone"));
+				return;
+			}
+			const { agentId, boxId, ...action } = checked;
+			const result = await sendChatAction(approvalGate, {
+				hubId: activation.hub,
+				target: { agentId, boxId },
+				terminalEpoch: row.source.session.terminal_epoch,
+			}, action);
+			if (result?.state === "done") void app.readHubs();
+			else if (result?.state === "refused") {
+				const gone = result.code === "request_not_found" || result.code === "agent_not_found";
+				app.say(t(gone ? "notifications.push.answer.gone" : "notifications.push.answer.failed"));
+			} else if (result) app.say(t("agentChat.uncertain"));
+		} catch {
+			if (here()) app.say(t("notifications.push.answer.failed"));
+		}
+	}
+
 	return async (activation) => {
 		taps += 1;
 		if (activation.openWork && app.screen() !== undefined) app.openWork();
+		else if (activation.chatAnswer) await answerChat(activation, activation.chatAnswer);
 		else if (activation.answer) await answer(activation, activation.answer);
 		else if (activation.talk) await openTalk(activation, activation.talk);
 		else await openAgent(activation);

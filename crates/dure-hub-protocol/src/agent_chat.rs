@@ -685,6 +685,10 @@ pub struct AgentChatQueued {
 /// What the timeline shows now.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTimeline {
+    /// The scope of pending request ids. Older hubs omit this, so their
+    /// timelines cannot authorize answers from a Chat alert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_session_id: Option<String>,
     pub provider_id: String,
     /// Oldest first.
     #[serde(default)]
@@ -1124,6 +1128,7 @@ mod tests {
 
     fn timeline(items: Vec<AgentChatItem>) -> AgentChatTimeline {
         AgentChatTimeline {
+            interaction_session_id: None,
             provider_id: "claude".to_string(),
             items,
             older: None,

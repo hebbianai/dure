@@ -1,43 +1,53 @@
+#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use dure_app::{AgentIdV1, AgentTimelineEpochV1};
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{
-    EndpointDescriptor, EndpointKind, MANAGED_CREATE_BROKER_SUBCOMMAND,
-    MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND, MANAGED_STOP_BROKER_SUBCOMMAND,
-    MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND, ManagedCreateReconcileBrokerResponse,
-    ManagedCreateReconcileRequest, ManagedStopBrokerResponse, ManagedStopOutcome,
-    ManagedStopReceipt, ManagedStopRequest, ProcessDescriptor, ProtocolVersion, SessionClass,
+    EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion, SessionClass,
     SessionDescriptor, SessionLifecycle, VersionRange,
+};
+#[cfg(unix)]
+use hmux_client::{
+    MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
+    ManagedCreateReconcileBrokerResponse, ManagedCreateReconcileRequest, ManagedStopBrokerResponse,
+    ManagedStopOutcome, ManagedStopReceipt, ManagedStopRequest,
     recovery_journal::managed_create_ledger::{
         self, ManagedCreateLedgerState, ManagedCreateSuccessorLedgerState,
     },
 };
+#[cfg(unix)]
 use hmux_host::local_discovery::DiscoveryRoot;
+#[cfg(unix)]
 use serde::Serialize;
 
 use super::*;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+#[cfg(unix)]
 use crate::claude_sdk_host_client::{
     ClaudeDch1HostIdentity, ClaudeDch1ProviderRetirementAuthority,
     ClaudeDch1ProviderRetirementPhase,
 };
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
+#[cfg(unix)]
 use crate::managed_create_recovery_test_support::{
     publish_completed_successor, publish_managed_create_successor_edge,
     successor_session_in_source_shard,
 };
 
 fn owner_directory(path: &Path) {
-    fs::create_dir(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(path).unwrap();
 }
 
+#[cfg(unix)]
 fn write_frame<T: Serialize>(path: &Path, response: &T) {
     let payload = serde_json::to_vec(response).unwrap();
     let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
@@ -45,6 +55,7 @@ fn write_frame<T: Serialize>(path: &Path, response: &T) {
     fs::write(path, frame).unwrap();
 }
 
+#[cfg(unix)]
 fn fake_runtime(root: &Path) -> PathBuf {
     let runtime = root.join("fake-hmux-runtime");
     write_fixture_executable(
@@ -151,7 +162,11 @@ fn descriptor(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescript
             start_marker: "provider-process-managed-create-recovery".into(),
         },
         endpoint: EndpointDescriptor {
-            kind: EndpointKind::UnixSocket,
+            kind: if cfg!(windows) {
+                EndpointKind::WindowsNamedPipe
+            } else {
+                EndpointKind::UnixSocket
+            },
             address: files.endpoint.to_string_lossy().into_owned(),
         },
         created_unix_ms: "1".into(),
@@ -188,11 +203,8 @@ fn binding() -> AgentInteractionBindingV1 {
 /// advanced it to (#1893).
 #[tokio::test]
 async fn the_launch_journal_names_its_runtimes_relay_session_before_it_is_attached() {
-    let root = tempfile::Builder::new()
-        .prefix("dcr-recorded-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let runtime = fake_runtime(root.path());
+    let root = crate::fixture_files::private_root();
+    let runtime = std::env::current_exe().unwrap();
     let manager = manager(root.path(), &runtime).await;
     let workspace = root.path().canonicalize().unwrap();
     let binding = binding();
@@ -239,6 +251,7 @@ async fn the_launch_journal_names_its_runtimes_relay_session_before_it_is_attach
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn pending_prepared_stop_preserves_the_exact_journal_and_never_creates() {
     let root = tempfile::Builder::new()
@@ -286,6 +299,7 @@ async fn pending_prepared_stop_preserves_the_exact_journal_and_never_creates() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn prepared_stop_after_advance_response_loss_stops_the_exact_existing_successor() {
     let root = tempfile::Builder::new()
@@ -462,6 +476,7 @@ async fn prepared_stop_after_advance_response_loss_stops_the_exact_existing_succ
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn retired_direct_stop_crash_resumes_exact_cleanup_without_create_or_retarget() {
     let root = tempfile::Builder::new()
@@ -526,4 +541,5 @@ async fn retired_direct_stop_crash_resumes_exact_cleanup_without_create_or_retar
     );
 }
 
+#[cfg(unix)]
 mod workspace_move;

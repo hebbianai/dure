@@ -399,9 +399,15 @@ thread_local! {
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
     let permission = PAIRED.with_borrow(Clone::clone);
-    answer_request(sink, |_| route, &request, &permission, false)
-        .expect("a chat request")
-        .expect("encodes")
+    answer_request(
+        sink,
+        |_| route,
+        &request,
+        &permission,
+        PhoneTakes::default(),
+    )
+    .expect("a chat request")
+    .expect("encodes")
 }
 
 fn read(
@@ -507,7 +513,7 @@ fn other_requests_are_not_chat_requests() {
             |_| BoxRoute::Local,
             &HubRequest::Catalog,
             &crate::permission::PhonePermission::always(),
-            false
+            PhoneTakes::default(),
         )
         .is_none()
     );
@@ -3138,7 +3144,10 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
             |_| BoxRoute::Local,
             &request,
             &crate::permission::PhonePermission::always(),
-            true,
+            PhoneTakes {
+                chat_diffs: true,
+                chat_alerts: false,
+            },
         )
         .unwrap()
         .unwrap()
@@ -3213,6 +3222,48 @@ fn chat_diffs_refuse_a_paths_only_proof_for_a_tabbed_change() {
 #[test]
 fn chat_diffs_refuse_allow_even_with_a_proof_when_the_diff_was_withheld() {
     file_approval("@@ -1 +1 @@\n-old\n+new \n", false, true);
+}
+
+#[test]
+fn a_separate_request_for_alert_answers() {
+    let backend = backend(true, |_, _| unreachable!());
+    let chats = chats(&backend);
+    // Only a phone that answers alerts is told which conversation it reads.
+    for (chat_alerts, named) in [(false, None), (true, Some("interaction-1"))] {
+        let frame = answer_request(
+            Some(&chats),
+            |_| BoxRoute::Local,
+            &HubRequest::AgentChatTimelineV1 {
+                box_id: "this-laptop".into(),
+                agent_id: "agent-1".into(),
+                before: None,
+                limit: Some(1),
+            },
+            &crate::permission::PhonePermission::always(),
+            PhoneTakes {
+                chat_diffs: false,
+                chat_alerts,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let page = shown(read_timeline(&mut frame.as_slice()).unwrap());
+        assert_eq!(page.interaction_session_id.as_deref(), named);
+    }
+    let answer = serde_json::from_value(json!({"kind":"agent_chat_alert_answer_v1",
+        "box_id":"this-laptop","agent_id":"agent-1","action_id":"answer-1",
+        "interaction_session_id":"interaction-2","request_id":"request-1",
+        "answer":{"kind":"permission","allow":false}}))
+    .unwrap();
+    assert_eq!(
+        acted(&chats, answer).code,
+        Some(AgentChatRefusal::RequestNotFound)
+    );
+    assert!(
+        backend
+            .bodies_of("agent_conversation.answer_pending")
+            .is_empty()
+    );
 }
 
 #[test]

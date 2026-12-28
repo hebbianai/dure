@@ -226,6 +226,10 @@ impl Recording for MicrophoneRecording {
         self.heard.clone()
     }
 
+    fn drain(&self) -> Option<Captured> {
+        self.heard.pending()
+    }
+
     fn finish(mut self: Box<Self>) -> Result<Captured, DictationError> {
         self.close();
         self.heard.take()

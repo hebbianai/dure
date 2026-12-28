@@ -89,9 +89,11 @@ describe("secondary window capability", () => {
   });
 });
 
-/** Only windows whose panes open other windows may create one, so a page in
- *  any other window cannot give a new window a label a capability trusts.
- *  The Rust tests (full_window_tests.rs) check the same through the app's ACL. */
+/** Only `main` keeps JS window creation (for dev/QA harnesses). Product code
+ *  opens full and secondary windows through Rust (`open_desktop_window`,
+ *  `open_secondary_window`), so no other window can give a new window a label
+ *  a capability trusts. The Rust tests (`full_window_tests.rs`) check the same
+ *  through the app's ACL. */
 describe("window creation capability", () => {
   const creation = readCapability("window-creation.json");
 
@@ -100,21 +102,19 @@ describe("window creation capability", () => {
     expect(capability.permissions).not.toContain("core:webview:allow-create-webview-window");
   });
 
-  it.each([
-    "main",
-    `${SECONDARY_WINDOW_LABEL_PREFIX}1751234567890-0`,
-    popoutWindowLabel("desk-a"),
-    `${SECONDARY_WINDOW_LABEL_PREFIX}session-agent-1`,
-  ])("covers %s, which opens windows", (label) => {
-    expect(covers(creation, label)).toBe(true);
+  it("covers only main", () => {
+    expect(covers(creation, "main")).toBe(true);
   });
 
   it.each([
+    `${SECONDARY_WINDOW_LABEL_PREFIX}1751234567890-0`,
+    popoutWindowLabel("desk-a"),
+    `${SECONDARY_WINDOW_LABEL_PREFIX}session-agent-1`,
     FILE_PRESENTATION_WINDOW_LABEL,
     `${SECONDARY_WINDOW_LABEL_PREFIX}diff-agent-1`,
     `${SECONDARY_WINDOW_LABEL_PREFIX}source-control`,
     "desktop-hmux-qa-run-a",
-  ])("leaves out %s, which opens none", (label) => {
+  ])("leaves out %s, which opens windows through Rust or opens none", (label) => {
     expect(covers(creation, label)).toBe(false);
   });
 });
