@@ -33,17 +33,23 @@ function waitForCreation(window) {
   });
 }
 
-async function createInteractionWindow({ options, proof, scenarioId, surface }) {
+async function createInteractionWindow({
+  role,
+  options,
+  proof,
+  scenarioId,
+  surface,
+}) {
   if (surface !== "desktop") {
     throw new Error("native interaction windows must originate in the desktop");
   }
   const identity = assertNativeInteractionWindowRequest({
-    label: options?.label,
+    role,
     options,
     scenarioId,
   });
   if (await WebviewWindow.getByLabel(identity.label)) {
-    return { label: identity.label, state: "existing" };
+    return { label: identity.label, created: false, state: "existing" };
   }
   const declared = nativeWindowPlan({ proof, scenarioId }).find(
     ({ label }) => label === identity.label,
@@ -52,16 +58,16 @@ async function createInteractionWindow({ options, proof, scenarioId, surface }) 
     throw new Error("native interaction window plan is missing");
   }
   const window = new WebviewWindow(identity.label, {
-    acceptFirstMouse: options.acceptFirstMouse,
-    backgroundThrottling: options.backgroundThrottling,
+    acceptFirstMouse: true,
+    backgroundThrottling: "disabled",
     dragDropEnabled: false,
     focus: true,
     height: declared.height,
     hiddenTitle: true,
-    minHeight: options.minHeight,
-    minWidth: options.minWidth,
+    minHeight: 480,
+    minWidth: 720,
     title: declared.title,
-    titleBarStyle: options.titleBarStyle,
+    titleBarStyle: "overlay",
     transparent: false,
     url: declared.url,
     width: declared.width,
@@ -71,6 +77,7 @@ async function createInteractionWindow({ options, proof, scenarioId, surface }) 
   await waitForCreation(window);
   return {
     label: identity.label,
+    created: true,
     requestKind: "agent-session-window-v1",
     state: "created",
   };
@@ -107,8 +114,9 @@ export function installNativeWindowBridgeHost({
         .map(({ label }) => label)
         .filter((label) => declaredLabels.has(label));
     }
-    if (request.command === "plugin:webview|create_webview_window") {
+    if (request.command === "open_secondary_window") {
       return createInteractionWindow({
+        role: request.args.role,
         options: request.args.options,
         proof,
         scenarioId,

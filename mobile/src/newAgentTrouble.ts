@@ -5,6 +5,7 @@ import { FOLDER_WAITING, providerRefusal, startStepDetails, startStepSentence } 
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
+import { UNPROVEN } from "./newAgentCloud";
 import { inProgress, type NewFailure, type NewResult } from "./newAgent";
 
 export interface NewTrouble {
@@ -21,6 +22,7 @@ export interface NewTrouble {
 
 /** A refusal can arrive before the computer has a receipt to send. */
 export function newAgentRefusal(error: NewFailure, computer: string, providerId?: string): NewTrouble {
+	if (error.code === UNPROVEN) return { next: t("new.cloud.sentAgain") };
 	const step = providerRefusal(error);
 	// An older computer may have sent an explanation with no details at all.
 	// The sentences name the computer, so they need one.
