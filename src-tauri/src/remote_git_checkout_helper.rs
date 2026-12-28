@@ -1,4 +1,4 @@
-use crate::host_tools::{HostTool, HostTools};
+use crate::host_tools::{sha256_hex, HostTool, HostTools};
 use dure_session_runtime::host_command::{HELPER_OPERATIONS, HELPER_PROTOCOL};
 use serde::Deserialize;
 
@@ -255,7 +255,8 @@ fn choose(
     let bytes = tools
         .read(triple, HostTool::CheckoutHelper)
         .map_err(unavailable)?;
-    upload(&bytes, &digest)
+    // Named for these bytes: an app update can have replaced the list since.
+    upload(&bytes, &sha256_hex(&bytes))
 }
 
 #[tauri::command(async)]
@@ -352,6 +353,32 @@ mod tests {
         .unwrap_err();
         assert!(removal.contains("host_tools_unreachable: "), "{removal}");
         assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_helper_is_named_for_its_own_bytes_when_an_update_replaces_the_list_meanwhile() {
+        use crate::host_tools::tests as host_tools;
+        let _alone = host_tools::alone();
+        let programs: [(&str, &[u8]); 3] = [
+            ("dure-git-checkout-helper", b"the updated helper"),
+            ("hmux", b"the updated hmux"),
+            ("hmux-runtime", b"the updated runtime"),
+        ];
+        let (base, _) = host_tools::release(vec![("200 OK", host_tools::archive(&programs))]);
+        let app = host_tools::app(base);
+        let path = choose(
+            &app.tools,
+            host_tools::TRIPLE,
+            |_| {
+                app.list("98.7.66", &programs);
+                None
+            },
+            |bytes, digest| {
+                assert_eq!(bytes, programs[0].1);
+                Ok(digest.to_string())
+            },
+        );
+        assert_eq!(path.unwrap(), sha256_hex(programs[0].1));
     }
 
     #[test]

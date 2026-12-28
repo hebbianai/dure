@@ -17,7 +17,7 @@ pub(crate) fn alone() -> MutexGuard<'static, ()> {
     ALONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn archive(programs: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn archive(programs: &[(&str, &[u8])]) -> Vec<u8> {
     let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut tar = tar::Builder::new(gzip);
     for (name, bytes) in programs {
@@ -70,6 +70,24 @@ impl App {
     fn folder(&self) -> PathBuf {
         self.tools.kept.join(VERSION).join(TRIPLE)
     }
+
+    /// Puts `version`'s list on the disk, as packaging or an app update does.
+    pub(crate) fn list(&self, version: &str, programs: &[(&str, &[u8])]) {
+        let list = self.tools.resources.join("hmux-remote").join(TRIPLE);
+        std::fs::create_dir_all(&list).unwrap();
+        let files: serde_json::Map<_, _> = programs
+            .iter()
+            .map(|(name, bytes)| {
+                let listed = serde_json::json!({"size": bytes.len(), "sha256": sha256_hex(bytes)});
+                (name.to_string(), listed)
+            })
+            .collect();
+        std::fs::write(
+            list.join("download.json"),
+            serde_json::json!({"schemaVersion": 1, "version": version, "files": files}).to_string(),
+        )
+        .unwrap();
+    }
 }
 
 fn options() -> crate::ssh::SshOptions {
@@ -87,25 +105,13 @@ pub(crate) fn app(releases: String) -> App {
         move |download| heard.lock().unwrap().push(download),
     );
     tools.releases = releases;
-    let list = root.path().join("resources/hmux-remote").join(TRIPLE);
-    std::fs::create_dir_all(&list).unwrap();
-    let files: serde_json::Map<_, _> = PROGRAMS
-        .iter()
-        .map(|(name, bytes)| {
-            let listed = serde_json::json!({"size": bytes.len(), "sha256": sha256_hex(bytes)});
-            (name.to_string(), listed)
-        })
-        .collect();
-    std::fs::write(
-        list.join("download.json"),
-        serde_json::json!({"schemaVersion": 1, "version": VERSION, "files": files}).to_string(),
-    )
-    .unwrap();
-    App {
+    let app = App {
         _root: root,
         tools,
         said,
-    }
+    };
+    app.list(VERSION, &PROGRAMS);
+    app
 }
 
 #[test]

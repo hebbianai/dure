@@ -368,18 +368,70 @@ fn current_and_installed_digest(
     Ok((current, Some(digest)))
 }
 
+/// Why a setup stopped before it put its tree on the Host.
+#[derive(Debug)]
+enum Stopped {
+    /// An app update replaced what the setup had begun with.
+    Updated,
+    Failed(String),
+}
+
+impl From<String> for Stopped {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Runs a setup, and once more from the start when an app update got in
+/// between: the second one finds the new version's files throughout.
+fn from_one_version<T>(mut setup: impl FnMut() -> Result<T, Stopped>) -> Result<T, String> {
+    let mut result = setup();
+    if matches!(result, Err(Stopped::Updated)) {
+        result = setup();
+    }
+    result.map_err(|stopped| match stopped {
+        Stopped::Updated => "remote_hmux_provision_bundle_unavailable: Dure was updated again while it set up this host".into(),
+        Stopped::Failed(error) => error,
+    })
+}
+
+fn listed_digest(
+    tools: &HostTools,
+    triple: &str,
+    bundle: &BundledManifest,
+) -> Result<String, String> {
+    Ok(tree_digest(
+        &bundle.manifest,
+        &tools.digest(triple, HostTool::Hmux)?,
+        &tools.digest(triple, HostTool::HmuxRuntime)?,
+    ))
+}
+
+/// The two programs, when they and the app's manifest are still the ones the
+/// setup began with. The Host keeps a build under its ID for good.
+fn read_programs(
+    tools: &HostTools,
+    triple: &str,
+    bundle: &BundledManifest,
+    digest: &str,
+) -> Result<[Vec<u8>; 2], Stopped> {
+    let cli = tools.read(triple, HostTool::Hmux)?;
+    let runtime = tools.read(triple, HostTool::HmuxRuntime)?;
+    let read = tree_digest(&bundle.manifest, &sha256_hex(&cli), &sha256_hex(&runtime));
+    if read != digest || load_manifest(tools.resources(), triple)?.manifest != bundle.manifest {
+        return Err(Stopped::Updated);
+    }
+    Ok([cli, runtime])
+}
+
 fn ensure_inner(
     opts: &crate::ssh::SshOptions,
     staging: &str,
     tools: &HostTools,
     triple: &str,
     bundle: &BundledManifest,
-) -> Result<ProvisionOutcome, String> {
-    let digest = tree_digest(
-        &bundle.manifest,
-        &tools.digest(triple, HostTool::Hmux)?,
-        &tools.digest(triple, HostTool::HmuxRuntime)?,
-    );
+) -> Result<ProvisionOutcome, Stopped> {
+    let digest = listed_digest(tools, triple, bundle)?;
     let installer_path = format!("{staging}/install-hmux.sh");
     upload(opts, installer_path.clone(), &bundle.installer)?;
     exec_checked(
@@ -409,8 +461,7 @@ fn ensure_inner(
             )?;
         }
         InstallPlan::Install => {
-            let cli = tools.read(triple, HostTool::Hmux)?;
-            let runtime = tools.read(triple, HostTool::HmuxRuntime)?;
+            let [cli, runtime] = read_programs(tools, triple, bundle, &digest)?;
             let tree = format!("{staging}/tree");
             upload(opts, format!("{tree}/install.json"), &bundle.manifest)?;
             upload(opts, format!("{tree}/bin/hmux"), &cli)?;
@@ -697,6 +748,10 @@ pub(crate) fn ensure<R: tauri::Runtime>(
 }
 
 fn ensure_with(tools: &HostTools, opts: &crate::ssh::SshOptions) -> Result<Provisioned, String> {
+    from_one_version(|| ensure_once(tools, opts))
+}
+
+fn ensure_once(tools: &HostTools, opts: &crate::ssh::SshOptions) -> Result<Provisioned, Stopped> {
     let triple = platform(opts)?;
     let bundle = load_manifest(tools.resources(), triple)?;
     let build_id = bundle.build_id.clone();
@@ -715,8 +770,9 @@ fn ensure_with(tools: &HostTools, opts: &crate::ssh::SshOptions) -> Result<Provi
     }
 
     let staging = prepare_staging(opts)?;
-    let result =
-        RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id).and_then(|runtime| {
+    let result = RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id)
+        .map_err(Stopped::from)
+        .and_then(|runtime| {
             ensure_inner(opts, &staging.path, tools, triple, &bundle).map(|outcome| Provisioned {
                 outcome,
                 runtime,
@@ -972,6 +1028,60 @@ mod tests {
             ),
             "9b56d96ed0158467d20658afc027587629a0e5aced60c40554509ca89597da1c"
         );
+    }
+
+    #[test]
+    fn a_setup_an_app_update_gets_into_starts_over_with_the_new_version() {
+        use crate::host_tools::tests as host_tools;
+        let _alone = host_tools::alone();
+        let new: [(&str, &[u8]); 3] = [
+            ("dure-git-checkout-helper", b"the updated helper"),
+            ("hmux", b"the updated hmux"),
+            ("hmux-runtime", b"the updated runtime"),
+        ];
+        // The update comes before the list is first read, then after it.
+        for after_the_list in [false, true] {
+            let (base, asked) = host_tools::release(vec![("200 OK", host_tools::archive(&new))]);
+            let app = host_tools::app(base);
+            let resources = app.tools.resources();
+            let manifest = resources
+                .join("hmux-remote")
+                .join(host_tools::TRIPLE)
+                .join("install.json");
+            std::fs::write(resources.join("install-hmux.sh"), "exit 0\n").unwrap();
+            let build = |id| apple_silicon_manifest(id, host_tools::TRIPLE);
+            std::fs::write(&manifest, build("98.7.65+old")).unwrap();
+            let update = || {
+                app.list("98.7.66", &new);
+                std::fs::write(&manifest, build("98.7.66+new")).unwrap();
+            };
+            let mut tries = 0;
+            let (build_id, [cli, runtime]) = from_one_version(|| {
+                tries += 1;
+                let bundle = load_manifest(resources, host_tools::TRIPLE)?;
+                if tries == 1 && !after_the_list {
+                    update();
+                }
+                let digest = listed_digest(&app.tools, host_tools::TRIPLE, &bundle)?;
+                if tries == 1 && after_the_list {
+                    update();
+                }
+                let programs = read_programs(&app.tools, host_tools::TRIPLE, &bundle, &digest)?;
+                Ok((bundle.build_id, programs))
+            })
+            .unwrap();
+            assert_eq!(tries, 2);
+            assert_eq!(build_id, "98.7.66+new");
+            assert_eq!((&cli[..], &runtime[..]), (new[1].1, new[2].1));
+            assert_eq!(asked.lock().unwrap().len(), 1);
+        }
+        let mut tries = 0;
+        let again = from_one_version::<()>(|| {
+            tries += 1;
+            Err(Stopped::Updated)
+        });
+        assert!(again.unwrap_err().contains("updated again"));
+        assert_eq!(tries, 2);
     }
 
     #[test]
