@@ -8,13 +8,15 @@
 //
 // And a Claude agent at its limit that Codex can go on with (#2857): `limit`;
 // `unsent` and `unread` once a press was refused for unsent text in its
-// terminal or a conversation Dure can't read; `untold` on Codex, not told what
+// terminal or a conversation Dure can't read, and `folder` for the folder
+// Codex may not know, with the question that the move waits for; `untold` on Codex, not told what
 // to go on with; `held` while its move by itself waits for unsent text; `moved`
 // on Codex with the line of its move and its offer, `allowed` once that was
 // pressed; `rule-chats`, `rule-terminals` and `rule-both` the settings' row by
 // the kinds it is on for. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { RecoveryRule } from "@/components/settings/AccountRecoverySettings";
 import { useAccountRecoverySettings } from "@/components/settings/useAccountRecoverySettings";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
@@ -106,6 +108,7 @@ const shown = scene.replace(/-ko$/, "").replace(/-narrow$/, "").replace(/^(many|
 const REFUSALS: Record<string, { code: string; details: Record<string, unknown> } | undefined> = {
 	unsent: { code: "agent_runtime_source_busy", details: { disposition: "retry_same", reasonCode: "controller_input_pending" } },
 	unread: { code: "agent_runtime_provider_conversation_unavailable", details: { disposition: "terminal" } },
+	folder: { code: "agent_spawn_waiting_for_folder_trust", details: { disposition: "retry_same" } },
 };
 const refusal = REFUSALS[shown];
 const held = shown === "held";
@@ -251,6 +254,12 @@ createRoot(document.getElementById("root")!).render(
 			<main className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}>
 				<WorkMain />
 			</main>
+			{shown === "folder" && <div className="fixed right-4 bottom-4 z-50 w-96 max-w-[calc(100vw-2rem)]">
+				<FolderQuestionCorner hidden={false} waiting={[{
+					operationId: `move-${agents[0].id}`, folder: "/Users/dev/clients/northwind", provider: "codex", account: "codex-work",
+					agentId: agents[0].id, agentName: agents[0].name, askedBy: null, schedule: null, moves: true, askedAtMs: NOW, accountGone: false,
+				}]} />
+			</div>}
 		</div>}
 	</TooltipProvider>,
 );
