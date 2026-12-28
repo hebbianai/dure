@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
+import { answerFailureOnce, type ProviderMoveTo, useProviderMovePress } from "@/components/agents/chat/useProviderMove";
 import {
 	type ProviderMoveOffer,
 	recoveryAnswers,
@@ -8,19 +9,10 @@ import type {
 	RecoveryHold,
 	RecoveryObservation,
 } from "@/lib/agents/accountRecoveryContract";
-import {
-	isSwitchNotFailed,
-	isSwitchUnconfirmed,
-	switchMayWorkAgain,
-} from "@/lib/agents/accountSwitchFailure";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import type { UsageLimitHandoffDecision } from "@/lib/agents/usageLimitHandoffPolicy";
-import {
-	type HandoffTarget,
-	usageLimitHandoffState,
-} from "@/lib/agents/usageLimitHandoffState";
 import { t } from "@/lib/i18n";
 import type { Provider } from "@/types";
 
@@ -52,20 +44,6 @@ export type UsageLimitHandoffView =
 			readonly atMs: number;
 			readonly decision?: UsageLimitHandoffDecision;
 	  };
-
-/** The person's press on a move, kept for the failure it answered: while it
- * moves, and why it didn't once it failed. */
-interface ProviderMovePress {
-	readonly offer: ProviderMoveOffer;
-	readonly failureAtMs: number;
-	readonly error?: string;
-	/** Refused in a way another press can't change, such as the
-	 * organization rule: the offer doesn't come back for this failure. */
-	readonly final?: boolean;
-	/** False while the move may still go ahead: under way, or not learnt
-	 * in time (#2662). */
-	readonly failed?: boolean;
-}
 
 /** Manual account suggestions and the backend's observed automatic outcome.
  * Mounting a conversation never changes its account or sends retained input. */
@@ -111,13 +89,7 @@ export function useUsageLimitHandoff({
 	) => Promise<AgentCredentialTransitionResult>;
 	/** The provider this agent can go on with and its logins, and the move
 	 * there; none where it can't. */
-	readonly moveTo?: {
-		readonly provider: Provider;
-		readonly pool: readonly AccountChoice[];
-		readonly perform: (
-			credentialId: string,
-		) => Promise<AgentCredentialTransitionResult>;
-	};
+	readonly moveTo?: ProviderMoveTo;
 }): {
 	readonly view: UsageLimitHandoffView;
 	readonly requestHandoff: () => Promise<void>;
@@ -135,7 +107,6 @@ export function useUsageLimitHandoff({
 		| undefined;
 	readonly requestProviderMove: () => Promise<void>;
 } {
-	const [press, setPress] = useState<ProviderMovePress>();
 	// A turn that a fault cut off waits for no account (#4529). An attempt that
 	// answers an earlier limit does, whatever its own turn failed on.
 	const recovery =
@@ -144,8 +115,6 @@ export function useUsageLimitHandoff({
 			: observed;
 	const switchRef = useRef(performAccountSwitch);
 	switchRef.current = performAccountSwitch;
-	const moveToRef = useRef(moveTo);
-	moveToRef.current = moveTo;
 	const failureRef = useRef(failure);
 	failureRef.current = failure;
 	const { credentialFailure, episode, decision, move, clear } =
@@ -161,31 +130,6 @@ export function useUsageLimitHandoff({
 		});
 	const handled = episode !== undefined && episode.result.kind !== "failed";
 
-	/** Answers the latest failure once, by `perform`, which takes the agent
-	 * to `target`: the episode records how, so no other move answers it
-	 * again, and where, so that the agent's arrival there answers it when
-	 * `perform`'s own answer can't (#2662). */
-	const answerOnce = useCallback(
-		async (
-			perform: () => Promise<AgentCredentialTransitionResult>,
-			target: HandoffTarget,
-		) => {
-			const latest = failureRef.current;
-			if (!latest) throw new Error("handoff_undecided");
-			const attempt = usageLimitHandoffState.begin(
-				agentId,
-				latest.createdAtMs,
-				target,
-			);
-			if (!attempt) {
-				throw new Error("handoff_already_performed");
-			}
-			await usageLimitHandoffState.settleBy(attempt, perform);
-			clear();
-		},
-		[agentId, clear],
-	);
-
 	const requestHandoff = useCallback(async () => {
 		if (accountMovesLocked || !decision) throw new Error("handoff_undecided");
 		if (decision.kind === "refused") {
@@ -193,65 +137,27 @@ export function useUsageLimitHandoff({
 				`handoff_refused:${decision.code}: ${decision.nextAction}`,
 			);
 		}
-		await answerOnce(() => switchRef.current(decision.targetCredentialId), {
+		await answerFailureOnce(agentId, failureRef.current, () => switchRef.current(decision.targetCredentialId), {
 			provider,
 			credentialId: decision.targetCredentialId,
 		});
-	}, [answerOnce, decision, accountMovesLocked, provider]);
+		clear();
+	}, [agentId, clear, decision, accountMovesLocked, provider]);
 
-	const requestProviderMove = useCallback(async () => {
-		const other = moveToRef.current;
-		const failureAtMs = failureRef.current?.createdAtMs;
-		if (
-			accountMovesLocked ||
-			!move ||
-			other?.provider !== move.provider ||
-			failureAtMs === undefined
-		)
-			throw new Error("handoff_undecided");
-		setPress({ offer: move, failureAtMs });
-		try {
-			await answerOnce(() => other.perform(move.targetCredentialId), {
-				provider: move.provider,
-				credentialId: move.targetCredentialId,
-			});
-			setPress(undefined);
-		} catch (error) {
-			setPress({
-				offer: move,
-				failureAtMs,
-				error: error instanceof Error ? error.message : String(error),
-				failed: !isSwitchNotFailed(error),
-				// A switch under way finishes by itself: nothing to press again.
-				// One Dure couldn't learn of in time is offered again, since a
-				// press reads the agent first and one that finds it there moves
-				// nothing (#2662).
-				final: !(switchMayWorkAgain(error) || isSwitchUnconfirmed(error)),
-			});
-			throw error;
-		}
-	}, [answerOnce, move, accountMovesLocked]);
-	const pressed =
-		press && press.failureAtMs === credentialFailure?.createdAtMs
-			? press
-			: undefined;
-	// Its line goes once the failure is answered.
-	const providerMoveFailure =
-		pressed?.error === undefined || handled
-			? undefined
-			: {
-					provider: pressed.offer.provider,
-					error: pressed.error,
-					failed: pressed.failed === true,
-				};
-	// The pressed offer stays on screen while it moves, under its own words.
-	const moving: ProviderMoveOffer | undefined =
-		pressed && pressed.error === undefined
-			? { ...pressed.offer, moving: true }
-			: undefined;
-	// Only a failure another press may get past (no answer, a busy backend,
-	// a move Dure couldn't learn of) offers the move again.
-	const offer = pressed?.final ? undefined : move;
+	const {
+		moving,
+		offer,
+		failed: providerMoveFailure,
+		request: requestProviderMove,
+	} = useProviderMovePress({
+		agentId,
+		failure: credentialFailure,
+		move,
+		moveTo,
+		locked: accountMovesLocked,
+		handled,
+		clear,
+	});
 
 	const view: UsageLimitHandoffView = !credentialFailure
 		? { kind: "none" }

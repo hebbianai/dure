@@ -56,6 +56,9 @@ export interface StructuredRuntimeTransitionProjectionV1
 export interface ScheduleNotice {
 	readonly state: "failed" | "uncertain";
 	readonly revision: number;
+	/** What it wasn't told is the conversation it goes on with, on another
+	 * provider (#2857). */
+	readonly handover?: true;
 }
 
 export interface NativeRuntimeTransitionProjectionV1

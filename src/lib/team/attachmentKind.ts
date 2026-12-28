@@ -55,6 +55,13 @@ export function inlineImage(
 	return matches(head) ? { mime: attachment.mediaType, dataB64 } : undefined;
 }
 
+/** The host labels MP4 uploads as generic bytes. Only the selected preview
+ * asks for a stream; the native reader checks the actual file type box. */
+export function isMp4Candidate(file: TeamAttachment): boolean {
+	return (file.mediaType === "video/mp4" || file.mediaType === "application/octet-stream")
+		&& fileKindLabel(file.name) === "MP4";
+}
+
 /** A file's kind as its name says it, for its chip: the extension, as people
  * read it (`PDF`, `MD`); none for a name with no short one. */
 export function fileKindLabel(name: string): string | undefined {

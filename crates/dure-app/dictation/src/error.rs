@@ -20,6 +20,8 @@ pub enum DictationError {
     ModelMissing,
     /// The model's file could not be fetched or written.
     ModelDownloadFailed(String),
+    /// The person cancelled an in-progress model download.
+    ModelDownloadCancelled,
     /// What arrived is not the file the model's digest names.
     ModelCorrupt,
     /// The engine could not load the model or read the speech.
@@ -41,6 +43,7 @@ impl DictationError {
             Self::NotRecording => "not_recording",
             Self::ModelMissing => "model_missing",
             Self::ModelDownloadFailed(_) => "model_download_failed",
+            Self::ModelDownloadCancelled => "model_download_cancelled",
             Self::ModelCorrupt => "model_corrupt",
             Self::EngineFailed(_) => "engine_failed",
             Self::EngineUnsupported => "engine_unsupported",
@@ -163,7 +166,9 @@ impl DictationFault {
             DictationError::ModelCorrupt => Some(Self::ModelCorrupt),
             DictationError::EngineFailed(_) => Some(Self::EngineFailed),
             DictationError::EngineUnsupported => Some(Self::EngineUnsupported),
-            DictationError::AlreadyRecording | DictationError::NotRecording => None,
+            DictationError::AlreadyRecording
+            | DictationError::NotRecording
+            | DictationError::ModelDownloadCancelled => None,
         }
     }
 }
@@ -217,6 +222,10 @@ mod tests {
         );
         assert_eq!(
             DictationFault::from_error(&DictationError::NotRecording),
+            None
+        );
+        assert_eq!(
+            DictationFault::from_error(&DictationError::ModelDownloadCancelled),
             None
         );
     }

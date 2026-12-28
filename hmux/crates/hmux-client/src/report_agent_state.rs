@@ -80,6 +80,7 @@ struct ReportTry {
     /// When the whole report ends, whatever this try is doing.
     deadline: Instant,
     /// The Host answered the hello, so the report may be on its way.
+    #[cfg(feature = "local-runtime")]
     hello_answered: bool,
 }
 
@@ -491,6 +492,22 @@ impl LocalSession {
         self.deliver_agent_state_report(report, authorization_proof_reference, None)
     }
 
+    /// Bounded variant of [`Self::report_agent_state`]: applies `deadline` to
+    /// dial, handshake, report frame write, receipt read, and detach.
+    pub fn report_agent_state_before(
+        &self,
+        report: AgentStateReport,
+        authorization_proof_reference: Option<String>,
+        deadline: Instant,
+    ) -> Result<AgentStateReportOutcome, ClientError> {
+        let mut attempt = ReportTry {
+            deadline,
+            #[cfg(feature = "local-runtime")]
+            hello_answered: false,
+        };
+        self.deliver_agent_state_report(report, authorization_proof_reference, Some(&mut attempt))
+    }
+
     /// `attempt` bounds the hello and the receipt by its deadline, and learns
     /// whether the Host answered the hello. Without one, each has its default.
     fn deliver_agent_state_report(
@@ -722,6 +739,7 @@ impl LocalSession {
             options = options.with_handshake_deadline(deadline);
         }
         let mut connection = self.connect_with_options(options)?;
+        #[cfg(feature = "local-runtime")]
         if let Some(attempt) = attempt {
             attempt.hello_answered = true;
         }
@@ -793,9 +811,9 @@ impl LocalSession {
             .supports(hmux_session_protocol::AGENT_PROGRESS_CAPABILITY)
             .then_some(report.progress)
             .flatten();
-        connection
-            .writer()
-            .send(FrameBody::AgentStateReport(AgentStateReportFrame {
+        let receipt_deadline = deadline.unwrap_or_else(|| Instant::now() + REPORT_RECEIPT_TIMEOUT);
+        connection.writer().send_before(
+            FrameBody::AgentStateReport(AgentStateReportFrame {
                 progress,
                 request_id: request_id.clone(),
                 identity_only,
@@ -821,9 +839,10 @@ impl LocalSession {
                 approval_request: report.approval_request,
                 question_request: report.question_request,
                 turn_failure: report.turn_failure,
-            }))?;
+            }),
+            receipt_deadline,
+        )?;
 
-        let receipt_deadline = deadline.unwrap_or_else(|| Instant::now() + REPORT_RECEIPT_TIMEOUT);
         let outcome = loop {
             let remaining = receipt_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -861,7 +880,7 @@ impl LocalSession {
                 _ => {}
             }
         };
-        let _ = connection.detach("agent_state_report_complete");
+        let _ = connection.detach_before("agent_state_report_complete", receipt_deadline);
         Ok(outcome)
     }
 }
