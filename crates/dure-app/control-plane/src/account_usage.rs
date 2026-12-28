@@ -338,15 +338,15 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
                     // A host about to start checking goes on from this catalog
                     // and the file's readings: a wake would only cut short
                     // what they hold for.
-                    if changed && accounts.checks_here() {
+                    if starting {
+                        accounts.check_here(true);
+                    } else if changed {
                         accounts.wake();
                     }
                 }
                 synced_at = Some(Instant::now());
             }
-            if is_current {
-                accounts.check_here(true);
-            } else if !was_current {
+            if !is_current && !was_current {
                 accounts.check_here(false);
             }
             was_current = is_current;

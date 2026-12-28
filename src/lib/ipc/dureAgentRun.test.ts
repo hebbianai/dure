@@ -284,6 +284,7 @@ describe("Dure Agent Run transport", () => {
 				message: messageKey ? t(messageKey) : failure.message,
 				details: {
 					reasonCode,
+					providerId: request.providerId,
 					idempotencyKey: request.idempotencyKey,
 					operationId: "agent-spawn-operation-1",
 					retry: "same_intent",

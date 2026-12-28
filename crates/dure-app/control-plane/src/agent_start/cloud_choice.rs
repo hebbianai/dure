@@ -51,7 +51,7 @@ fn clouds(state: &ServiceState, repository: &str) -> Vec<String> {
     dure_provider_profile::cloud_use_allowed(state.credential_profiles.dure_home(), repository)
 }
 
-async fn repository(
+pub(super) async fn repository(
     state: &ServiceState,
     place: &Place,
 ) -> Result<Option<String>, BackendDispatchError> {
