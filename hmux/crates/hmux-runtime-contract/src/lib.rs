@@ -22,6 +22,7 @@ mod question_answers;
 mod standalone_create;
 mod standalone_create_operation;
 mod standalone_recipe;
+pub mod windows_launch;
 
 pub use standalone_create::{
     STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY, STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,

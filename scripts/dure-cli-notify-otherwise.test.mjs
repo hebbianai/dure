@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { askFromValues, notAskedWords } from "../cli/lib/notify-ask.mjs";
 import { runNotifyCommand } from "../cli/lib/notify-command.mjs";
 
@@ -59,6 +59,19 @@ describe("dure notify says what the agent goes on with, and by when (#2843)", ()
     }
     expect(askFromValues({ ...choices, field: undefined }, NOW).ask.otherwise).toBeUndefined();
     expect(later({ otherwise: "é".repeat(280), in: "5m" }).otherwise).toHaveLength(280);
+  });
+
+  it("sends the next --by time when the clock repeats an hour", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-01T01:45:00-04:00"));
+    try {
+      const asking = withBackend();
+      expect(await asking.run(["--option", "Start", "--option", "Wait", "--otherwise", "Wait", "--by", "01:30", "Start?"])).toBe(0);
+      expect(asking.sent().ask.byMs).toBe(Date.parse("2026-11-01T01:30:00-05:00"));
+    } finally {
+      now.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("refuses what the host would, before it sends anything", () => {

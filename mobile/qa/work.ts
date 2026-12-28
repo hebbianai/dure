@@ -12,6 +12,11 @@
  * - `finished`: a quiet agent, with `&open` and `&light` for captures;
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
+ * - `messages`: same-named agents and a computer that could not be searched;
+ * - `match`: a conversation opened at a message from Search;
+ * - `mixed`: a matching agent and messages by both the person and an agent;
+ * - `missed`: no matches and two computers that could not be searched;
+ * - `long`: a message with long agent, project and computer names;
  * - `servers`: the list at what agents on two servers the laptop reaches
  *   said (#2824), one of them with a long name;
  * - `computers`: the computers sheet over the list, a server the laptop
@@ -28,7 +33,7 @@
  */
 import "../src/styles.css";
 import "./device.css";
-import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import { type RecentSource, recentKey, recentList } from "@/lib/team/recentConversations";
 import { noChoices } from "@/lib/work/workSections";
 import { keepWorkChoices, keptWorkChoices } from "../src/personalKept";
 import { renderRemoveAgentConfirm } from "../src/agentRemove";
@@ -57,7 +62,7 @@ const scene = query.get("scene") ?? "list";
 const declined = ["declined", "declined-open", "declined-remove", "declined-restart"].includes(scene);
 const failed = declined || scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
 /** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
-const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
+const alone = scene === "open" || scene === "match" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
@@ -133,6 +138,50 @@ let model: CensusModel = {
 	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
 
+if (["messages", "mixed", "missed", "long"].includes(scene)) {
+	const mixed = scene === "mixed";
+	const long = scene === "long";
+	const words = mixed ? "login" : scene === "missed" ? "rollback" : "timeout";
+	const replies = mixed ? [
+		"Can you check the login test on main?",
+		"The login test passes with the new token.",
+	] : [
+		"The timeout only affects invoices with more than a thousand rows.",
+		"The import timeout is now 30 seconds. I added a test for large files.",
+	];
+	const hits = recentList(fixture.said ?? []).filter(({ row }) =>
+		["cnv-billing-lead", "cnv-atlas-lead"].includes(row.conversation),
+	).slice(0, long ? 1 : 2).map((talk, index) => ({
+		talk: {
+			...talk,
+			source: long ? { ...talk.source, label: "release-build-runner-eu-west.example" } : talk.source,
+			row: { ...talk.row, with: talk.row.with.map((party) => ({
+				...party,
+				name: long ? "release-review-and-publishing-assistant" : "review",
+				project: long ? "international-invoice-export-and-reconciliation" : talk.row.conversation === "cnv-atlas-lead" ? "atlas" : "billing",
+			})) },
+		},
+		message: {
+			id: `reply-${index}`, conversation: talk.row.conversation, seq: 1,
+			author: mixed && !index ? "prn-me" : talk.row.newest.author,
+			shownAs: mixed && !index ? "local" as const : "agent" as const,
+			body: replies[index], createdAtMs: now - (index + 1) * 32 * MINUTE, replies: 0, mentions: [], clientId: `post-${index}`,
+		},
+	}));
+	const missed = [
+		{ computer: "Workshop", why: "unreachable" as const },
+		{ computer: "Studio", why: "old" as const },
+	];
+	model = { ...model, search: { query: words }, messages: {
+		look: ({ query }, show) => show({
+			hits: hits.filter(({ message }) => query && message.body.includes(query)),
+			missed: !query ? [] : scene === "missed" ? missed : scene === "messages" ? missed.slice(0, 1) : [],
+			more: false, pending: false,
+		}),
+		stop: () => {},
+	} };
+}
+
 if (scene === "declined-restart") {
 	// The same ended Run comes back from the computer. Read the phone's saved choice afresh.
 	const hidden = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart?.hideOnRemove;
@@ -186,6 +235,7 @@ function conversation(): HTMLElement {
 			];
 	const answer = { answer: "messages", with: { messages, more: false } };
 	const view = createTalkView({
+		match: scene === "match" ? 2 : undefined,
 		row: {
 			conversation: OPEN_TALK.conversation,
 			kind: "dm",
@@ -215,7 +265,7 @@ function conversation(): HTMLElement {
 		scene === "incoming-plain"
 			? workItems(projectWork(model).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
 			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
-	if (alone && scene !== "open" && came) {
+	if ((scene === "incoming" || scene === "incoming-plain") && came) {
 		// Drawn as it arrives: at the time of its message.
 		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
 	}

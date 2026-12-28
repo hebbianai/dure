@@ -1035,6 +1035,17 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 }
                 AgentQueuedInputRouteV1::Backend(None) => {}
             }
+            // The notice of a cut turn was put together before this write:
+            // it waits without a message its sender deleted since (#5005).
+            let at_ms = intent.requested_at_ms;
+            let reworded =
+                crate::agent_queued_steer::notice_waits_on(&mut tx, &binding, intent, at_ms);
+            let receipt = if reworded.await? {
+                let (session, id) = (&intent.interaction_session_id, &intent.client_message_id);
+                receipt_on(&mut tx, session, id).await?.unwrap_or(receipt)
+            } else {
+                receipt
+            };
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("enqueue_agent_turn", error))?;

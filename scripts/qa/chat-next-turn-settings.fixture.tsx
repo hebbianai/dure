@@ -12,31 +12,79 @@ import { useStore } from "@/store";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 import "@/index.css";
 
-// A Codex Chat whose runtime takes a pick of its model and effort from its
-// next turn (#2718). Scenes: a pick that waits for the next turn between
-// turns (`waiting`), the same pick once Codex says it runs it (`confirmed`),
-// a turn that runs with the effort menu open (`turn`), a pick made during
-// that turn (`turn-picked`), and a narrow pane with a pick waiting (`narrow`).
-// Between turns, with Ultra running, `menu-model` and `menu-permissions` open
-// a menu to show what a pick does before it is made: Auto, and Luna, which
-// offers no Ultra, restart the agent.
+// A Codex or Claude Chat whose runtime takes a pick of its model and effort
+// without a restart (#2718). Codex scenes: a pick that waits for the next turn
+// between turns (`waiting`), confirmed (`confirmed`), a turn running with the
+// effort menu open (`turn`), a pick made during that turn (`turn-picked`), a
+// narrow pane (`narrow`), and menus (`menu-model`, `menu-permissions`). Claude
+// scenes (`claude-*`): in-session picks that apply from the next step during a
+// turn (`claude-turn-menu`, `claude-turn-picked`, `claude-narrow`), between
+// turns (`claude-menu`), and confirmed alias + ultracode (`claude-confirmed`).
 const scene = new URLSearchParams(location.search).get("scene") ?? "waiting";
+const claudeScene = scene.startsWith("claude-");
 const contextScene = scene.startsWith("context-");
-const turnRunning = scene.startsWith("turn");
-const narrow = scene === "narrow";
-const menuScene = scene.startsWith("menu-");
+const turnRunning =
+	scene.startsWith("turn") ||
+	scene === "claude-turn-menu" ||
+	scene === "claude-turn-picked" ||
+	scene === "claude-narrow";
+const narrow = scene === "narrow" || scene === "claude-narrow";
+const menuScene = scene.startsWith("menu-") || scene === "claude-menu";
 setLang("en");
 exposeQaHarnessGlobals(window, useStore, undefined);
 // Pro shows the permissions pill, which a turn keeps closed.
 useStore.getState().setUiPrefs({ interfaceMode: "pro" });
 
-const runs = { model: "gpt-5.6-sol", effort: menuScene ? "ultra" : "high" };
-const picked: DureAgentRuntimeLaunchSelectionV1 = {
-	model: "gpt-5.6-sol",
-	effort: scene === "turn" || menuScene ? runs.effort : "xhigh",
-	permissionMode: "default",
-};
-const reported = scene === "confirmed" || contextScene ? { ...runs, effort: "xhigh" } : runs;
+const claudeCatalog = [
+	{
+		value: "opus",
+		resolvedModel: "claude-opus-5-6",
+		displayName: "Opus",
+		supportsEffort: true,
+		supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+	},
+	{
+		value: "sonnet",
+		resolvedModel: "claude-sonnet-5-6",
+		displayName: "Sonnet",
+		supportsEffort: true,
+		supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+	},
+	{
+		value: "haiku",
+		resolvedModel: "claude-haiku-5-5",
+		displayName: "Haiku",
+		supportsEffort: false,
+		supportedEffortLevels: [],
+	},
+];
+
+const runs = claudeScene
+	? { model: "claude-sonnet-5-6", effort: "high" }
+	: { model: "gpt-5.6-sol", effort: menuScene ? "ultra" : "high" };
+const picked: DureAgentRuntimeLaunchSelectionV1 = claudeScene
+	? {
+			model:
+				scene === "claude-turn-picked" ||
+				scene === "claude-narrow" ||
+				scene === "claude-confirmed"
+					? "opus"
+					: "sonnet",
+			effort: scene === "claude-confirmed" ? "ultracode" : "high",
+			permissionMode: "default",
+		}
+	: {
+			model: "gpt-5.6-sol",
+			effort: scene === "turn" || menuScene ? runs.effort : "xhigh",
+			permissionMode: "default",
+		};
+const reported = claudeScene
+	? scene === "claude-confirmed"
+		? { model: "claude-opus-5-6", effort: "xhigh" }
+		: runs
+	: scene === "confirmed" || contextScene
+		? { ...runs, effort: "xhigh" }
+		: runs;
 
 let sequence = 0;
 function row(
@@ -64,12 +112,13 @@ const message = (
 	turnId: string,
 ) => row(itemId, { type: "message", role, markdown }, turnId);
 
+const namespace = claudeScene ? "provider.claude" : "provider.codex";
 const rows: AgentTimelineRowV1[] = [
 	row("catalog", {
 		type: "provider_evidence",
-		namespace: "provider.codex",
+		namespace,
 		kind: "provider_catalog",
-		value: { models: codexModelCatalog },
+		value: { models: claudeScene ? claudeCatalog : codexModelCatalog },
 	}),
 	message(
 		"ask-1",
@@ -85,8 +134,8 @@ const rows: AgentTimelineRowV1[] = [
 	),
 	row("turn-1-settings", {
 		type: "provider_evidence",
-		namespace: "provider.codex",
-		kind: "turn_settings",
+		namespace,
+		kind: claudeScene ? "session_turn_settings" : "turn_settings",
 		value: { phase: "ran", ...reported },
 	}),
 	...(turnRunning
@@ -136,7 +185,7 @@ const session: AgentChatSessionView = {
 			schemaVersion: 1,
 			interactionSessionId: "fixture-session",
 			agentId: "fixture-chat",
-			providerId: "codex",
+			providerId: claudeScene ? "claude" : "codex",
 			executionProfile: { kind: "provider_default" },
 			providerConversationRef: "fixture-thread",
 			runtime: { runtimeGeneration: "fixture", providerEpoch: "fixture" },
@@ -211,7 +260,7 @@ function useOpenMenu() {
 		const label =
 			scene === "turn"
 				? t("agents.chat.effortLabel")
-				: scene === "menu-model"
+				: scene === "menu-model" || scene === "claude-menu" || scene === "claude-turn-menu"
 					? t("agents.chat.modelLabel")
 					: scene === "menu-permissions"
 						? t("agents.chat.permissionLabel")

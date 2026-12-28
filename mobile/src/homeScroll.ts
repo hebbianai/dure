@@ -125,10 +125,10 @@ export function preserveHomeScroll(
 	root: HTMLElement,
 	render: () => void,
 ): void {
-	const previous = root.querySelector(".home__body");
+	const previous = root.querySelector<HTMLElement>(".home__body");
 	const top = previous?.scrollTop ?? 0;
-	const read = previous ? placesRead(previous) : [];
 	const searching = root.querySelector(".work-search__input") !== null;
+	const read = previous && !searching ? placesRead(previous) : [];
 	const focused =
 		document.activeElement instanceof HTMLElement &&
 		root.contains(document.activeElement)
@@ -142,6 +142,9 @@ export function preserveHomeScroll(
 		previous !== null &&
 		(root.querySelector(".work-search__input") !== null) === searching;
 	if (same) refocus?.(root)?.focus({ preventScroll: true });
-	const body = root.querySelector(".home__body");
-	if (body && same) restoreReading(body, top, read);
+	const body = root.querySelector<HTMLElement>(".home__body");
+	if (!body || !same) return;
+	// Search has no card anchor, and the drawer keeps its geometry even when hidden.
+	if (searching) body.scrollTop = top;
+	else restoreReading(body, top, read);
 }

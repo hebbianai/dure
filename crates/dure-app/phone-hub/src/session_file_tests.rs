@@ -826,8 +826,9 @@ fn a_removed_phones_pictures_are_not_handed_on() {
     let empty = EmptyBox(tempfile::tempdir().unwrap());
     let catalog = empty.catalog().unwrap();
     let route = |permission: &PhonePermission| {
-        let paths = ["/a.png".to_string(), "/b.png".to_string()];
-        crate::session_route::route_files(&catalog, "w", "s", "t", paths.to_vec(), permission)
+        let paths =
+            ["a.png", "b.png"].map(|name| empty.0.path().join(name).to_string_lossy().into_owned());
+        crate::session_route::route_files(&catalog, "w", "s", "t", paths.into(), permission)
     };
     let refused = |result| match result {
         Err(NotRouted::Failed(code)) => code == crate::session_route::NOT_PAIRED,

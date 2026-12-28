@@ -3,6 +3,7 @@
 // Invoke wrappers only. What the composer does with them is in
 // src/lib/dictation, behind a provider it can be handed another of.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export interface DictationWords {
 	settled: string;
@@ -35,10 +36,69 @@ export interface DictationTranscriptWire {
 	language: string | null;
 }
 
+export interface DictationModelEntryWire {
+	id: string;
+	fileName: string;
+	isDefault: boolean;
+	bytes: number;
+	installed: boolean;
+	downloading: boolean;
+	receivedBytes: number;
+	downloadFailure: string | null;
+}
+
+export interface DictationModelsStateWire {
+	supported: boolean;
+	onGraphicsChip: boolean;
+	busy: boolean;
+	recordingModelId?: string | null;
+	activeModelId: string;
+	models: DictationModelEntryWire[];
+}
+
+const DICTATION_MODELS_EVENT = "dictation:models-changed";
+
 export const dictationStatus = (turn?: number) => invoke<DictationStatusWire>("dictation_status", { turn });
 
-/** Starts the download and returns at once; `dictationStatus` says how far it is. */
-export const dictationModelDownload = () => invoke<void>("dictation_model_download");
+/** Lists every supported local speech model and its installed/download state. */
+export const dictationModels = () => invoke<DictationModelsStateWire>("dictation_models");
+
+/** Switches the active speech model to one already installed on this computer. */
+export const dictationModelSelect = (modelId: string) =>
+	invoke<DictationModelsStateWire>("dictation_model_select", { modelId });
+
+/** Removes an installed speech model that is not currently in use or downloading. */
+export const dictationModelRemove = (modelId: string) =>
+	invoke<DictationModelsStateWire>("dictation_model_remove", { modelId });
+
+/** Starts the download and returns at once; `dictationStatus` and
+ * `dictationModels` say how far it is. When `modelId` is omitted, fetches the
+ * active model. */
+export const dictationModelDownload = (modelId?: string) =>
+	modelId === undefined
+		? invoke<void>("dictation_model_download")
+		: invoke<void>("dictation_model_download", { modelId });
+
+/** Cancels an in-progress model download, leaving the previous model ready. */
+export const dictationModelDownloadCancel = () => invoke<void>("dictation_model_download_cancel");
+
+/** Subscribes to native model/download changes across windows. */
+export function onDictationModelsChanged(onChange: () => void): () => void {
+	let active = true;
+	let unlisten: (() => void) | null = null;
+	void listen(DICTATION_MODELS_EVENT, () => {
+		if (active) onChange();
+	})
+		.then((stop) => {
+			if (!active) stop();
+			else unlisten = stop;
+		})
+		.catch(() => undefined);
+	return () => {
+		active = false;
+		unlisten?.();
+	};
+}
 
 /** Opens the microphone and resolves once it listens. The caller makes up the
  * recording's number, `turn`, and can end it by that at any moment. */

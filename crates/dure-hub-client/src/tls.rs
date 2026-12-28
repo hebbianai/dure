@@ -2,6 +2,7 @@
 
 use crate::{HubClientError, TimedSocket};
 use dure_hub_protocol::fingerprint;
+use dure_hub_protocol::socket::end_connection;
 use dure_hub_protocol::team::{HELLO_EXPORTER_LABEL, SessionValue};
 use dure_hub_protocol::tls::{TlsInterrupt, TlsReader, TlsWriter};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -12,7 +13,7 @@ use rustls::{
     StreamOwned,
 };
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -173,7 +174,7 @@ pub struct Closer(TcpStream);
 impl Closer {
     /// The waiting read ends. False when the connection was over already.
     pub fn close(&self) -> bool {
-        self.0.shutdown(Shutdown::Both).is_ok()
+        end_connection(&self.0).is_ok()
     }
 }
 
