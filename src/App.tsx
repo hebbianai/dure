@@ -6,6 +6,7 @@ import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessage
 import { LazyFeedbackDialog } from "@/components/feedback/LazyFeedbackDialog";
 import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
 import { AgentRemovalDialogHost } from "@/components/agents/AgentRemovalDialogHost";
+import { SharedProjectQuestion } from "@/components/spaces/SharedProjectQuestion";
 import { SshRegistrationDialog } from "@/components/ssh/SshRegistrationDialog";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { BriefToasts, Toaster } from "@/components/Toaster";
@@ -169,6 +170,7 @@ function useDesignModeShortcut() {
 }
 
 export default function App() {
+  const sharedProject = useStore((s) => s.sharedProjectQuestion);
   const spaces = useStore((s) => s.spaces);
   const activeSpaceId = useStore((s) => s.activeSpaceId);
   const activeVisible = visibleActiveDesktopId(spaces, activeSpaceId);
@@ -514,6 +516,7 @@ export default function App() {
       <AgentProjectMoveDialogHost />
       <TeamFlowsDialogsHost />
       <WorkImportSessionDialogHost />
+      {sharedProject && isMainWindow() && <SharedProjectQuestion {...sharedProject} />}
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
       <LazyFeedbackDialog />

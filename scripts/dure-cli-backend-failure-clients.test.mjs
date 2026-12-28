@@ -8,6 +8,19 @@ import { collectProviderLaunchDefaults } from "../cli/lib/provider-launch-defaul
 import { collectScheduleCommand } from "../cli/lib/schedule-client.mjs";
 import { collectSessionRead } from "../cli/lib/session-read.mjs";
 import { formatAgentSpawnQuery } from "../cli/lib/spawn-receipt-text.mjs";
+import { projectRootRefusal } from "../cli/lib/project-root-refusal.mjs";
+
+it("directs Windows users to the main window for a shared project", () => {
+  expect(projectRootRefusal("backend_project_root_writable_by_others", "win32")).toEqual({
+    disposition: "terminal",
+    message: "To use a folder other accounts can change, add it in Dure’s main window.",
+  });
+});
+
+it.each(["darwin", "linux"])("keeps the folder permission advice on %s", (platform) => {
+  expect(projectRootRefusal("backend_project_root_writable_by_others", platform).message)
+    .toContain("chmod go-w <project-folder>");
+});
 
 function backend() {
   return {
@@ -198,7 +211,7 @@ describe.each([
   },
 ])("$name project root refusal", ({ collect, format }) => {
   it.each([
-    ["backend_project_root_writable_by_others", "chmod go-w <project-folder>"],
+    ["backend_project_root_writable_by_others", process.platform === "win32" ? "add it in Dure’s main window" : "chmod go-w <project-folder>"],
     ["backend_project_root_unsafe", "a directory you own"],
   ])("explains %s as a terminal folder fix", async (remoteCode, advice) => {
     const report = await collect(async () => {

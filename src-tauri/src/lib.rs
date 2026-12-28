@@ -2668,6 +2668,8 @@ pub fn run() {
             cloud_use::cloud_use_decline,
             cloud_use::cloud_use_grants,
             cloud_use::cloud_use_take_back,
+            folder_trust::shared_project_answer,
+            folder_trust::shared_project_forget,
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,

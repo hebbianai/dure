@@ -1,6 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshHostConfig } from "@/types";
 
+import { setDesktopPlatform } from "@/test/desktopPlatform";
+const windows = vi.hoisted(() => ({
+	register: vi.fn(),
+	answer: vi.fn(),
+	current: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: windows.current }));
+vi.mock("@/lib/ipc/dureBackend", () => ({
+	resolveSelectedDureBackendRouteAuthority: async () => ({ profileId: "local", target: { source: "local" } }),
+	createDureBackendRequester: () => windows.register,
+	answerSharedProject: windows.answer,
+}));
+
 const remoteProjectDirectoryMock = vi.hoisted(() => vi.fn());
 const trustProjectFolderMock = vi.hoisted(() => vi.fn(async (_path: string) => true));
 
@@ -281,4 +294,84 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 	backendMock.mockResolvedValue(undefined);
 	expect(await host.state.addServerProject("box", "/srv/repo")).toEqual(trusted);
 	expect(trustServerProjectsMock).not.toHaveBeenCalled();
+});
+
+describe("adding a shared Windows project", () => {
+	const path = "D:\\work\\app";
+	const refusal = { code: "backend_project_root_writable_by_others", details: { sharedProjectId: "volume:file" } };
+
+	beforeEach(() => {
+		setDesktopPlatform("windows");
+		windows.current.mockReturnValue({ label: "main" });
+		windows.register.mockReset().mockResolvedValue({});
+	});
+
+	it.each([true, false])("asks once before saving or trusting the folder, allow=%s", async (allow) => {
+		const host = harness();
+		windows.register.mockRejectedValueOnce(refusal);
+		const added = host.state.addLocalProject(path);
+		await vi.waitFor(() => expect(host.state.sharedProjectQuestion?.path).toBe(path));
+		expect(host.state.projects).toHaveLength(0);
+		expect(trustProjectFolderMock).not.toHaveBeenCalled();
+		host.state.sharedProjectQuestion!.answer(allow);
+		if (allow) {
+			await expect(added).resolves.toMatchObject({ path });
+			expect(windows.register).toHaveBeenCalledTimes(2);
+			expect(windows.register.mock.calls[1]).toEqual(windows.register.mock.calls[0]);
+			await host.state.addLocalProject(path);
+			expect(host.state.projects).toHaveLength(1);
+		} else {
+			await expect(added).rejects.toMatchObject({ name: "ChooseAnotherFolder" });
+			expect(windows.register).toHaveBeenCalledTimes(1);
+			expect(host.state.projects).toHaveLength(0);
+			expect(trustProjectFolderMock).not.toHaveBeenCalled();
+		}
+		expect(windows.answer.mock.calls).toEqual([[path, "volume:file", allow]]);
+		expect(host.state.sharedProjectQuestion).toBeNull();
+	});
+
+	it("never offers a different folder reported by Git for the chosen one", async () => {
+		const { gitExecLocal } = await import("@/lib/ipc");
+		vi.mocked(gitExecLocal).mockResolvedValueOnce({
+			stdout: "worktree D:/somewhere/else\0", stderr: "", code: 0,
+		});
+		windows.register.mockRejectedValueOnce(refusal);
+		const host = harness();
+		const added = host.state.addLocalProject(path);
+		await expect(added).rejects.toBe(refusal);
+		await vi.waitFor(() => expect(windows.register).toHaveBeenCalled());
+		expect(host.state.sharedProjectQuestion).toBeNull();
+	});
+
+	it("does not ask again if the retry is refused", async () => {
+		const host = harness();
+		windows.register.mockRejectedValue(refusal);
+		const added = host.state.addLocalProject(path);
+		await vi.waitFor(() => expect(host.state.sharedProjectQuestion?.path).toBe(path));
+		host.state.sharedProjectQuestion!.answer(true);
+		await expect(added).rejects.toBe(refusal);
+		expect(host.state.sharedProjectQuestion).toBeNull();
+		expect(windows.register).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		["main", "addLocalProject", { code: "backend_project_root_unsafe" }],
+		["main", "addLocalProject", { code: refusal.code }],
+		["main", "registerLocalProject", refusal],
+		["win-popout-one", "addLocalProject", refusal],
+	] as const)("never asks for %s %s %o", async (label, action, error) => {
+		const host = harness();
+		windows.current.mockReturnValue({ label });
+		windows.register.mockRejectedValueOnce(error);
+		await expect(host.state[action](path)).rejects.toBe(error);
+		expect(host.state.sharedProjectQuestion).toBeNull();
+		expect(windows.answer).not.toHaveBeenCalled();
+		expect(host.state.projects).toHaveLength(0);
+	});
+
+	it.each(["linux", "macos"] as const)("keeps %s additions independent of the backend", async (os) => {
+		setDesktopPlatform(os);
+		await harness().state.addLocalProject("/repo/run");
+		expect(windows.register).not.toHaveBeenCalled();
+	});
 });

@@ -7,7 +7,7 @@ import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRunt
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { onHostBackend } from "@/lib/agents/hostBackendFailure";
 import { projectSshHost, resolveProjectBackend } from "@/lib/agents/projectBackend";
-import { computePromptIdentity } from "@/lib/agents/promptIdentity";
+import { registerBackendProject } from "@/lib/spaces/registerBackendProject";
 import {
 	presentStructuredRun,
 	presentStructuredRunInBackground,
@@ -18,7 +18,6 @@ import {
 	presentManagedRun,
 } from "@/lib/cli/cliManagedRunPresentation";
 import { presentManagedRunInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
-import { t } from "@/lib/i18n";
 import {
 	canonicalAddAgentRunIdempotencyKey,
 	createDureAgentRunTransport,
@@ -29,7 +28,6 @@ import {
 import type { DureAgentRunWorktreeV1 } from "@/lib/ipc/dureAgentRunWorktree";
 import {
 	assertDureBackendRouteAuthority,
-	createDureBackendRequester,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
 import {
@@ -106,32 +104,6 @@ export function supportsCanonicalAddAgentRun(
 	return (
 		input.worktreePlan?.action === "create-new-branch" ||
 		input.worktreePlan?.action === "checkout-existing-branch"
-	);
-}
-
-async function registerBackendProject(
-	project: Project,
-	routeAuthority: DureBackendRouteAuthorityV1,
-): Promise<void> {
-	const { promptDigest } = await computePromptIdentity(project.path);
-	const request = createDureBackendRequester({
-		profileId: routeAuthority.profileId,
-		invalidResponseCode: "agent_run_response_invalid",
-		invalidResponseMessage: t("ipc.dureRun.invalidResponse"),
-		backendChangedCode: "agent_run_backend_changed",
-		backendChangedMessage: t("ipc.dureBackend.generationChanged"),
-		requestFailedCode: "agent_run_transport_failed",
-		requestFailedMessage: t("ipc.dureRun.requestFailed"),
-	});
-	await request(
-		"projects.register",
-		{
-			schemaVersion: 1,
-			projectId: promptDigest.slice("sha256:".length),
-			displayName: project.name,
-			root: project.path,
-		},
-		{ kind: "exact", authority: routeAuthority },
 	);
 }
 
@@ -337,18 +309,7 @@ async function runAdmittedCanonicalRequest(
 		return await transport.run(request, routeAuthority);
 	} catch (cause) {
 		if (errorCode(cause) !== "agent_spawn_project_not_found") throw cause;
-		try {
-			await registerBackendProject(project, routeAuthority);
-		} catch (registerCause) {
-			// Losing the registration race (or the root already being owned by
-			// another id) still means the path is resolvable now — the retry
-			// below settles it by path. Anything else is a real failure.
-			if (
-				errorCode(registerCause) !== "backend_project_registration_conflict"
-			) {
-				throw registerCause;
-			}
-		}
+		await registerBackendProject(project, routeAuthority);
 		return await transport.run(request, routeAuthority);
 	}
 }

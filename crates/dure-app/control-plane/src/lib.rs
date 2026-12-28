@@ -1265,6 +1265,14 @@ impl From<String> for BackendDispatchError {
             .next()
             .unwrap_or("backend_operation_failed")
             .to_string();
+        if let Some(advice) = project_catalog::shared_project_advice(&code, cfg!(windows)) {
+            return Self {
+                code,
+                message: advice.into(),
+                details: None,
+                disposition: BackendFailureDispositionV1::Terminal,
+            };
+        }
         Self {
             code,
             message,
