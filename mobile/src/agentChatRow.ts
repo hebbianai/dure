@@ -73,7 +73,12 @@ export function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | 
       // The sentence stands in the message's place, as in a Work
       // conversation, also where its words were read before. Nothing stands
       // under it.
-      if (deleted) return row(() => messageRow("user", t("talk.deleted"), false, copyText));
+      if (deleted)
+        return row(() => {
+          const drawn = messageRow("user", t("talk.deleted"), false, copyText);
+          drawn.classList.add("chat__row--deleted");
+          return drawn;
+        });
       if (item.text.trim() === "") return undefined;
       // Dure's notice reads as the desktop draws it; one this phone can't
       // read, as the message it is.

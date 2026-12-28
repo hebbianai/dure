@@ -4,6 +4,7 @@ import {
   actionError,
   actionNotice,
   agentChatActive,
+  agentChatProviderExited,
   agentChatResponding,
   applyTimelineAnswer,
   choose,
@@ -109,6 +110,17 @@ describe("a message its sender deleted (#5097)", () => {
     expect(sequences(held.items)).toEqual([1, 2, 8, 9]);
     expect([...deletedMessages(held.items)]).toEqual(["m-1"]);
     expect(deletedMessages(older.items).size).toBe(0);
+  });
+
+  it("leaves an agent that exited reading so when a message is deleted afterwards", () => {
+    const exited: AgentChatItem = { kind: "status", sequence: 8, state: "session_exited" };
+    const at = (items: AgentChatItem[], latest: number): AgentChatTimeline => ({ ...timeline(items), latest });
+    expect(agentChatProviderExited(at([message(7), exited], 8))).toBe(true);
+    expect(agentChatProviderExited(at([message(7), exited, deleted(9, "m-1")], 9))).toBe(true);
+    // Not behind another row, and not where the page's end is not the conversation's.
+    expect(agentChatProviderExited(at([exited, deleted(9, "m-1"), message(10)], 10))).toBe(false);
+    expect(agentChatProviderExited(at([exited, deleted(9, "m-1")], 10))).toBe(false);
+    expect(agentChatProviderExited(at([exited], 9))).toBe(false);
   });
 
   it("is no row of its own, and takes with it the row that said its delivery could not be confirmed", () => {

@@ -839,7 +839,8 @@ pub struct HubAgentChatTimelineResult {
 
 impl HubAgentChatTimelineResult {
     /// The newest items of `timeline` that fit one frame. Items left out make
-    /// `older` point at the oldest item kept.
+    /// `older` point at the oldest item kept. The items of one row, which
+    /// share a `sequence`, are kept or left out together.
     #[must_use]
     pub fn timeline(timeline: AgentChatTimeline) -> Self {
         Self::timeline_within(timeline, MAX_AGENT_CHAT_TIMELINE_BYTES)
@@ -883,6 +884,17 @@ impl HubAgentChatTimelineResult {
             }
             used += size;
             first_kept = index;
+        }
+        // A row can cross as several items with one `sequence`: a deleted
+        // message and the row that says so. The next page asks only for rows
+        // before `older`, so half of such a row would never arrive.
+        while first_kept > 0
+            && items
+                .get(first_kept)
+                .and_then(AgentChatItem::sequence)
+                .is_some_and(|kept| items[first_kept - 1].sequence() == Some(kept))
+        {
+            first_kept += 1;
         }
         if first_kept > 0 {
             items.drain(..first_kept);
@@ -1576,6 +1588,59 @@ mod tests {
         assert!(!shown.history_complete);
         let encoded = serde_json::to_vec(&HubAgentChatTimelineResult::timeline(shown)).unwrap();
         assert!(encoded.len() <= 50_000);
+    }
+
+    /// A deleted message crosses as two items with one `sequence`: the
+    /// message without its words, and the row that says so. A page is never
+    /// cut between them: the next page asks for rows before `older`, so the
+    /// message would never arrive.
+    #[test]
+    fn a_timeline_that_does_not_fit_keeps_the_items_of_one_row_together() {
+        let long = "x".repeat(10_000);
+        let items = vec![
+            message(1, &long),
+            message(2, ""),
+            AgentChatItem::MessageDeleted {
+                sequence: 2,
+                client_message_id: "steered".to_string(),
+                unconfirmed: false,
+            },
+            message(3, &long),
+        ];
+        let kept = |max_bytes: usize| {
+            let shown =
+                HubAgentChatTimelineResult::timeline_within(timeline(items.clone()), max_bytes)
+                    .timeline
+                    .expect("a timeline");
+            let sequences: Vec<u64> = shown
+                .items
+                .iter()
+                .filter_map(AgentChatItem::sequence)
+                .collect();
+            (sequences, shown.older)
+        };
+        // The smallest frame that holds the newest message.
+        let (mut low, mut high) = (0_usize, 50_000_usize);
+        while low < high {
+            let middle = (low + high) / 2;
+            if kept(middle).0.is_empty() {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        // Each byte more brings the row before it whole, or not at all.
+        let mut seen: Vec<Vec<u64>> = Vec::new();
+        for max_bytes in low..low + 600 {
+            let (sequences, older) = kept(max_bytes);
+            if sequences == [3] {
+                assert_eq!(older, Some(3));
+            }
+            if seen.last() != Some(&sequences) {
+                seen.push(sequences);
+            }
+        }
+        assert_eq!(seen, [vec![3], vec![2, 2, 3]]);
     }
 
     /// A summary carries only what it knows; one whose provider said

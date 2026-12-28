@@ -2757,6 +2757,8 @@ describe("a message its sender deleted (#5097)", () => {
     expect(read(container)).toEqual(["Fix the build", "Bash", t("talk.deleted"), "Read", "Fixed."]);
     expect(container.textContent).not.toContain(line);
     const [, row] = container.querySelectorAll(".chat__row--user");
+    // The sentence is quieter than words the person wrote, as on the desktop.
+    expect([...container.querySelectorAll(".chat__row--deleted")]).toEqual([row]);
     expect(row.querySelector(".chat__meta")).toBeNull();
     expect(row.classList.contains("chat__row--queued")).toBe(false);
     expect(container.querySelector(".chat__row--queued")).toBeNull();

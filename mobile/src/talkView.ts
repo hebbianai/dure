@@ -363,6 +363,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							apart.question,
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
+						if (gone) drawn.classList.add("chat__row--deleted");
 						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);

@@ -525,8 +525,15 @@ export function agentChatResponding(timeline: AgentChatTimeline): boolean {
 /** The phone gets exits but not session_ready. Only an exit at the latest
  * timeline position is known not to have been superseded. */
 export function agentChatProviderExited(timeline: AgentChatTimeline): boolean {
-  const last = timeline.items[timeline.items.length - 1];
-  return !timeline.turn && last?.kind === "status" && last.state === "session_exited" && last.sequence === timeline.latest;
+  const { items } = timeline;
+  const newest = items[items.length - 1];
+  // A message deleted after the exit adds a row behind it (#5097), which
+  // says nothing of the session.
+  let at = items.length - 1;
+  while (items[at]?.kind === "message_deleted") at -= 1;
+  const last = items[at];
+  return !timeline.turn && last?.kind === "status" && last.state === "session_exited" &&
+    (newest?.kind === "status" || newest?.kind === "message_deleted") && newest.sequence === timeline.latest;
 }
 
 /** The agent is busy or waiting for the person: ask more often. */
