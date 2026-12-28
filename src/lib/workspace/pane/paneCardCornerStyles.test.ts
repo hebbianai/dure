@@ -163,4 +163,20 @@ describe("pane 카드 모서리 스타일 계약", () => {
     }
   });
 
+  it("squares only the docked workspace card inside native-caption popout windows", () => {
+    const rule = paneStyles.match(
+      /(\.popout-window \[data-native-caption\][^{]+)\{([^}]*)\}/,
+    );
+    expect(rule, "native-caption popout flush-corner rule is missing").not.toBeNull();
+    const [, selectors, body] = rule ?? [];
+    expect(selectors).toContain(".popout-window [data-native-caption] > .pane-card-surface");
+    expect(selectors).toContain(
+      ".dv-groupview[data-pane-card-corners]:not(.dv-resize-container .dv-groupview)",
+    );
+    expect(selectors).toContain(
+      ".dv-groupview[data-pane-card-corners]:not(.dv-resize-container .dv-groupview)::after",
+    );
+    expect(body?.replace(/\s+/g, " ").trim()).toBe("border-radius: 0;");
+  });
+
 });

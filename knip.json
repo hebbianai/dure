@@ -49,7 +49,9 @@
 				"xdotool",
 				"import",
 				"dbus-run-session",
-				"unsquashfs"
+				"unsquashfs",
+				"mksquashfs",
+				"ar"
 			]
 		},
 		"cli": {
