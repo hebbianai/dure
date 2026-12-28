@@ -160,10 +160,11 @@ pub(crate) async fn read_chat_input(
 }
 
 /// Keep the preview and its author intact. Only what the records prove ends
-/// the wait for a message that the person wrote last: it was withdrawn, its
-/// agent has it, or nobody knows whether its agent has something they wrote
-/// since it last wrote (#4301). That last one hides the other two: Dure
-/// gives no such message again by itself, so its row waits for the person.
+/// the wait for a message that the person wrote last: it was withdrawn or
+/// deleted, its agent has it, or nobody knows whether its agent has something
+/// they wrote since it last wrote (#4301). That last one hides the other
+/// two: Dure gives no such message again by itself, so its row waits for the
+/// person.
 ///
 /// A record that can't be read marks nothing on its row: that message then
 /// reads as waiting, and never costs the person the list.
@@ -213,7 +214,22 @@ async fn all_settled(
     };
     let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
     let check = |seqs, posted| settled(state, opened, &row.conversation, &id, seqs, posted);
-    let mut since = check(vec![newest.seq], 0).await?;
+    // One they deleted says nothing, as the conversation says nothing under
+    // it: the reading goes on with what they wrote before it.
+    let there = opened
+        .reply_inputs(
+            row.conversation.clone(),
+            newest.seq.saturating_sub(1),
+            Range::Before(newest.seq.saturating_add(1)),
+            1,
+        )
+        .await
+        .map_err(personal_error)?;
+    let mut since = if there.is_empty() {
+        Since::default()
+    } else {
+        check(vec![newest.seq], 0).await?
+    };
     if since.unconfirmed {
         return Ok(since);
     }
