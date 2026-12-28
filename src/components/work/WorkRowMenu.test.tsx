@@ -3,10 +3,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { forkAgent } from "@/lib/agents/fork";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
@@ -74,6 +76,7 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	useWorkNewStore.getState().close();
 	mocks.muted = false;
 	useWorkListChoices.setState(noChoices);
 	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null, room: Number.POSITIVE_INFINITY });
@@ -115,6 +118,25 @@ const named = (key: string) => screen.getByText(`${key} says`).closest("button")
 const entries = () => screen.queryAllByRole("menuitem").map((entry) => entry.textContent?.trim());
 
 describe("the menu of a Work row (#2965)", () => {
+	it("offers the unopened worker's actions and shows its fork in Work even over New", async () => {
+		const worker = managedAgentFixture({ id: "worker", provider: "claude", runParent: { agentId: "lead" } });
+		mocks.rows = [{ ...row("worker", true, worker), direct: undefined }];
+		vi.mocked(forkAgent).mockResolvedValueOnce(agentFixture({ id: "fork" }));
+		useWorkNewStore.setState({ open: true });
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(screen.getByText("worker"));
+		const fork = t("agents.fork.toLabel", { label: PROVIDERS.codex.label });
+		expect(entries()).toEqual(expect.arrayContaining([
+			t("common.agentRename.menu"), t("common.hideFromList"), t("agents.notifications.mute"),
+			t("common.deleteAgent"), `${fork} · ${t("common.newConversation")}`,
+		]));
+		fireEvent.click(screen.getByText(fork));
+		await waitFor(() => expect(useWorkConversationStore.getState().selected).toBe("local\nfork"));
+		expect(forkAgent).toHaveBeenCalledExactlyOnceWith("worker", "codex");
+		expect(useWorkNewStore.getState().open).toBe(false);
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+	});
+
 	it("opens the agent's menu on a right-click: Rename first, then what the row offers", () => {
 		mocks.rows = [row("mine", true)];
 		render(<WorkConversationList />);

@@ -5,12 +5,12 @@
 //! the child's whole answer, both read it here, so they show the same answer.
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSelectionV1, AgentTimelinePageV1, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+    AgentRuntimeSelectionV1, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_conversation_outcome::{ConversationOutcome, read_tail};
+use crate::agent_conversation_outcome::{ConversationOutcome, completed_turn_behind};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
@@ -196,11 +196,12 @@ pub(crate) async fn read(
             terminal_source(&selection, authority, inspection.as_ref())
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            let page: Option<AgentTimelinePageV1> =
-                read_tail(&state.store, binding, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1)
-                    .await
-                    .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))?;
-            page.and_then(|page| chat_answer(&ConversationOutcome::from_page(&page)))
+            // A running turn can fill the entire tail with progress since the last answer.
+            completed_turn_behind(&state.store, binding, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1)
+                .await
+                .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))?
+                .and_then(|turn| turn.final_response)
+                .map(AnswerSource::Timeline)
         }
     };
     let answer = match source {
