@@ -2,7 +2,6 @@
 //! many wait, their order in a new terminal, and the one whose arrival nobody
 //! knows (#4782).
 use super::*;
-use crate::agent_compaction::handover::{advance, ask};
 
 const FRESH: &str = "019f0000-0000-7000-8000-000000000190";
 const BUSY: &str = "workflow_prompt_provider_busy";

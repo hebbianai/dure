@@ -1024,11 +1024,7 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 /// on the main thread, where that handler runs.
 fn bring_main_back<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let handle = app.clone();
-    on_main(app, move || {
-        crate::full_window::main_rebuilt_by(&handle, || {
-            crate::durable_window_exit::reopen_main(&handle);
-        });
-    })
+    on_main(app, move || crate::full_window::reopen_main(&handle))
 }
 
 #[derive(Clone, Serialize)]

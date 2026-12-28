@@ -298,6 +298,7 @@ export function AgentChatTranscript({
 				sendAgainFor={
 					unconfirmedToSendAgain(session, composerClosed)?.clientMessageId
 				}
+				sentAgain={session.sentAgainMessageId}
 				sendAgain={sendAgain}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
