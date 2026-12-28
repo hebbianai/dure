@@ -1,6 +1,7 @@
-//! How busy this computer's processors and memory are: Hmux's shared reading.
+//! Host processor load, memory pressure and physical memory readings shared by
+//! Hmux and Dure's control plane (#4429, #4841, #4858, #4860).
 
-/// The system's one-minute load, compared with the logical cores.
+/// The system's one-minute load, compared with its logical cores.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProcessorLoad {
     pub one_minute: Option<f64>,
@@ -132,13 +133,12 @@ fn one_minute() -> Option<f64> {
     None
 }
 
-/// Physical memory reported by the operating system, where available.
+/// Total physical memory on this host in bytes, when the OS reports it.
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn physical_memory_bytes() -> Option<u64> {
-    let mut bytes = 0_u64;
-    let mut size = std::mem::size_of::<u64>();
-    // SAFETY: hw.memsize writes one u64 into the supplied output buffer.
+    let (mut bytes, mut size) = (0_u64, std::mem::size_of::<u64>());
+    // SAFETY: `hw.memsize` writes one u64 into `bytes` with no input buffer.
     let status = unsafe {
         libc::sysctlbyname(
             c"hw.memsize".as_ptr(),
@@ -151,7 +151,6 @@ pub fn physical_memory_bytes() -> Option<u64> {
     (status == 0 && size == std::mem::size_of::<u64>() && bytes > 0).then_some(bytes)
 }
 
-/// Physical memory reported by the operating system, where available.
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn physical_memory_bytes() -> Option<u64> {
@@ -159,13 +158,26 @@ pub fn physical_memory_bytes() -> Option<u64> {
     let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
     // SAFETY: same as above.
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    u64::try_from(pages)
+    let total = u64::try_from(pages)
         .ok()?
-        .checked_mul(u64::try_from(page_size).ok()?)
+        .checked_mul(u64::try_from(page_size).ok()?)?;
+    (total > 0).then_some(total)
 }
 
-/// Physical memory reported by the operating system, where available.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+#[must_use]
+pub fn physical_memory_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    // SAFETY: `MEMORYSTATUSEX` is a plain C struct where zero-initialization is valid.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?;
+    // SAFETY: `status` is valid for writes and its `dwLength` matches its size.
+    let ok = unsafe { GlobalMemoryStatusEx(&raw mut status) };
+    (ok != 0 && status.ullTotalPhys > 0).then_some(status.ullTotalPhys)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[must_use]
 pub fn physical_memory_bytes() -> Option<u64> {
     None
@@ -266,7 +278,9 @@ fn parse_linux_memory_psi(text: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ComputerLoad, MemoryPressure, ProcessorLoad, parse_linux_memory_psi};
+    use super::{
+        ComputerLoad, MemoryPressure, ProcessorLoad, parse_linux_memory_psi, physical_memory_bytes,
+    };
 
     #[test]
     fn more_than_two_waiting_processes_per_core_are_critical() {
@@ -297,6 +311,12 @@ mod tests {
             .level(),
             "unknown"
         );
+    }
+
+    #[test]
+    fn host_reports_positive_memory_on_supported_platforms() {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        assert!(physical_memory_bytes().is_some_and(|bytes| bytes > 0));
     }
 
     #[test]

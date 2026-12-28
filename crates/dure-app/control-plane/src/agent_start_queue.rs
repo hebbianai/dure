@@ -1,18 +1,16 @@
 //! Control-plane host adapter for the durable new-agent start queue (#4858).
 
-#[cfg(test)]
-use std::sync::Mutex;
 use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 
-use dure_app::{self as da, HostPlaceError, ObservedPlace, QueueFuture, QueuedStartHost};
+use dure_app::{
+    self as da, HostPlaceError, ObservedLoginRoom, ObservedPlace, QueueFuture, QueuedStartHost,
+};
 pub(crate) use dure_app::{
     AGENT_START_QUEUE_START_NOW_OPERATION as START_NOW_OPERATION,
     takes_agent_start_queue_operation as takes,
 };
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
 use hmux_local_platform::processor_load::ComputerLoad;
-#[cfg(test)]
-use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -40,8 +38,6 @@ use crate::{
 pub(crate) struct StartQueue {
     pub(crate) wake: Notify,
     pub(crate) tracker: Arc<da::StartQueueTracker>,
-    #[cfg(test)]
-    pub(crate) overrides: Mutex<(Option<ProcessorLoad>, Option<MemoryPressure>)>,
 }
 
 impl StartQueue {
@@ -196,18 +192,18 @@ impl QueuedStartHost for QueueHost<'_> {
         if s.retry_same {
             return BackendDispatchError::retry_same(s.code, s.message.as_deref().unwrap_or(""));
         }
-        let mut out = if s.terminal {
+        let mut e = if s.terminal {
             BackendDispatchError::terminal(s.code)
         } else {
             BackendDispatchError::from(s.code)
         };
         if let Some(m) = s.message {
-            out = out.with_message(&m);
+            e = e.with_message(&m);
         }
         if let Some(d) = s.details {
-            out = out.with_details(d);
+            e = e.with_details(d);
         }
-        out
+        e
     }
 
     fn prompt_matches_receipt(
@@ -224,20 +220,6 @@ impl QueuedStartHost for QueueHost<'_> {
     }
 
     fn read_computer_load(&self) -> da::ObservedComputerLoad {
-        #[cfg(test)]
-        let l = {
-            let (p, m) = *self
-                .state
-                .start_queue
-                .overrides
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            ComputerLoad {
-                processor: p.unwrap_or_else(ProcessorLoad::read),
-                memory: m.unwrap_or_else(MemoryPressure::read),
-            }
-        };
-        #[cfg(not(test))]
         let l = ComputerLoad::read();
         da::ObservedComputerLoad {
             logical_cores: l.processor.logical_cores,
@@ -336,51 +318,54 @@ impl QueuedStartHost for QueueHost<'_> {
         })
     }
 
-    fn observe_login<'a>(
-        &'a self,
-        i: &'a da::AgentSpawnPreviewIntentV1,
-        m: Option<&'a str>,
-        now: i64,
-    ) -> QueueFuture<'a, Option<da::ObservedLogin>> {
-        Box::pin(async move {
-            let cp = &self.state.credential_profiles;
-            let l = cp
-                .observe_profile_login(&i.provider_id, &i.execution_profile, now)
-                .await?;
-            Some(da::ObservedLogin {
-                signed_in: l.signed_in,
-                launch_limit_reset_ms: l.launch_limit(m, now).map(|x| x.resets_at_ms),
-                allows_alternative: l.allows_alternative(&i.execution_profile),
-            })
-        })
-    }
-
-    fn alternative_or_reset<'a>(
+    fn observe_login_room<'a>(
         &'a self,
         i: &'a da::AgentSpawnPreviewIntentV1,
         m: Option<&'a str>,
         pol: Option<da::ProviderRecoveryPolicyV1>,
         now: i64,
         root: &'a Path,
-        mut earliest: i64,
-    ) -> QueueFuture<'a, Option<i64>> {
+        may_switch: bool,
+    ) -> QueueFuture<'a, Option<ObservedLoginRoom>> {
         Box::pin(async move {
-            if agent_spawn_preview::observe_alternative(self.state, i, m, now, root)
+            let cp = &self.state.credential_profiles;
+            let l = cp
+                .observe_profile_login(&i.provider_id, &i.execution_profile, now)
+                .await?;
+            if l.signed_in == Some(false) {
+                return Some(ObservedLoginRoom::SignedOut);
+            }
+            let Some(lim) = l.launch_limit(m, now) else {
+                return Some(ObservedLoginRoom::Ready);
+            };
+            if !may_switch || !l.allows_alternative(&i.execution_profile) {
+                return Some(ObservedLoginRoom::Limited {
+                    resets_at_ms: lim.resets_at_ms,
+                    shared_pool: false,
+                });
+            }
+            if agent_spawn_preview::alternative(self.state, i, m, now, root, true)
                 .await
                 .is_some()
             {
-                return None;
+                return Some(ObservedLoginRoom::Ready);
             }
+            let mut earliest = lim.resets_at_ms;
+            let ret = |resets_at_ms| {
+                Some(ObservedLoginRoom::Limited {
+                    resets_at_ms,
+                    shared_pool: true,
+                })
+            };
             let Some(pol) = pol else {
-                return Some(earliest);
+                return ret(earliest);
             };
             let term = !agent_spawn_api::starts_as_chat(&self.state.agent_providers, i);
-            let cp = &self.state.credential_profiles;
             let Ok(pool) = cp
-                .observe_recovery_pool(&i.execution_profile, m, None, &pol, now, term)
+                .observe_recovery_pool((&pol, &i.execution_profile), m, None, &pol, now, term)
                 .await
             else {
-                return Some(earliest);
+                return ret(earliest);
             };
             for a in pol.accounts {
                 let p = a.execution_profile();
@@ -397,7 +382,7 @@ impl QueuedStartHost for QueueHost<'_> {
                     earliest = earliest.min(r);
                 }
             }
-            Some(earliest)
+            ret(earliest)
         })
     }
 

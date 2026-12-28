@@ -5711,7 +5711,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
     let candidate = account.join(".claude.json");
     let before = fs::read(&candidate).unwrap();
     let alternative =
-        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder);
+        || crate::agent_spawn_preview::alternative(&state, &request, None, now, &folder, false);
     trust(&home.join(".claude.json"));
     assert_eq!(alternative().await, None);
     assert_eq!(fs::read(&candidate).unwrap(), before);
@@ -5791,7 +5791,8 @@ async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
         serde_json::from_value::<dure_app::AgentSpawnPreviewIntentV1>(request).unwrap()
     };
     let own = request(None);
-    let usual = crate::agent_spawn_preview::alternative(&state, &own, None, now, &folder).await;
+    let usual =
+        crate::agent_spawn_preview::alternative(&state, &own, None, now, &folder, false).await;
     assert_eq!(usual.unwrap().reference_id(), Some("used"));
     let chosen =
         crate::agent_spawn_preview::for_cloud(&state, &own, now, &folder, false, 15.0).await;
@@ -6555,6 +6556,7 @@ async fn first_setup_excludes_even_the_login_with_the_most_room() {
             Some("gemini-3-pro"),
             now,
             _root.path(),
+            false,
         )
         .await
         .unwrap();

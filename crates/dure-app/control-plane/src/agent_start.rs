@@ -168,10 +168,9 @@ fn title_from_note(note: &str, occupied: &BTreeSet<String>) -> Option<AgentNameI
     AgentNameInputV1::new(&unoccupied(title, ' ', occupied)).ok()
 }
 
-/// Short title for a queued start before an Agent exists.
 pub(crate) fn preview_title(name: Option<&str>, note: &str) -> String {
-    if let Some(title) = name.and_then(|w| AgentNameInputV1::new(w).ok()) {
-        return title.as_str().to_owned();
+    if let Some(t) = name.and_then(|w| AgentNameInputV1::new(w).ok()) {
+        return t.as_str().to_owned();
     }
     let empty = BTreeSet::new();
     title_from_note(note, &empty)
@@ -209,10 +208,9 @@ pub(crate) async fn suggest_name(
 pub(crate) fn validate_prompt(
     note: &str,
     attachments: &[String],
-) -> Result<String, BackendDispatchError> {
-    let written = prompt(note, attachments)?;
-    attachments::validate(attachments)?;
-    Ok(written)
+) -> Result<(), BackendDispatchError> {
+    prompt(note, attachments)?;
+    attachments::validate(attachments)
 }
 
 pub(crate) fn prompt_matches_receipt(

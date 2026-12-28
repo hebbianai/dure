@@ -1,10 +1,6 @@
 mod account;
 mod provider;
-#[cfg(test)]
-pub(crate) use account::alternative;
-pub(crate) use account::{
-    Choice as AccountChoice, Need, candidate, for_cloud, observe_alternative,
-};
+pub(crate) use account::{Choice as AccountChoice, Need, alternative, candidate, for_cloud};
 pub(crate) use provider::{
     AutoSettings, check_room as check_auto_provider_room, is_supported as provider_plan_supported,
     suggest,

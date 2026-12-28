@@ -83,21 +83,18 @@ pub(crate) fn is_supported(
         execution_profile: execution_profile.clone(),
         settings,
     };
-    if supported(state, &c) {
-        return true;
-    }
-    if c.settings.interaction_preference.is_none()
-        && (c.settings.has_setup_command
-            || state
-                .structured_runtimes
-                .new_session_availability(provider_id)
-                .is_err())
-    {
-        c.settings.interaction_preference =
-            Some(dure_app::AgentSpawnInteractionPreferenceV1::NativeCli);
-        return supported(state, &c);
-    }
-    false
+    supported(state, &c)
+        || (c.settings.interaction_preference.is_none()
+            && (c.settings.has_setup_command
+                || state
+                    .structured_runtimes
+                    .new_session_availability(provider_id)
+                    .is_err())
+            && {
+                c.settings.interaction_preference =
+                    Some(dure_app::AgentSpawnInteractionPreferenceV1::NativeCli);
+                supported(state, &c)
+            })
 }
 
 /// A suggestion uses the same constraints and existing allocations, but has

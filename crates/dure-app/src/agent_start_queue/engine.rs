@@ -213,6 +213,7 @@ pub struct StartQueueTracker {
     working_terminals: Mutex<BTreeSet<AgentIdV1>>,
     recent_starts: Mutex<BTreeMap<AgentIdV1, u64>>,
     starting: Mutex<BTreeSet<QueueItemIdV1>>,
+    load_override: Mutex<Option<ObservedComputerLoad>>,
 }
 
 impl Default for StartQueueTracker {
@@ -223,11 +224,20 @@ impl Default for StartQueueTracker {
             working_terminals: Mutex::new(BTreeSet::new()),
             recent_starts: Mutex::new(BTreeMap::new()),
             starting: Mutex::new(BTreeSet::new()),
+            load_override: Mutex::new(None),
         }
     }
 }
 
 impl StartQueueTracker {
+    pub fn set_load_override(&self, value: Option<ObservedComputerLoad>) {
+        *self.load_override.lock().unwrap_or_else(|e| e.into_inner()) = value;
+    }
+
+    #[must_use]
+    pub fn load_override(&self) -> Option<ObservedComputerLoad> {
+        *self.load_override.lock().unwrap_or_else(|e| e.into_inner())
+    }
     pub fn mark_waiting(&self) {
         let mut current = self.wait_state.load(Ordering::Acquire);
         loop {
@@ -587,12 +597,16 @@ pub enum HostPlaceError<E> {
     Lookup(E),
 }
 
-pub struct ObservedLogin {
-    pub signed_in: Option<bool>,
-    pub launch_limit_reset_ms: Option<i64>,
-    pub allows_alternative: bool,
+pub enum ObservedLoginRoom {
+    Ready,
+    SignedOut,
+    Limited {
+        resets_at_ms: i64,
+        shared_pool: bool,
+    },
 }
 
+#[derive(Clone, Copy)]
 pub struct ObservedComputerLoad {
     pub logical_cores: Option<usize>,
     pub physical_memory_bytes: Option<u64>,
@@ -915,24 +929,15 @@ pub trait QueuedStartHost: Sync {
         permission_override: Option<ProviderLaunchPermissionOverrideV1>,
     ) -> Option<bool>;
 
-    fn observe_login<'a>(
-        &'a self,
-        intent: &'a AgentSpawnPreviewIntentV1,
-        model: Option<&'a str>,
-        now_ms: i64,
-    ) -> QueueFuture<'a, Option<ObservedLogin>>;
-
-    /// Returns `None` when an alternative login is available right now;
-    /// otherwise returns the earliest reset timestamp across the shared pool.
-    fn alternative_or_reset<'a>(
+    fn observe_login_room<'a>(
         &'a self,
         intent: &'a AgentSpawnPreviewIntentV1,
         model: Option<&'a str>,
         policy: Option<ProviderRecoveryPolicyV1>,
         now_ms: i64,
         root: &'a Path,
-        earliest_reset_ms: i64,
-    ) -> QueueFuture<'a, Option<i64>>;
+        may_switch: bool,
+    ) -> QueueFuture<'a, Option<ObservedLoginRoom>>;
 
     fn start_agent(
         &self,
@@ -942,7 +947,10 @@ pub trait QueuedStartHost: Sync {
 }
 
 async fn computer_room<H: QueuedStartHost>(host: &H) -> ComputerRoomV1 {
-    let load = host.read_computer_load();
+    let load = host
+        .tracker()
+        .load_override()
+        .unwrap_or_else(|| host.read_computer_load());
     let working_chats = host.live_working_chats().await;
     build_computer_room(host.store(), host.tracker(), load, working_chats).await
 }
@@ -1048,41 +1056,40 @@ async fn check_item_eligibility<H: QueuedStartHost>(
         .as_ref()
         .map_or_else(|| Path::new("."), |p| p.root.as_path());
     let intent = core.preview_intent(project_id, core.provider_id.clone(), profile);
-    let fixed = !item.request.is_dynamic_account_or_provider();
+    let may_switch = item.request.is_dynamic_account_or_provider();
     let model = intent.model.as_ref().map(|m| m.as_str());
-    let Some(login) = host.observe_login(&intent, model, now_ms).await else {
-        return Ok(());
-    };
-    if login.signed_in == Some(false) {
-        return Err(sign_in_wait_reason(
-            &intent.provider_id,
-            item.request.account_name.clone(),
-        ));
-    }
-    let Some(reset_ms) = login.launch_limit_reset_ms else {
-        return Ok(());
-    };
-    if !fixed && login.allows_alternative {
-        let shared_policy = host
-            .store()
+    let shared_policy = if may_switch {
+        host.store()
             .provider_recovery_policy(&intent.provider_id)
             .await
             .ok()
             .flatten()
-            .filter(|policy| policy.enabled && policy.shares(&intent.execution_profile));
-        let Some(earliest) = host
-            .alternative_or_reset(&intent, model, shared_policy, now_ms, root, reset_ms)
-            .await
-        else {
-            return Ok(());
-        };
-        return Err(usage_limit_wait_reason(&intent.provider_id, None, earliest));
+            .filter(|policy| policy.enabled && policy.shares(&intent.execution_profile))
+    } else {
+        None
+    };
+    match host
+        .observe_login_room(&intent, model, shared_policy, now_ms, root, may_switch)
+        .await
+    {
+        None | Some(ObservedLoginRoom::Ready) => Ok(()),
+        Some(ObservedLoginRoom::SignedOut) => Err(sign_in_wait_reason(
+            &intent.provider_id,
+            item.request.account_name.clone(),
+        )),
+        Some(ObservedLoginRoom::Limited {
+            resets_at_ms,
+            shared_pool,
+        }) => Err(usage_limit_wait_reason(
+            &intent.provider_id,
+            if shared_pool {
+                None
+            } else {
+                item.request.account_name.clone()
+            },
+            resets_at_ms,
+        )),
     }
-    Err(usage_limit_wait_reason(
-        &intent.provider_id,
-        item.request.account_name.clone(),
-        reset_ms,
-    ))
 }
 
 pub async fn invoke_agent_start_queue<H: QueuedStartHost>(

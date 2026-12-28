@@ -96,23 +96,24 @@ describe("GeneralPage", () => {
     expect(useStore.getState().language).toBe("pt");
   });
 
-  it("세그먼트를 누르면 그 설정이 스토어에 반영된다", () => {
+  it.each([undefined, false])("keeps saved choices without editor or pinned-tab defaults (%s)", (saved) => {
+    const { uiPrefs } = normalizePersistedState({ uiPrefs: saved === undefined ? {} : {
+      minimap: false, confirmClosePinnedTab: false, defaultDiffView: "split", defaultDiffFileTree: "hidden",
+    } });
+    useStore.setState({ uiPrefs });
     render(<GeneralSettings />);
-
-    fireEvent.click(screen.getByRole("radio", { name: "나란히" }));
-    expect(useStore.getState().uiPrefs.defaultDiffView).toBe("split");
-
-    fireEvent.click(screen.getByRole("radio", { name: "숨김" }));
-    expect(useStore.getState().uiPrefs.defaultDiffFileTree).toBe("hidden");
-  });
-
-  it("스위치는 두 줄짜리 행에서도 해당 설정만 바꾼다", () => {
-    render(<GeneralSettings />);
-    const before = useStore.getState().uiPrefs.minimap;
-
-    fireEvent.click(screen.getByRole("switch", { name: "미니맵" }));
-
-    expect(useStore.getState().uiPrefs.minimap).toBe(!before);
+    for (const label of ["미니맵", "고정된 탭을 닫기 전에 확인", "기본 Diff 파일 트리", "기본 차이점 보기", "자동 저장 지연"]) {
+      expect.soft(screen.queryByText(label)).toBeNull();
+    }
+    expect(screen.queryByRole("radio", { name: "나란히" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "숨김" })).toBeNull();
+    expect(uiPrefs.autoSaveFiles).toBe(false);
+    fireEvent.click(screen.getByRole("switch", { name: t("settings.general.autoSaveFiles.title") }));
+    expect(useStore.getState().uiPrefs).toMatchObject({
+      autoSaveFiles: true, minimap: saved ?? true, confirmClosePinnedTab: saved ?? true,
+      defaultDiffView: saved === undefined ? "inline" : "split",
+      defaultDiffFileTree: saved === undefined ? "shown" : "hidden",
+    });
   });
 
   it("hides only the mode selector in Basic-only and preserves hidden-control restore", () => {

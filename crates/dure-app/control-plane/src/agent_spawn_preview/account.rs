@@ -189,18 +189,9 @@ pub(crate) async fn alternative(
     model: Option<&str>,
     now: i64,
     root: &std::path::Path,
+    read_only: bool,
 ) -> Option<AgentExecutionProfileV1> {
-    chosen(state, request, model, now, root, false, false).await
-}
-
-pub(crate) async fn observe_alternative(
-    state: &ServiceState,
-    request: &AgentSpawnPreviewIntentV1,
-    model: Option<&str>,
-    now: i64,
-    root: &std::path::Path,
-) -> Option<AgentExecutionProfileV1> {
-    chosen(state, request, model, now, root, false, true).await
+    chosen(state, request, model, now, root, false, read_only).await
 }
 
 async fn chosen(

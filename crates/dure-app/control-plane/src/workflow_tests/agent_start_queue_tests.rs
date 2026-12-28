@@ -51,7 +51,8 @@ async fn call(
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
     };
-    agent_start_queue::invoke(state, &authority, operation, &[CAPABILITY.into()], &body).await
+    let request = queue_request(state, operation, body, vec![CAPABILITY.into()]);
+    agent_start_queue::invoke(state, &authority, &request).await
 }
 
 fn start_body(key: &str, provider: &str, note: &str) -> Value {
@@ -87,12 +88,65 @@ fn write_claude_default_limit(home: &Path, now_secs: i64, used_percent: f64, res
     .unwrap();
 }
 
+fn set_computer_load(state: &ServiceState, processor: ProcessorLoad, memory: MemoryPressure) {
+    let load = hmux_local_platform::processor_load::ComputerLoad { processor, memory };
+    state
+        .start_queue
+        .tracker
+        .set_load_override(Some(dure_app::ObservedComputerLoad {
+            logical_cores: load.processor.logical_cores,
+            physical_memory_bytes: load.memory.physical_memory_bytes,
+            load_level: load.processor.level(),
+            memory_level: load.memory.level(),
+            is_busy: load.is_busy(),
+        }));
+}
+
 fn set_load(state: &ServiceState, load: Option<ProcessorLoad>) {
-    state.start_queue.overrides.lock().unwrap().0 = load;
+    let processor = load.unwrap_or(ProcessorLoad {
+        one_minute: Some(1.0),
+        logical_cores: Some(8),
+    });
+    let memory = state.start_queue.tracker.load_override().map_or(
+        MemoryPressure {
+            compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+            physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+            linux_full_avg10: None,
+        },
+        |prev| MemoryPressure {
+            compressed_bytes: Some(if prev.memory_level == "critical" {
+                24 * 1024 * 1024 * 1024
+            } else {
+                8 * 1024 * 1024 * 1024
+            }),
+            physical_memory_bytes: prev.physical_memory_bytes,
+            linux_full_avg10: None,
+        },
+    );
+    set_computer_load(state, processor, memory);
 }
 
 fn set_memory(state: &ServiceState, memory: Option<MemoryPressure>) {
-    state.start_queue.overrides.lock().unwrap().1 = memory;
+    let processor = state.start_queue.tracker.load_override().map_or(
+        ProcessorLoad {
+            one_minute: Some(1.0),
+            logical_cores: Some(8),
+        },
+        |prev| ProcessorLoad {
+            one_minute: Some(if prev.load_level == "critical" {
+                17.0
+            } else {
+                1.0
+            }),
+            logical_cores: prev.logical_cores,
+        },
+    );
+    let memory = memory.unwrap_or(MemoryPressure {
+        compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+        linux_full_avg10: None,
+    });
+    set_computer_load(state, processor, memory);
 }
 
 fn set_working_terminals(state: &ServiceState, agents: BTreeSet<AgentIdV1>) {

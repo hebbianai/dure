@@ -53,7 +53,6 @@ export const common: Record<string, string> = {
 	"common.fileExplorer": "Explorador de arquivos",
 	"common.folderOpenFailed": "Falha ao abrir a pasta: {e}",
 	"common.forkFailed": "Falha no fork: {e}",
-	"common.hidden": "Oculto",
 	"common.hideDetails": "Ocultar detalhes",
 	"common.hideFromList": "Ocultar da lista",
 	"common.hmuxSwitch.failed": "Falha na conversão da sessão: {error}",
