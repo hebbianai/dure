@@ -29,4 +29,4 @@ pub mod recording;
 pub mod wire;
 
 #[cfg(target_os = "macos")]
-pub use launch::HelperMicrophone;
+pub use launch::{HELPER_BUNDLE_ID, HelperMicrophone};

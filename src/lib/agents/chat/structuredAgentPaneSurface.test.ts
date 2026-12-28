@@ -110,9 +110,13 @@ describe("structured Agent pane presentation", () => {
 			).toEqual(keeps);
 		}
 		// And the account a failed switch was moving to, which the switcher
-		// offers to sign in (#2662).
+		// offers to sign in (#2662), plus any occupied-folder alternative (#3530).
 		for (const failedAccountId of ["work", null]) {
-			const failed = { ...presentation, failedAccountId };
+			const failed = {
+				...presentation,
+				failedAccountId,
+				failedAlternativeAccountId: "spare",
+			};
 			expect(
 				parseStructuredAgentPanePresentation(
 					JSON.parse(JSON.stringify(failed)),

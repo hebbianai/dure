@@ -16,9 +16,7 @@ use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::Manager;
 
 use crate::files::{classify, read_local, FileContent};
-
-/// Must match FILE_PRESENTATION_WINDOW_LABEL in the frontend's window module.
-pub(crate) const PRESENTATION_WINDOW_LABEL: &str = "win-presentation";
+pub(crate) use crate::full_window::PRESENTATION_WINDOW_LABEL;
 /// Must match PRESENTED_MEDIA_SCHEME in the frontend.
 pub(crate) const PRESENTED_MEDIA_SCHEME: &str = "dure-media";
 /// One range response at most; media elements ask for the next range.

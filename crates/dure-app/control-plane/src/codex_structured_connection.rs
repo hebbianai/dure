@@ -394,9 +394,9 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
 #[cfg(test)]
 mod tests {
     use dure_app::{AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, ProviderPermissionModeV1};
+    use dure_backend_client::local_stream::LocalListener;
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
-    use tokio::net::UnixListener;
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
@@ -441,10 +441,11 @@ mod tests {
         turns: Value,
         streaming: Streaming,
     ) -> tokio::task::JoinHandle<()> {
-        let listener = UnixListener::bind(socket_path).unwrap();
+        let listener = LocalListener::bind(socket_path).unwrap();
         let cwd = cwd.to_string_lossy().into_owned();
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            while let Ok(peer) = listener.accept().await {
+                let stream = peer.check().await.unwrap();
                 let (cwd, turns, streaming) = (cwd.clone(), turns.clone(), streaming.clone());
                 tokio::spawn(async move {
                     let mut socket = accept_async(stream).await.unwrap();
@@ -624,7 +625,7 @@ mod tests {
     /// as many, and the finished answers.
     async fn attach_to_a_streaming_turn(streaming: Streaming) -> (usize, Vec<String>, Vec<String>) {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let server = app_server(
             &socket_path,
             temporary.path(),
@@ -697,7 +698,7 @@ mod tests {
         let (temporary, service, mut binding) =
             conversation_fixture("codex", "thread-history").await;
         binding.provider_conversation_ref = None;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let server = app_server(
             &socket_path,
             temporary.path(),
@@ -731,7 +732,7 @@ mod tests {
     #[tokio::test]
     async fn a_codex_that_refuses_turn_pages_resumes_the_whole_thread() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let server = app_server(
             &socket_path,
             temporary.path(),
@@ -769,10 +770,11 @@ mod tests {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         tokio::time::pause();
         for (running, waits) in [(false, 30), (true, 90)] {
-            let socket_path = temporary.path().join(format!("silent-{running}.sock"));
-            let listener = UnixListener::bind(&socket_path).unwrap();
+            let socket_path =
+                crate::fixture_stream::endpoint(temporary.path(), format!("silent-{running}.sock"));
+            let listener = LocalListener::bind(&socket_path).unwrap();
             let server = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = crate::fixture_stream::accepted(&listener).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(_)) = socket.next().await {}
             });
@@ -854,7 +856,7 @@ mod tests {
         streaming: Streaming,
     ) -> (Vec<String>, usize) {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let server = app_server(
             &socket_path,
             temporary.path(),
@@ -1070,7 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn a_launch_resumes_a_conversation_whose_stored_answer_differs_from_codex() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let server = app_server(
             &socket_path,
             temporary.path(),
@@ -1118,13 +1120,13 @@ mod tests {
     #[tokio::test]
     async fn a_codex_that_never_answers_thread_turns_list_fails_launch() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("hung-turns-list.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "hung-turns-list.sock");
         let cwd = temporary.path().to_string_lossy().into_owned();
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let (turns_requested, turns_received) = tokio::sync::oneshot::channel::<()>();
         let mut turns_requested = Some(turns_requested);
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(Message::Text(source))) = socket.next().await {
                 let request: Value = serde_json::from_str(&source).unwrap();

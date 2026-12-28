@@ -13,6 +13,7 @@ pub mod other_accounts;
 pub mod panic_evidence;
 pub mod peer_attestation;
 pub mod private_storage;
+pub mod processor_load;
 #[cfg(windows)]
 pub mod standard_handles;
 pub mod transport;

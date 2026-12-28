@@ -30,6 +30,8 @@ export interface Answer {
 	readonly clientId: string;
 	/** The files it carries, by what they were sent as (`ComposerItem.id`). */
 	readonly files?: readonly string[];
+	/** The message it replies to, when it targets one (#4837). */
+	readonly replyTo?: number;
 }
 
 /** What the person left in a conversation's field. */
@@ -41,6 +43,8 @@ export interface Draft {
 	readonly items?: readonly ComposerItem[];
 	/** The files it had when the app ended, by their IDs. */
 	readonly filesLost?: readonly string[];
+	/** The message the person chose to reply to (#4837). */
+	readonly replyTo?: number;
 }
 
 /** An answer that was not sent from where it was typed (Rust `UnsentAnswer`). */
@@ -176,16 +180,21 @@ function keptDrafts(storage: Storage): readonly KeptDraft[] {
 	return Array.isArray(drafts) ? drafts.filter(isDraft) : [];
 }
 
+const isSeq = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
 function isDraft(value: unknown): value is KeptDraft {
-	const { hubId, text, answer, files } = (value ?? {}) as Partial<KeptDraft>;
+	const { hubId, text, answer, files, replyTo } = (value ?? {}) as Partial<KeptDraft>;
 	return (
 		typeof hubId === "string" &&
 		typeof text === "string" &&
 		(files === undefined || Array.isArray(files)) &&
+		(replyTo === undefined || isSeq(replyTo)) &&
 		(answer === undefined ||
 			(typeof answer?.text === "string" &&
 				typeof answer.clientId === "string" &&
-				(answer.files === undefined || Array.isArray(answer.files))))
+				(answer.files === undefined || Array.isArray(answer.files)) &&
+				(answer.replyTo === undefined || isSeq(answer.replyTo))))
 	);
 }
 
@@ -198,9 +207,14 @@ export function unconfirmedTalks(storage: Storage): ReadonlySet<string> {
 export function keptDraft(storage: Storage, hubId: string, conversation: string): Draft | undefined {
 	const kept = keptDrafts(storage).find((each) => each.hubId === hubId && each.conversation === conversation);
 	if (!kept) return undefined;
-	const { text, answer, files } = kept;
+	const { text, answer, files, replyTo } = kept;
 	const items = leftItems.get(recentKey(hubId, conversation));
-	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: files } : {}) };
+	return {
+		text,
+		...(answer ? { answer } : {}),
+		...(replyTo !== undefined ? { replyTo } : {}),
+		...(items ? { items } : files ? { filesLost: files } : {}),
+	};
 }
 
 /** A paired place can open a conversation before its first list lands, and a
@@ -225,13 +239,14 @@ function writeDraft(storage: Storage, hubId: string, conversation: string, draft
 	const key = recentKey(hubId, conversation);
 	if (items.length > 0) leftItems.set(key, items);
 	else leftItems.delete(key);
-	const empty = draft.text.trim() === "" && items.length === 0;
+	const empty = draft.text.trim() === "" && items.length === 0 && draft.replyTo === undefined && draft.answer === undefined;
 	if (empty && others.length === drafts.length) return;
 	const kept: KeptDraft = {
 		hubId,
 		conversation,
 		text: draft.text,
 		...(draft.answer ? { answer: draft.answer } : {}),
+		...(draft.replyTo !== undefined ? { replyTo: draft.replyTo } : {}),
 		...(files.length > 0 ? { files } : {}),
 	};
 	saveDrafts(storage, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));

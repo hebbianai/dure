@@ -2,38 +2,66 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::wire::{Hearer, Key, Said};
 use crate::heard::Heard;
-use crate::{Captured, DictationError, Listener, Meter, Recording};
+use crate::{Captured, DictationError, DictationFault, FaultSink, Listener, Meter, Recording};
 
 /// How long the person may take to answer the system's question.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-/// An open microphone gives sound many times a second. A helper that has been
-/// silent for this long has stopped.
-const SOUND_TIMEOUT: Duration = Duration::from_secs(2);
+/// A helper that exits or crashes closes its socket at once (EOF), and an
+/// unplugged device reports `DeviceNotAvailable`. This timeout only guards
+/// against a genuinely hung helper, so it matches the other 10 s liveness
+/// bounds and rides out brief overload stalls or Bluetooth route switches
+/// (typically 2–4 s on macOS).
+const SOUND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A recording that the helper at the other end of a socket makes. Closing
 /// Dure's side, also by Dure ending, ends the helper and its microphone.
 struct HelperRecording {
     stream: UnixStream,
     heard: Arc<Heard>,
+    closing: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
 }
 
 fn stopped(error: io::Error) -> DictationError {
-    DictationError::MicrophoneUnavailable(format!("the microphone's helper: {error}"))
+    let fault = match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => DictationFault::SoundTimeout,
+        io::ErrorKind::UnexpectedEof => DictationFault::HelperEnded,
+        _ => DictationFault::HelperIo,
+    };
+    DictationError::MicrophoneUnavailable(format!(
+        "{}: the microphone's helper: {error}",
+        fault.code()
+    ))
 }
 
 /// Waits until the helper has opened the microphone, then follows its sound.
 pub fn follow(stream: UnixStream, key: &Key) -> Result<Box<dyn Recording>, DictationError> {
+    follow_with_fault_sink(stream, key, None)
+}
+
+/// Same as [`follow`], forwarding any classified stream/helper fault to `on_fault`.
+pub fn follow_with_fault_sink(
+    stream: UnixStream,
+    key: &Key,
+    on_fault: Option<FaultSink>,
+) -> Result<Box<dyn Recording>, DictationError> {
     stream
         .set_read_timeout(Some(ANSWER_TIMEOUT))
         .map_err(stopped)?;
     let mut from = Hearer::new(stream.try_clone().map_err(stopped)?, key);
-    let format = match from.hear().map_err(stopped)? {
+    let initial = loop {
+        match from.hear() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            other => break other,
+        }
+    };
+    let format = match initial.map_err(stopped)? {
         Some(Said::Opened(format)) => format,
         Some(Said::NotAllowed) => return Err(DictationError::MicrophoneNotAllowed),
         Some(Said::NoMicrophone) => return Err(DictationError::MicrophoneMissing),
@@ -45,21 +73,41 @@ pub fn follow(stream: UnixStream, key: &Key) -> Result<Box<dyn Recording>, Dicta
     stream
         .set_read_timeout(Some(SOUND_TIMEOUT))
         .map_err(stopped)?;
-    let heard = Arc::new(Heard::new(format));
+    let heard = Arc::new(Heard::with_fault_sink(format, on_fault));
+    let closing = Arc::new(AtomicBool::new(false));
     let ends = stream.try_clone().map_err(stopped)?;
     let reader = std::thread::Builder::new()
         .name("dictation-helper".into())
         .spawn({
             let heard = Arc::clone(&heard);
+            let closing = Arc::clone(&closing);
             move || {
                 while heard.ended().is_none() {
                     match from.hear() {
                         Ok(Some(Said::Sound(samples))) => heard.hear(&samples),
                         Ok(Some(Said::Failed(detail))) => heard.fail(detail),
-                        Ok(_) => heard.fail("the helper ended".into()),
-                        Err(error) => heard.fail(error.to_string()),
+                        Ok(None) if closing.load(Ordering::Acquire) => break,
+                        Ok(_) => heard.fail(format!(
+                            "{}: the helper ended",
+                            DictationFault::HelperEnded.code()
+                        )),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) if closing.load(Ordering::Acquire) => break,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                            ) =>
+                        {
+                            heard.fail(format!("{}: {error}", DictationFault::SoundTimeout.code()));
+                        }
+                        Err(error) => {
+                            heard.fail(format!("{}: {error}", DictationFault::HelperIo.code()));
+                        }
                     }
+                    heard.flush_faults();
                 }
+                heard.flush_faults();
                 // The helper closes the microphone and ends, whether or not
                 // anybody asks for what was heard.
                 let _ = ends.shutdown(Shutdown::Both);
@@ -69,12 +117,14 @@ pub fn follow(stream: UnixStream, key: &Key) -> Result<Box<dyn Recording>, Dicta
     Ok(Box::new(HelperRecording {
         stream,
         heard,
+        closing,
         reader: Some(reader),
     }))
 }
 
 impl HelperRecording {
     fn close(&mut self, how: Shutdown) {
+        self.closing.store(true, Ordering::Release);
         let _ = self.stream.shutdown(how);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
@@ -85,6 +135,10 @@ impl HelperRecording {
 impl Recording for HelperRecording {
     fn meter(&self) -> Arc<dyn Meter> {
         self.heard.clone()
+    }
+
+    fn drain(&self) -> Option<Captured> {
+        self.heard.pending()
     }
 
     fn finish(mut self: Box<Self>) -> Result<Captured, DictationError> {
@@ -184,5 +238,109 @@ mod tests {
             follow(dure, &KEY).err(),
             Some(DictationError::MicrophoneUnavailable(_))
         ));
+    }
+
+    #[test]
+    fn a_helper_failure_keeps_what_was_heard_before_it_and_reports_its_fault_kind() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let (dure, helper) = UnixStream::pair().unwrap();
+        let mut teller = Teller::new(&helper, &KEY);
+        teller.tell(&Said::Opened(FORMAT)).unwrap();
+        teller.tell(&Said::Sound(vec![0.4, -0.4])).unwrap();
+        teller
+            .tell(&Said::Failed("device_not_available: unplugged".into()))
+            .unwrap();
+        let recording = follow_with_fault_sink(
+            dure,
+            &KEY,
+            Some(Arc::new(move |fault, count| {
+                sink.lock().unwrap().push((fault, count))
+            })),
+        )
+        .unwrap();
+        let captured = recording.finish().unwrap();
+        assert_eq!(captured.samples, [0.4, -0.4]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(DictationFault::DeviceNotAvailable, 1)]
+        );
+    }
+
+    #[test]
+    fn a_helper_failure_with_no_sound_fails_with_recording_failed_and_its_fault_kind() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let (dure, helper) = UnixStream::pair().unwrap();
+        let mut teller = Teller::new(&helper, &KEY);
+        teller.tell(&Said::Opened(FORMAT)).unwrap();
+        teller
+            .tell(&Said::Failed("stream_invalidated: route reset".into()))
+            .unwrap();
+        let recording = follow_with_fault_sink(
+            dure,
+            &KEY,
+            Some(Arc::new(move |fault, count| {
+                sink.lock().unwrap().push((fault, count))
+            })),
+        )
+        .unwrap();
+        let error = recording.finish().unwrap_err();
+        assert_eq!(error.code(), "recording_failed");
+        assert_eq!(
+            DictationFault::from_error(&error),
+            Some(DictationFault::StreamInvalidated)
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(DictationFault::StreamInvalidated, 1)]
+        );
+    }
+
+    #[test]
+    fn normal_finish_and_drop_record_no_faults() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let (dure, mut helper) = UnixStream::pair().unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
+            teller.tell(&Said::Opened(FORMAT)).unwrap();
+            teller.tell(&Said::Sound(vec![0.5; 4])).unwrap();
+            assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
+        });
+        let recording = follow_with_fault_sink(
+            dure,
+            &KEY,
+            Some(Arc::new(move |fault, count| {
+                sink.lock().unwrap().push((fault, count))
+            })),
+        )
+        .unwrap();
+        assert_eq!(recording.finish().unwrap().samples.len(), 4);
+        worker.join().unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let (dure, helper) = UnixStream::pair().unwrap();
+        Teller::new(&helper, &KEY)
+            .tell(&Said::Opened(FORMAT))
+            .unwrap();
+        drop(
+            follow_with_fault_sink(
+                dure,
+                &KEY,
+                Some(Arc::new(move |fault, count| {
+                    sink.lock().unwrap().push((fault, count))
+                })),
+            )
+            .unwrap(),
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sound_timeout_gives_headroom_beyond_two_seconds() {
+        assert_eq!(SOUND_TIMEOUT, Duration::from_secs(10));
     }
 }

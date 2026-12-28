@@ -430,6 +430,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolution_distinguishes_absent_unusable_and_unobserved_without_running_commands() {
         let root = tempfile::tempdir().unwrap();
@@ -460,6 +461,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_install_resolves_to_its_stable_path_entry_across_upgrades() {
         // Homebrew casks and the native installers put a stable PATH symlink in
@@ -497,6 +499,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_later_executable_wins_but_failed_lookup_is_never_reported_as_missing() {
         let root = tempfile::tempdir().unwrap();

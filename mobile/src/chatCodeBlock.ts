@@ -10,52 +10,33 @@
  * the desktop; a refusal is the caller's to say (`CopyText`).
  */
 
-import { COPY_FEEDBACK_MS } from "@/lib/ui/copyFeedback";
-import iconCheck from "./assets/icon-check.svg";
-import iconCopy from "./assets/icon-copy.svg";
-import { element, glyph } from "./dom";
+import { type CopyText, createCopyButtons } from "./copyButton";
+import { element } from "./dom";
 import { t } from "./i18n";
 
-/**
- * Put text on the clipboard; resolves whether the clipboard took it. When it
- * did not, the caller has already said so — the text on screen stays
- * selectable, which is the copy that always works.
- */
-export type CopyText = (text: string) => Promise<boolean>;
+export type { CopyText };
 
 const GLYPH_PX = 14;
 
 /**
- * The last copy and when its check goes.
- *
  * Module state on purpose: a chat redraws its rows whenever its conversation
  * changes — on every streamed word while an agent answers — and a block drawn
  * again within the check's time must still show it.
  */
-let lastCopy: { readonly text: string; readonly until: number } | undefined;
+const codeCopy = createCopyButtons();
 
 export function codeBlock(text: string, copyText: CopyText): HTMLElement {
 	const pre = element("pre", "chat__code");
 	pre.append(element("code", undefined, text));
 
-	const copy = element("button", "chat__code-copy");
-	copy.type = "button";
-	copy.setAttribute("aria-label", t("chat.copyCode"));
-	let revert: ReturnType<typeof setTimeout> | undefined;
-	const show = () => {
-		clearTimeout(revert);
-		const left = lastCopy?.text === text ? lastCopy.until - Date.now() : 0;
-		copy.replaceChildren(glyph(left > 0 ? iconCheck : iconCopy, GLYPH_PX));
-		if (left > 0) revert = setTimeout(show, left);
-	};
-	const press = async () => {
-		const copied = await copyText(text);
-		if (copied) lastCopy = { text, until: Date.now() + COPY_FEEDBACK_MS };
-		else if (lastCopy?.text === text) lastCopy = undefined;
-		show();
-	};
-	copy.addEventListener("click", () => void press());
-	show();
+	const copy = codeCopy.button({
+		key: text,
+		text,
+		label: t("chat.copyCode"),
+		className: "chat__code-copy",
+		glyphPx: GLYPH_PX,
+		copyText,
+	});
 
 	const block = element("div", "chat__code-block");
 	block.append(pre, copy);

@@ -639,12 +639,12 @@
 /* Below 840px the list stands over the conversation it was opened from, whose
    edge stays in sight: the peek. A dim, never a blur (SOUL §4). From 840px
    the list is the sidebar beside it, as before. */
-.workspace--drawer {
+.workspace {
   --work-peek: 44px;
 }
 
 @media (max-width: 340px) {
-  .workspace--drawer {
+  .workspace {
     --work-peek: 32px;
   }
 }
@@ -654,17 +654,32 @@
 }
 
 @media (max-width: 839.98px) {
+  /* A display:none list has no scroll range during a detail render.
+     Keep its drawer geometry while hiding it from sight and focus. */
+  .workspace--detail > .workspace__list,
   .workspace--drawer > .workspace__list {
+    display: block;
     position: fixed;
     inset: 0 var(--work-peek) 0 0;
     z-index: 1;
   }
 
+  .workspace--detail:not(.workspace--sliding) > .workspace__list {
+    visibility: hidden;
+  }
+
+  .workspace--detail > .workspace__list {
+    pointer-events: none;
+  }
+
+  .workspace--detail > .workspace__list > .home,
   .workspace--drawer > .workspace__list > .home {
     height: 100%;
   }
 
+  .workspace--sliding > .workspace__detail,
   .workspace--drawer > .workspace__detail {
+    --work-travel: calc(100% - var(--work-peek));
     display: block;
     position: fixed;
     inset: 0;
@@ -672,7 +687,39 @@
     overflow: hidden;
     border-left: 1px solid var(--border);
     box-shadow: -8px 0 28px rgb(0 0 0 / 50%);
-    transform: translateX(calc(100% - var(--work-peek)));
+    transform: translateX(clamp(0px, var(--work-offset, 0px) + var(--work-start, 0px), var(--work-travel)));
+  }
+
+  .workspace--drawer > .workspace__detail {
+    --work-start: var(--work-travel);
+  }
+
+  .workspace--sliding > .workspace__peek {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* The session header explicitly accepts pointer events. Catch the next
+     touch above it and the list until navigation finishes. */
+  .workspace--settling {
+    touch-action: none;
+  }
+
+  .workspace--settling::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 4;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .workspace--settling > .workspace__detail {
+      transition: transform var(--motion-base) var(--ease-decelerate);
+    }
+
+    .workspace--drawer > .workspace__peek {
+      transition: opacity var(--motion-base);
+    }
   }
 
   .workspace--drawer > .workspace__detail > .workspace__empty {
@@ -699,6 +746,13 @@
     border-radius: 9999px;
     background: oklch(1 0 0 / 32%);
   }
+}
+
+/* While a swiped-back terminal is still attaching, keep the header live
+   for Back and swipe-right while the chat composer stays visibly off. */
+.session--connecting .chat__composer {
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 @media (min-width: 840px) {
