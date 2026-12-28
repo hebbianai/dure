@@ -125,6 +125,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let lost = left?.filesLost ?? [];
 	/** How far the computer knows the person read. */
 	let readThrough = row.lastReadSeq ?? 0;
+	/** How far the person saw on screen while this view was shown. */
+	let seenThrough = readThrough;
 	let marking = false;
 	let visible = false;
 	let disposed = false;
@@ -591,12 +593,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What is on screen was read. One that fails is told with the next read. */
 	async function markRead(): Promise<void> {
-		const seq = newestSaid();
-		if (!visible || marking || stale || document.visibilityState === "hidden" || seq <= readThrough) return;
+		if (visible && !stale && document.visibilityState !== "hidden") {
+			seenThrough = Math.max(seenThrough, newestSaid());
+		}
+		const seq = seenThrough;
+		if (marking || stale || seq <= readThrough) return;
 		marking = true;
 		if ((await told({ do: "mark_read", conversation: row.conversation, seq })) === "done") readThrough = Math.max(readThrough, seq);
 		marking = false;
-		if (!disposed && newestSaid() > seq) void markRead();
+		if (seenThrough > seq) void markRead();
 	}
 
 	/** What became of a command: done, or why not (no reason: not sent). */
