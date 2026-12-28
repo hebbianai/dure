@@ -34,7 +34,7 @@ for (const [name, mainGib] of [["notes", 0], ["app", 2], ["dure", 9.75], ["tools
 		cwd: repo, env: withoutLocalGitOverrides(), encoding: "utf8", timeout: 10_000,
 	});
 	git("init", "--initial-branch=main");
-	fs.writeFileSync(path.join(repo, ".gitignore"), "target/\nvendor/\n");
+	fs.writeFileSync(path.join(repo, ".gitignore"), "target/\nvendor/\n.env\noutput/\n*.log\n");
 	fs.writeFileSync(path.join(repo, "README.md"), `# ${name}\n`);
 	git("add", ".");
 	git("-c", "user.name=Storage QA", "-c", "user.email=qa@example.test", "commit", "-m", "Fixture");

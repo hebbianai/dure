@@ -1104,6 +1104,20 @@
 .dockview-theme-abyss .dv-groupview[data-pane-card-corners~="br"]::after {
     border-bottom-right-radius: calc(var(--glass-radius-pane) - 1px);
 }
+/* In a popout window whose OS draws the window frame and caption, the
+   workspace card sits flush against the native frame while floating pane
+   groups and in-workspace notices keep --glass-radius-pane. */
+.popout-window [data-native-caption] > .pane-card-surface,
+.popout-window
+    [data-native-caption]
+    .dockview-theme-abyss
+    .dv-groupview[data-pane-card-corners]:not(.dv-resize-container .dv-groupview),
+.popout-window
+    [data-native-caption]
+    .dockview-theme-abyss
+    .dv-groupview[data-pane-card-corners]:not(.dv-resize-container .dv-groupview)::after {
+    border-radius: 0;
+}
 
 /* 현재 입력 대상은 Dockview의 canonical active group으로만 표시한다.
    1px overlay라 레이아웃을 밀지 않고, Spaces hover의 2px/75% outline보다
