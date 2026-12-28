@@ -50,4 +50,4 @@ if (receipt.result === "passed") {
 }
 fs.writeFileSync(path.join(stateRoot, "evidence", "repository-quick-start.json"), JSON.stringify(receipt, null, 2));
 if (receipt.result !== "passed") throw new Error(JSON.stringify(receipt));
-console.log("repository quick start: failure/retry/menu/terminal and one attached fake-provider pane with presented output passed", receipt);
+console.log("repository quick start: failure/retry/second provider/terminal and one attached fake-provider pane with presented output passed", receipt);

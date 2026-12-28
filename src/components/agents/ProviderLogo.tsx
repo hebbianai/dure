@@ -100,7 +100,7 @@ export function ProviderBadge({
 }
 
 /** The terminal's mark where it stands in a line of provider logos (rows,
- *  the repository rail, the launcher, the add menus). lucide's outline
+ *  the launcher, the add menus). lucide's outline
  *  square-terminal at 12–14px carried a ~1.2px stroke and read a size smaller
  *  than the solid Claude and Codex marks beside it (owner report 2026-09-10).
  *  This is that same icon filled, so its mass matches theirs; the generic terminal

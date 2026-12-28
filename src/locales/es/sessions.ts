@@ -81,7 +81,7 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.projectMoveUnsupported": "Esta conversación ya está asociada a otra carpeta de trabajo. Dure aún no puede moverla a otro proyecto. Abre su agente existente para continuar o inicia una conversación nueva en el proyecto de destino.",
 	"sessions.launch.ownershipUnavailable": "Dure no pudo confirmar qué sesión tiene ahora esta conversación, por lo que no se abrió. No ha cambiado nada. Inténtalo de nuevo. Motivo: {reason}",
 	"sessions.launch.presentedInBackground":
-		"La conversación se inició, pero no se pudo abrir su panel. El agente sigue disponible en Agentes sin abrir.",
+		"La conversación se inició, pero no se pudo abrir su panel. El agente sigue disponible en Trabajo.",
 	"sessions.launch.recoveryRefused": "Se rechazó la recuperación segura, por lo que no se abrió nada nuevo. La sesión original no cambió. Inténtalo de nuevo, o revisa los diagnósticos en Recuperación de sesiones. Motivo: {reason}",
 	"sessions.list.searchEmpty": "No hay sesiones de trabajo que coincidan con la búsqueda",
 	"sessions.list.searchPlaceholder": "Buscar por nombre de sesión, ID o carpeta",
