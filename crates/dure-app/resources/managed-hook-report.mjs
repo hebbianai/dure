@@ -14,8 +14,10 @@ export function managedFence(environment) {
  * background-work reports hold the longest lease the Host grants
  * (`AGENT_STATE_REPORT_MAX_WORKING_TTL_MS`): the provider's next event or its
  * exit ends it. `schemaVersion` matches `ManagedAgentStateObservation::schema_version`
- * in `hmux-runtime-contract` (3 for `background_work`, 2 for `causality`, 1 otherwise). */
-export function managedStateReport(fence, report) {
+ * in `hmux-runtime-contract` (3 for `background_work`, 2 for `causality`, 1 otherwise).
+ * `announcedByProcess` is the provider process that moved to the report's
+ * conversation; the broker lets the Host follow only its own provider's. */
+export function managedStateReport(fence, report, announcedByProcess = undefined) {
   const schemaVersion = report.background_work === true ? 3
     : report.causality !== undefined && report.causality !== null ? 2
     : 1;
@@ -23,6 +25,7 @@ export function managedStateReport(fence, report) {
     schema: "hmux-managed-agent-state-report-v1", schemaVersion, expectedFence: fence,
     report: { identity_only: false, ...report,
       ...(report.activity === "working" || report.background_work === true ? { working_ttl_ms: "86400000" } : {}) },
+    ...(announcedByProcess === undefined ? {} : { announcedByProcess }),
   };
 }
 

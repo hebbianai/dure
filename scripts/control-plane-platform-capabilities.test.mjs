@@ -106,3 +106,7 @@ describe("a backend's own platform names", () => {
     );
   });
 });
+
+it("advertises the optional local context operation on every platform", () => {
+  expect(CONTROL_PLANE_CAPABILITIES).toContain("agent_runtime.reduce_context.v1");
+});

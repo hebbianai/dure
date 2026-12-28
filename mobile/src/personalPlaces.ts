@@ -70,13 +70,18 @@ export function personalPlaces(
 		const boxes = hub && !hub.account ? (hub.boxes ?? []) : [];
 		const servers = boxes
 			.filter((box) => box.box_id !== OWN_BOX && !held.get(id)?.has(box.box_id))
-			.map((box) => ({ id: placeId(id, box.box_id), hubId: id, label: serverName(hub, box.box_id) }));
+			.map((box) => ({ id: placeId(id, box.box_id), hubId: id, label: serverName(hub, box) }));
 		return [{ id, hubId: id, label }, ...servers];
 	});
 }
 
-/** The server's name as the computer's rows give it, or its ID. */
-function serverName(hub: HubSessions | undefined, boxId: string): string {
-	const named = hub?.sessions.find((session) => session.box_id === boxId && session.box_label.trim() !== "");
-	return named?.box_label.trim() ?? boxId;
+/** The server's name as the computer's box or rows give it, or its ID. */
+function serverName(
+	hub: HubSessions | undefined,
+	box: { readonly box_id: string; readonly box_label?: string },
+): string {
+	const boxLabel = box.box_label?.trim();
+	if (boxLabel) return boxLabel;
+	const named = hub?.sessions.find((session) => session.box_id === box.box_id && session.box_label.trim() !== "");
+	return named?.box_label.trim() ?? box.box_id;
 }
