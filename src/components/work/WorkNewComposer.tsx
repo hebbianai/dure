@@ -46,7 +46,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { QuickDispatchFolderDialog } from "@/components/agents/quickDispatch/QuickDispatchFolderDialog";
 import {
-	providerInstallCommand,
+	offeredProviderInstallCommand,
 	providerInstallGuidanceForRun,
 } from "@/lib/agents/providerInstallCommand";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
@@ -76,6 +76,7 @@ import { useWorkNew } from "./useWorkNew";
 import { useWorkProviderInstall } from "./useWorkProviderInstall";
 import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
 import { WholeWords } from "@/components/ui/whole-words";
+import { cn } from "@/lib/utils";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { isTauri } from "@/lib/ipc/core";
@@ -198,7 +199,7 @@ function NewComposer({
 		!installedJustFinished &&
 		!installedProviders.includes(state.choices.provider);
 	const missingInstallCommand = showMissingLocalProviderBanner
-		? providerInstallCommand(state.choices.provider)
+		? offeredProviderInstallCommand(state.choices.provider)
 		: undefined;
 	const installedAlternatives = showMissingLocalProviderBanner
 		? installedProviders.filter(
@@ -436,7 +437,12 @@ function NewComposer({
 				notices={
 					<>
 						{(cloud || problem) && (
-							<p className="mb-2 px-1 text-meta text-muted-foreground">
+							<p
+								className={cn(
+									"mb-2 px-1 text-meta",
+									notHere ? "text-status-warn" : "text-muted-foreground",
+								)}
+							>
 								{problem ?? (cloud && cloud.review())}
 							</p>
 						)}

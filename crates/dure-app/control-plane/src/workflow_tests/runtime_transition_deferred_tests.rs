@@ -42,6 +42,7 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         wake_after_stop: false,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
         expected_idle: None,
     };
@@ -229,6 +230,7 @@ async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_
         wake_after_stop: true,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
     };
 
@@ -418,6 +420,7 @@ async fn a_restart_whose_wake_is_refused_says_so_again_on_a_replay() {
         wake_after_stop: true,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
     };
     for attempt in ["first answer", "replay"] {
@@ -493,6 +496,7 @@ async fn hibernate_names_a_source_without_a_resumable_conversation() {
         wake_after_stop: false,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
         expected_idle: None,
     };
