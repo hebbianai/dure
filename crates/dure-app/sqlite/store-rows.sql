@@ -486,5 +486,8 @@ UPDATE work_claims SET proven_agent_id = 'agents.agent_id', proof_updated_at_ms 
 WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
 
 -- step 119 -> 120
+INSERT INTO project_readers (project_id, reader, name, backend) VALUES ('example', 'agent-2', 'Finch', 'work');
+
+-- step 120 -> 121
 INSERT INTO agent_unfinished_dismissals (agent_id, episode, dismissed_at_ms)
 VALUES ('agents.agent_id', 'rest:term:spawn-1:1', 1699999980000);

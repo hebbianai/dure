@@ -59,6 +59,7 @@ import {
 } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamDraftFile } from "@/lib/team/teamModel";
 import { NEW_AGENT_DRAFT, appendNewAgentDraft } from "@/lib/work/newAgentDraft";
+import { useWorkNewTerminal } from "./useWorkNewTerminal";
 import { usesIsolatedWorktree } from "@/lib/work/newAgentCheckout";
 import {
 	NewAgentNotStarted,
@@ -339,8 +340,16 @@ function NewComposer({
 	});
 	// Keep the meter’s warning even on a backend without account previews.
 	const blocked = state.offline || (state.limited && !state.choices.accountChoice);
-	const cannotStart = Boolean(state.backendSetup) ||
-		(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
+	const terminal = useWorkNewTerminal(state, draft, attachments.pending, openFolderPicker, (message) => {
+		setCause(undefined);
+		setFailedFor(undefined);
+		setError(message);
+		setInstalled(undefined);
+	});
+	const cannotStart = terminal.waiting
+		? terminal.disabled
+		: Boolean(state.backendSetup) ||
+			(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
@@ -352,6 +361,7 @@ function NewComposer({
 			(!state.attempt && attachments.deferSubmit())
 		)
 			return;
+		if (terminal.waiting) return terminal.start();
 		const attempt = state.attempt ?? {
 			...state.choices,
 			// What the menu doesn't offer here isn't sent either.
@@ -506,7 +516,12 @@ function NewComposer({
 							</div>
 						)}
 						{state.backendSetup && (
-							<WorkNewBackendLine key={state.backendSetup.host.id} {...state.backendSetup} />
+							<WorkNewBackendLine
+								key={state.backendSetup.host.id}
+								{...state.backendSetup}
+								disabled={terminal.disabled}
+								onStart={terminal.start}
+							/>
 						)}
 						{showMissingLocalProviderBanner && (
 							<Alert
@@ -594,6 +609,7 @@ function NewComposer({
 							</p>
 						)}
 						<WorkNewRecovery
+							terminal={terminal}
 							state={state}
 							cause={cause}
 							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}
