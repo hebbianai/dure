@@ -21,6 +21,7 @@ import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
 import type { HubSessionAccountReply } from "@/lib/hub/sessionAccountWire";
 import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
 import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
+import type { ScannableProvider } from "@/lib/usage/usageScope";
 import type { ProvStats } from "@/lib/usage/providerStats";
 import {
 	createRecentUsageClient,
@@ -218,10 +219,12 @@ export const usageRecent = (hours: number) => recentUsageClient.get(hours);
 export const usageRefresh = (provider: UsageRefreshProvider) =>
 	recentUsageClient.refresh(provider);
 
-/** 최근 N일 세션·턴·일별 통계 (설정 > 통계 및 사용량) — src-tauri usage_stats.
- *  스캔하는 공급자는 Rust 쪽이 정한다 (lib/usageScope.SCANNABLE_PROVIDERS). */
-export const usageStats = (days: number) =>
-	invokePageRead<UsageStatsReport>("usage_stats", { days });
+/** Only the statistics report filters local logs. */
+export const usageStats = (days: number, providers: readonly ScannableProvider[]) =>
+	invokePageRead<UsageStatsReport>("usage_stats", {
+		days,
+		sources: { claude: providers.includes("claude"), codex: providers.includes("codex") },
+	});
 
 export interface UsageStatsReport {
 	claude: ProvStats;
