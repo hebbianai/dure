@@ -1066,6 +1066,7 @@ async fn a_schedules_prompt_wakes_an_agent_at_its_limit_that_recovery_may_move()
             accounts: Vec::from_iter(switches.then(|| other_account.clone())),
             continue_after_reset: !switches,
             groups: Vec::new(),
+            go_on_with: None,
         };
         let since = now_ms().unwrap() - 60 * 60 * 1000;
         let put = state.store.put_provider_recovery_policy(&policy, since);

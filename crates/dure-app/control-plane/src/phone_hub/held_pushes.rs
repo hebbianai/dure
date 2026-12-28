@@ -16,8 +16,7 @@ pub(super) const PHONE_WAIT: Duration = Duration::from_secs(10);
 /// let go, which can begin a while after the message was kept and read.
 const READ_KEPT: Duration = Duration::from_secs(30);
 
-/// The newest read of each conversation a desktop sent lately: the message
-/// it read through, and when.
+/// Highest recent desktop read mark and its time per conversation.
 #[derive(Default)]
 pub(super) struct DesktopReads(Mutex<BTreeMap<ResourceId, (u64, Instant)>>);
 
@@ -26,13 +25,14 @@ impl DesktopReads {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A desktop read `conversation` through `seq`. A desktop reads forward,
-    /// so its newest read stands for it.
+    /// Reads from different windows can arrive out of order.
     pub(super) fn read(&self, conversation: &ResourceId, seq: u64) {
         let now = Instant::now();
         let mut reads = self.reads();
         reads.retain(|_, (_, at)| now.duration_since(*at) < READ_KEPT);
-        reads.insert(conversation.clone(), (seq, now));
+        if reads.get(conversation).is_none_or(|&(last, _)| seq >= last) {
+            reads.insert(conversation.clone(), (seq, now));
+        }
     }
 
     fn has_read(&self, conversation: &ResourceId, seq: u64) -> bool {

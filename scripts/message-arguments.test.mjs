@@ -42,7 +42,8 @@ describe("message options at the CLI boundary", () => {
     for (const form of [usage, SPAWN_USAGE].join("\n").split(/\n\s*(?=dure (?:run|spawn)\b)/)) {
       const [, command, action] = form.match(/dure (run|spawn)(?: (preview|apply|status))?/);
       for (const flag of form.match(/--[a-z][a-z-]*/g) ?? []) {
-        const args = [...(action ? [action] : []), flag, "value"];
+        const args = [...(action ? [action] : []), ...(flag === "--reporter" ? ["--hand-off"] : []),
+          flag, flag === "--issue" ? "123" : "value"];
         const result = parseLaunchArgs(command, args);
         expect(result.opts?.rest, `${command} ${args.join(" ")}`).toBeDefined();
         expect(result.opts.rest).not.toContain(flag);
@@ -60,7 +61,8 @@ describe("message options at the CLI boundary", () => {
     expect(shared).toContain("--permission-mode");
     for (const flag of new Set([...shared, ...Object.keys(options)])) {
       const value = flag === "--issue" ? "123" : "value";
-      const result = parseLaunchArgs(command, [...prefix, flag, value, "tail"]);
+      const context = command === "run" && flag === "--reporter" ? ["--hand-off"] : prefix;
+      const result = parseLaunchArgs(command, [...context, flag, value, "tail"]);
       if (flag === "--help" || flag === "-h") {
         expect(result.help, flag).toBe(true);
       } else if (Object.hasOwn(options, flag)) {
@@ -68,6 +70,8 @@ describe("message options at the CLI boundary", () => {
         expect(result.opts?.rest, flag).toEqual([...prefix, ...[value, "tail"].slice(values)]);
         if (flag === "--issue") {
           expect(parseLaunchArgs(command, [flag, "--foreign"]).error).toBe("--issue needs one positive issue number.");
+        } else if (flag === "--reporter") {
+          expect(parseLaunchArgs(command, [...context, flag, "--foreign"]).error).toContain("--reporter AGENT");
         } else if (flag === "--idempotency-key") {
           const { opts } = parseLaunchArgs(command, [...prefix, flag, "--foreign"]);
           expect(opts.idempotencyKey).toBe("");

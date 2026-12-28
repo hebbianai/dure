@@ -2408,14 +2408,14 @@ export function startApp(root: HTMLElement): () => void {
     if (giveFirst) chatOnly.giveFirst(talk.key);
   });
 
-  const tapAlert = createAlertTaps({
+  const tapAlert = createAlertTaps(homeGate, {
     listing: homeListing,
     rows: listedRows,
     readHubs: () => readHubs(),
     screen: () => (disposed ? undefined : state.screen),
-    shows: ({ hub, sessionId }) => {
+    shows: ({ hub, sessionId, chatAnswer }) => {
       const { screen } = state;
-      return screen.kind === "terminal" && screen.source.kind === "hub"
+      return screen.kind === (chatAnswer ? "agent-chat" : "terminal") && screen.source.kind === "hub"
         && screen.source.id === hub && screen.session.session_id === sessionId;
     },
     openWork: () => leaveForHomeAction(() => {

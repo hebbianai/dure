@@ -110,6 +110,22 @@ test("the relay refuses an approval reference that is not two opaque identifiers
   assert.equal(sends, 0);
 });
 
+test("a Chat alert names just its agent and pending permission, with no terminal action on older phones", async () => {
+  const post = await serving({ async send() { return { status: "accepted" }; } });
+  const chatApproval = { interactionSessionId: "chat-1", requestId: "request-2" };
+  const event = { kind: "approval", sessionId: "agent", eventId: "e", chatApproval };
+  for (const extra of [
+    { kind: "input" }, { sessionId: undefined }, { approval: { attentionId: "a", terminalEpoch: "7" } },
+    { chatApproval: { ...chatApproval, summary: "ls" } }, { chatApproval: { ...chatApproval, requestId: "/tmp" } },
+    { chatApproval: { ...chatApproval, interactionSessionId: "a b" } }, { chatApproval: { requestId: "id" } },
+  ]) {
+    assert.equal((await post(envelope({ ...baseMessage(), event: { ...event, ...extra } }))).status, 403);
+  }
+  assert.equal((await post(envelope({ ...baseMessage(), event }))).status, 202);
+  const duplicate = await post(envelope({ ...baseMessage(), event: { ...event, chatApproval: undefined } }));
+  assert.equal((await duplicate.json()).status, "duplicate");
+});
+
 test("the relay refuses a reply reference that is not one opaque process on a finished turn", async () => {
   let sends = 0;
   const post = await serving({ async send() { sends++; return { status: "accepted" }; } });
@@ -587,6 +603,17 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
       assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now), { event }))).status, 403, event.kind);
     }
     assert.equal(delivered.length, 7);
+    const chatApproval = { interactionSessionId: "chat-1", requestId: "ask-2" };
+    const chat = { kind: "approval", eventId: "chat", sessionId: "agent", chatApproval };
+    const sendChat = v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: chat });
+    assert.equal((await post("/v2/send", sendChat)).status, 202);
+    const body = delivered.pop().body;
+    assert.deepEqual(body, {
+      aps: { alert: { title: "Dure", body: ko["notifications.push.approvalBody"] }, sound: "default", category: "dure.chat.request", "mutable-content": 1 },
+      dure: { session: "agent", kind: "approval", hub: hubA.hub, chatApproval },
+    });
+    assert.ok(!["dure.request", "dure.request.whole", "dure.reply"].includes(body.aps.category));
+    assert.equal(delivered.length, 7);
   } finally {
     apnsSender.close();
     for (const session of sessions) session.destroy();
@@ -1014,14 +1041,14 @@ test("v1 lasts while an allowlist is set, padded or not; without one only v2 is 
     const post = await service({ sender, now, allowedHubs: [entry] });
     assert.equal((await post("/v1/register", legacy("register"))).status, 200, entry);
     assert.equal((await post("/v1/send", legacy("send"))).status, 202, entry);
-    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent"], messagesPerPhonePerDay: 100 } });
+    assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [1, 2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent", "approval.chatApproval"], messagesPerPhonePerDay: 100 } });
   }
   const sender = recorder();
   const post = await service({ sender, now });
   assert.deepEqual(await post("/v1/register", legacy("register")), { status: 403, body: { status: "refused" }, retryAfter: null });
   assert.equal((await post("/v1/send", legacy("send"))).status, 403);
   assert.equal(sender.calls, 0);
-  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent"], messagesPerPhonePerDay: 100 } });
+  assert.deepEqual(await post.health(), { status: 200, body: { status: "ready", api: [2], kinds: ["approval", "done", "input", "message", "failure"], features: ["message.notice_without_agent", "approval.chatApproval"], messagesPerPhonePerDay: 100 } });
   assert.throws(() => createPushServer({ sender, audiences: [AUDIENCE], allowedHubs: ["SHA256:short"] }), /fingerprint/);
 });
 
