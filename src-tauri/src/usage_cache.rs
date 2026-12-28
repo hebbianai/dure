@@ -1427,6 +1427,47 @@ mod tests {
     }
 
     #[test]
+    fn retain_recent_drops_old_and_deleted_files() {
+        let dir = tmpdir("retain-recent");
+        let [keep, old, gone] = ["keep", "old", "gone"].map(|name| dir.join(name));
+        let mut cache = UsageScanCache::empty();
+        for path in [&keep, &old, &gone] {
+            fs::write(path, "a\n").unwrap();
+            let stamp = FileStamp::of(path).unwrap();
+            cache.put_claude(path, stamp, Resume::default(), vec![]);
+            cache.put_codex(path, stamp, Resume::default(), Default::default());
+        }
+        let hour = std::time::Duration::from_secs(3600);
+        let since = SystemTime::now() - hour;
+        let file = OpenOptions::new().write(true).open(&old).unwrap();
+        file.set_modified(since - hour).unwrap();
+        fs::remove_file(&gone).unwrap();
+
+        cache.retain_recent(since);
+
+        let kept = [keep.to_str().unwrap()];
+        assert!(cache.claude.keys().map(String::as_str).eq(kept));
+        assert!(cache.codex.keys().map(String::as_str).eq(kept));
+    }
+
+    #[test]
+    fn a_scan_one_file_over_capacity_evicts_the_oldest_file() {
+        let mut cache = UsageScanCache::empty();
+        let count = MAX_CACHE_ENTRIES_PER_PROVIDER as u64;
+        for index in 0..=count {
+            // The oldest file is neither the first nor the last one scanned.
+            let mtime = (index + count / 2) % (count + 1);
+            let path = PathBuf::from(format!("{mtime}.jsonl"));
+            let stamp = FileStamp { mtime, size: 1 };
+            cache.put_claude(&path, stamp, Resume::default(), vec![]);
+        }
+        cache.enforce_capacity();
+        assert_eq!(cache.claude.len(), MAX_CACHE_ENTRIES_PER_PROVIDER);
+        assert!(!cache.claude.contains_key("0.jsonl"));
+        assert!(!cache.dirty_claude.contains("0.jsonl"));
+    }
+
+    #[test]
     fn claude_cache_keeps_only_the_last_streaming_record_per_message() {
         let dir = tmpdir("claude-compact");
         let f = dir.join("a.jsonl");

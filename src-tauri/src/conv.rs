@@ -1181,6 +1181,41 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_many_files_lists_the_newest_copy_of_the_newest_fifty() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root
+            .path()
+            .join("projects")
+            .join(claude_project_key("/work"));
+        fs::create_dir_all(&dir).unwrap();
+        let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        // 120 conversations of three files each, the last copies the newest.
+        for index in 0..360u64 {
+            let file = fs::File::create(dir.join(format!("{index}.jsonl"))).unwrap();
+            serde_json::to_writer(
+                &file,
+                &serde_json::json!({
+                    "type": "user",
+                    "uuid": format!("thread-{}", index % 120),
+                    "message": {"content": format!("copy {index}")},
+                }),
+            )
+            .unwrap();
+            file.set_modified(start + std::time::Duration::from_secs(index))
+                .unwrap();
+        }
+        let titles: Vec<_> = list_claude_from_root("/work", root.path())
+            .into_iter()
+            .map(|conversation| conversation.title)
+            .collect();
+        let newest: Vec<_> = (310..360)
+            .rev()
+            .map(|index| format!("copy {index}"))
+            .collect();
+        assert_eq!(titles, newest);
+    }
+
+    #[test]
     fn claude_title_is_the_latest_user_line_and_identity_is_the_first() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("segment.jsonl");

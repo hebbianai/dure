@@ -173,7 +173,9 @@ mod tests {
         let mut line = String::from(r#"{"blob":""#);
         line.push_str(&"a".repeat(BLOCK - line.len() - 1));
         line.push('🦀');
-        line.push_str(&"x".repeat(2 * BLOCK - line.len() - 1));
+        // The crab's first byte moves on, so the second block ends one byte
+        // before twice the size: with the backslash that escapes the quote.
+        line.push_str(&"x".repeat(2 * BLOCK - line.len() - 2));
         line.push_str(r#"\"tail","id":"still here"}"#);
         let mut seen = 0;
         let mut buffer = Vec::new();
