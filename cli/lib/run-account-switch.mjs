@@ -280,7 +280,8 @@ export async function collectRunAccountSwitch({
     return failure("backend_transport_profile_capability_missing", `Backend ${backend.profile?.id} is too old to keep a ` +
       `switch until the session is idle. ${backendUpdateAdvice(backend.profile)}. Nothing was stopped or switched.`);
   }
-  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.withoutWork, left: startedOver?.leftWork, requestBackend, command: (...options) =>
+  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.withoutWork, processes: whenIdle?.stopProcesses,
+    left: startedOver?.leftWork, agreed: startedOver?.agreedProcesses, requestBackend, command: (...options) =>
     ["runs", "switch-account", run.agentId, ...confirmedSwitchArgs(account, anyway, sharesConversations), "--when-idle",
       "--timeout", String(Math.ceil(whenIdle.timeoutMs / 1000)), ...options, "--backend", backend.profile.id] });
   const cannot = waits ? without.refuses(backend) : undefined;
@@ -357,14 +358,14 @@ export async function collectRunAccountSwitch({
   let unanswered;  // What a backend answers while an update replaces it.
   // Nothing is said once the command was told to end: a terminal that
   // closed takes no more output, and the switch is still to be taken back.
-  const tell = (error, withoutWork) => {
+  const tell = (error, offer) => {
     if (!signal?.aborted) whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
-      agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error, ...(withoutWork ? { withoutWork } : {}) });
+      agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error, ...offer });
   };
-  const say = (error, withoutWork) => {
-    if (!isNews(error) && !withoutWork) return;
+  const say = (error, offer) => {
+    if (!isNews(error) && !offer) return;
     reason = error.reasonCode;
-    tell(error, withoutWork);
+    tell(error, offer);
   };
   let stillRuns = false; // Asked for a session read as ended, the backend found it at work.
   const ask = async () => {
@@ -547,7 +548,7 @@ export async function collectRunAccountSwitch({
     requestBackend, native, shareConversations, anyway, environment, signal, whenIdle, startedOver: { startedAt, tries, ...change } });
   let report = watched.ended;
   if (report?.startOver) {
-    const again = await startOver(report.startOver, { mine, own, leftWork: without.left });
+    const again = await startOver(report.startOver, { mine, own, leftWork: without.left, agreedProcesses: without.agreed });
     if (again.waited) return again;
     report = unsent(again.error); // It asked for nothing, as when the account is gone.
   }
@@ -589,6 +590,7 @@ export async function collectRunAccountSwitch({
     ...(reason ? { reasonCode: reason } : {}), ...(unanswered ? { backendUnanswered: true } : {}) } : undefined;
   const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}), ...(stillWaits ? { atRest: stillWaits } : {}),
     ...(restMade ? { restMade } : {}), ...(without.left ? { leftWork: without.left } : {}),
+    ...(without.agreed ? { agreedProcesses: without.agreed } : {}),
     continuation: { ...prepared.continuation, ...request(requestId) } };
   // The backend is making the switch as the command gives up: it finishes it.
   if (report.underWay) {

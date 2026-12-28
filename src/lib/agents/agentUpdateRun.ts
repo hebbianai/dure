@@ -15,6 +15,7 @@ import {
 	startAgainText,
 } from "@/lib/agents/agentUpdateAsk";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
+import type { BackgroundProcessV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 // The one "Update agents" run of this window (#2694). It takes the agents one
 // at a time, each with one guarded backend request, and goes on while the
@@ -219,7 +220,7 @@ function withAsk(
 			return { kind: "waiting", reason: "trying_again", message: "" };
 	}
 	return outcome.kind === "updated" && deps.asks()[agent.agentId]
-		? { kind: "updated", untold: true }
+		? { ...outcome, untold: true }
 		: outcome;
 }
 
@@ -295,11 +296,17 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 			(last?.session !== session || last.revision !== revision) &&
 			(resting.kind === "ready" || waitsForBackgroundWork(resting))
 		) {
+			const row = rowOf(agentId);
 			const outcome = await deps.message(
 				agentId,
 				session,
 				restarted
-					? startAgainText(rowOf(agentId)?.toVersion)
+					? startAgainText(
+							row?.toVersion,
+							row?.state.kind === "updated"
+								? row.state.agreed?.notice
+								: undefined,
+						)
 					: notRestartedText(),
 			);
 			told = outcome === "sent";
@@ -310,8 +317,10 @@ async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 			deps.setAsk(agentId, null);
 		}
 		const row = rowOf(agentId);
-		if (row?.state.kind === "updated" && !row.state.untold === !told)
-			setRow(agentId, withAsk(deps, row, { kind: "updated" }));
+		if (row?.state.kind === "updated" && !row.state.untold === !told) {
+			const { untold: _, ...updated } = row.state;
+			setRow(agentId, withAsk(deps, row, updated));
+		}
 	}
 }
 
@@ -496,7 +505,7 @@ async function drive(): Promise<void> {
 					...state,
 					rows: state.rows.map((row) =>
 						row.agentId === agentId
-							? { ...row, stopBackgroundWork: false }
+							? { ...row, stopBackgroundWork: false, stopProcesses: undefined }
 							: row,
 					),
 				});
@@ -670,10 +679,12 @@ export function updateAgentNow(agentId: string): void {
 /** "Restart anyway" on an agent whose background work holds its restart:
  * queues a one-shot restart over that background work once its foreground
  * turn is over, then asks the restarted session to start its background work
- * again. */
+ * again. `stopProcesses` are the processes the person read and agreed to
+ * lose; the restart stops no other. */
 export function restartAgentOverBackgroundWork(
 	candidate: AgentUpdateCandidate,
 	deps: AgentUpdateDependencies,
+	stopProcesses: readonly BackgroundProcessV1[] = [],
 ): void {
 	if (!isAgentUpdateRunning()) {
 		dependencies = deps;
@@ -689,6 +700,7 @@ export function restartAgentOverBackgroundWork(
 		...(existing && !existing.restart ? existing : candidate),
 		scheduledWorkHolds: false,
 		stopBackgroundWork: true,
+		stopProcesses,
 		state: { kind: "ready", scheduled: false },
 	};
 	setState({
