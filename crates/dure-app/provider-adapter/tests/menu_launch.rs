@@ -332,7 +332,13 @@ fn positional_first_turn_text_cannot_become_a_cli_option() {
                 "--",
                 if matches!(
                     id,
-                    "droid" | "cline" | "continue" | "codebuff" | "openclaude" | "command-code"
+                    "droid"
+                        | "cline"
+                        | "continue"
+                        | "codebuff"
+                        | "openclaude"
+                        | "command-code"
+                        | "oh-my-pi"
                 ) {
                     "\n--help"
                 } else {
@@ -623,6 +629,72 @@ fn claude_initial_prompt_never_rides_the_command_line() {
                 .unwrap_err()
                 .as_str(),
             "initial_prompt_launch_unsupported"
+        );
+    }
+}
+
+#[test]
+fn oh_my_pi_asks_before_writes_and_resumes_only_complete_ids() {
+    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+    let launch = |conversation| {
+        native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            conversation,
+            None,
+        )
+    };
+    let flag = "--approval-mode=always-ask";
+    assert_eq!(
+        launch(NativeProviderConversationReference::Fresh)
+            .unwrap()
+            .unwrap()
+            .arguments,
+        [flag]
+    );
+    let id = "01a2bedc-f0d1-768e-a905-5a8d2e10267e";
+    assert_eq!(
+        launch(NativeProviderConversationReference::Exact(id))
+            .unwrap()
+            .unwrap()
+            .arguments,
+        [flag, "--resume", id]
+    );
+    for partial in [&id[..8], "session.jsonl"] {
+        assert_eq!(
+            launch(NativeProviderConversationReference::Exact(partial))
+                .unwrap_err()
+                .as_str(),
+            "conversation_resume_identity_invalid"
+        );
+    }
+}
+
+#[test]
+fn oh_my_pi_only_frames_the_two_help_switches() {
+    let provider = ProviderIdV1::new("oh-my-pi").unwrap();
+    for (prompt, argument) in [
+        ("-h", "\n-h"),
+        ("--help", "\n--help"),
+        ("--help me", "--help me"),
+        ("/help", "/help"),
+        ("@notes.md", "@notes.md"),
+    ] {
+        let plan = native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Fresh,
+            Some(prompt),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            plan.arguments,
+            ["--approval-mode=always-ask", "--", argument]
         );
     }
 }

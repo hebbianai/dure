@@ -219,9 +219,8 @@ function applyPermissionFlag(
 	base: string,
 	enabled: boolean,
 ): string {
-  const flag = enabled
-    ? spec(provider).skipPermFlag
-    : (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
+  const flag = (enabled ? spec(provider).skipPermFlag : undefined)
+    ?? (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
   if (!flag) return base;
   const start = spec(provider).cmd;
   const prefix = base === start || base.startsWith(`${start} `) ? start : base.split(" ")[0];

@@ -137,6 +137,7 @@ enum PromptDelivery {
     ProviderEvent,
     Stdin,
     Positional,
+    PositionalWithHelpSwitches,
     FramedPositional,
     StdinOrFramedPositional,
     InstructionsOrText,
@@ -167,6 +168,7 @@ impl PromptDelivery {
             }
             Self::Stdin
             | Self::Positional
+            | Self::PositionalWithHelpSwitches
             | Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional
@@ -189,11 +191,16 @@ impl PromptDelivery {
             Self::ProviderEvent | Self::Stdin | Self::InstructionsOrText => {
                 Err(failure("initial_prompt_launch_unsupported"))
             }
+            // Oh My Pi checks these two words before its parser sees `--`.
+            Self::PositionalWithHelpSwitches if !matches!(prompt, "-h" | "--help") => {
+                Ok(vec!["--".to_owned(), prompt.to_owned()])
+            }
             Self::Positional => Ok(vec!["--".to_owned(), prompt.to_owned()]),
             // ponytail: these CLIs dispatch positional command words even after
             // --. A leading newline frames literal input until they expose an
             // unambiguous interactive prompt option.
-            Self::FramedPositional
+            Self::PositionalWithHelpSwitches
+            | Self::FramedPositional
             | Self::StdinOrFramedPositional
             | Self::FreshFramedPositional => Ok(vec!["--".to_owned(), format!("\n{prompt}")]),
             Self::FramedWithoutHook => Ok(vec![format!("\n{prompt}")]),
@@ -588,15 +595,16 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "oh-my-pi",
         executable: "omp",
         startup_arguments: &[],
-        prompt_delivery: PromptDelivery::Positional,
-        default_arguments: &[],
+        prompt_delivery: PromptDelivery::PositionalWithHelpSwitches,
+        default_arguments: &["--approval-mode=always-ask"],
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,
         resume: ResumeArgument::Adjacent(&["--resume"]),
-        exact_identity: ExactIdentity::Any,
+        // --resume also accepts a prefix or a transcript path.
+        exact_identity: ExactIdentity::Uuid,
         accepts_input_while_working: false,
         launch_features: &[],
     },
