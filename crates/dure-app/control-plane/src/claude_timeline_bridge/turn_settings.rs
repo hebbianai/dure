@@ -15,7 +15,7 @@ use dure_app::{
 };
 use dure_provider_adapter::native_provider_effort_level;
 use dure_provider_profile::transcript::{
-    TranscriptRoots, bounded_suffix, find_claude_conversation, read_session_settings_roots,
+    TranscriptRoots, bounded_suffix, find_claude_conversation, read_session_settings_roots, safe_id,
 };
 use serde_json::{Map, Value, json};
 
@@ -180,39 +180,54 @@ fn parse_catalog_aliases(payload: &Map<String, Value>) -> Option<BTreeMap<String
 pub(super) fn read_claude_turn_settings(
     home: &Path,
     session_id: &str,
-    target_message_id: Option<&str>,
+    target_message_ids: Option<&[String]>,
 ) -> Option<ClaudeTurnSettings> {
-    let Some(target_id) = target_message_id else {
+    if !safe_id(session_id) {
+        return None;
+    }
+    let Some(target_ids) = target_message_ids else {
         let recorded = read_session_settings_roots(
             &TranscriptRoots::in_state_directory(home),
             "claude",
             session_id,
             None,
         )
-        .ok()??;
+        .ok()?;
         return ClaudeTurnSettings::named(recorded.model, recorded.effort);
     };
+    if target_ids.is_empty() {
+        return None;
+    }
     let (_, path) = find_claude_conversation(&home.join("projects"), session_id)?;
     for max_bytes in [NEAR_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_BYTES] {
         let content = bounded_suffix(&path, max_bytes)?;
-        for line in content.lines().rev() {
-            let Ok(value) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if value.get("type").and_then(Value::as_str) != Some("assistant")
-                || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
-                || value.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
-                || value.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
-            {
-                continue;
+        for target_id in target_ids.iter().rev() {
+            for line in content.lines().rev() {
+                if !line.contains(target_id.as_str()) {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if value.get("type").and_then(Value::as_str) != Some("assistant")
+                    || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
+                    || value.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
+                    || value.pointer("/message/model").and_then(Value::as_str)
+                        == Some("<synthetic>")
+                {
+                    continue;
+                }
+                if value.pointer("/message/id").and_then(Value::as_str) != Some(target_id.as_str())
+                {
+                    continue;
+                }
+                if let Some(found) = ClaudeTurnSettings::named(
+                    setting(value.get("requestedModel")),
+                    setting(value.get("effort")),
+                ) {
+                    return Some(found);
+                }
             }
-            if value.pointer("/message/id").and_then(Value::as_str) != Some(target_id) {
-                continue;
-            }
-            return ClaudeTurnSettings::named(
-                setting(value.get("requestedModel")),
-                setting(value.get("effort")),
-            );
         }
     }
     None
@@ -245,11 +260,17 @@ fn locked<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
 pub(super) enum TranscriptLookup {
     /// No transcript read is needed (not enabled, or no main-thread reply ran).
     Skip,
-    /// Match this exact main-thread assistant message id in the JSONL.
-    MessageId(String),
+    /// Match the newest real main-thread assistant message id from this turn
+    /// in the JSONL (newest last; tried in reverse order).
+    MessageIds(Vec<String>),
     /// A replay gap dropped `assistant_message_completed`; read the newest
     /// recorded assistant settings from the JSONL.
     NewestAfterGap,
+}
+
+enum AssistantIdsUpdate {
+    Clear,
+    Push(String),
 }
 
 /// Planned evidence and post-commit tracker update for one provider event.
@@ -266,7 +287,7 @@ struct TrackerUpdate {
     provider_session_id: Option<String>,
     catalog_aliases: Option<BTreeMap<String, String>>,
     last_ran: Option<ClaudeTurnSettings>,
-    last_assistant_message_id: Option<Option<String>>,
+    assistant_ids: Option<AssistantIdsUpdate>,
     turn_started_unconfirmed: Option<bool>,
 }
 
@@ -284,8 +305,16 @@ impl TurnSettingsPlan {
         if let Some(ran) = self.update.last_ran {
             *locked(&tracker.last_ran) = Some(ran);
         }
-        if let Some(message_id) = self.update.last_assistant_message_id {
-            *locked(&tracker.last_assistant_message_id) = message_id;
+        if let Some(ids_update) = self.update.assistant_ids {
+            let mut ids = locked(&tracker.turn_assistant_message_ids);
+            match ids_update {
+                AssistantIdsUpdate::Clear => ids.clear(),
+                AssistantIdsUpdate::Push(id) => {
+                    if ids.last().map(String::as_str) != Some(id.as_str()) {
+                        ids.push(id);
+                    }
+                }
+            }
         }
         if let Some(unconfirmed) = self.update.turn_started_unconfirmed {
             tracker
@@ -301,7 +330,7 @@ pub(super) struct ClaudeTurnSettingsTracker {
     enabled: AtomicBool,
     needs_hydration: AtomicBool,
     turn_started_unconfirmed: AtomicBool,
-    last_assistant_message_id: SyncMutex<Option<String>>,
+    turn_assistant_message_ids: SyncMutex<Vec<String>>,
     last_ran: SyncMutex<Option<ClaudeTurnSettings>>,
     catalog_aliases: SyncMutex<BTreeMap<String, String>>,
     provider_session_id: SyncMutex<Option<String>>,
@@ -357,7 +386,7 @@ impl ClaudeTurnSettingsTracker {
         let mut last_ran = None;
         let mut aliases: Option<BTreeMap<String, String>> = None;
         let mut turn_started_unconfirmed = false;
-        let mut last_assistant_message_id = None;
+        let mut turn_assistant_message_ids: Vec<String> = Vec::new();
         for row in &rows[session_start..] {
             match &row.item.body {
                 AgentTimelineItemBodyV1::ProviderEvidence {
@@ -387,7 +416,7 @@ impl ClaudeTurnSettingsTracker {
                     state: AgentTimelineLifecycleStateV1::TurnStarted,
                     ..
                 } => {
-                    last_assistant_message_id = None;
+                    turn_assistant_message_ids.clear();
                 }
                 AgentTimelineItemBodyV1::Lifecycle {
                     state:
@@ -397,7 +426,7 @@ impl ClaudeTurnSettingsTracker {
                     ..
                 } => {
                     turn_started_unconfirmed = false;
-                    last_assistant_message_id = None;
+                    turn_assistant_message_ids.clear();
                 }
                 AgentTimelineItemBodyV1::Message {
                     role: AgentTimelineMessageRoleV1::Assistant,
@@ -410,8 +439,9 @@ impl ClaudeTurnSettingsTracker {
                         .as_ref()
                         .map(|id| id.as_str())
                         .filter(|id| is_real_assistant_message_id(id))
+                        && turn_assistant_message_ids.last().map(String::as_str) != Some(id)
                     {
-                        last_assistant_message_id = Some(id.to_owned());
+                        turn_assistant_message_ids.push(id.to_owned());
                     }
                 }
                 _ => {}
@@ -423,7 +453,7 @@ impl ClaudeTurnSettingsTracker {
         if let Some(parsed) = aliases {
             *locked(&self.catalog_aliases) = parsed;
         }
-        *locked(&self.last_assistant_message_id) = last_assistant_message_id;
+        *locked(&self.turn_assistant_message_ids) = turn_assistant_message_ids;
         self.turn_started_unconfirmed
             .store(turn_started_unconfirmed, Ordering::Release);
         self.needs_hydration.store(false, Ordering::Release);
@@ -436,8 +466,9 @@ impl ClaudeTurnSettingsTracker {
         if !self.is_enabled() {
             return TranscriptLookup::Skip;
         }
-        if let Some(message_id) = locked(&self.last_assistant_message_id).clone() {
-            return TranscriptLookup::MessageId(message_id);
+        let ids = locked(&self.turn_assistant_message_ids).clone();
+        if !ids.is_empty() {
+            return TranscriptLookup::MessageIds(ids);
         }
         if replay_gap_observed {
             return TranscriptLookup::NewestAfterGap;
@@ -454,7 +485,11 @@ impl ClaudeTurnSettingsTracker {
         let mut update = TrackerUpdate::default();
         let evidence = match kind {
             "initialized" => {
+                // Reset any state hydrated from a moved predecessor Query (#2553).
                 update.provider_session_id = setting(payload.get("providerSessionId"));
+                update.assistant_ids = Some(AssistantIdsUpdate::Clear);
+                update.turn_started_unconfirmed = Some(false);
+                update.catalog_aliases = Some(BTreeMap::new());
                 if payload.get("takesTurnSettings").and_then(Value::as_bool) == Some(true) {
                     let settings = ClaudeTurnSettings::from_payload(payload);
                     update.enable = true;
@@ -477,17 +512,17 @@ impl ClaudeTurnSettingsTracker {
                     && let Some(id) = setting(payload.get("providerMessageId"))
                     && is_real_assistant_message_id(&id)
                 {
-                    update.last_assistant_message_id = Some(Some(id));
+                    update.assistant_ids = Some(AssistantIdsUpdate::Push(id));
                 }
                 None
             }
             "user_message_accepted" | "turn_started" => {
                 // Only a new turn start carries `turnSettings`; steers and older
                 // SDK hosts omit it, so they never emit `started` or clear the
-                // active turn's `last_assistant_message_id`.
+                // active turn's recorded assistant message ids.
                 if let Some(ts) = payload.get("turnSettings").and_then(Value::as_object) {
                     update.enable = true;
-                    update.last_assistant_message_id = Some(None);
+                    update.assistant_ids = Some(AssistantIdsUpdate::Clear);
                     let started = ClaudeTurnSettings::from_payload(ts);
                     let aliases = locked(&self.catalog_aliases);
                     let differs = started.is_named()
@@ -502,7 +537,7 @@ impl ClaudeTurnSettingsTracker {
             }
             "turn_completed" => {
                 let started_unconfirmed = self.turn_started_unconfirmed.load(Ordering::Acquire);
-                update.last_assistant_message_id = Some(None);
+                update.assistant_ids = Some(AssistantIdsUpdate::Clear);
                 update.turn_started_unconfirmed = Some(false);
                 if !self.is_enabled() {
                     None
@@ -522,7 +557,7 @@ impl ClaudeTurnSettingsTracker {
                 }
             }
             "turn_failed" | "provider_turn_failed" => {
-                update.last_assistant_message_id = Some(None);
+                update.assistant_ids = Some(AssistantIdsUpdate::Clear);
                 update.turn_started_unconfirmed = Some(false);
                 None
             }
@@ -672,7 +707,7 @@ mod tests {
             .apply(&tracker);
         assert!(matches!(
             tracker.transcript_lookup_on_turn_completed(false),
-            TranscriptLookup::MessageId(id) if id == "msg_real_2"
+            TranscriptLookup::MessageIds(ids) if ids == vec!["msg_real_2".to_owned()]
         ));
 
         // Turn completion records the resolved model and mapped effort.

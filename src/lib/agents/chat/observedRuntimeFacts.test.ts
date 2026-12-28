@@ -556,6 +556,19 @@ describe("observedTurnSettings", () => {
 			effort: "low",
 			inSession: true,
 		});
+		// An earlier aborted turn on the page before a new active turn's `started`
+		// must NOT clear the active turn's `started`.
+		expect(
+			reduceObservedTurnSettings(
+				initial,
+				page([lifecycle(2, "turn_failed"), started]),
+			),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: false },
+		});
 	});
 });
 

@@ -254,7 +254,8 @@ function scanTurnSettings(
 		}
 		if (ran && started) break;
 	}
-	const clearsStarted = turnEndsSeen > 0 && ran === undefined;
+	const clearsStarted =
+		turnEndsSeen > 0 && ran === undefined && started === undefined;
 	if (!ran && !started) {
 		const observed = sawTurnSettings
 			? {

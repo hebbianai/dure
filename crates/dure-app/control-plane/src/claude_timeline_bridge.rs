@@ -625,9 +625,9 @@ where
     /// Reads the recorded model and effort of the just-finished main-thread
     /// assistant reply from Claude's JSONL transcript (#2718).
     async fn recorded_turn_settings(&self, lookup: TranscriptLookup) -> Option<ClaudeTurnSettings> {
-        let target_message_id = match lookup {
+        let target_message_ids = match lookup {
             TranscriptLookup::Skip => return None,
-            TranscriptLookup::MessageId(id) => Some(id),
+            TranscriptLookup::MessageIds(ids) => Some(ids),
             TranscriptLookup::NewestAfterGap => None,
         };
         let home = self.transcript_home.clone()?;
@@ -642,7 +642,7 @@ where
             }
         };
         tokio::task::spawn_blocking(move || {
-            read_claude_turn_settings(&home, &session_id, target_message_id.as_deref())
+            read_claude_turn_settings(&home, &session_id, target_message_ids.as_deref())
         })
         .await
         .ok()?
