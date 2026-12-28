@@ -386,3 +386,118 @@ fn the_previous_turn_can_stop_while_openclaude_is_still_pasting() {
     draws(&mut replay, &openclaude(100, &[SHORT], false, false));
     assert!(replay.claim_resubmit(Instant::now() + LATER));
 }
+
+// Linux PTYs at 100 columns. 0.24 puts the mode below the footer. 0.33
+// puts it inside the rule. /rename and --resume retain the top title.
+#[test]
+fn qwens_launch_and_paste_recognise_the_same_localised_and_named_frames() {
+    for (hint, modes) in [
+        (
+            "Type your message or @path/to/file",
+            [
+                (51, "⏸ Ask permissions (shift + tab to cycle)"),
+                (52, "auto-accept edits (shift + tab to cycle)"),
+                (60, "plan mode (shift + tab to cycle)"),
+                (60, "YOLO mode (shift + tab to cycle)"),
+            ],
+        ),
+        (
+            "输入您的消息或 @ 文件路径",
+            [
+                (62, "⏸ 请求授权 (Shift + Tab 切换)"),
+                (61, "自动接受编辑 (Shift + Tab 切换)"),
+                (65, "规划模式 (Shift + Tab 切换)"),
+                (64, "YOLO 模式 (Shift + Tab 切换)"),
+            ],
+        ),
+    ] {
+        for inset in [false, true] {
+            let margin = if inset { "  " } else { "" };
+            let width = 100 - margin.len() * 2;
+            let rule = |leading: usize, label: &str| {
+                if label.is_empty() {
+                    return format!("{margin}{}", "─".repeat(width));
+                }
+                format!("{margin}{} {label} ──", "─".repeat(leading))
+            };
+            for (i, (leading, mode)) in modes.into_iter().enumerate() {
+                let marker = if i == 3 { "*" } else { ">" };
+                let color = if inset { 145 } else { 103 };
+                let bottom = rule(leading, if inset { mode } else { "" });
+                let footer = if inset {
+                    String::new()
+                } else {
+                    format!("\r\n  {mode}")
+                };
+                for name in ["", "Fix login bug"] {
+                    let top = rule(width - 17, name);
+                    let screen = |draft: &str, away| {
+                        let body = if draft.is_empty() {
+                            format!("\x1b[48;5;252m \x1b[49m\x1b[38;5;{color}m {hint}\x1b[39m")
+                        } else {
+                            format!("{draft}\x1b[48;5;252m \x1b[49m\u{200b}")
+                        };
+                        let cursor = if away {
+                            "\x1b[?25l".into()
+                        } else {
+                            format!("\x1b[?25h\x1b[2;{}H", margin.len() + 3 + draft.len())
+                        };
+                        format!(
+                            "\x1b[H\x1b[2J{top}\r\n{margin}{marker} {body}\r\n{bottom}\r\n  ➜ work · qwen-fixture{footer}{cursor}"
+                        )
+                    };
+                    let mut replay = ready("qwen-code", 100, false);
+                    draws(&mut replay, screen("", false).as_bytes());
+                    assert!(!replay.startup_editor_pending(), "{top} / {mode}");
+                    for away in [false, true] {
+                        draws(&mut replay, screen("", away).as_bytes());
+                        let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
+                        let id = replay
+                            .record_deferred_paste(paste)
+                            .expect("recognised empty editor");
+                        draws(&mut replay, screen(LABEL, false).as_bytes());
+                        let later = Instant::now() + LATER;
+                        assert_eq!(
+                            replay.deferred_enter(id, later),
+                            Some(true),
+                            "{top} / {mode}"
+                        );
+                        replay
+                            .record_controller_submit(
+                                SubmitWrite::Admitted,
+                                ProgramStatusRead::Settled,
+                            )
+                            .unwrap();
+                        draws(&mut replay, screen("", false).as_bytes());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_localised_qwen_hint_is_empty_but_a_menu_is_not() {
+    for away in [false, true] {
+        let mut replay = ready("qwen-code", 40, false);
+        let screen = String::from_utf8(qwen(40, true, "", false, away))
+            .unwrap()
+            .replace(
+                "Type your message or \r\n    @path/to/file",
+                "\x1b[2mTapez votre message ou \r\n    @chemin/vers/fichier\x1b[22m",
+            );
+        draws(&mut replay, screen.as_bytes());
+        let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
+        assert!(replay.record_deferred_paste(paste).is_some());
+    }
+    for wrong in ["1. Allow", "mine", " [Pasted Content 3000 chars]"] {
+        let mut replay = ready("qwen-code", 100, false);
+        let screen = String::from_utf8(qwen(100, true, "", false, false))
+            .unwrap()
+            .replace("  Type your message or @path/to/file", wrong);
+        draws(&mut replay, screen.as_bytes());
+        assert!(replay.startup_editor_pending());
+        let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
+        assert!(replay.record_deferred_paste(paste).is_none());
+    }
+}

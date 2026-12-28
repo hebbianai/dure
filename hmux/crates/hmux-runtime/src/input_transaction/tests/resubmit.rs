@@ -229,75 +229,105 @@ fn a_collapsed_paste_is_not_a_written_submit() {
 
 #[test]
 fn a_qwen_prompt_completes_only_after_its_enter_is_written() {
-    let mut host = qwen_host();
-    let mut scanner = SubmitScanner::default();
-    let text = "x".repeat(3000);
-    let mut input = existing_prompt(text.as_bytes(), "conversation-1");
-    let Some(input_intent::Intent::AgentPrompt(prompt)) = &mut input.intent else {
-        unreachable!()
-    };
-    let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) = &mut prompt.target
-    else {
-        unreachable!()
-    };
-    target.expected_provider_id = "qwen-code".into();
-    let mut prepared = PreparedInput::new(
-        &mut host,
-        &fence(),
-        PtyInput::Structured(&input),
-        ControllerInputEffect::DraftCapable,
-        admission(&input),
-    )
-    .unwrap();
-    let mut writes = Vec::new();
-    let mut step = |host: &mut SessionHost| {
-        prepared
-            .advance(
-                host,
+    for (person, limit) in [(false, false), (true, false), (true, true)] {
+        let mut host = qwen_host();
+        if limit {
+            host.apply_agent_state_report(
                 &fence(),
-                &mut scanner,
-                ProgramStatusRead::Settled,
-                |bytes| {
-                    writes.push(bytes.to_vec());
-                    PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+                AgentStateReportObservation {
+                    turn_failure: Some(AgentTurnFailure::RateLimit),
+                    ..waiting_report(AgentRuntimeAttention::Error, false)
                 },
             )
+            .unwrap();
+        }
+        let mut scanner = SubmitScanner::default();
+        let text = "x".repeat(3000);
+        let mut input = existing_prompt(text.as_bytes(), "conversation-1");
+        let Some(input_intent::Intent::AgentPrompt(prompt)) = &mut input.intent else {
+            unreachable!()
+        };
+        let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) =
+            &mut prompt.target
+        else {
+            unreachable!()
+        };
+        target.expected_provider_id = "qwen-code".into();
+        let mut prepared = PreparedInput::new(
+            &mut host,
+            &fence(),
+            PtyInput::Structured(&input),
+            ControllerInputEffect::DraftCapable,
+            admission(&input),
+        )
+        .unwrap()
+        .with_input_actor(person.then_some(hmux_host::local_protocol::InputActor::Person));
+        let mut writes = Vec::new();
+        let mut step = |host: &mut SessionHost| {
+            prepared
+                .advance(
+                    host,
+                    &fence(),
+                    &mut scanner,
+                    ProgramStatusRead::Settled,
+                    |bytes| {
+                        writes.push(bytes.to_vec());
+                        PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+                    },
+                )
+                .unwrap()
+        };
+        assert!(matches!(step(&mut host), InputStep::Pending(None)));
+        let rule = "─".repeat(80);
+        host.ingest_output(
+            &fence(),
+            format!("\x1b[H{rule}\r\n\x1b[2K> [Pasted Content 3000 chars]\r\n{rule}\x1b[2;30H")
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(matches!(step(&mut host), InputStep::Pending(None)));
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(matches!(
+            step(&mut host),
+            InputStep::Complete(InputTransaction {
+                outcome: InputTransactionOutcome::Written,
+                admitted_agent_runtime_revision: Some(_),
+                ..
+            })
+        ));
+        assert_eq!(
+            writes,
+            [
+                format!("\x1b[200~{text}\x1b[201~").into_bytes(),
+                b"\r".to_vec()
+            ]
+        );
+        assert!(
+            !host
+                .claim_resubmit(&fence(), Instant::now() + LATER)
+                .unwrap()
+        );
+        host.apply_agent_state_report(
+            &fence(),
+            AgentStateReportObservation {
+                activity: AgentRuntimeActivity::Working,
+                ..waiting_report(AgentRuntimeAttention::None, false)
+            },
+        )
+        .unwrap();
+        host.apply_agent_state_report(&fence(), waiting_report(AgentRuntimeAttention::None, true))
+            .unwrap();
+        let state = host
+            .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
             .unwrap()
-    };
-    assert!(matches!(step(&mut host), InputStep::Pending(None)));
-    let rule = "─".repeat(80);
-    host.ingest_output(
-        &fence(),
-        format!("\x1b[H{rule}\r\n\x1b[2K> [Pasted Content 3000 chars]\r\n{rule}\x1b[2;30H")
-            .as_bytes(),
-    )
-    .unwrap();
-    assert!(matches!(step(&mut host), InputStep::Pending(None)));
-    std::thread::sleep(Duration::from_millis(120));
-    assert!(matches!(
-        step(&mut host),
-        InputStep::Complete(InputTransaction {
-            outcome: InputTransactionOutcome::Written,
-            admitted_agent_runtime_revision: Some(_),
-            ..
-        })
-    ));
-    assert_eq!(
-        writes,
-        [
-            format!("\x1b[200~{text}\x1b[201~").into_bytes(),
-            b"\r".to_vec()
-        ]
-    );
-    assert!(
-        !host
-            .claim_resubmit(&fence(), Instant::now() + LATER)
-            .unwrap()
-    );
+            .agent_runtime_state
+            .unwrap();
+        assert_eq!(state.last_turn_by_person, person);
+    }
 }
 
 #[test]
-fn an_unrecognised_qwen_editor_gets_only_the_paste_and_no_reservation() {
+fn an_unrecognised_qwen_editor_refuses_a_large_message_before_the_first_byte() {
     let mut host = qwen_host();
     host.ingest_output(&fence(), b"\x1b[2J\x1b[Hunknown")
         .unwrap();
@@ -313,29 +343,24 @@ fn an_unrecognised_qwen_editor_gets_only_the_paste_and_no_reservation() {
     .unwrap();
     let mut scanner = SubmitScanner::default();
     let mut bytes = Vec::new();
-    let mut step = || {
-        prepared
-            .advance(
-                &mut host,
-                &fence(),
-                &mut scanner,
-                ProgramStatusRead::Settled,
-                |slice| {
-                    bytes.extend_from_slice(slice);
-                    PtyWriteOutcome::from_progress(slice.len(), slice.len(), Ok(()))
-                },
-            )
-            .unwrap()
-    };
-    assert!(matches!(step(), InputStep::Pending(None)));
+    let step = prepared
+        .advance(
+            &mut host,
+            &fence(),
+            &mut scanner,
+            ProgramStatusRead::Settled,
+            |_| panic!("a refused paste must write nothing"),
+        )
+        .unwrap();
     assert!(matches!(
-        step(),
+        step,
         InputStep::Complete(InputTransaction {
-            outcome: InputTransactionOutcome::Failed(OperationReceiptReason::PtyWriteFailed),
+            outcome: InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft),
+            admitted_agent_runtime_revision: None,
             ..
         })
     ));
-    assert_eq!(bytes, format!("\x1b[200~{text}\x1b[201~").as_bytes());
+    assert!(!scanner.is_in_paste());
     assert!(
         !host
             .input_reserved_within(&fence(), hmux_host::terminal_replay::DraftGuardScope::Whole)
@@ -346,4 +371,88 @@ fn an_unrecognised_qwen_editor_gets_only_the_paste_and_no_reservation() {
             .claim_resubmit(&fence(), Instant::now() + LATER)
             .unwrap()
     );
+    let short = draft_guarded(b"short", true);
+    assert_eq!(
+        write(
+            &mut host,
+            &mut scanner,
+            PtyInput::Structured(&short),
+            guarded_admission(&short),
+            &mut bytes
+        ),
+        InputTransactionOutcome::Written
+    );
+    assert_eq!(bytes, [b"\x1b[200~short\x1b[201~\r".to_vec()]);
+}
+
+/// Exercise the Windows writer and publication locks with a controlled reader.
+/// A read waiting to publish must win even after the label has settled.
+#[cfg(windows)]
+#[test]
+fn windows_waits_for_the_reader_before_enter_and_rechecks_the_restored_editor() {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    let fence = fence();
+    let host = Mutex::new(qwen_host());
+    let publication = Mutex::new(());
+    let pending = AtomicBool::new(false);
+    let stopping = AtomicBool::new(false);
+    let scanner = Mutex::new(SubmitScanner::default());
+    let signal = crate::agent_prompt_admission::AgentPromptAdmissionSignal::default();
+    let writer = crate::WindowsInput {
+        host: &host,
+        structured_publication: &publication,
+        output_pending: &pending,
+        stopping: &stopping,
+        fence: &fence,
+        controller_submit: &scanner,
+        agent_prompt_admission: &signal,
+    };
+    let input = draft_guarded(&vec![b'x'; 3000], true);
+    let rule = "─".repeat(80);
+    let label = format!("\x1b[H{rule}\r\n\x1b[2K> [Pasted Content 3000 chars]\r\n{rule}\x1b[2;30H");
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            let mut publishing = Some(publication.lock().unwrap());
+            let mut locked = host.lock().unwrap();
+            let prepared = PreparedInput::new(
+                &mut locked,
+                &fence,
+                PtyInput::Structured(&input),
+                ControllerInputEffect::DraftCapable,
+                guarded_admission(&input),
+            )
+            .unwrap();
+            let (_host, result) = writer
+                .apply(locked, &mut publishing, prepared, |bytes| {
+                    tx.send(bytes.to_vec()).unwrap();
+                    PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+                })
+                .unwrap();
+            assert_eq!(result.unwrap().outcome, InputTransactionOutcome::Written);
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            format!("\x1b[200~{}\x1b[201~", "x".repeat(3000)).as_bytes()
+        );
+        let draw = |bytes: &[u8]| {
+            let _publishing = publication.lock().unwrap();
+            host.lock().unwrap().ingest_output(&fence, bytes).unwrap();
+        };
+        pending.store(true, Ordering::Release);
+        draw(label.as_bytes());
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+        draw(b"\x1b[H\x1b[2JWaiting for user confirmation...");
+        pending.store(false, Ordering::Release);
+        assert!(rx.recv_timeout(Duration::from_millis(350)).is_err());
+        draw(label.as_bytes());
+        assert!(rx.recv_timeout(Duration::from_millis(160)).is_err());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), b"\r");
+        task.join().unwrap();
+        assert!(rx.try_recv().is_err());
+    });
 }

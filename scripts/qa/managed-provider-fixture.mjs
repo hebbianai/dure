@@ -53,7 +53,7 @@ export async function controlPlanePrograms() {
 }
 
 /** Exercise a sender's paste and Enter against the model, including a queued turn. */
-export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel }) {
+export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly }) {
   const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
   const start = modelRequests.length;
   const expected = [];
@@ -75,27 +75,32 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
     }, "idle after the model reply");
   };
 
-  await send("DURE_SHORT");
-  await finish();
-  await send("DURE_SEVEN\nsecond\nthird\nfourth\nfifth\nsixth\nseventh");
-  await finish();
-  await send("DURE_LONG_".padEnd(600, "x"));
-  await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
-  await send("DURE_DURING_WORK");
-  await advanceModel();
-  await finish();
-  await command(["send-keys", ...target, "--literal", "\x1b[O"]);
-  await send("DURE_UNFOCUSED");
-  await finish();
-  await command(["send-keys", ...target, "--literal", "\x1b[I"]);
+  if (largeOnly) {
+    await send(largeOnly.padEnd(3000, "x"));
+    await finish();
+  } else {
+    await send("DURE_SHORT");
+    await finish();
+    await send("DURE_SEVEN\nsecond\nthird\nfourth\nfifth\nsixth\nseventh");
+    await finish();
+    await send("DURE_LONG_".padEnd(600, "x"));
+    await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
+    await send("DURE_DURING_WORK");
+    await advanceModel();
+    await finish();
+    await command(["send-keys", ...target, "--literal", "\x1b[O"]);
+    await send("DURE_UNFOCUSED");
+    await finish();
+    await command(["send-keys", ...target, "--literal", "\x1b[I"]);
 
-  await send("DURE_LARGE_".padEnd(3000, "x"));
-  await finish();
-  await send("DURE_ELEVEN\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11");
-  await finish();
-  await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
-  await advanceModel();
-  await finish();
+    await send("DURE_LARGE_".padEnd(3000, "x"));
+    await finish();
+    await send("DURE_ELEVEN\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11");
+    await finish();
+    await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
+    await advanceModel();
+    await finish();
+  }
 
   // Count only the newest user input in each request. The rest is replayed history.
   assert.deepEqual(modelRequests.slice(start).map(prompt), expected,
