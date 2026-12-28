@@ -727,28 +727,42 @@ pub(crate) async fn open_accounts_on(
 ) -> Result<OpenAccounts, DomainStoreErrorV1> {
     let mut open = Vec::new();
     for account in accounts {
-        let row = sqlx::query(AssertSqlSafe(format!(
-            "SELECT used_percent, observed_at_ms, reported_at_ms, {SIGNED_OUT} AS signed_out \
-            FROM ({LOGINS}) WHERE provider_id = ?1 AND credential_generation = ?2 LIMIT 1"
-        )))
-        .bind(account.profile.provider_id.as_str())
-        .bind(&account.profile.credential_generation)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("select_provider_recovery_account", error))?;
-        if row
-            .as_ref()
-            .is_some_and(|row| row.get::<bool, _>("signed_out"))
-        {
-            continue;
+        if let Some(used) = open_usage_on(connection, account, observed_at_ms, None).await? {
+            open.push((account.clone(), used));
         }
-        let usage = row.and_then(|row| recent_used_percent(&row, observed_at_ms));
-        if usage.is_some_and(|used| used >= 100.0) {
-            continue;
-        }
-        open.push((account.clone(), usage.unwrap_or(f64::INFINITY)));
     }
     Ok(OpenAccounts(open))
+}
+
+/// The launch observer may have seen a newer sign-in on this login. It
+/// supersedes only the report it saw. A subsequent sign-out or an active
+/// usage limit still takes the login out of the pool.
+async fn open_usage_on(
+    connection: &mut SqliteConnection,
+    account: &ProviderRecoveryAccountV1,
+    observed_at_ms: i64,
+    superseded_sign_out_at_ms: Option<i64>,
+) -> Result<Option<f64>, DomainStoreErrorV1> {
+    let row = sqlx::query(AssertSqlSafe(format!(
+        "SELECT used_percent, observed_at_ms, reported_at_ms, signed_out_at_ms, {SIGNED_OUT} AS signed_out \
+        FROM ({LOGINS}) WHERE provider_id = ?1 AND credential_generation = ?2 LIMIT 1"
+    )))
+    .bind(account.profile.provider_id.as_str())
+    .bind(&account.profile.credential_generation)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("select_provider_recovery_account", error))?;
+    if row.as_ref().is_some_and(|row| {
+        row.get::<bool, _>("signed_out")
+            && row.get::<Option<i64>, _>("signed_out_at_ms") != superseded_sign_out_at_ms
+    }) {
+        return Ok(None);
+    }
+    let usage = row.and_then(|row| recent_used_percent(&row, observed_at_ms));
+    Ok(match usage {
+        Some(used) if used >= 100.0 => None,
+        _ => Some(usage.unwrap_or(f64::INFINITY)),
+    })
 }
 
 impl crate::SqliteDomainStore {
@@ -792,11 +806,6 @@ impl crate::SqliteDomainStore {
                 .iter()
                 .enumerate()
                 .filter(|(_, room)| &room.provider_id == provider);
-            let accounts: Vec<_> = readings
-                .clone()
-                .filter_map(|(_, room)| room.account.clone())
-                .collect();
-            let open = open_accounts_on(&mut connection, &accounts, now).await?;
             let since = readings
                 .clone()
                 .filter_map(|(_, room)| room.reading.map(|(_, at)| at))
@@ -817,10 +826,15 @@ impl crate::SqliteDomainStore {
                 None => None,
             };
             for (index, room) in readings {
-                if room
-                    .account
-                    .as_ref()
-                    .is_some_and(|account| !open.0.iter().any(|(a, _)| a == account))
+                if let Some(account) = &room.account
+                    && open_usage_on(
+                        &mut connection,
+                        account,
+                        now,
+                        room.superseded_sign_out_at_ms,
+                    )
+                    .await?
+                    .is_none()
                 {
                     continue;
                 }
@@ -988,6 +1002,84 @@ mod tests {
         assert_eq!(signed_out.len(), 1);
         assert_eq!(signed_out[0].profile.reference_id, "credential.account-a");
         assert_eq!(signed_out[0].signed_out_at_ms, 200);
+    }
+
+    #[tokio::test]
+    async fn launch_can_supersede_only_the_observed_sign_out_and_never_a_limit() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("pool.sqlite"))
+            .await
+            .unwrap();
+        let mut connection = store.pool.acquire().await.unwrap();
+        let provider_id = ProviderIdV1::new("codex").unwrap();
+        let account = ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider_id.clone(),
+                reference_id: "credential.a".into(),
+                credential_generation: "generation-a".into(),
+            },
+            name: "Fixture".into(),
+        };
+        let login = RegisteredAccounts::default().login(&account.execution_profile());
+        report_on(
+            &mut connection,
+            &provider_id,
+            &login,
+            AccountRecoveryCauseV1::SignedOut,
+            100,
+        )
+        .await
+        .unwrap();
+        assert!(
+            open_usage_on(&mut connection, &account, 300, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            open_usage_on(&mut connection, &account, 300, Some(100))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        report_on(
+            &mut connection,
+            &provider_id,
+            &login,
+            AccountRecoveryCauseV1::SignedOut,
+            200,
+        )
+        .await
+        .unwrap();
+        assert!(
+            open_usage_on(&mut connection, &account, 300, Some(100))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        report_on(
+            &mut connection,
+            &provider_id,
+            &login,
+            AccountRecoveryCauseV1::Limit,
+            250,
+        )
+        .await
+        .unwrap();
+        assert!(
+            open_usage_on(&mut connection, &account, 300, Some(200))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            open_accounts_on(&mut connection, &[account], 300)
+                .await
+                .unwrap()
+                .0
+                .is_empty()
+        );
     }
 
     /// One reading of a pool answers for every Agent on it: each is offered

@@ -201,6 +201,9 @@ pub struct ProviderAccountRoomV1 {
 /// no selected account or switching list. The reading never enters the plan.
 #[derive(Clone, Debug)]
 pub struct ProviderLaunchRoomV1 {
+    /// Exact sign-out report superseded by a newer reading or credential
+    /// on this generation. No other report or limit is affected.
+    pub superseded_sign_out_at_ms: Option<i64>,
     pub provider_id: ProviderIdV1,
     pub account: Option<ProviderRecoveryAccountV1>,
     pub reading: Option<(f64, i64)>,
