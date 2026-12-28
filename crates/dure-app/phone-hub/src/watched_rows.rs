@@ -647,6 +647,15 @@ impl WatchedRows {
         self.held().unconfirmed.keys().cloned().collect()
     }
 
+    /// Whether any watched terminal reading currently shows an expired sign-in.
+    #[must_use]
+    pub fn has_signed_out(&self) -> bool {
+        self.held()
+            .by_key
+            .values()
+            .any(|row| row_state::signs_out(&row.reading).is_some())
+    }
+
     /// The agents whose rows the hub may serve now: those of the readings
     /// it holds and of the chat agents a feed told. The backend's marks of
     /// them are what those rows say of how far they were read.

@@ -4,6 +4,7 @@ use dure_app::{
     AgentIdV1, AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineToolStateV1, AgentTurnEffectStateV1, waiting_prompts,
 };
+use dure_team::conversation::{Delivery, DeliveryState};
 use dure_team::host::{MessagePage, MessageReceipt, MessageStatus};
 
 use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
@@ -25,6 +26,50 @@ pub(super) async fn annotate(
         return Ok(());
     };
     let conversation = first.conversation.clone();
+    // A home can take the retraction long before an agent observes it.
+    // Channels and threads have no direct reply status, but use the same
+    // inbox observations and provider progress as a direct message.
+    let pending: Vec<_> = page
+        .agent_deliveries
+        .iter()
+        .filter(|row| row.retraction_taken == Some(false))
+        .map(|row| row.seq)
+        .collect();
+    if !pending.is_empty() {
+        let deliveries = opened
+            .message_deliveries(conversation.clone(), pending)
+            .await
+            .map_err(personal_error)?;
+        let mut tails = std::collections::BTreeMap::new();
+        for row in &mut page.agent_deliveries {
+            if row.retraction_taken != Some(false) {
+                continue;
+            }
+            let mut observed = false;
+            for delivery in deliveries.iter().filter(|d| {
+                d.seq == row.seq
+                    && d.retracted()
+                    && matches!(
+                        d.state,
+                        DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken
+                    )
+            }) {
+                observed = delivery.state == DeliveryState::Taken
+                    && (delivery.update.as_ref().is_some_and(|u| u.read)
+                        || input_observed(
+                            state,
+                            opened,
+                            delivery,
+                            tails.entry(&delivery.agent).or_default(),
+                        )
+                        .await?);
+                if !observed {
+                    break;
+                }
+            }
+            row.retraction_taken = Some(observed);
+        }
+    }
     let Some(reply) = opened
         .reply_status(conversation.clone())
         .await
@@ -44,57 +89,60 @@ pub(super) async fn annotate(
         .map_err(personal_error)?;
     let mut chat_tail: Option<Option<AgentTimelinePageV1>> = None;
     for seq in seqs {
-        let mut status = if seq <= reply.answered {
+        // A conversation-wide read or reply may belong to the old words.
+        // For a revision only its own input, or an answer since, counts.
+        let current = deliveries
+            .iter()
+            .find(|d| d.seq == seq && d.agent == reply.agent);
+        let update = current.and_then(|d| d.update.as_ref());
+        let answered = reply.answers(seq, current);
+        let mut status = if answered {
             MessageStatus::Answered
-        } else if seq <= reply.read {
+        } else if update.map_or(seq <= reply.read, |u| u.read) {
             MessageStatus::Read
         } else {
             MessageStatus::Sent
         };
-        if status == MessageStatus::Sent {
-            for delivery in deliveries
-                .iter()
-                .filter(|delivery| delivery.seq == seq && delivery.agent == reply.agent)
-            {
-                if crate::agent_start::is_note_delivery(&delivery.id) {
-                    continue;
-                }
-                let ids = mention_ids(&opened.organization, &delivery.id);
-                let progress = state
-                    .store
-                    .orchestration_message_progress(&ids.interaction_id)
-                    .await
-                    .map_err(unreadable)?;
-                // Admission or a PTY write is not an inbox read.
-                if progress.iter().any(|entry| {
-                    entry.observed_at_ms.is_some() || entry.acknowledged_at_ms.is_some()
-                }) {
-                    status = MessageStatus::Read;
-                    break;
-                }
-                // Chat RPC acceptance alone may still mean queued inside the
-                // provider, so acceptance without subsequent provider progress
-                // stays Sent. Once the provider commits model progress in the
-                // same turn after this input's sequence, the turn has read it.
-                let chat = match &chat_tail {
-                    Some(loaded) => loaded.as_ref(),
-                    None => {
-                        let loaded = load_chat_tail(state, reply.agent.as_str()).await;
-                        chat_tail = Some(loaded);
-                        chat_tail.as_ref().and_then(Option::as_ref)
-                    }
-                };
-                if let Some(chat) = chat
-                    && chat_input_progressed(state, chat, &ids.input_id).await?
-                {
-                    status = MessageStatus::Read;
-                    break;
-                }
-            }
+        if status == MessageStatus::Sent
+            && let Some(delivery) = current
+            && input_observed(state, opened, delivery, &mut chat_tail).await?
+        {
+            status = MessageStatus::Read;
         }
         page.receipts.push(MessageReceipt { seq, status });
     }
     Ok(())
+}
+
+/// Admission, a PTY write or Chat RPC acceptance alone proves no read.
+async fn input_observed(
+    state: &ServiceState,
+    opened: &Opened,
+    delivery: &Delivery,
+    chat_tail: &mut Option<Option<AgentTimelinePageV1>>,
+) -> Result<bool, BackendDispatchError> {
+    if crate::agent_start::is_note_delivery(&delivery.id) {
+        return Ok(false);
+    }
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let progress = state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+        .map_err(unreadable)?;
+    if progress
+        .iter()
+        .any(|entry| entry.observed_at_ms.is_some() || entry.acknowledged_at_ms.is_some())
+    {
+        return Ok(true);
+    }
+    if chat_tail.is_none() {
+        *chat_tail = Some(load_chat_tail(state, delivery.agent.as_str()).await);
+    }
+    if let Some(Some(chat)) = chat_tail {
+        return chat_input_progressed(state, chat, &ids.input_id).await;
+    }
+    Ok(false)
 }
 
 async fn load_chat_tail(state: &ServiceState, agent: &str) -> Option<AgentTimelinePageV1> {

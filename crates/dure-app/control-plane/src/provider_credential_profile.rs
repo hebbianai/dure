@@ -2202,6 +2202,65 @@ where
         read(prepared.resolved().map(|profile| profile.directory())).map_err(str::to_string)
     }
 
+    /// Observes provider account + organization identities for `provider_id`
+    /// when `policy` names recovery groups: the provider's own login
+    /// (`default`) and every registered login (read once per unique profile
+    /// folder/generation). Logins whose provider account or organization
+    /// cannot be read are omitted so they never count as inside a group by
+    /// provider identity.
+    pub(crate) async fn observe_group_identities(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        policy: &ProviderRecoveryPolicyV1,
+        observed_at_ms: i64,
+    ) -> dure_app::ProviderRecoveryAccountIdentitiesV1 {
+        let mut identities = dure_app::ProviderRecoveryAccountIdentitiesV1::default();
+        if policy.groups.is_empty() {
+            return identities;
+        }
+        if let Some(account) = self
+            .observe_login(
+                provider_id,
+                registered,
+                &AgentExecutionProfileV1::ProviderDefault,
+                observed_at_ms,
+            )
+            .await
+            .and_then(|obs| obs.group_identity)
+        {
+            identities.insert(dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1, account);
+        }
+        let mut by_generation: std::collections::HashMap<&str, Option<String>> =
+            std::collections::HashMap::new();
+        for profile in registered {
+            let account =
+                if let Some(cached) = by_generation.get(profile.credential_generation.as_str()) {
+                    cached.clone()
+                } else {
+                    let observed = self
+                        .observe_login(
+                            provider_id,
+                            registered,
+                            &profile.execution_profile(),
+                            observed_at_ms,
+                        )
+                        .await
+                        .and_then(|obs| obs.group_identity);
+                    by_generation.insert(profile.credential_generation.as_str(), observed.clone());
+                    observed
+                };
+            if let Some(account) = account {
+                identities.insert_profile(
+                    profile.reference_id.clone(),
+                    profile.credential_generation.clone(),
+                    account,
+                );
+            }
+        }
+        identities
+    }
+
     /// One look at a recovery pool for an agent on `model`: the app's latest
     /// reading for each account and the accounts it must not move to, because
     /// the app found them signed out, found that model's own window used up,
@@ -2258,6 +2317,27 @@ where
         if matching.is_some() && !source_login.allows_alternative(source) {
             return Ok(pool);
         }
+        let mut identities = self
+            .observe_group_identities(provider_id, &registered, policy, observed_at_ms)
+            .await;
+        let mut source_identities = if same_provider {
+            dure_app::ProviderRecoveryAccountIdentitiesV1::default()
+        } else {
+            self.observe_group_identities(
+                source_provider,
+                &source_registered,
+                source_policy,
+                observed_at_ms,
+            )
+            .await
+        };
+        if same_provider {
+            if !policy.groups.is_empty() {
+                identities.insert_login(source, source_login.group_identity.as_deref());
+            }
+        } else if !source_policy.groups.is_empty() {
+            source_identities.insert_login(source, source_login.group_identity.as_deref());
+        }
         let mut eligible = Vec::with_capacity(policy.accounts.len());
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
@@ -2310,6 +2390,16 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
+            if !policy.groups.is_empty()
+                && let Some(observed_account) =
+                    login.as_ref().and_then(|l| l.group_identity.as_ref())
+            {
+                identities.insert_profile(
+                    account.profile.reference_id.clone(),
+                    account.profile.credential_generation.clone(),
+                    observed_account.clone(),
+                );
+            }
             let from = ProviderRecoveryLoginV1 {
                 login: source,
                 organization: source_login.organization.as_ref(),
@@ -2319,15 +2409,21 @@ where
                 organization: login.as_ref().and_then(|login| login.organization.as_ref()),
             };
             let may_move = if same_provider {
-                policy.may_move_with(&registered, from, to)
+                policy.may_move_with(&registered, &identities, from, to)
             } else {
                 dure_app::cross_provider_move_boundary(
-                    Some(source_policy),
-                    &source_registered,
-                    from,
-                    Some(policy),
-                    &registered,
-                    to,
+                    dure_app::CrossProviderMoveSideV1 {
+                        policy: Some(source_policy),
+                        registered: &source_registered,
+                        identities: &source_identities,
+                        login: from,
+                    },
+                    dure_app::CrossProviderMoveSideV1 {
+                        policy: Some(policy),
+                        registered: &registered,
+                        identities: &identities,
+                        login: to,
+                    },
                 ) == dure_app::RecoveryMoveBoundaryV1::Allowed
             };
             if !may_move {

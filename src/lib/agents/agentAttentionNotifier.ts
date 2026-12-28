@@ -10,18 +10,27 @@ import {
   type AttentionEpisodeKind,
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
+import type { RecoveryLimitReached } from "@/lib/agents/accountRecoveryContract";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { agentRecoveryBackendProfileId, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { waitingRestart } from "@/lib/agents/chat/agentChatRuntimeRecovery";
-import { structuredAgentActivity, structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
+import {
+  structuredAgentActivity,
+  structuredAgentHmuxState,
+  structuredAgentWait,
+} from "@/lib/agents/structuredAgentRuntime";
+import { matchedLimitReached } from "@/lib/agents/terminalTurnFailure";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { pathBasename } from "@/lib/files/paths";
+import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey, chatOwnedAgent } from "@/lib/hub/sidebarLayout";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
 import { sshHostIdsByProfile } from "@/lib/ipc/dureBackendProfiles";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -445,22 +454,85 @@ export async function notifyAgentExited(agentId: string): Promise<void> {
   await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"));
 }
 
+function limitNotificationBody(resetsAtMs?: number): string {
+  return resetsAtMs !== undefined && resetsAtMs > Date.now()
+    ? t("agents.row.limitReached", {
+        time: clockTimeLabel(resetsAtMs, currentLang()),
+      })
+    : t("agents.status.limitReached");
+}
+
+function knownLimitResetMs(
+  agent: StoreAgent,
+  sessionAgentRuntimeState: ReturnType<typeof useStore.getState>["sessionAgentRuntimeState"],
+  structuredAgentRuntimeTiers: ReturnType<typeof useStore.getState>["structuredAgentRuntimeTiers"],
+  recoveryLimit?: RecoveryLimitReached,
+  chatLimit?: RecoveryLimitReached,
+): number | undefined {
+  if (agent.interactionProfile?.kind === "structured_protocol") {
+    const activity = structuredAgentActivity(agent, structuredAgentRuntimeTiers);
+    return matchedLimitReached(
+      activity ? structuredAgentHmuxState(activity) : undefined,
+      chatLimit,
+    )?.resetsAtMs;
+  }
+  return matchedLimitReached(
+    sessionAgentRuntimeState[agent.sessionId],
+    recoveryLimit,
+  )?.resetsAtMs;
+}
+
 /** One confirmed limit belongs to the backend's grouped notice on both
  * surfaces. Keep the ordinary failure alert when the lookup is unavailable. */
 async function announceEpisode(
   agentId: string,
   kind: Exclude<AttentionEpisodeKind, "done">,
   eventId?: string,
+  displayState?: AgentDisplayState,
+  recoveryLimit?: RecoveryLimitReached,
+  chatLimit?: RecoveryLimitReached,
 ): Promise<void> {
-  const { agents, projects, structuredAgentRuntimeTiers } = useStore.getState();
+  const { agents, projects, sessionAgentRuntimeState, structuredAgentRuntimeTiers } = useStore.getState();
   const agent = agents.find((item) => item.id === agentId);
   // Read as the episode is announced: by the time the limit lookup
   // answers, the tier may hold a later reading.
   const wait = agent && structuredAgentWait(agent, structuredAgentRuntimeTiers);
-  const body = episodeNotificationBody(kind, wait);
-  if (kind === "failure" && eventId) {
-    const profile = agent && agentRecoveryBackendProfileId(agent, projects);
-    if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
+  let body = episodeNotificationBody(kind, wait);
+  // A Claude limit dialog without a future reset (`Undecided`, an active move
+  // taking past the grace, or an expired cached reset) is still owned by the
+  // backend's LimitNotices even when `limitsReached` omits it (#4724).
+  const terminalDialog =
+    kind === "input" &&
+    agent !== undefined &&
+    sessionAgentRuntimeState[agent.sessionId]?.inputReason === "terminal_dialog";
+  const limitCandidate = kind === "failure" || terminalDialog;
+  let isLimit = displayState === "limit";
+  const noticeOn = currentHubAlertRules().agentMessages;
+  if (limitCandidate && eventId) {
+    if (noticeOn) {
+      const profile = agent && agentRecoveryBackendProfileId(agent, projects);
+      if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
+    } else if (!isLimit && terminalDialog && notifyPrefs().enabled) {
+      // With "Messages from agents" off while desktop alerts stay on, ask
+      // whether this terminal dialog is a limit without a reset yet so the
+      // desktop alert says "Limit reached" rather than "needs an answer" (#4724).
+      const profile = agent && agentRecoveryBackendProfileId(agent, projects);
+      if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) {
+        isLimit = true;
+      }
+    }
+  }
+  if (isLimit) {
+    const resetsAtMs = agent
+      ? knownLimitResetMs(
+          agent,
+          sessionAgentRuntimeState,
+          structuredAgentRuntimeTiers,
+          recoveryLimit,
+          chatLimit,
+        )
+      : undefined;
+    body = limitNotificationBody(resetsAtMs);
   }
   await notifyAgentEvent(agentId, kind, body, { eventId });
 }
@@ -483,7 +555,14 @@ export function installAgentAttentionNotifier(): () => void {
       const kind = state.episodeKinds[agentId] ?? "done";
       // A finished turn alerts nothing by itself (#3124).
       if (kind === "done") continue;
-      void announceEpisode(agentId, kind, state.episodeIds[agentId]);
+      void announceEpisode(
+        agentId,
+        kind,
+        state.episodeIds[agentId],
+        state.displayStates[agentId],
+        state.recoveryLimits?.[agentId],
+        state.chatLimits?.[agentId],
+      );
     }
   });
 }

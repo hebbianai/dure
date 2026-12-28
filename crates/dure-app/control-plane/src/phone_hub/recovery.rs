@@ -62,25 +62,43 @@ pub(crate) async fn recovery(state: &ServiceState, now_ms: u64) -> Recovery {
     recovery_within(state, now_ms, Duration::from_secs(1)).await
 }
 
-/// Recovery's records at `now_ms`, giving wait hold reasons their own time
-/// limit `reasons_within`: a late reason read leaves `continues_at_ms` and
-/// `sign_out_moves` intact.
+/// Recovery's records at `now_ms`, giving wait hold reasons and any login
+/// identity reads their own time limit `reasons_within`: a late read leaves
+/// `continues_at_ms` and `sign_out_moves` intact. When no agent is signed out
+/// and none is waiting for a reset, no login files are read (#4643).
 pub(super) async fn recovery_within(
     state: &ServiceState,
     now_ms: u64,
     reasons_within: Duration,
 ) -> Recovery {
-    recovery_with_reasons(state, now_ms, reasons_within, held_reasons(&state.store)).await
+    let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    recovery_with_identities(
+        state,
+        now_ms,
+        reasons_within,
+        || crate::agent_recovery::observe_grouped_provider_identities(state, now),
+        |identities| held_reasons(&state.store, identities),
+    )
+    .await
 }
 
-async fn recovery_with_reasons(
+async fn recovery_with_identities<IF, RF>(
     state: &ServiceState,
     now_ms: u64,
     reasons_within: Duration,
-    reasons: impl Future<Output = HashMap<String, (String, Option<String>)>>,
-) -> Recovery {
+    observe_identities: impl FnOnce() -> IF,
+    reasons: impl FnOnce(
+        HashMap<dure_app::ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1>,
+    ) -> RF,
+) -> Recovery
+where
+    IF: Future<
+        Output = HashMap<dure_app::ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1>,
+    >,
+    RF: Future<Output = HashMap<String, (String, Option<String>)>>,
+{
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
-    let sign_out_moves = state
+    let mut sign_out_moves: HashMap<String, SignOutMove> = state
         .store
         .agent_signed_out_switches(now)
         .await
@@ -103,15 +121,54 @@ async fn recovery_with_reasons(
             continues_at_ms.insert(agent_id, at);
         }
     }
-    let held = if continues_at_ms.is_empty() {
+    let has_signed_out = state.phone_hub.has_signed_out_terminal()
+        || sign_out_moves.values().any(|move_| {
+            move_.moving_attention_id.is_some() || move_.stopped_attention_id.is_some()
+        });
+    let has_wait = !continues_at_ms.is_empty();
+    let held = if !has_signed_out && !has_wait {
         HashMap::new()
     } else {
-        tokio::time::timeout(reasons_within, reasons)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(agent_id, _)| continues_at_ms.contains_key(agent_id))
-            .collect()
+        let store = &state.store;
+        let resolved = tokio::time::timeout(reasons_within, async {
+            let identities = observe_identities().await;
+            let refined_sign_outs = if has_signed_out && !identities.is_empty() {
+                store
+                    .agent_signed_out_switches_with(now, &identities)
+                    .await
+                    .ok()
+                    .map(|switches| {
+                        switches
+                            .into_iter()
+                            .map(|switch| {
+                                (switch.agent_id.as_str().to_owned(), sign_out_move(switch))
+                            })
+                            .collect::<HashMap<_, _>>()
+                    })
+            } else {
+                None
+            };
+            let held = if has_wait {
+                reasons(identities)
+                    .await
+                    .into_iter()
+                    .filter(|(agent_id, _)| continues_at_ms.contains_key(agent_id))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            (refined_sign_outs, held)
+        })
+        .await;
+        match resolved {
+            Ok((refined_sign_outs, held)) => {
+                if let Some(refined) = refined_sign_outs {
+                    sign_out_moves = refined;
+                }
+                held
+            }
+            Err(_) => HashMap::new(),
+        }
     };
     let heavy_turn_waits = state
         .heavy_turns
@@ -140,8 +197,11 @@ async fn recovery_with_reasons(
     }
 }
 
-async fn held_reasons(store: &SqliteDomainStore) -> HashMap<String, (String, Option<String>)> {
-    let Ok(holds) = store.agent_recovery_wait_holds().await else {
+async fn held_reasons(
+    store: &SqliteDomainStore,
+    identities: HashMap<dure_app::ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1>,
+) -> HashMap<String, (String, Option<String>)> {
+    let Ok(holds) = store.agent_recovery_wait_holds_with(&identities).await else {
         return HashMap::new();
     };
     holds
@@ -385,21 +445,169 @@ mod tests {
         }));
 
         let started = std::time::Instant::now();
-        let timed_out = recovery_with_reasons(
+        let timed_out = recovery_with_identities(
             &state,
             500,
             Duration::from_millis(20),
-            std::future::pending(),
+            std::future::pending,
+            |_| std::future::pending(),
         )
         .await;
         assert!(
             started.elapsed() < Duration::from_secs(1),
-            "late reasons must stop at their own time limit"
+            "late login identities and reasons must stop at their own time limit"
         );
         assert_eq!(
             timed_out.continues_at_ms, complete.continues_at_ms,
-            "continues_at_ms must stay intact when reasons time out"
+            "continues_at_ms must stay intact when login identity/reason reads time out"
+        );
+        assert_eq!(
+            timed_out.sign_out_moves, complete.sign_out_moves,
+            "sign_out_moves must stay intact when login identity/reason reads time out"
         );
         assert!(timed_out.held.is_empty());
+    }
+
+    /// With a grouped provider and a running agent that is neither signed out
+    /// nor waiting for a reset, `recovery_within` reads no login files (#4643).
+    #[tokio::test]
+    async fn recovery_skips_login_identity_reads_when_no_agent_is_signed_out_or_waiting() {
+        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let store = &state.store;
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let project_id = ProjectIdV1::new("phone-quiet-project-1").unwrap();
+        let workspace_id = WorkspaceIdV1::new("phone-quiet-workspace-1").unwrap();
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: project_id.clone(),
+                root_path: "/workspace/phone-quiet-project".into(),
+                display_name: "Project".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id,
+                root_path: "/workspace/phone-quiet-project".into(),
+                base_commit_sha: None,
+                created_at_ms: 2,
+                updated_at_ms: 2,
+            })
+            .await
+            .unwrap();
+        let account_a = ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider.clone(),
+                reference_id: "account-a".into(),
+                credential_generation: "gen-a".into(),
+            },
+            name: "Account A".into(),
+        };
+        let account_b = ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider.clone(),
+                reference_id: "account-b".into(),
+                credential_generation: "gen-b".into(),
+            },
+            name: "Account B".into(),
+        };
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    expected_revision: 0,
+                    idempotency_key: "phone-quiet-grouped".into(),
+                    enabled: true,
+                    accounts: vec![account_a.clone(), account_b],
+                    continue_after_reset: true,
+                    groups: vec![ProviderRecoveryGroupV1 {
+                        name: "Client X".into(),
+                        accounts: vec!["account-a".into(), "account-b".into()],
+                    }],
+                    go_on_with: None,
+                },
+                100,
+            )
+            .await
+            .unwrap();
+        let agent_id = AgentIdV1::new("phone-quiet-agent-1").unwrap();
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: workspace_id.clone(),
+                provider_id: provider.clone(),
+                display_name: "Quiet Agent".into(),
+                created_at_ms: 10,
+                updated_at_ms: 10,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                provider_id: provider.clone(),
+                interaction_profile: AgentInteractionProfileV1::NativeCli,
+                execution_profile: account_a.execution_profile(),
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 100,
+            })
+            .await
+            .unwrap();
+        let binding = SessionBindingRecordV1 {
+            agent_id: agent_id.clone(),
+            runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: "quiet-session-1".into(),
+            provider_conversation_id: Some("quiet-conv-1".into()),
+            credential_reference_id: Some("account-a".into()),
+            binding_generation: 1,
+            bound_at_ms: 4,
+        };
+        store.upsert_session_binding(&binding).await.unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+                binding,
+                runtime_workspace_id: "phone-quiet-workspace-1".into(),
+                runner_principal: "runner-principal-1".into(),
+                runner_instance: "runner-instance-1".into(),
+                channel_epoch: "1".into(),
+                host_instance_id: "host-instance-1".into(),
+                terminal_epoch: "epoch-quiet".into(),
+                updated_at_ms: 100,
+            })
+            .await
+            .unwrap();
+
+        let identity_reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&identity_reads);
+        let result = recovery_with_identities(
+            &state,
+            500,
+            Duration::from_secs(1),
+            move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready(HashMap::new())
+            },
+            |_| std::future::ready(HashMap::new()),
+        )
+        .await;
+        assert_eq!(
+            identity_reads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "login identities must not be read when no agent is signed out or waiting"
+        );
+        assert!(result.continues_at_ms.is_empty());
+        assert!(result.held.is_empty());
     }
 }
