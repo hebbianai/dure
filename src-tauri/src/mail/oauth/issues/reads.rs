@@ -174,7 +174,10 @@ fn issue(row: &Value, expected_workspace: &str, requested: Option<&str>) -> Resu
     Ok(Issue {
         id: id.to_owned(),
         title: header("title")?,
-        author: header("createdBy")?,
+        author: match row.get("createdBy") {
+            None | Some(Value::Null) => "No author provided".to_owned(),
+            Some(_) => header("createdBy")?,
+        },
         date: date.to_owned(),
         text,
     })

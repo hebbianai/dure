@@ -385,7 +385,10 @@ fn failed_renewal_save_uses_the_latest_token_and_retries_without_exchanging_agai
     assert_eq!(book.token(&id).unwrap(), rotated().token);
     assert_eq!(book.store.tokens.borrow().len(), 2);
     book.store.refuse_write.set(false);
-    book.save_renewal(&id).unwrap();
+    let (_, token) = book
+        .for_read(&id, Service::Issues, &project("project"))
+        .unwrap();
+    assert_eq!(token, rotated().token);
     let mut book = Accounts::open(book.store).unwrap();
     assert!(!book.find(&id).unwrap().renewal_pending());
     assert!(book
@@ -400,6 +403,15 @@ fn failed_renewal_save_uses_the_latest_token_and_retries_without_exchanging_agai
 fn disconnect_during_renewal_revokes_the_new_token_without_restoring_access() {
     let (mut book, id) = tracker();
     book.begin_removal(&id).unwrap();
+    assert_eq!(book.persist_restriction(&id).unwrap(), Service::Issues);
+    // Even if the app quits while waiting for renewal, restart denies access.
+    let disabled = book
+        .store
+        .index(book.current.generation % 2 == 1)
+        .unwrap()
+        .unwrap();
+    let row = disabled.accounts.iter().find(|a| a.id == id).unwrap();
+    assert!(row.removing && row.projects.is_empty());
     book.renew(&id, rotated()).unwrap();
     assert!(!book.find(&id).unwrap().active());
     book.save_restrictions(&id).unwrap();

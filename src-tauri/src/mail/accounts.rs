@@ -241,6 +241,23 @@ impl<S: Vault> Accounts<S> {
             .map_err(|_| STORAGE)
     }
 
+    pub fn for_read(
+        &mut self,
+        id: &ConnectionIdV1,
+        service: Service,
+        project: &Project,
+    ) -> Result<(u64, Zeroizing<Vec<u8>>)> {
+        let row = self.find(id)?;
+        if !row.permits(service, project) {
+            return Err("unavailable");
+        }
+        if row.renewal_pending() {
+            // A locked store need not interrupt reads from the in-memory grant.
+            let _ = self.save_renewal(id);
+        }
+        Ok((self.revision, self.token(id)?))
+    }
+
     pub fn token(&mut self, id: &ConnectionIdV1) -> Result<Zeroizing<Vec<u8>>> {
         if let Some(token) = self.loaded(self.find(id)?)? {
             return Ok(token);
@@ -462,6 +479,11 @@ impl<S: Vault> Accounts<S> {
             row.projects.clear();
             row.removing = true;
         })
+    }
+
+    pub fn persist_restriction(&mut self, id: &ConnectionIdV1) -> Result<Service> {
+        self.save_restrictions(id)?;
+        Ok(self.find(id)?.service)
     }
 
     pub fn revocation(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {

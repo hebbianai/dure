@@ -161,12 +161,12 @@ fn public_registration_rotation_search_read_and_disconnect_use_only_the_reviewed
         let auth = api.authorize(client, REDIRECT, "proof", "code+1").unwrap();
         assert_eq!(auth.email, "studio");
         assert!(api
-            .refresh(api.load(&auth.token).unwrap())
+            .refresh(api.load(&auth.token).unwrap(), false)
             .unwrap()
             .is_none());
         let mut expired = api.load(&auth.token).unwrap();
         expired.expires_at = 0;
-        let next = api.refresh(expired).unwrap().unwrap();
+        let next = api.refresh(expired, false).unwrap().unwrap();
         let saved = api.load(&next.token).unwrap();
         assert_eq!(saved.workspace, "studio");
         assert_eq!(saved.refresh_token.0, "refresh+2");
@@ -251,25 +251,18 @@ fn setup_revokes_the_grant_if_no_workspace_can_be_verified() {
 
 #[test]
 fn malformed_pages_are_distinct_from_empty_results_and_other_workspaces_are_refused() {
-    let mut anonymous = row();
-    anonymous["createdBy"] = Value::Null;
+    let mut malformed = row();
+    malformed["createdBy"] = json!({"name":"Unexpected"});
     let mut huge = row();
     huge["description"] = json!("x".repeat(MAX_MESSAGE_BYTES));
     let mut replies = mcp(json!({"structuredContent":{}}));
     replies.extend(mcp(json!({"structuredContent":{"issues":[]}})));
-    replies.extend(mcp(json!({"structuredContent":{"issues":[anonymous]}})));
+    replies.extend(mcp(json!({"structuredContent":{"issues":[malformed]}})));
     replies.extend(mcp(json!({"structuredContent":row()})));
     replies.extend(mcp(json!({"structuredContent":row()})));
     replies.extend(mcp(json!({"structuredContent":huge})));
     tracker(replies, |api| {
-        let mut saved = Saved {
-            resource: api.resource(),
-            client_id: "client".into(),
-            workspace: "studio".into(),
-            access_token: Secret("access".into()),
-            refresh_token: Secret("refresh".into()),
-            expires_at: 0,
-        };
+        let mut saved = sign_in(&api);
         let search = Action::SearchIssues("update".into());
         let read = Action::GetIssue("APP-42".into());
         assert_eq!(
@@ -287,5 +280,81 @@ fn malformed_pages_are_distinct_from_empty_results_and_other_workspaces_are_refu
         assert_eq!(api.read(&saved, &read).err(), Some(Error::WrongAccount));
         saved.workspace = "studio".into();
         assert_eq!(api.read(&saved, &read).err(), Some(Error::TooLong));
+    });
+}
+
+fn sign_in(api: &Tracker) -> Saved {
+    Saved {
+        resource: api.resource(),
+        client_id: "client".into(),
+        workspace: "studio".into(),
+        access_token: Secret("access".into()),
+        refresh_token: Secret("refresh".into()),
+        expires_at: now().unwrap() + 3600,
+    }
+}
+
+#[test]
+fn only_a_forgotten_grant_or_unreadable_record_allows_disconnect_without_success() {
+    assert_eq!(revoke_issues(b"broken record"), Ok(()));
+    let responses = [
+        (400, "invalid_client", Ok(())),
+        (401, "invalid_client", Ok(())),
+        (400, "invalid_grant", Ok(())),
+        (400, "invalid_token", Ok(())),
+        (400, "invalid_request", Err(Error::Unavailable)),
+        (401, "unknown", Err(Error::Unavailable)),
+        (503, "invalid_token", Err(Error::Unavailable)),
+    ];
+    let replies = responses
+        .iter()
+        .map(|(status, error, _)| ("/token", *status, json!({"error":error})))
+        .collect();
+    tracker(replies, |api| {
+        let saved = sign_in(&api);
+        for (_, _, expected) in responses {
+            assert_eq!(api.revoke(&saved), expected);
+        }
+    });
+}
+
+#[test]
+fn a_read_refusal_can_force_renewal_before_expiry_and_a_forgotten_client_requires_sign_in() {
+    let replies = vec![
+        (RESOURCE, 401, json!({})),
+        ("/token", 200, tokens()),
+        ("/token", 503, json!({"error":"invalid_client"})),
+        ("/token", 400, json!({"error":"invalid_client"})),
+    ];
+    tracker(replies, |api| {
+        let saved = sign_in(&api);
+        assert_eq!(
+            api.read(&saved, &Action::SearchIssues("update".into()))
+                .err(),
+            Some(Error::Reconnect)
+        );
+        let fresh = api.refresh(saved, true).unwrap().unwrap();
+        let load = || api.load(&fresh.token).unwrap();
+        assert_eq!(load().refresh_token.0, "refresh+1");
+        assert_eq!(api.refresh(load(), true).err(), Some(Error::Unavailable));
+        assert_eq!(api.refresh(load(), true).err(), Some(Error::Reconnect));
+    });
+}
+
+#[test]
+fn absent_and_null_authors_do_not_hide_other_search_results() {
+    let mut absent = row();
+    absent.as_object_mut().unwrap().remove("createdBy");
+    let mut anonymous = row();
+    anonymous["createdBy"] = Value::Null;
+    let replies = mcp(json!({"structuredContent":{"issues":[absent,row(),anonymous]}}));
+    tracker(replies, |api| {
+        let search = Action::SearchIssues("update".into());
+        let issues = api.read(&sign_in(&api), &search).unwrap();
+        let authors: Vec<_> = issues.iter().map(|it| it.author.as_str()).collect();
+        assert_eq!(
+            authors,
+            ["No author provided", "Author", "No author provided"]
+        );
     });
 }

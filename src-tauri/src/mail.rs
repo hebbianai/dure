@@ -94,59 +94,75 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 fn read(app: &AppHandle, query: Query) -> Answer {
     let id = &query.connection_id;
     let service = query.action.service();
-    let guard = match service {
-        Service::Mail => None,
-        Service::Issues => match RENEWAL.lock() {
-            Ok(lock) => Some(lock),
-            Err(_) => return Answer::Retry,
+    let mut revision = None;
+    let prepare = |force| {
+        let _guard = match service {
+            Service::Mail => None,
+            Service::Issues => Some(RENEWAL.lock().map_err(|_| oauth::Error::Unavailable)?),
+        };
+        let (before, token) = access(
+            app,
+            || {},
+            |book| {
+                if revision.is_some_and(|previous| previous != book.revision) {
+                    return Err("unavailable");
+                }
+                book.for_read(id, service, &query.project)
+            },
+        )
+        .map_err(|_| oauth::Error::Unavailable)?;
+        revision = Some(before);
+        if service.is_mail() {
+            return Ok(token);
+        }
+        let Some(fresh) = oauth::refresh_issues(&token, force)? else {
+            return Ok(token);
+        };
+        // A concurrent project change cancels this request but the rotated
+        // grant must survive for the next read or a pending revocation.
+        access(
+            app,
+            || {},
+            |book| {
+                let unchanged = book.revision == before;
+                if book.renew(id, fresh).is_err() && !book.find(id)?.renewal_pending() {
+                    return Err(STORAGE);
+                }
+                if !unchanged || !book.find(id)?.permits(service, &query.project) {
+                    return Err("unavailable");
+                }
+                revision = Some(book.revision);
+                book.token(id)
+            },
+        )
+        .map_err(|_| oauth::Error::Unavailable)
+    };
+    let answer = with_token(
+        service,
+        prepare,
+        |token: zeroize::Zeroizing<Vec<u8>>| match &query.action {
+            Action::Read(thread) => oauth::get_thread(&token, thread).map(Answer::Messages),
+            Action::Search(text) => oauth::search_threads(&token, text).map(Answer::Threads),
+            action => oauth::read_issues(&token, action).map(Answer::Issues),
         },
-    };
-    let permitted = |book: &mut Accounts<SystemSignIns>| {
-        if !book.find(id)?.permits(service, &query.project) {
-            return Err("unavailable");
-        }
-        Ok((book.revision, book.token(id)?))
-    };
-    let (mut revision, mut token) = match access(app, || {}, permitted) {
-        Ok(pair) => pair,
-        Err("unavailable") => return Answer::Unavailable,
-        Err(_) => return Answer::Retry,
-    };
-    if service == Service::Issues {
-        match oauth::refresh_issues(&token) {
-            Ok(Some(fresh)) => {
-                // Keep the new token even if a project changed mid-exchange.
-                // In that case this particular request must not continue.
-                let renewed = access(
-                    app,
-                    || {},
-                    |book| {
-                        let unchanged = book.revision == revision;
-                        if book.renew(id, fresh).is_err() && !book.find(id)?.renewal_pending() {
-                            return Err(STORAGE);
-                        }
-                        if !unchanged {
-                            return Err("unavailable");
-                        }
-                        permitted(book)
-                    },
-                );
-                let Ok(pair) = renewed else {
-                    return Answer::Retry;
-                };
-                (revision, token) = pair;
-            }
-            Ok(None) => {}
-            Err(error) => return finish(app, id, revision, Err(error)),
-        }
-    }
-    drop(guard);
-    let answer = match &query.action {
-        Action::Read(thread) => oauth::get_thread(&token, thread).map(Answer::Messages),
-        Action::Search(text) => oauth::search_threads(&token, text).map(Answer::Threads),
-        action => oauth::read_issues(&token, action).map(Answer::Issues),
+    );
+    let Some(revision) = revision else {
+        return Answer::Unavailable;
     };
     finish(app, id, revision, answer)
+}
+
+// Only an unauthorized resource response merits one forced exchange.
+// Never retry a failed token exchange or a workspace mismatch.
+fn with_token<T>(
+    service: Service,
+    mut prepare: impl FnMut(bool) -> std::result::Result<T, oauth::Error>,
+    mut call: impl FnMut(T) -> std::result::Result<Answer, oauth::Error>,
+) -> std::result::Result<Answer, oauth::Error> {
+    match call(prepare(false)?) {
+        Err(oauth::Error::Reconnect) if service == Service::Issues => call(prepare(true)?),
+        other => other,
+    }
 }
 
 fn finish(
@@ -404,13 +420,15 @@ pub(crate) async fn mail_retry(
 // Keep a retry row on an inconclusive service or storage failure. The
 // account is already disabled, so a slow service never blocks other reads.
 fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
-    let service = with_accounts(app, |book| Ok(book.find(id)?.service))?;
+    // Persist the disabled row before waiting on any network operation.
+    let Ok(service) = with_accounts(app, |book| book.persist_restriction(id)) else {
+        return Ok(());
+    };
     let _guard = match service {
         Service::Mail => None,
         Service::Issues => Some(RENEWAL.lock().map_err(|_| STORAGE)?),
     };
     let ready = with_accounts(app, |book| {
-        book.save_restrictions(id)?;
         book.save_renewal(id)?;
         let row = book.find(id)?;
         if !row.removing {
@@ -434,4 +452,47 @@ fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
         return Err("missing_sign_in");
     }
     Ok(())
+}
+
+#[test]
+fn a_tracker_unauthorized_response_gets_one_renewal_but_an_exchange_failure_gets_none() {
+    use oauth::Error;
+    let mut attempts = vec![];
+    let result = with_token(
+        Service::Issues,
+        |force| {
+            attempts.push(force);
+            Ok(force)
+        },
+        |fresh| {
+            if fresh {
+                Ok(Answer::Issues(vec![]))
+            } else {
+                Err(Error::Reconnect)
+            }
+        },
+    );
+    assert!(matches!(result, Ok(Answer::Issues(_))));
+    assert_eq!(attempts, [false, true]);
+    for (service, exchange_fails, expected) in [
+        (Service::Issues, false, 2),
+        (Service::Issues, true, 1),
+        (Service::Mail, false, 1),
+    ] {
+        let mut exchanges = 0;
+        let result = with_token(
+            service,
+            |_| {
+                exchanges += 1;
+                if exchange_fails {
+                    Err(Error::Reconnect)
+                } else {
+                    Ok(())
+                }
+            },
+            |()| Err(Error::Reconnect),
+        );
+        assert!(matches!(result, Err(Error::Reconnect)));
+        assert_eq!(exchanges, expected);
+    }
 }
