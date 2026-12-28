@@ -1,6 +1,6 @@
 import { CirclePlus, Globe, Plus, Smartphone, Sparkles } from "lucide-react";
 import { TerminalGlyph } from "@/components/agents/ProviderLogo";
-import { memo } from "react";
+import { memo, useRef } from "react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HoverMenuButton } from "@/components/ui/hover-menu-button";
 import { Kbd } from "@/components/ui/kbd";
@@ -30,12 +30,18 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 	triggerClassName?: string;
 }) {
 	const quickDispatchKeys = useShortcutKeys("quick-dispatch");
+	const openingTerminal = useRef(false);
 	return (
 		<HoverMenuButton
 			title={t("spaces.desktop.addTo", { name: desktop.name })}
 			icon={<Plus />}
 			triggerClassName={triggerClassName}
 			contentClassName={MENU_WIDTH_FITS_ITEMS_CLASS}
+			onCloseAutoFocus={(event) => {
+				// Restoring the trigger would cancel the new pane's input focus.
+				if (openingTerminal.current) event.preventDefault();
+				openingTerminal.current = false;
+			}}
 		>
 			{/* ⌘N's compose surface, reachable by pointer too (사용자 요청
 			    2026-08-31). Same name the shortcut list and the overlay use — a
@@ -59,7 +65,10 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 				<CirclePlus />
 				<span className="text-xs">{t("common.startNewAgent")}</span>
 			</DropdownMenuItem>
-			<DropdownMenuItem onSelect={() => onAddTerminal(desktop.id)}>
+			<DropdownMenuItem onSelect={() => {
+				openingTerminal.current = true;
+				onAddTerminal(desktop.id);
+			}}>
 				<TerminalGlyph className="size-3.5" />
 				<span className="text-xs">{t("common.openTerminal")}</span>
 			</DropdownMenuItem>
