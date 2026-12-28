@@ -245,6 +245,13 @@ pub(super) async fn tell_committed_target(
     committed: &AgentRuntimeTransitionRecordV1,
     launched_at_ms: i64,
 ) {
+    if committed.intent.starts_from_handover() {
+        // The queue owns the first input, including after a lost commit reply.
+        state
+            .compactions
+            .runtime_changed(&committed.intent.source.agent_id);
+        return;
+    }
     if committed.intent.moves_provider() {
         tell_moved_target(state, committed).await;
         return;
