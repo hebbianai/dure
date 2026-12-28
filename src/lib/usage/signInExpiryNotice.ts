@@ -13,6 +13,7 @@
 
 import { accountChoiceLabel, registryLoginChoices } from "@/lib/agents/agentAccountChoices";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { SIGN_IN_EXPIRES_SOON_MS } from "@/lib/usage/signedOutDetail";
 import type { AccountProfile, Provider } from "@/types";
 
@@ -162,6 +163,14 @@ export function nextSignInExpiryTriggerMs(
 		if (earliest === null || triggerAt < earliest) earliest = triggerAt;
 	}
 	return earliest;
+}
+
+/** Which computer Settings -> Accounts should open for `entries`: that
+ * computer when every named login lives on one computer, else this computer
+ * where the server selector reaches the others. */
+export function signInExpiryTargetServer(entries: readonly ExpiringSignInEntry[]): string {
+	const servers = new Set(entries.map((entry) => entry.backendProfileId));
+	return servers.size === 1 ? entries[0].backendProfileId : LOCAL_BACKEND_PROFILE;
 }
 
 /** Records `entries` as already announced and prunes expired records. */

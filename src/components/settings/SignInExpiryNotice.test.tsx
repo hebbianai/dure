@@ -83,7 +83,7 @@ describe("SignInExpiryNotice", () => {
 		});
 		expect(screen.getByText("work")).toBeTruthy();
 		expect(screen.getByText("personal")).toBeTruthy();
-		expect(screen.getByText("Sign-in ends tomorrow")).toBeTruthy();
+		expect(screen.getByText("tomorrow")).toBeTruthy();
 		expect(screen.queryByText("fresh")).toBeNull();
 
 		fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
@@ -118,12 +118,12 @@ describe("SignInExpiryNotice", () => {
 		await waitFor(() => {
 			expect(screen.getByText("Claude Code sign-in ending soon")).toBeTruthy();
 		});
-		fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+		fireEvent.click(screen.getByRole("button", { name: "Close" }));
 		expect(screen.queryByText("Claude Code sign-in ending soon")).toBeNull();
 		expect(mocks.openSettingsPage).not.toHaveBeenCalled();
 	});
 
-	it("names remote servers via backendProfileDisplayName and re-arms across 24h timer steps", async () => {
+	it("names remote servers via backendProfileDisplayName, opens that server when sole computer, and re-arms across 24h timer steps", async () => {
 		vi.useFakeTimers();
 		try {
 			const baseNow = Date.UTC(2026, 11, 28, 12, 0, 0);
@@ -231,6 +231,12 @@ describe("SignInExpiryNotice", () => {
 			});
 			expect(screen.getByText("Claude Code sign-in ending soon")).toBeTruthy();
 			expect(screen.getByText("ci-runner · Build Box")).toBeTruthy();
+			// All named logins live on box-1 -> Sign in again opens box-1 directly.
+			fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+			expect(mocks.openSettingsPage).toHaveBeenCalledWith("accounts", {
+				server: "box-1",
+				provider: "claude",
+			});
 		} finally {
 			vi.useRealTimers();
 		}

@@ -9,6 +9,7 @@ import {
 	SIGN_IN_EXPIRY_NOTICE_BUNDLE_MS,
 	SIGN_IN_EXPIRY_NOTICE_TRIGGER_MS,
 	selectSignInExpiryNotice,
+	signInExpiryTargetServer,
 	writeSeenSignInExpiries,
 } from "./signInExpiryNotice";
 
@@ -183,5 +184,16 @@ describe("seen storage round-trip and pruning", () => {
 			"local\0claude\0keep": NOW + DAY_MS,
 			"local\0claude\0gen-work": NOW + 2 * DAY_MS,
 		});
+	});
+});
+
+describe("signInExpiryTargetServer", () => {
+	it("opens that computer when every named login is on one server, else local", () => {
+		const remoteOne = entry("ci-1", 1, { backendProfileId: "box-1", serverName: "Build Box" });
+		const remoteTwo = entry("ci-2", 4, { backendProfileId: "box-1", serverName: "Build Box" });
+		const localOne = entry("work", 2);
+		expect(signInExpiryTargetServer([remoteOne, remoteTwo])).toBe("box-1");
+		expect(signInExpiryTargetServer([remoteOne, localOne])).toBe("local");
+		expect(signInExpiryTargetServer([localOne])).toBe("local");
 	});
 });

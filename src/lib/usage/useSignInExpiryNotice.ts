@@ -19,6 +19,7 @@ import {
 	type SignInExpiryNoticeBundle,
 	type SignInExpirySource,
 	selectSignInExpiryNotice,
+	signInExpiryTargetServer,
 	writeSeenSignInExpiries,
 } from "@/lib/usage/signInExpiryNotice";
 import { useStore } from "@/store";
@@ -162,7 +163,7 @@ export function useSignInExpiryNotice(enabled: boolean): SignInExpiryNoticeState
 			signIn() {
 				acknowledge(bundle.entries);
 				openSettingsPage("accounts", {
-					server: bundle.primary.backendProfileId,
+					server: signInExpiryTargetServer(bundle.entries),
 					provider: bundle.primary.provider,
 				});
 			},

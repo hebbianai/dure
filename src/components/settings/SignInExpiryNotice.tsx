@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import type { SignInExpiryNoticeBundle } from "@/lib/usage/signInExpiryNotice";
 import type { SignInExpiryNoticeState } from "@/lib/usage/useSignInExpiryNotice";
-import { accountSignInExpiryText } from "@/lib/usage/usageLabels";
+import { accountSignInExpiryDay } from "@/lib/usage/usageLabels";
 import { PROVIDERS } from "@/types";
 
 function SignInExpiryNoticeCard({
@@ -45,7 +45,7 @@ function SignInExpiryNoticeCard({
 									server: entry.serverName,
 								})
 							: entry.accountName;
-						const expiry = accountSignInExpiryText(entry.loginExpiresAtMs);
+						const expiry = accountSignInExpiryDay(entry.loginExpiresAtMs);
 						return (
 							<li
 								key={entry.key}
@@ -55,7 +55,15 @@ function SignInExpiryNoticeCard({
 									{label}
 								</span>
 								{expiry && (
-									<span className="shrink-0 text-status-warn">{expiry}</span>
+									<span
+										className={
+											expiry.isToday
+												? "shrink-0 text-status-warn"
+												: "shrink-0 text-muted-foreground"
+										}
+									>
+										{expiry.label}
+									</span>
 								)}
 							</li>
 						);
@@ -66,7 +74,7 @@ function SignInExpiryNoticeCard({
 						{t("agents.signIn.again")}
 					</Button>
 					<Button type="button" size="sm" variant="outline" onClick={onDismiss}>
-						{t("agents.update.notNow")}
+						{t("common.close")}
 					</Button>
 				</div>
 			</section>

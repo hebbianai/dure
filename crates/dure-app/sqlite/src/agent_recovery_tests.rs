@@ -954,13 +954,18 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
         send_delivery: None,
         agent_name_supplied: false,
     };
+    let saved_policy = store
+        .provider_recovery_policy(&policy().provider_id)
+        .await
+        .unwrap()
+        .unwrap();
     let launch_rooms = [
         room_with_expiry(b, 92.0, 160, None),
         room_with_expiry(c, 10.0, 160, Some(45)),
     ];
     let picked = store
         .best_launch_account(
-            &policy(),
+            &saved_policy,
             &dure_app::AgentExecutionProfileV1::ProviderDefault,
             &[],
             &launch_rooms,
@@ -982,7 +987,7 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
     ];
     let fallback = store
         .best_launch_account(
-            &policy(),
+            &saved_policy,
             &dure_app::AgentExecutionProfileV1::ProviderDefault,
             &[],
             &only_last_hour,
