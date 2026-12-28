@@ -1,11 +1,17 @@
-use super::*;
+use crate::observation::*;
+use dure_app::{
+    AgentExecutionProfileV1, ProviderOrganizationKindV1, ProviderOrganizationV1,
+    ProviderRecoverySignedOutV1,
+};
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK, CODEX_USAGE_CHECK,
+    ANTIGRAVITY_NOT_SIGNED_IN, ANTIGRAVITY_USAGE_CHECK, CLAUDE_STATUS_LINE_READINGS,
+    CLAUDE_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, CODEX_USAGE_CHECK,
     GROK_NOT_SIGNED_IN, GROK_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
     OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
     UsageSourceV1, UsageWindowV1,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use std::{fs, path::Path};
 
 const NOW_MS: i64 = 2_000_000_000_000;
 const NOW_S: i64 = NOW_MS / 1000;
@@ -37,7 +43,7 @@ fn window(used_percent: f64, resets_at_s: Option<i64>, captured_at_s: i64) -> Us
 #[test]
 fn account_switch_windows_match_launch_limits() {
     let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../../testdata/account-switch-limit.json")).unwrap();
+        serde_json::from_str(include_str!("../../../testdata/account-switch-limit.json")).unwrap();
     for row in cases {
         let home = tempfile::tempdir().unwrap();
         let provider = row["provider"].as_str().unwrap();
@@ -1044,10 +1050,15 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
         }),
     };
     let served: Value = serde_json::from_str(include_str!(
-        "../testdata/registered-login-observation-v1.json"
+        "../../testdata/registered-login-observation-v1.json"
     ))
     .unwrap();
     assert_eq!(serde_json::to_value(&login).unwrap(), served);
+}
+
+/// Claude Code's own `auth status --json` answer as a boolean.
+fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<bool> {
+    claude_auth_status_detail(output, observed_at_ms).map(ClaudeAuthStatus::is_signed_in)
 }
 
 #[test]
@@ -1111,6 +1122,11 @@ fn claude_auth_status_treats_a_logged_out_or_expired_login_as_signed_out() {
         status(json!({"loggedIn": true, "loginExpiresAt": "not a date"})),
         Some(true)
     );
+    let expired = ClaudeAuthStatus::Expired {
+        expired_at_ms: NOW_MS,
+    };
+    assert_eq!(expired.signed_out_detail().unwrap().since_ms, Some(NOW_MS));
+    assert_eq!(expired.login_expires_at_ms(), None);
     assert_eq!(status(json!({"authMethod": "none"})), None);
     assert_eq!(claude_auth_status(b"Not logged in", NOW_MS), None);
 }
@@ -1195,7 +1211,7 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
         login.launch_window(Some("opus")).unwrap().used_percent,
         100.0
     );
-    let mut limit = super::LaunchLimit {
+    let mut limit = LaunchLimit {
         window: "weekly",
         identity: Some(("model", "Fable".into())),
         scope: Some("Fable".into()),
@@ -1310,6 +1326,10 @@ fn the_limiting_window_is_the_fullest_the_check_reports() {
         login.limit_reading(),
         Some((Some(100.0), (NOW_S - 60) * 1000))
     );
+    assert_eq!(
+        login.week_left(None, NOW_MS),
+        Some((0, Some((NOW_S + 3000) * 1000)))
+    );
     assert_eq!(login.used_up_until(NOW_MS), Some((NOW_S + 3000) * 1000));
 }
 
@@ -1317,6 +1337,14 @@ fn the_limiting_window_is_the_fullest_the_check_reports() {
 /// credential and the provider's answer, for every pair of them.
 #[test]
 fn the_listing_shows_sign_in_from_the_stored_login_and_the_provider() {
+    let unknown = StoredLoginV1::default();
+    assert_eq!(listed_sign_in(unknown.present, None), None);
+    assert!(!unknown.covers_every_store);
+    assert_eq!(unknown.written_at_ms, None);
+    assert!(
+        !ProviderLoginObservationV1::default()
+            .allows_alternative(&AgentExecutionProfileV1::ProviderDefault)
+    );
     for (stored, status, listed) in [
         // A confirmed-missing credential is signed out, whatever the answer.
         (Some(false), None, Some(false)),
@@ -1771,6 +1799,15 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         json!(full.launch_limit(Some("gemini-4-neon"), NOW_MS)),
         json!({"window":"weekly","scope":"Gemini Models","resetsAtMs":(NOW_S + 7200) * 1000})
     );
+    assert_eq!(
+        full.launch_limit(Some("gemini-4-neon"), NOW_MS)
+            .unwrap()
+            .models()
+            .as_deref(),
+        Some("Gemini Models")
+    );
+    assert!(!full.group_has_room(Some("gemini-4-neon")));
+    assert!(full.group_has_room(Some("claude-sonnet-5")));
     assert!(full.launch_limit(Some("claude-sonnet-5"), NOW_MS).is_none());
     // A reset already passed is no wait; the group has room since.
     let passed = reading(vec![group("Gemini Models", "5h", 100.0, Some(NOW_S + 600))]);
@@ -1868,4 +1905,19 @@ fn grok_reads_the_default_plan_and_clears_signed_out_after_a_newer_login_file() 
     let signed_in_since = observe_default();
     assert_eq!(signed_in_since.signed_in, None);
     assert_eq!(signed_in_since.signed_out, None);
+}
+
+#[test]
+fn a_usage_check_stamp_tracks_the_arrival_and_removal_of_a_reading() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(ANTIGRAVITY_USAGE_CHECK);
+    let stamp = || UsageCheckStampV1::of(root.path(), "antigravity").unwrap();
+    let absent = stamp();
+    assert!(!absent.changed());
+    write(&file, &json!({}));
+    assert!(absent.changed());
+    let present = stamp();
+    assert!(!present.changed());
+    fs::remove_file(file).unwrap();
+    assert!(present.changed());
 }
