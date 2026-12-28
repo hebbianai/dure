@@ -496,15 +496,8 @@ impl PersistentConnection {
                 materials,
             } => {
                 let materials = materials.as_ref();
-                if has_ended(child)? {
-                    return Err(ssh_ended(
-                        child,
-                        *gateway,
-                        materials,
-                        "the SSH backend process exited",
-                    )
-                    .await);
-                }
+                // A complete reply can still be in the pipe after ssh exits.
+                // Consult its status only if the read ends without a frame.
                 match read_bounded_line(stdout).await {
                     Err(error)
                         if matches!(

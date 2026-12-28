@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::net::TcpListener;
 
 pub(super) async fn action(
@@ -23,11 +25,13 @@ pub(super) async fn action(
     })).await
 }
 
+#[cfg(unix)]
 async fn read(fixture: &Fixture, resource: &Value) -> Result<Value, BackendDispatchError> {
     let result = action(fixture,resource,json!({"kind":"evaluate","script":"({order:window.order??null,value:window.preloaded??null})"})).await?;
     Ok(result["result"]["response"]["data"]["result"].clone())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires the pinned native engine and Chromium paths"]
 async fn launch_init_scripts_execute_before_first_navigation_in_owned_and_shared_initialization() {

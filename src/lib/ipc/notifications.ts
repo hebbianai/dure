@@ -18,8 +18,10 @@ export const pushAgentNotification = (
 		eventId: string;
 		/** The phone's key for the agent, so a tap on the alert opens it. */
 		sessionId?: string;
-		/** The pending approval the alert's Allow once and Deny answer. */
+		/** The pending terminal approval. */
 		approval?: { attentionId: string; terminalEpoch: string };
+		/** A Chat permission in its interaction, instead of a terminal approval. */
+		chatApproval?: { interactionSessionId: string; requestId: string };
 	},
 	/** Not sent on: the desktop offers a reply only where it serves prompts. */
 	provider?: string,
