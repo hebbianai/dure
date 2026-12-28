@@ -223,6 +223,13 @@ where
                 });
                 projection.observe_turn_lifecycle(&turn_id, state, provider_turn.as_ref());
             }
+            if projection.unanswered.remove(&client_message_id) {
+                let accepted = accept_input(client_message_id.clone())?;
+                // A running turn is open again before what it goes on with,
+                // and an ended one has its end first.
+                let at = if running { 0 } else { mutations.len() };
+                mutations.insert(at, accepted);
+            }
             if running {
                 for mutation in &mutations {
                     if let AgentTimelineMutationV1::AppendText { fragment } = mutation {
@@ -531,9 +538,11 @@ where
     ) -> Result<CodexTimelineProjection, AgentProviderCommandErrorV1> {
         let mut rows = Vec::<AgentTimelineRowV1>::new();
         let mut live_text = Vec::<AgentTimelineLiveTextV1>::new();
+        let mut open_turn = None;
         let mut direction = AgentTimelineReadDirectionV1::Tail;
         let mut cursor = None;
         loop {
+            let newest = cursor.is_none();
             let read = self
                 .service
                 .read(&AgentTimelineReadRequestV1 {
@@ -551,6 +560,9 @@ where
                     "timeline epoch changed during history reconciliation",
                 ));
             };
+            if newest {
+                open_turn = page.active_turn;
+            }
             live_text.extend(page.live_text);
             rows.extend(page.rows.iter().cloned());
             if !page.has_more || page.rows.is_empty() {
@@ -561,9 +573,12 @@ where
         }
         rows.sort_by_key(|row| row.cursor.sequence);
         let mut projection = CodexTimelineProjection::default();
-        for row in &rows {
+        let lost = LostStarts::new(&rows);
+        // What Codex did with a lost start is still to be written.
+        for row in rows.iter().filter(|row| !lost.closed_by(row)) {
             projection.absorb_row(row);
         }
+        projection.unanswered = lost.unanswered(&rows, open_turn.as_ref());
         for live in &live_text {
             projection.absorb_live_text(live);
         }

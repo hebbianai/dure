@@ -2547,6 +2547,12 @@ CREATE TABLE IF NOT EXISTS agent_context_actions (
 );
 
 -- step 111 -> 112 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
+    outcome_id TEXT PRIMARY KEY NOT NULL,
+    message_id TEXT NOT NULL
+);
+
+-- step 112 -> 113 (oldest reader 53, oldest writer 53)
 CREATE INDEX IF NOT EXISTS agent_runtime_closes_completed_removal_idx ON agent_runtime_closes (agent_id) WHERE CASE WHEN json_valid(removal_json) THEN json_extract(removal_json, '$.completedAtMs') END IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agents_given_name_idx ON agents (agent_id, given_name) WHERE given_name IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agent_spawn_receipts_state_agent_name_idx ON agent_spawn_receipts (state, planned_agent_id, planned_agent_name);

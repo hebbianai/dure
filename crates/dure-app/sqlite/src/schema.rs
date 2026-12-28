@@ -2279,6 +2279,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_CHILD_RUNS,
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
+    crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES,
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[0],
@@ -4287,14 +4288,28 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             111 => {
-                // Indexes for occupied-name reads, given-name lookups and
-                // message-progress lookups (#4890). Purely additive.
+                // Durable per-outcome link for coalesced terminal child-ending
+                // Messages (#4626).
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     111,
                     112,
+                    &[crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES],
+                    "migrate_v111_to_v112",
+                )
+                .await?;
+            }
+            112 => {
+                // Indexes for occupied-name reads, given-name lookups and
+                // message-progress lookups (#4890). Purely additive.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    112,
+                    113,
                     &[
                         crate::agent_runtime_removal::CREATE_COMPLETED_REMOVAL_INDEX,
                         crate::agent_names::CREATE_GIVEN_NAME_INDEX,
@@ -4302,7 +4317,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
                         crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
                     ],
-                    "migrate_v111_to_v112",
+                    "migrate_v112_to_v113",
                 )
                 .await?;
             }
