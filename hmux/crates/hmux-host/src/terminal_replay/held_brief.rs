@@ -88,9 +88,9 @@ impl TerminalReplay {
         now: Instant,
     ) -> FreshPromptHold {
         match self.held_fresh_prompt {
-            // Without a runtime projection nobody could hear that we let
-            // go. Refuse at the sender's deadline so its inbox can take over.
-            None if self.agent_runtime_state.is_none()
+            // A launcher can have a private state before its first report.
+            // Only a published projection can tell the sender we let go.
+            None if self.agent_runtime_state().is_none()
                 && (self.launch_provider == Some(AgentProvider::Gemini) || self.is_gemini()) =>
             {
                 FreshPromptHold::Unavailable

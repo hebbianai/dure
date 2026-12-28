@@ -1696,6 +1696,17 @@ impl TerminalReplay {
     /// The admission of a prompt that no input of the person's holds back:
     /// it goes to the conversation and the provider state the Host knows.
     fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
+        if target.started_by_report() && self.launch_conversation_in_doubt && self.is_gemini() {
+            return AgentPromptAdmission::Refused;
+        }
+        // Gemini removes its input prompt while loading history, even
+        // for a brief whose authority comes from the process alone.
+        if target.is_fresh()
+            && (target.started_by_report() || self.is_gemini())
+            && self.startup_editor_pending()
+        {
+            return AgentPromptAdmission::Pending;
+        }
         // A launch may seed a resumed conversation (for example after an
         // account change). It is still the first typed prompt. Never bypass
         // a provider's own identity or a change of conversation.
@@ -1731,12 +1742,6 @@ impl TerminalReplay {
             }
         }
         if target.started_by_report() {
-            if self.launch_conversation_in_doubt && self.is_gemini() {
-                return AgentPromptAdmission::Refused;
-            }
-            if self.startup_editor_pending() {
-                return AgentPromptAdmission::Pending;
-            }
             // With hooks disabled, a matching process and a settled editor
             // admit only the first brief. A seeded resume has the same
             // authority as a new launch until the provider speaks for itself.

@@ -529,8 +529,11 @@ pub(super) struct LineView {
     /// by about 100 ms. Require a settled editor for the first brief
     /// while waiting for the launch layout to become clear.
     gemini_start: SteadyLooks,
-    /// Neither startup grace counts time on a blank screen.
+    /// Time with a nonblank, unrecognized layout, excluding the spinner.
     pub(super) gemini_drawn: SteadyLooks,
+    /// A finished redraw can take the editor away between Ready and the
+    /// first write. Keep the current frame's decision for the writer.
+    pub(super) gemini_brief_pending: bool,
     prompt: KnownPrompt,
     anchor: Option<LineAnchor>,
     last_key: Option<Instant>,
@@ -951,37 +954,44 @@ pub(super) struct GeminiResume {
 
 // A PTY read can contain the entire spinner and its replacement. Give
 // slow starts five editor settling intervals to show the transition, then
-// use the usual start checks. No time on a blank screen counts.
+// use the usual start checks. Neither a blank screen nor a live spinner
+// counts toward the grace.
 const GEMINI_RESUME_GRACE: Duration = Duration::from_secs(5);
 
 impl super::TerminalReplay {
     pub(super) fn gemini_resume_pending(&mut self, screen: &str, now: Instant) -> bool {
-        let Some(resume) = &mut self.gemini_resume else {
+        if self.gemini_resume.is_none() && !screen.contains(" Resuming session...") {
             return false;
-        };
+        }
         let rows: Vec<_> = screen.lines().map(str::trim).collect();
         let prompt = rows
             .windows(2)
             .any(|pair| gemini_input_prompt(pair[0], pair[1]));
         // A spinner quoted in restored history above a prompt is not live.
-        let started = !resume.saw_spinner
-            && !prompt
+        if !prompt
             && rows.iter().any(|row| {
                 row.strip_prefix(|c| matches!(c, '\u{2800}'..='\u{28ff}'))
                     == Some(" Resuming session...")
-            });
-        if started {
+            })
+        {
+            let resume = self.gemini_resume.get_or_insert_default();
             resume.saw_spinner = true;
             resume.drawn = SteadyLooks::default();
+            self.line_view.gemini_drawn = SteadyLooks::default();
+            self.held_brief_start_moved(now);
+            return true;
+        }
+        let Some(resume) = &mut self.gemini_resume else {
+            return false;
+        };
+        // Once the missed-spinner grace admitted the editor, a later
+        // dialog need not pay it again. A real spinner still wins above.
+        if !resume.saw_spinner && self.provider_start == super::ProviderStart::Ready {
+            return false;
         }
         let overdue = resume
             .drawn
             .seen_for(!screen.trim().is_empty(), GEMINI_RESUME_GRACE, now);
-        if started {
-            // A question can have held the brief for longer than its grace.
-            self.held_brief_start_moved(now);
-            return true;
-        }
         // Ink commits the transcript separately from the composer. Wait
         // through both that gap and the startup hooks still running over it.
         !overdue

@@ -1935,6 +1935,7 @@ impl TerminalReplay {
             // Even after Ready the next frame may be opening a dialog
             // between admission and the writer checking again.
             return self.synchronized_update.is_open()
+                || self.line_view.gemini_brief_pending
                 || (self.provider_start != ProviderStart::Ready
                     && (self.gemini_resume.is_some()
                         || !self.line_view.gemini_editor_settled(Instant::now())
@@ -1949,15 +1950,12 @@ impl TerminalReplay {
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {
         if self.is_gemini() {
             if self.synchronized_update.is_open()
-                || (self.provider_start == ProviderStart::Ready && self.held_fresh_prompt.is_none())
+                || (self.provider_start == ProviderStart::Ready && self.fresh_agent_prompt_consumed)
             {
                 return;
             }
             let question = self.gemini_start_question();
             self.follow_held_brief_question(question, now);
-            if self.provider_start == ProviderStart::Ready {
-                return;
-            }
             let empty = !question && self.at_available_gemini_editor();
             let settled = self.line_view.observe_gemini_start(empty, now);
             // Time spent answering a question cannot settle the layout
@@ -1967,7 +1965,7 @@ impl TerminalReplay {
             } else {
                 self.screen_contents()
             };
-            let drawn = !screen.trim().is_empty();
+            let drawn = !empty && !screen.trim().is_empty();
             let overdue = match self.provider_start {
                 ProviderStart::Unreported => {
                     self.start_held()
@@ -1983,12 +1981,18 @@ impl TerminalReplay {
                         .seen_for(drawn, GEMINI_START_GRACE, now)
                         && now.saturating_duration_since(reported) >= GEMINI_START_GRACE
                 }
-                ProviderStart::Ready => false,
+                ProviderStart::Ready => {
+                    self.line_view
+                        .gemini_drawn
+                        .seen_for(drawn, GEMINI_START_GRACE, now)
+                }
             };
-            if self.gemini_resume_pending(&screen, now) || question {
+            self.line_view.gemini_brief_pending =
+                self.gemini_resume_pending(&screen, now) || (!empty && !overdue);
+            if self.provider_start == ProviderStart::Ready || self.line_view.gemini_brief_pending {
                 return;
             }
-            if (settled || (!empty && overdue)) && !self.gemini_holds_input() {
+            if (settled || !empty) && !self.gemini_holds_input() {
                 self.start_hold.end();
                 self.finish_provider_start(false);
             }

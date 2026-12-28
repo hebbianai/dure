@@ -987,6 +987,164 @@ fn a_resume_waits_past_the_first_editor_with_or_without_session_start() {
     }
 }
 
+fn check_slow_resume(reported: bool) {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    if reported {
+        report_resume(&mut replay);
+    }
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    replay.ingest_output_at(&empty(), start).unwrap();
+    let spinner = start + Duration::from_secs(1);
+    replay
+        .ingest_output_at(resuming().as_bytes(), spinner)
+        .unwrap();
+    let loaded = spinner + Duration::from_secs(20);
+    replay.follow_startup_editor(loaded);
+    assert!(replay.startup_editor_pending());
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+
+    // Even a finished frame of history is not yet the composer.
+    let history = format!("{CLEAR_HISTORY}\x1b[?2026h{RESTORED}\r\n\x1b[?2026l");
+    replay.ingest_output_at(history.as_bytes(), loaded).unwrap();
+    let editor = loaded + Duration::from_millis(4999);
+    replay.follow_startup_editor(editor);
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.ingest_output_at(&empty(), editor).unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.follow_startup_editor(editor + Duration::from_secs(1));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+}
+
+#[test]
+fn session_start_cannot_admit_a_brief_over_a_twenty_second_resume_spinner() {
+    check_slow_resume(true);
+}
+
+#[test]
+fn a_silent_launch_waits_through_a_twenty_second_resume_spinner() {
+    check_slow_resume(false);
+}
+
+#[test]
+fn a_late_spinner_between_ready_and_the_write_takes_the_editor_away() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    report_resume(&mut replay);
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    replay.ingest_output_at(&empty(), start).unwrap();
+    let ready = start + Duration::from_secs(5);
+    replay.follow_startup_editor(ready);
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    replay
+        .ingest_output_at(resuming().as_bytes(), ready)
+        .unwrap();
+    replay.follow_startup_editor(ready + LATER);
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay
+        .ingest_output_at(CLEAR_HISTORY.as_bytes(), ready + LATER)
+        .unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.ingest_output_at(&empty(), ready + LATER).unwrap();
+    replay.follow_startup_editor(ready + LATER + Duration::from_secs(1));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+}
+
+#[test]
+fn a_resume_without_a_launch_id_still_cannot_type_over_the_spinner() {
+    let mut replay = ready("gemini");
+    draws(&mut replay, resuming().as_bytes());
+    replay.follow_startup_editor(Instant::now() + LATER);
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_none()
+    );
+}
+
+#[test]
+fn a_brief_admitted_by_process_alone_still_needs_the_gemini_prompt() {
+    let mut replay = with_gemini_process(
+        TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap(),
+    );
+    let target = process_observed_fresh_agent_prompt_target("gemini");
+    draws(&mut replay, resuming().as_bytes());
+    replay.follow_startup_editor(Instant::now() + LATER);
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    draws(&mut replay, &empty());
+    replay.follow_startup_editor(Instant::now() + Duration::from_secs(1));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+}
+
+#[test]
+fn the_unknown_layout_grace_can_start_again_after_a_slow_resume() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    report_resume(&mut replay);
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    replay
+        .ingest_output_at(resuming().as_bytes(), start)
+        .unwrap();
+    let gone = start + LATER;
+    // The clear and the next drawing can share a PTY read.
+    let layout = format!("{CLEAR_HISTORY}{NOTICE}");
+    replay.ingest_output_at(layout.as_bytes(), gone).unwrap();
+    replay.follow_startup_editor(gone + Duration::from_millis(4999));
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.follow_startup_editor(gone + Duration::from_secs(5));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+}
+
+#[test]
+fn time_on_the_spinner_does_not_settle_an_alternate_prompt() {
+    for (reported, seconds) in [(true, 2), (false, 10)] {
+        for (layout, prompt) in alternate_prompts() {
+            let mut replay = silent_launch();
+            seed_resume(&mut replay);
+            if reported {
+                report_resume(&mut replay);
+            }
+            let target = fresh_agent_prompt_target();
+            let start = Instant::now();
+            replay
+                .ingest_output_at(resuming().as_bytes(), start)
+                .unwrap();
+            let shown = start + LATER;
+            replay.ingest_output_at(&prompt, shown).unwrap();
+            let due = shown + Duration::from_secs(seconds);
+            replay.follow_startup_editor(due - Duration::from_millis(1));
+            assert!(replay.prepare_agent_prompt(&target).is_none(), "{layout}");
+            replay.follow_startup_editor(due);
+            assert!(replay.prepare_agent_prompt(&target).is_some(), "{layout}");
+        }
+    }
+}
+
+#[test]
+fn a_blank_replacing_the_ready_editor_cannot_take_a_brief() {
+    let mut replay = ready("gemini");
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    replay.ingest_output_at(&empty(), start).unwrap();
+    let ready = start + Duration::from_secs(1);
+    replay.follow_startup_editor(ready);
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    replay
+        .ingest_output_at(CLEAR_HISTORY.as_bytes(), ready)
+        .unwrap();
+    replay.follow_startup_editor(ready + LATER);
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay
+        .ingest_output_at(NOTICE.as_bytes(), ready + LATER)
+        .unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.follow_startup_editor(ready + LATER + Duration::from_secs(2));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+}
+
 #[test]
 fn a_resumed_editor_settles_after_the_startup_hooks_leave() {
     let mut replay = silent_launch();
@@ -1287,6 +1445,36 @@ fn an_unidentified_launcher_without_hooks_cannot_publish_a_gemini_hold() {
             hold
         );
     }
+}
+
+#[test]
+fn a_managed_gemini_launch_cannot_hold_a_brief_until_it_can_publish_the_outcome() {
+    let mut replay =
+        TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::managed_launch(
+            AgentProvider::Gemini,
+        ))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    let key = AgentPromptKey::of(ONE.as_bytes());
+    assert!(replay.has_agent_runtime_state());
+    assert!(replay.agent_runtime_state().is_none());
+    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Unavailable);
+    assert!(!replay.fresh_prompt_on_its_way(Instant::now()));
+
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(replay.agent_runtime_state().is_some());
+    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Started);
 }
 
 #[test]
