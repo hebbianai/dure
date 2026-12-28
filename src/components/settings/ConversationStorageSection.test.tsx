@@ -526,7 +526,9 @@ describe("ConversationStorageSection", () => {
 			),
 		).toBeTruthy();
 		expect(
-			screen.getByText("Stopped early with 3 old conversations left."),
+			screen.getByText(
+				"Stopped before the end, with 3 old conversations left. Remove old again to go on.",
+			),
 		).toBeTruthy();
 	});
 
@@ -555,7 +557,7 @@ describe("ConversationStorageSection", () => {
 
 		expect(
 			await screen.findByText(
-				"Dure couldn't check every running terminal, so nothing was removed.",
+				"Dure couldn't check every running terminal, so nothing was removed. Try again in a moment.",
 			),
 		).toBeTruthy();
 		expect(screen.queryByText(/in use or changed recently/)).toBeNull();
