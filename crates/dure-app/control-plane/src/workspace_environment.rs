@@ -4,6 +4,7 @@ mod process;
 mod recipe;
 mod store;
 
+use hebbian_bounded_process::command_shell::{self, Shell};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -73,6 +74,18 @@ fn dispatch(
     generation: &str,
     body: &Value,
 ) -> Result<Value, recipe::RecipeError> {
+    dispatch_with_shell(root, scope, generation, body, |project| {
+        command_shell::resolve(project, "/bin/bash")
+    })
+}
+
+fn dispatch_with_shell(
+    root: &Path,
+    scope: &str,
+    generation: &str,
+    body: &Value,
+    resolve: impl FnOnce(&Path) -> Option<Shell>,
+) -> Result<Value, recipe::RecipeError> {
     let mut fields = body
         .as_object()
         .cloned()
@@ -83,6 +96,20 @@ fn dispatch(
     let action: Action = serde_json::from_value(Value::Object(fields))
         .map_err(|_| recipe::RecipeError::code("environment_request_invalid"))?;
     let store = Store::open(root)?;
+    let start = |record: Record, operation: String, lock: store::StoreLock| {
+        // Refuse before admitting the operation. There is nothing to compensate.
+        let shell = resolve(&record.project_path).ok_or("environment_git_for_windows_missing")?;
+        store.write(&record)?;
+        let response = json!({ "schemaVersion": 1, "environment": projection(&record) });
+        tokio::spawn(process::execute(
+            store.clone(),
+            record,
+            operation,
+            lock.into_operation(),
+            shell,
+        ));
+        Ok(response)
+    };
     match action {
         Action::Recipes { project_path } => {
             let root = recipe::project_root(&project_path)?;
@@ -182,15 +209,7 @@ fn dispatch(
                 created_at_ms: time,
                 updated_at_ms: time,
             };
-            store.write(&record)?;
-            let response = json!({ "schemaVersion": 1, "environment": projection(&record) });
-            tokio::spawn(process::execute(
-                store,
-                record,
-                "create".into(),
-                lock.into_operation(),
-            ));
-            Ok(response)
+            start(record, "create".into(), lock)
         }
         Action::Transition {
             id,
@@ -243,15 +262,7 @@ fn dispatch(
             record.error = None;
             record.revision += 1;
             record.updated_at_ms = now_ms().map_err(|_| "environment_clock_unavailable")?;
-            store.write(&record)?;
-            let response = json!({ "schemaVersion": 1, "environment": projection(&record) });
-            tokio::spawn(process::execute(
-                store,
-                record,
-                operation,
-                lock.into_operation(),
-            ));
-            Ok(response)
+            start(record, operation, lock)
         }
     }
 }

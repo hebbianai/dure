@@ -1,10 +1,8 @@
 use super::*;
 use std::fs;
-#[cfg(unix)]
 use std::time::Duration;
 use tempfile::TempDir;
 
-#[cfg(unix)]
 #[tokio::test]
 async fn independent_backend_scopes_do_not_share_provider_resource_names() {
     let first = Fixture::new(&success_script(), "true");
@@ -56,7 +54,6 @@ if [ "$status" != 0 ]; then exit "$status"; fi
     assert_eq!(record["status"], "running", "{record}");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn captured_cleanup_survives_source_project_removal() {
     let fixture = Fixture::new("true", "true");
@@ -88,7 +85,6 @@ async fn captured_cleanup_survives_source_project_removal() {
 }
 
 struct Fixture {
-    #[cfg(unix)]
     root: TempDir,
     project: TempDir,
 }
@@ -96,7 +92,6 @@ struct Fixture {
 impl Fixture {
     fn new(create: &str, destroy: &str) -> Self {
         let fixture = Self {
-            #[cfg(unix)]
             root: tempfile::tempdir().unwrap(),
             project: tempfile::tempdir().unwrap(),
         };
@@ -124,7 +119,6 @@ impl Fixture {
         fixture
     }
 
-    #[cfg(unix)]
     fn call(&self, mut body: Value) -> Result<Value, &'static str> {
         body["schemaVersion"] = json!(1);
         dispatch(
@@ -136,7 +130,6 @@ impl Fixture {
         .map_err(|error| error.code)
     }
 
-    #[cfg(unix)]
     fn create_request(&self, key: &str) -> Value {
         let recipes = self
             .call(json!({"action":"recipes","projectPath":self.project.path()}))
@@ -145,7 +138,6 @@ impl Fixture {
             "recipeDigest":recipes["recipes"][0]["digest"],"name":"Workspace","idempotencyKey":key})
     }
 
-    #[cfg(unix)]
     async fn settled(&self, id: &str) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -169,7 +161,6 @@ impl Fixture {
         .unwrap()
     }
 
-    #[cfg(unix)]
     async fn call_when_available(&self, body: Value) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -184,7 +175,6 @@ impl Fixture {
         .unwrap()
     }
 
-    #[cfg(unix)]
     fn transition(
         &self,
         record: &Value,
@@ -208,7 +198,6 @@ fn success_script() -> String {
     format!("printf '%s\\n' '{}'", result())
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn lifecycle_is_durable_idempotent_and_keeps_the_captured_cleanup() {
     let create = format!(
@@ -253,7 +242,6 @@ async fn lifecycle_is_durable_idempotent_and_keeps_the_captured_cleanup() {
     assert!(fixture.transition(&resumed, "destroy", "delete").is_ok());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn malformed_create_compensates_using_preallocated_id() {
     let fixture = Fixture::new(
@@ -268,7 +256,6 @@ async fn malformed_create_compensates_using_preallocated_id() {
     assert!(!fixture.project.path().join(id).exists());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn failed_cleanup_is_retained_and_can_be_retried() {
     let fixture = Fixture::new(
@@ -285,7 +272,6 @@ async fn failed_cleanup_is_retained_and_can_be_retried() {
     assert!(!fixture.project.path().join("resource").exists());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn changed_recipe_or_conflicting_request_never_provisions() {
     let fixture = Fixture::new(&success_script(), "true");
@@ -306,7 +292,6 @@ async fn changed_recipe_or_conflicting_request_never_provisions() {
         .await;
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn lock_prevents_recovery_of_live_operations_and_released_lock_recovers() {
     let fixture = Fixture::new(&success_script(), "true");
@@ -488,4 +473,56 @@ fn released_lock_is_not_extended_by_a_child_forked_before_exec() {
         libc::waitpid(child, std::ptr::null_mut(), 0);
     }
     assert_eq!(relocked, Ok(()));
+}
+
+#[test]
+fn missing_git_refuses_create_before_recording_or_running_cleanup() {
+    let fixture = Fixture::new("touch created", "touch destroyed");
+    let mut body = fixture.create_request("no-shell");
+    body["schemaVersion"] = json!(1);
+    let root = fixture.root.path();
+    let error = dispatch_with_shell(root, "scope", "generation", &body, |_| None).unwrap_err();
+    assert_eq!(error.code, "environment_git_for_windows_missing");
+    assert!(Store::open(root).unwrap().list().unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn git_bash_limits_provider_output_and_keeps_diagnostics_private() {
+    for (script, error) in [
+        ("printf secret >&2; exit 27", "environment_create_exit_27"),
+        ("yes secret", "environment_create_output_limit"),
+    ] {
+        let fixture = Fixture::new(script, "true");
+        let started = fixture.call(fixture.create_request("limited")).unwrap();
+        let record = fixture
+            .settled(started["environment"]["id"].as_str().unwrap())
+            .await;
+        assert_eq!(record["error"], error);
+        assert!(!record.to_string().contains("secret"));
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn operation_stays_locked_while_git_bash_runs() {
+    let script = format!(
+        "touch ready\nfor i in {{1..80}}; do test -f finish && break; sleep 0.1; done\n{}",
+        success_script()
+    );
+    let fixture = Fixture::new(&script, "true");
+    let started = fixture.call(fixture.create_request("locked")).unwrap();
+    let id = started["environment"]["id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fixture.project.path().join("ready").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let store = Store::open(fixture.root.path()).unwrap();
+    assert_eq!(store.lock(id).err(), Some("environment_busy"));
+    fs::write(fixture.project.path().join("finish"), "").unwrap();
+    assert_eq!(fixture.settled(id).await["status"], "running");
+    assert!(store.lock(id).is_ok());
 }
