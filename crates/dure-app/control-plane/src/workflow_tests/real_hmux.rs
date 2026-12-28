@@ -25,8 +25,7 @@ impl RealHmux {
         // exact Host generation, including when a test panics during launch.
         let root = root.keep();
         let discovery = root.join("real-runtime-discovery");
-        fs::create_dir(&discovery).unwrap();
-        fs::set_permissions(&discovery, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&discovery).unwrap();
         state.hmux_identity = resolve_hmux_toolchain_identity(&cli, &runtime, &discovery).unwrap();
         state.runtime_adapters = Arc::new(runtime_extension::local_hmux_runtime_registry(
             state.hmux_identity.clone(),

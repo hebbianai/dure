@@ -1,8 +1,6 @@
 use super::*;
 
-pub(super) async fn accepted(listener: &LocalListener) -> LocalStream {
-    listener.accept().await.unwrap().check().await.unwrap()
-}
+use crate::fixture_stream::accepted;
 
 #[test]
 fn only_known_driver_codes_can_reach_the_launch_detail() {
@@ -133,8 +131,8 @@ async fn initialized_client(endpoint: &Path) -> Socket {
 #[tokio::test]
 async fn abandoned_queued_handshake_preserves_provider_and_next_ui_connection() {
     let directory = tempfile::tempdir().unwrap();
-    let upstream_path = directory.path().join("upstream.sock");
-    let endpoint = directory.path().join("app.sock");
+    let upstream_path = crate::fixture_stream::endpoint(directory.path(), "upstream.sock");
+    let endpoint = crate::fixture_stream::endpoint(directory.path(), "app.sock");
     let listener = bind_endpoint(&upstream_path).unwrap();
     let server = tokio::spawn(async move {
         let stream = accepted(&listener).await;
@@ -223,8 +221,8 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
 
     const WORDS: usize = 2000;
     let directory = tempfile::tempdir().unwrap();
-    let upstream_path = directory.path().join("upstream.sock");
-    let endpoint = directory.path().join("app.sock");
+    let upstream_path = crate::fixture_stream::endpoint(directory.path(), "upstream.sock");
+    let endpoint = crate::fixture_stream::endpoint(directory.path(), "app.sock");
     let listener = bind_endpoint(&upstream_path).unwrap();
     let server = tokio::spawn(async move {
         let stream = accepted(&listener).await;
@@ -335,8 +333,8 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
     use crate::json_rpc_socket_client::JsonRpcSocketClient;
 
     let directory = tempfile::tempdir().unwrap();
-    let upstream_path = directory.path().join("upstream.sock");
-    let endpoint = directory.path().join("app.sock");
+    let upstream_path = crate::fixture_stream::endpoint(directory.path(), "upstream.sock");
+    let endpoint = crate::fixture_stream::endpoint(directory.path(), "app.sock");
     let listener = bind_endpoint(&upstream_path).unwrap();
     let (refused, mut refusal) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
@@ -465,8 +463,8 @@ async fn a_large_message_under_the_limit_passes_through_the_driver_intact() {
 
     const LARGE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
     let directory = tempfile::tempdir().unwrap();
-    let upstream_path = directory.path().join("upstream.sock");
-    let endpoint = directory.path().join("app.sock");
+    let upstream_path = crate::fixture_stream::endpoint(directory.path(), "upstream.sock");
+    let endpoint = crate::fixture_stream::endpoint(directory.path(), "app.sock");
     let listener = bind_endpoint(&upstream_path).unwrap();
     let expected = "a".repeat(LARGE_PAYLOAD_BYTES);
     let server_payload = expected.clone();
@@ -562,8 +560,8 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
     use crate::timeline_bridge_test_support::conversation_fixture;
 
     let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-    let upstream_path = temporary.path().join("upstream.sock");
-    let endpoint = temporary.path().join("app.sock");
+    let upstream_path = crate::fixture_stream::endpoint(temporary.path(), "upstream.sock");
+    let endpoint = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
     let cwd = temporary.path().to_string_lossy().into_owned();
     let asked = Arc::new(Mutex::new(Vec::<String>::new()));
     let refusing = Arc::new(AtomicBool::new(false));
