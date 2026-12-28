@@ -414,6 +414,42 @@ mod tests {
         }
     }
 
+    /// Bare text can be an option, a file or a one-shot question. Every
+    /// message here is one of those to at least one of these providers.
+    #[test]
+    fn an_accepted_message_stands_where_its_provider_reads_a_first_message() {
+        for prompt in ["fix 'this' now", "-v", "@README.md explain", "install"] {
+            let named = |flag: &str| {
+                if prompt.starts_with('-') {
+                    vec![format!("{flag}={prompt}")]
+                } else {
+                    vec![flag.to_owned(), prompt.to_owned()]
+                }
+            };
+            let mut expected = vec![
+                ("codex", vec!["--".to_owned(), prompt.to_owned()]),
+                ("gemini", named("--prompt-interactive")),
+            ];
+            if cfg!(windows) {
+                expected.push(("qwen-code", named("--prompt-interactive")));
+                expected.push(("pi", vec![format!("\n{prompt}")]));
+            }
+            for (provider, last) in expected {
+                let mode = PermissionMode::Default;
+                let fresh = fresh_command(provider, mode).unwrap();
+                assert!(reviewed_command_accepts_launch_prompt(
+                    provider, mode, None, &fresh, prompt
+                ));
+                let (command, prefix) =
+                    negotiated_command(provider, mode, None, prompt, None).unwrap();
+                assert!(prefix.is_empty());
+                let mut words = crate::shell_words::split(&fresh).unwrap();
+                words.extend(last);
+                assert_eq!(crate::shell_words::split(&command).unwrap(), words);
+            }
+        }
+    }
+
     #[test]
     fn instructions_replace_the_empty_input_on_exact_resume() {
         let private = dure_provider_adapter::ManagedInput::for_provider("goose").unwrap();
