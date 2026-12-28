@@ -1128,6 +1128,7 @@ async fn a_terminal_parents_own_stop_via_session_claim_is_quiet_under_all() {
     )
     .await;
     let (context, _) = prepare_exact_session_run(&state).await;
+    let before = worker_read(&state, &context, "read-before", &json!(0), 128, None).await;
     let (child, _repository) = spawn_linked_child(&state).await;
     let agent = &child.plan.agent_id;
     finish_chat_turn(&mut state, agent).await;
@@ -1156,8 +1157,16 @@ async fn a_terminal_parents_own_stop_via_session_claim_is_quiet_under_all() {
         .await
         .unwrap();
     assert_eq!(wakes.requests().len(), 0);
-    let after = worker_read(&state, &context, "read-stop", &json!(0), 128, None).await;
-    assert_eq!(after["events"].as_array().unwrap().len(), 0);
+    let after = worker_read(
+        &state,
+        &context,
+        "read-stop",
+        &before["nextCursor"],
+        128,
+        None,
+    )
+    .await;
+    assert_eq!(after["events"], json!([]));
 }
 
 /// Both `agent_runtime.remove` and `dispatch.stop.apply` accept `caller` and
