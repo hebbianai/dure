@@ -656,6 +656,9 @@ pub struct AgentRecoveryWaitV1 {
     /// Why the turn was cut off, where the conversation itself says so.
     #[serde(skip)]
     pub fault_cause: Option<crate::AgentPassingFaultCauseV1>,
+    /// The failure a terminal agent waits after.
+    #[serde(skip)]
+    pub native_failure: Option<AgentNativeTurnFailureV1>,
 }
 
 /// A native terminal Agent whose recovery moves it to another account if

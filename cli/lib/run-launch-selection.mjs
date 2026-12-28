@@ -10,8 +10,19 @@ export function hasLaunchSelection(opts) {
   return opts.model !== undefined || opts.effort !== undefined;
 }
 
+/** What is wrong with a given --model or --effort, or null: neither is a
+ * value a provider can be passed. */
+export function launchSelectionProblem(opts) {
+  if (opts.model !== undefined && !isProviderModelSelection(opts.model)) {
+    return "--model takes a model's name: it begins with a letter or digit, then letters, digits and . _ [ ] / : - without spaces, at most 256 characters.";
+  }
+  if (opts.effort !== undefined && !isProviderEffortSelection(opts.effort)) {
+    return "--effort takes one word: it begins with a letter or digit, then letters, digits and . _ - without spaces, at most 64 characters.";
+  }
+  return null;
+}
+
 /** Whether a given --model or --effort is not a value a provider can be passed. */
 export function invalidLaunchSelection(opts) {
-  return (opts.model !== undefined && !isProviderModelSelection(opts.model)) ||
-    (opts.effort !== undefined && !isProviderEffortSelection(opts.effort));
+  return launchSelectionProblem(opts) !== null;
 }
