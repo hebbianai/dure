@@ -183,12 +183,13 @@ fn write_once_admitted(
             Some(InputTransactionOutcome::NotWritten(
                 OperationReceiptReason::AgentRuntimeChanged,
             )) => {}
-            // The last two are a question's answers, which no held brief is.
+            // The last three are question answers or a limit-menu dismiss, which no held brief is.
             Some(
                 InputTransactionOutcome::Written
                 | InputTransactionOutcome::Failed(_)
                 | InputTransactionOutcome::HandedOver
-                | InputTransactionOutcome::AnswersRefused(_),
+                | InputTransactionOutcome::AnswersRefused(_)
+                | InputTransactionOutcome::LimitMenuRefused(_),
             ) => {
                 return HoldEnd::Over;
             }
