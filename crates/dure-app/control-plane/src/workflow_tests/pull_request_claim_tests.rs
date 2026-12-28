@@ -98,6 +98,31 @@ impl Fixture {
             .unwrap();
     }
 
+    async fn rebind(&self) {
+        let agent = AgentIdV1::new("coordinator-1").unwrap();
+        let mut binding = self
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent)
+            .await
+            .unwrap()
+            .unwrap();
+        binding.binding.session_id = "after".into();
+        binding.binding.binding_generation += 1;
+        binding.terminal_epoch = "after".into();
+        self.state
+            .store
+            .upsert_agent_checkpoint_binding_authority(&binding)
+            .await
+            .unwrap();
+    }
+
+    async fn remove_agent(&self, agent: &str) {
+        sqlx::query("INSERT OR IGNORE INTO agent_runtime_selections(agent_id,schema_version,provider_id,interaction_profile,revision,selection_json,updated_at_ms) VALUES (?1,1,'provider.codex','native_cli',1,'{}',1)").bind(agent).execute(&self.db).await.unwrap();
+        sqlx::query(r#"INSERT INTO agent_runtime_closes(operation_id,idempotency_key,agent_id,state,journal_revision,record_json,removal_json,created_at_ms,updated_at_ms)
+                VALUES ('remove','remove',?1,'stopped',2,'{"intent":{"source":{"revision":1}}}','{}',1,1)"#).bind(agent).execute(&self.db).await.unwrap();
+    }
+
     fn claim(&self, branch: &str) -> Value {
         json!({"holder":"coordinator-session","sessionId":"coordinator-session","workspaceId":"coordinator-workspace","repository":self.dir,"branch":branch})
     }
@@ -336,9 +361,7 @@ async fn a_removed_agent_or_missing_folder_ends_the_watch_even_with_an_open_pr()
                 .await
                 .unwrap();
         } else {
-            sqlx::query("INSERT OR IGNORE INTO agent_runtime_selections(agent_id,schema_version,provider_id,interaction_profile,revision,selection_json,updated_at_ms) VALUES ('coordinator-1',1,'provider.codex','native_cli',1,'{}',1)").execute(&f.db).await.unwrap();
-            sqlx::query(r#"INSERT INTO agent_runtime_closes(operation_id,idempotency_key,agent_id,state,journal_revision,record_json,removal_json,created_at_ms,updated_at_ms)
-                VALUES ('remove','remove','coordinator-1','stopped',2,'{"intent":{"source":{"revision":1}}}','{}',1,1)"#).execute(&f.db).await.unwrap();
+            f.remove_agent("coordinator-1").await;
         }
         assert!(f.wake(T0 + 62 * MINUTE).await.is_empty());
     }
@@ -459,28 +482,16 @@ async fn a_run_after_a_claim_lists_and_follows_the_open_pull_request() {
 async fn a_claim_survives_rebinding_and_only_the_newest_session_branch_is_watched() {
     let mut f = Fixture::new().await;
     f.put(f.claim("before"), T0).await;
-    let agent = AgentIdV1::new("coordinator-1").unwrap();
-    let mut binding = f
-        .state
-        .store
-        .agent_checkpoint_binding_authority(&agent)
-        .await
-        .unwrap()
-        .unwrap();
-    binding.binding.session_id = "after".into();
-    binding.binding.binding_generation += 1;
-    binding.terminal_epoch = "after".into();
-    f.state
-        .store
-        .upsert_agent_checkpoint_binding_authority(&binding)
-        .await
-        .unwrap();
+    f.rebind().await;
     assert_eq!(f.wake(T0 + MINUTE).await, ["before"]);
     let mut claim = f.claim("now");
     claim["holder"] = json!("after");
     claim["sessionId"] = json!("after");
     f.put(claim, T0 + 2 * MINUTE).await;
     assert_eq!(f.wake(T0 + 2 * MINUTE).await, ["now"]);
+    let rows = f.state.store.work_claims(Some(&f.dir)).await.unwrap().0;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].claim.holder, "after");
 }
 
 #[tokio::test]
@@ -559,4 +570,74 @@ async fn follow_reports_the_agent_without_a_run_that_took_over_the_claim() {
         follow::dispatch(&f.state, &request).await.unwrap()["canFollow"],
         true
     );
+}
+
+async fn release_after_rebinding(refresh: bool) {
+    let mut f = Fixture::new().await;
+    f.second_agent("other").await;
+    let mut other = f.claim("separate");
+    other["holder"] = json!("other");
+    other["sessionId"] = json!("other");
+    f.put(other, T0).await;
+    f.put(f.claim("topic"), T0).await;
+    f.rebind().await;
+    if refresh {
+        let mut claim = f.claim("topic");
+        claim["holder"] = json!("after");
+        claim["sessionId"] = json!("after");
+        f.put(claim, T0 + MINUTE).await;
+    }
+    assert!(f.wake(T0 + 2 * MINUTE).await.contains(&"topic".to_string()));
+    let released = f
+        .state
+        .store
+        .release_work_claim(&f.dir, "after")
+        .await
+        .unwrap();
+    assert_eq!(f.wake(T0 + 3 * MINUTE).await, ["separate"]);
+    assert_eq!(released.unwrap().claim.branch.as_deref(), Some("topic"));
+    let rows = f.state.store.work_claims(Some(&f.dir)).await.unwrap().0;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].claim.holder, "other");
+}
+
+#[tokio::test]
+async fn releasing_a_refreshed_claim_cannot_revive_an_earlier_session() {
+    release_after_rebinding(true).await;
+}
+
+#[tokio::test]
+async fn a_rebound_session_can_release_its_claim_without_writing_it_again() {
+    release_after_rebinding(false).await;
+}
+
+#[tokio::test]
+async fn a_claim_takes_over_a_removed_runs_branch_without_losing_the_run_history() {
+    let mut f = Fixture::new().await;
+    f.second_agent("owner").await;
+    f.run("second", Some("topic")).await;
+    f.forge.show("topic", pull_request(12, None));
+    assert_eq!(f.wake(T0 + 61 * MINUTE).await, ["topic"]);
+    let owner = AgentIdV1::new("second").unwrap();
+    let before = f
+        .state
+        .store
+        .pull_request_events_of_agent(&owner)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    f.remove_agent("second").await;
+    f.put(f.claim("topic"), T0 + 62 * MINUTE).await;
+    for minute in [63, 64] {
+        assert_eq!(f.wake(T0 + minute * MINUTE).await, ["topic"]);
+        let history = f.history().await;
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0], before[0]);
+        assert_eq!(history[1].event.subject.agent_id.as_str(), "coordinator-1");
+        assert_eq!(
+            history[1].event.source,
+            dure_app::PullRequestSourceV1::Claim
+        );
+        f.observer = PullRequestObserver::default();
+    }
 }

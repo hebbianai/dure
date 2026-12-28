@@ -1,6 +1,7 @@
 use dure_app::{
     DomainStoreErrorV1, MAX_WORK_CLAIMS_LISTED_V1, WORK_CLAIM_SCHEMA_VERSION_V1,
-    WorkClaimPutReceiptV1, WorkClaimPutRequestV1, WorkClaimRecordV1, work_claim_overlaps,
+    WorkClaimPutReceiptV1, WorkClaimPutRequestV1, WorkClaimRecordV1, WorkClaimV1,
+    work_claim_overlaps,
 };
 use sqlx::SqliteConnection;
 
@@ -41,6 +42,58 @@ async fn repository_claims_on(
     .collect()
 }
 
+// Only an exact session and workspace with one recorded agent can link
+// a stored row to a different holder.
+const CLAIM_AGENT: &str = "(SELECT min(history.agent_id)
+    FROM agent_runtime_session_history history
+    WHERE history.session_id = json_extract(c.record_json,'$.claim.sessionId')
+      AND history.runtime_workspace_id = json_extract(c.record_json,'$.claim.workspaceId')
+    HAVING count(*) = 1)";
+
+/// A release has only a holder. If that session has not written a row yet,
+/// it must identify one agent across all workspaces. An existing row with
+/// missing IDs, like a named claim, never falls back to its holder's name.
+async fn other_session_claims_on(
+    connection: &mut SqliteConnection,
+    repository: &str,
+    holder: &str,
+    claim: Option<&WorkClaimV1>,
+    dry_run: bool,
+) -> Result<Vec<WorkClaimRecordV1>, DomainStoreErrorV1> {
+    let (session, workspace) = if let Some(claim) = claim {
+        let (Some(session), Some(workspace)) =
+            (claim.session_id.as_deref(), claim.workspace_id.as_deref())
+        else {
+            return Ok(Vec::new());
+        };
+        (session, Some(workspace))
+    } else {
+        (holder, None)
+    };
+    let matching = format!(
+        "FROM work_claims AS c WHERE c.repository=?1 AND c.holder<>?2
+        AND {CLAIM_AGENT} = (SELECT min(agent_id) FROM agent_runtime_session_history
+            WHERE session_id=?3 AND (?4 IS NULL OR runtime_workspace_id=?4)
+            HAVING count(DISTINCT agent_id)=1)"
+    );
+    let query = if dry_run {
+        format!("SELECT record_json {matching}")
+    } else {
+        format!("DELETE {matching} RETURNING record_json")
+    };
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
+        .bind(repository)
+        .bind(holder)
+        .bind(session)
+        .bind(workspace)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| map_sqlx("work_claims_of_agent", e))?
+        .iter()
+        .map(|source| decode(source))
+        .collect()
+}
+
 fn branch_claim_query() -> String {
     use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
     format!(
@@ -50,12 +103,7 @@ fn branch_claim_query() -> String {
                    json_extract(c.record_json,'$.claimedAtMs') AS first,
                    a.agent_id, w.root_path, r.operation_id
             FROM work_claims c
-            CROSS JOIN agents a ON a.agent_id = (
-                SELECT min(history.agent_id) FROM agent_runtime_session_history history
-                WHERE history.session_id = json_extract(c.record_json,'$.claim.sessionId')
-                  AND history.runtime_workspace_id = json_extract(c.record_json,'$.claim.workspaceId')
-                HAVING count(*) = 1
-            )
+            CROSS JOIN agents a ON a.agent_id = {CLAIM_AGENT}
             JOIN workspaces w ON w.workspace_id = a.workspace_id
             LEFT JOIN agent_spawn_receipts r ON r.planned_agent_id = a.agent_id AND r.state = 'succeeded'
             LEFT JOIN agent_runtime_selections selections ON selections.agent_id = a.agent_id
@@ -119,7 +167,7 @@ impl SqliteDomainStore {
             .collect())
     }
 
-    /// Replace the holder's claim in its repository and report the other
+    /// Replace claims of this holder or agent in the repository. Report other
     /// claims it overlaps, read in the same transaction as the write.
     pub async fn put_work_claim(
         &self,
@@ -140,7 +188,21 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("put_work_claim", error))?;
         begin_immediate(&mut connection, "put_work_claim").await?;
         let result = async {
-            let held = repository_claims_on(&mut connection, &request.claim.repository).await?;
+            let previous = other_session_claims_on(
+                &mut connection,
+                &request.claim.repository,
+                &request.claim.holder,
+                Some(&request.claim),
+                request.dry_run,
+            )
+            .await?;
+            let mut held = repository_claims_on(&mut connection, &request.claim.repository).await?;
+            if request.dry_run && !previous.is_empty() {
+                // Preview the same overlaps without deleting the superseded rows.
+                let replaced: std::collections::BTreeSet<_> =
+                    previous.iter().map(|old| &old.claim.holder).collect();
+                held.retain(|row| !replaced.contains(&row.claim.holder));
+            }
             let current = held
                 .iter()
                 .find(|record| record.claim.holder == request.claim.holder);
@@ -201,7 +263,7 @@ impl SqliteDomainStore {
         Ok((claims, complete))
     }
 
-    /// Remove the holder's claim; `None` when it held none.
+    /// Release the named claim and any earlier claims by the same agent.
     pub async fn release_work_claim(
         &self,
         repository: &str,
@@ -214,24 +276,26 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("release_work_claim", error))?;
         begin_immediate(&mut connection, "release_work_claim").await?;
         let result = async {
-            let Some(source) = sqlx::query_scalar::<_, String>(
-                "SELECT record_json FROM work_claims WHERE repository = ?1 AND holder = ?2",
+            let current = sqlx::query_scalar::<_, String>(
+                "DELETE FROM work_claims WHERE repository = ?1 AND holder = ?2 RETURNING record_json",
             )
             .bind(repository)
             .bind(holder)
             .fetch_optional(&mut *connection)
             .await
-            .map_err(|error| map_sqlx("read_work_claim", error))?
-            else {
-                return Ok(None);
-            };
-            sqlx::query("DELETE FROM work_claims WHERE repository = ?1 AND holder = ?2")
-                .bind(repository)
-                .bind(holder)
-                .execute(&mut *connection)
-                .await
-                .map_err(|error| map_sqlx("delete_work_claim", error))?;
-            decode(&source).map(Some)
+            .map_err(|error| map_sqlx("delete_work_claim", error))?
+            .as_deref()
+            .map(decode)
+            .transpose()?;
+            let previous = other_session_claims_on(
+                &mut connection,
+                repository,
+                holder,
+                current.as_ref().map(|row| &row.claim),
+                false,
+            )
+            .await?;
+            Ok(current.or_else(|| previous.into_iter().max_by_key(|row| row.updated_at_ms)))
         }
         .await;
         finish_transaction(&mut connection, "release_work_claim", result).await
@@ -240,9 +304,7 @@ impl SqliteDomainStore {
 
 #[cfg(test)]
 mod tests {
-    use dure_app::{
-        CURRENT_STORE_SCHEMA_VERSION, DomainStore, WorkClaimOverlapReasonV1, WorkClaimV1,
-    };
+    use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStore, WorkClaimOverlapReasonV1};
     use tempfile::TempDir;
 
     use crate::SqliteDomainStore;
@@ -321,6 +383,110 @@ mod tests {
             },
             dry_run: false,
         }
+    }
+
+    fn session(id: &str) -> WorkClaimPutRequestV1 {
+        let mut req = request(id, "2", &[]);
+        req.claim.session_id = Some(id.into());
+        req.claim.workspace_id = Some("work".into());
+        req
+    }
+
+    async fn rebound_claims() -> (TempDir, SqliteDomainStore) {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        for statement in [
+            "INSERT INTO projects (project_id,root_path,display_name,created_at_ms,updated_at_ms) VALUES ('p','/repo','Project',1,1)",
+            "INSERT INTO workspaces (workspace_id,project_id,root_path,created_at_ms,updated_at_ms) VALUES ('w','p','/repo',1,1)",
+            "INSERT INTO agents (agent_id,workspace_id,provider_id,display_name,created_at_ms,updated_at_ms)
+             VALUES ('a','w','provider.codex','A',1,1),('b','w','provider.codex','B',1,1)",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        // Old rows can coexist, including ones recorded before attribution.
+        for id in ["one", "two", "shared", "unknown", "other"] {
+            store.put_work_claim(&session(id), 1).await.unwrap();
+        }
+        let mut elsewhere = session("one");
+        elsewhere.claim.repository = "/other/.git".into();
+        store.put_work_claim(&elsewhere, 1).await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_runtime_session_history VALUES
+            ('one','work','a',1),('two','work','a',1),('new','work','a',1),
+            ('shared','work','a',1),('shared','work','b',1),('other','work','b',1)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        (root, store)
+    }
+
+    #[tokio::test]
+    async fn replacing_agent_claims_on_release_also_clears_existing_sibling_rows() {
+        let (_root, store) = rebound_claims().await;
+        let repo = "/work/repo/.git";
+        let released = store
+            .release_work_claim(repo, "two")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(released.claim.holder, "two");
+        let rows = store.work_claims(Some(repo)).await.unwrap().0;
+        assert_eq!(
+            rows.iter()
+                .map(|r| r.claim.holder.as_str())
+                .collect::<Vec<_>>(),
+            ["other", "shared", "unknown"]
+        );
+        assert_eq!(
+            store
+                .work_claims(Some("/other/.git"))
+                .await
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_agent_claims_respects_dry_runs_ambiguity_and_repository_boundaries() {
+        let (_root, store) = rebound_claims().await;
+        let repo = "/work/repo/.git";
+        for id in ["unknown", "shared"] {
+            store.put_work_claim(&session(id), 2).await.unwrap();
+            assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 5);
+            store.release_work_claim(repo, id).await.unwrap().unwrap();
+            assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 4);
+            store.put_work_claim(&session(id), 3).await.unwrap();
+        }
+        let mut next = session("new");
+        next.dry_run = true;
+        let checked = store.put_work_claim(&next, 4).await.unwrap();
+        assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 5);
+        assert_eq!(
+            checked
+                .overlaps
+                .iter()
+                .map(|o| o.held.claim.holder.as_str())
+                .collect::<Vec<_>>(),
+            ["other", "shared", "unknown"]
+        );
+        next.dry_run = false;
+        let recorded = store.put_work_claim(&next, 5).await.unwrap();
+        assert_eq!(recorded.overlaps, checked.overlaps);
+        assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 4);
+        assert_eq!(
+            store
+                .work_claims(Some("/other/.git"))
+                .await
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

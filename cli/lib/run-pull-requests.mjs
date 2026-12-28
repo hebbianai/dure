@@ -108,6 +108,14 @@ export async function requestFollowChecks({ backend, requestBackend, agentId, ch
     }, backend.transportOptions));
   } catch (refusal) {
     if (backendRefusalCode(refusal) !== NO_BRANCH) throw refusal;
+    if (choice === "on") {
+      // Only the status response names a newer claimant. Keep the original
+      // refusal if the backend cannot answer this read.
+      const status = await requestFollowChecks({ backend, requestBackend, agentId }).catch(() => null);
+      if (status?.canFollow === false && status.claimedBy) {
+        return { error: { code: NO_BRANCH, message: status.claimedBy + " now claims the branch." } };
+      }
+    }
     return { error: { code: NO_BRANCH, message: "This agent has no branch of its own to follow. " +
       "An agent in a terminal can use dure claim to name its working branch." } };
   }

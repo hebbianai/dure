@@ -164,6 +164,7 @@ pub(super) struct PassIo<'a> {
 pub(super) struct PullRequestObserver {
     /// The watch window's branch Runs, by Run.
     runs: BTreeMap<OperationIdV1, BranchRunV1>,
+    removed: BTreeSet<String>,
     claims: Vec<BranchRunV1>,
     /// Lifecycle history and the last checks per pull request.
     events: Vec<PullRequestEventV1>,
@@ -199,7 +200,10 @@ impl PullRequestObserver {
             return Ok(self.next_ask_ms);
         }
         let watches = watch::watches(
-            self.runs.values().chain(&self.claims),
+            self.runs
+                .values()
+                .filter(|run| !self.removed.contains(run.agent_id.as_str()))
+                .chain(&self.claims),
             &self.events,
             &io.observations.learned(),
             now_ms,
@@ -272,12 +276,17 @@ impl PullRequestObserver {
             .store
             .branch_runs_changed_since(since, window_start)
             .await?;
-        // Suppress branches given to Runs before doing any local Git work.
-        io.observations.learned().run_branches = self
+        // Removal need not change a receipt. Check both cached and new Runs
+        // before deciding which claims to skip without asking Git.
+        let runs = self
             .runs
             .values()
             .chain(&changes.runs)
-            .filter(|run| run.started_at_ms >= window_start)
+            .filter(|run| run.started_at_ms >= window_start);
+        let agents: Vec<_> = runs.clone().map(|run| run.agent_id.as_str()).collect();
+        let removed = io.store.removed_branch_agents(&agents).await?;
+        io.observations.learned().run_branches = runs
+            .filter(|run| !removed.contains(run.agent_id.as_str()))
             .map(|run| (run.git_common_dir.clone(), run.branch.clone()))
             .collect();
         let candidates = io
@@ -341,7 +350,8 @@ impl PullRequestObserver {
             }
             claims.push(claim);
         }
-        let mut changed = !new.is_empty();
+        let mut changed = !new.is_empty() || self.removed != removed;
+        self.removed = removed;
         for run in changes.runs {
             if self.runs.get(&run.run) != Some(&run) {
                 changed = true;

@@ -52,40 +52,6 @@ pub(crate) const CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX: &str = "CREATE INDEX
 /// backend starts several hundred branch Runs in 30 days.
 const MAX_RUNS_PER_READ: usize = 2048;
 
-// An earlier observer stored claims under Run IDs. Re-key only the legacy
-// facts in this answer, in the same transaction, preserving their sequence.
-async fn scope_legacy_claims(
-    connection: &mut sqlx::SqliteConnection,
-    events: &[PullRequestEventV1],
-) -> Result<(), DomainStoreErrorV1> {
-    let ids: Vec<_> = events
-        .iter()
-        .filter(|e| e.checks.is_none())
-        .map(|e| dure_app::pull_request_event_id(e.kind, &e.pull_request.url, e.occurred_at_ms))
-        .collect();
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let error = |error| map_sqlx("record_pull_request_events", error);
-    let rows = sqlx::query_scalar::<_, String>(
-        "SELECT event_json FROM pull_request_events
-        WHERE event_id IN (SELECT value FROM json_each(?1)) AND kind='claim.pr'",
-    )
-    .bind(serde_json::to_string(&ids).map_err(|e| serialization("pull request ids", e))?)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(error)?;
-    for row in rows {
-        let old: PullRequestEventV1 =
-            serde_json::from_str(&row).map_err(|e| serialization("pull request event", e))?;
-        sqlx::query("UPDATE pull_request_events SET event_id=?2,event_json=json_set(event_json,'$.eventId',?2)
-            WHERE event_id=?1 AND kind='claim.pr'")
-            .bind(&old.event_id).bind(old.subject.claim_event_id(&old.event_id))
-            .execute(&mut *connection).await.map_err(error)?;
-    }
-    Ok(())
-}
-
 impl SqliteDomainStore {
     /// Return the events actually appended so the observer can distinguish
     /// new check results. Every event is validated before any is written.
@@ -121,7 +87,6 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("record_pull_request_events", error))?;
         begin_immediate(&mut connection, "record_pull_request_events").await?;
         let result = async {
-            scope_legacy_claims(&mut connection, events).await?;
             let mut recorded = Vec::new();
             for (event, source) in rows {
                 // Compare inside the write transaction, even if a different
@@ -258,9 +223,6 @@ impl SqliteDomainStore {
                         .map_err(|error| serialization("pull request event record", error))?;
                 if event.event_id.starts_with("claim:") {
                     event.source = dure_app::PullRequestSourceV1::Claim;
-                } else if event.source == dure_app::PullRequestSourceV1::Claim {
-                    // The observer may load this history before its first write.
-                    event = event.with_source(dure_app::PullRequestSourceV1::Claim);
                 }
                 Ok(PullRequestEventRecordV1 {
                     sequence: row.get("sequence"),
@@ -268,6 +230,31 @@ impl SqliteDomainStore {
                 })
             })
             .collect()
+    }
+
+    /// A removal changes the runtime close without changing the Run receipt.
+    /// Recheck just the agents of branches in the current watch window.
+    pub async fn removed_branch_agents(
+        &self,
+        agents: &[&str],
+    ) -> Result<std::collections::BTreeSet<String>, DomainStoreErrorV1> {
+        use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
+        if agents.is_empty() {
+            return Ok(Default::default());
+        }
+        let agents =
+            serde_json::to_string(agents).map_err(|error| serialization("branch agents", error))?;
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT selections.agent_id FROM agent_runtime_selections selections
+             WHERE selections.agent_id IN (SELECT value FROM json_each(?1))
+               AND EXISTS (SELECT 1 FROM agent_runtime_closes closes
+                           WHERE {EFFECTIVE_CLOSE} AND {REMOVAL_OWNS_CLOSE})"
+        )))
+        .bind(agents)
+        .fetch_all(&self.pool)
+        .await
+        .map(|ids| ids.into_iter().collect())
+        .map_err(|error| map_sqlx("read_removed_branch_agents", error))
     }
 
     /// Succeeded Runs that were given their own branch and recorded its
@@ -681,32 +668,6 @@ mod tests {
         claimed.validate().unwrap();
         claimed.subject.agent_id = AgentIdV1::new("second").unwrap();
         assert!(claimed.validate().is_err());
-    }
-
-    #[tokio::test]
-    async fn a_claim_recorded_before_ids_were_scoped_cannot_hide_a_run_opening() {
-        let root = TempDir::new().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
-            .await
-            .unwrap();
-        let mut old = event(PullRequestEventKindV1::Opened, 12, "old");
-        old.source = dure_app::PullRequestSourceV1::Claim;
-        sqlx::query("INSERT INTO pull_request_events (event_id,run_operation_id,kind,occurred_at_ms,event_json)
-            VALUES (?1,'old','claim.pr',10,?2)")
-            .bind(&old.event_id).bind(json!(old).to_string()).execute(&store.pool).await.unwrap();
-        let mut opening = event(PullRequestEventKindV1::Opened, 12, "new");
-        opening.subject.agent_id = AgentIdV1::new("other").unwrap();
-        let scoped = old.with_source(dure_app::PullRequestSourceV1::Claim);
-        let events = [opening, scoped];
-        let recorded = store.record_pull_request_events(&events).await.unwrap();
-        assert_eq!(recorded, [&events[0]]);
-        let history = store
-            .pull_request_events_of_runs(&[run("new")])
-            .await
-            .unwrap();
-        assert_eq!(history.len(), 2);
-        assert_eq!(history[0].event, events[1]);
-        assert_eq!(history[1].event, events[0]);
     }
 
     #[tokio::test]

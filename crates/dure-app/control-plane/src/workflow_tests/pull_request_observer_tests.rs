@@ -140,6 +140,13 @@ impl CountedStore {
 }
 
 impl PullRequestStore for CountedStore {
+    fn removed_branch_agents<'a>(
+        &'a self,
+        agents: &'a [&'a str],
+    ) -> StoreFuture<'a, std::collections::BTreeSet<String>> {
+        Box::pin(self.store.removed_branch_agents(agents))
+    }
+
     fn branch_claims<'a>(
         &'a self,
         since_ms: i64,

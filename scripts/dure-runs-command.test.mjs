@@ -7064,6 +7064,16 @@ describe("dure runs follow-checks", () => {
     return f;
   }
 
+  it("names the newer claimant when follow-pr on is refused", async () => {
+    const f = following({ canFollow: false, claimedBy: "Reviewer" });
+    f.entry.followChecks.branch = undefined;
+    const report = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-pr", f.entry.name, "on"]) });
+    expect(report.ok).toBe(false);
+    expect(report.error.code).toBe("agent_follow_checks_no_branch");
+    expect(formatRunsCommand(report)).toContain("Reviewer now claims the branch");
+    expect(formatRunsCommand(report)).not.toContain("no branch of its own");
+  });
+
   it.each([undefined, "Reviewer"])("reports a suspended switch and the newer claimant %s", async (claimedBy) => {
     const status = { canFollow: true };
     const f = following(status);
