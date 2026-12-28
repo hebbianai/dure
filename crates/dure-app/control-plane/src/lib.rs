@@ -229,7 +229,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -294,6 +294,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
+pub(crate) use exact_path::may_run;
 use project_catalog::{register_project, valid_project_id, valid_project_path};
 use wall_clock::now_ms;
 mod control_plane_build_identity;
@@ -1609,15 +1610,6 @@ pub struct HmuxToolchainIdentity {
     pub discovery_root: PathBuf,
     pub discovery_device: String,
     pub discovery_inode: String,
-}
-
-/// Whether the system runs a file like this as a program. Windows goes by the
-/// name it is started with.
-pub(crate) fn may_run(metadata: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    return metadata.mode() & 0o111 != 0;
-    #[cfg(windows)]
-    metadata.is_file()
 }
 
 fn modified(state: &FileState) -> String {
