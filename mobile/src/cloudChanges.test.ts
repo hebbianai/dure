@@ -9,11 +9,13 @@ import { cloudAnswers } from "./cloudChanges";
 import { t } from "./i18n";
 import type { AgentChatAction, AgentChatActionAnswer } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 const BRANCH = "codex/dure-1";
 const waiting = {
 	kind: "cloud_changes", sequence: 4, place: "waiting", branch: BRANCH, seen_by: "public",
 } as const satisfies AgentChatItem;
+const PUSH = "Push your changes to `codex/dure-1`.";
 const TURN: readonly AgentChatItem[] = [
 	{ kind: "message", sequence: 1, role: "user", text: "Fix the build" },
 	{ kind: "message", sequence: 3, role: "agent", text: "Fixed.\n\nChanges not pushed." },
@@ -72,6 +74,7 @@ async function shown(items: readonly AgentChatItem[], over: Partial<AgentChatVie
 
 beforeEach(() => {
 	localStorage.clear();
+	saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "en" });
 	agentId = `agent-${++agents}`;
 	vi.useFakeTimers();
 });
@@ -132,7 +135,7 @@ describe("a cloud agent's changes on the phone (#4429)", () => {
 		expect(act.mock.calls.map(([action]) => action.actionId)).toEqual(["press-1", "press-2", "press-3"]);
 	});
 
-	it("finds a press again that was on its way when the chat was left", async () => {
+	it("finds a press again that was on its way when the chat was left, in the words it went with", async () => {
 		let arrive = (_answer: AgentChatActionAnswer) => {};
 		const act = vi.fn((_action: AgentChatAction) => new Promise<AgentChatActionAnswer>((resolve) => { arrive = resolve; }));
 		const left = await shown([...TURN, waiting], { act });
@@ -143,10 +146,12 @@ describe("a cloud agent's changes on the phone (#4429)", () => {
 		arrive({ state: "unknown" });
 		await vi.advanceTimersByTimeAsync(0);
 		controller?.dispose();
+		// The computer refuses an ID that comes with other words.
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
 		const later = await shown([...TURN, waiting], { actionId: () => "another" });
 		await later.press("chat.cloudChanges.bring");
-		expect(later.act.mock.calls[0][0].actionId).toBe("press-1");
-	});
+		expect(t("chat.cloudChanges.message", { branch: BRANCH })).not.toBe(PUSH);
+		expect(later.act.mock.calls).toEqual([[{ kind: "send", actionId: "press-1", text: PUSH }]]);	});
 
 	it("takes Not now where nothing can be kept", async () => {
 		const storage = { getItem: () => null, setItem: () => { throw new Error("full"); } };

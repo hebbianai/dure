@@ -27,17 +27,24 @@ export interface CloudAnswers {
 	/** The question about `changes` got its answer, or one is on its way. */
 	has(changes: CloudChanges): boolean;
 	notNow(changes: CloudChanges): void;
-	/** A yes sets off: the ID its message goes under. It is the last press's
-	 * own while nobody knows whether that one arrived, so none goes twice. */
-	press(changes: CloudChanges, newId: () => string): string;
+	/** A yes sets off: the message it sends. It is the last press's own, word
+	 * for word, while nobody knows whether that one arrived, so none goes twice. */
+	press(changes: CloudChanges, newId: () => string): CloudPress;
 	/** The computer's answer to that message, or none. */
 	settle(changes: CloudChanges, answer: AgentChatActionAnswer | undefined): void;
+}
+
+/** The person's message that asks the agent to push, and the ID it goes under.
+ * The computer takes an ID with other words for another message. */
+export interface CloudPress {
+	readonly id: string;
+	readonly text: string;
 }
 
 /** `unsure`: one press got no answer, so the message may have arrived. */
 interface Answer {
 	readonly mark: string;
-	readonly actionId?: string;
+	readonly press?: CloudPress;
 	readonly holds: boolean;
 	readonly unsure: boolean;
 }
@@ -83,20 +90,20 @@ export function cloudAnswers(
 		},
 		press(changes, newId) {
 			const last = latest(changes);
-			const actionId = last?.actionId ?? newId();
-			answers.set(key, { mark: mark(changes), actionId, holds: true, unsure: last?.unsure === true });
-			return actionId;
+			const press = last?.press ?? { id: newId(), text: pushMessage(changes) };
+			answers.set(key, { mark: mark(changes), press, holds: true, unsure: last?.unsure === true });
+			return press;
 		},
 		settle(changes, answer) {
 			const pressed = latest(changes);
-			if (!pressed?.actionId || answer?.state === "done") return;
+			if (!pressed?.press || answer?.state === "done") return;
 			const refused = answer?.state === "refused";
 			// The computer keeps a refusal of the message itself under its ID. Any
 			// other says nothing of a press before this one.
 			const over = refused && (answer.code === "rejected" || !pressed.unsure);
 			answers.set(key, {
 				mark: pressed.mark,
-				...(over ? {} : { actionId: pressed.actionId }),
+				...(over ? {} : { press: pressed.press }),
 				holds: false,
 				unsure: !over,
 			});

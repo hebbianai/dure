@@ -712,9 +712,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   /** Ask the agent to push `changes`. Where that did not go, the question
    * stands again, so the box stays as the person left it. */
   async function bring(changes: NonNullable<ReturnType<typeof waitingChanges>>): Promise<void> {
-    const text = pushMessage(changes);
-    if (!canSend(text)) return;
-    options.cloudAnswers.settle(changes, await sendMessage(text, options.cloudAnswers.press(changes, actionId)));
+    if (!canSend(pushMessage(changes))) return;
+    const { id, text } = options.cloudAnswers.press(changes, actionId);
+    options.cloudAnswers.settle(changes, await sendMessage(text, id));
     if (disposed) return;
     paint();
     void refresh();
