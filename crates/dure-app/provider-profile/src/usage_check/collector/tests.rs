@@ -236,7 +236,7 @@ async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
     accounts.check_after_error();
     let accounts = &accounts;
     let hold = directories[0].join("hold");
-    let read = |count: u32| {
+    let read = |count: usize| {
         let directories = &directories;
         async move {
             while reads(directories) != [count] {
@@ -249,7 +249,6 @@ async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
         assert_eq!(reads(&directories), [0], "the other host checks");
         accounts.check_here(true);
         read(1).await;
-        let ended = std::time::Instant::now();
         // No error, no check.
         tokio::time::sleep(apart * 2).await;
         assert_eq!(reads(&directories), [1]);
@@ -258,13 +257,14 @@ async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
             accounts.check_after_error();
         }
         read(2).await;
-        assert!(ended.elapsed() >= apart);
         // Right after a check it waits its time out.
-        let ended = std::time::Instant::now();
         std::fs::write(&hold, b"").unwrap();
         accounts.check_after_error();
-        tokio::time::sleep(apart * 2).await;
-        assert!(ended.elapsed() >= apart);
+        while started_at(&directories)[0].len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let starts = started_at(&directories).remove(0);
+        assert!(starts[2] - starts[1] >= apart.as_millis());
         // Under way since: this one gets a check of its own.
         accounts.check_after_error();
         std::fs::remove_file(&hold).unwrap();

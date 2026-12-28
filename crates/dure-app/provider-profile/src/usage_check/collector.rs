@@ -682,9 +682,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             return Some(last.round);
         }
         // An error from here on asks for a check of its own.
-        self.error_unread.store(false, Ordering::Relaxed);
+        let asked = self.error_unread.swap(false, Ordering::Relaxed);
         let round = self.collect().await;
         if !self.checks_here() {
+            // This round stands for none, so its error still asks.
+            self.error_unread.fetch_or(asked, Ordering::Relaxed);
             // Not failing here either: the other host checks it.
             self.signals.failing.store(false, Ordering::Relaxed);
             return None;
