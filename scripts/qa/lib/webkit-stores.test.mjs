@@ -10,7 +10,7 @@ import {
 import { installLsofFixture } from "./webkit-lsof-fixture.mjs";
 import * as registryTools from "./webkit-store-registry.mjs";
 import { binaryLoopbackPair } from "./webkit-origins.mjs";
-import { parseOpenFiles } from "./webkit-open-files.mjs";
+import { openFileSnapshot, parseOpenFiles } from "./webkit-open-files.mjs";
 import { cleanupStores } from "./webkit-stores.mjs";
 
 const runner = join(import.meta.dirname, "webkit-stores.mjs");
@@ -97,6 +97,23 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
       probe.replace("p" + process.pid, "p" + (process.pid + 1)), probe.trimEnd(), probe + "invalid\n",
     ]) expect(closed(invalid)).not.toBe(true);
   });
+
+  test.skipIf(process.platform !== "darwin")(
+    "verifies idle and busy directories against real macOS lsof",
+    () => {
+      const data = directory(stores, uuid);
+      const file = join(data, "salt");
+      fs.writeFileSync(file, "x");
+      expect(openFileSnapshot([data])?.(data)).toBe(true);
+      const handle = fs.openSync(file, "r");
+      try {
+        expect(openFileSnapshot([data])?.(data)).toBe(false);
+      } finally {
+        fs.closeSync(handle);
+      }
+      expect(openFileSnapshot([data])?.(data)).toBe(true);
+    },
+  );
 
   test("shares one live file table during planning and bounds post-claim probes", () => {
     for (let index = 0; index < 12; index++) {

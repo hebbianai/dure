@@ -154,7 +154,7 @@ function applyBatch(batch, { library, rootGeneration, authority, isClosed }) {
 }
 
 export function cleanupStores(roots, {
-  apply = false, scope, isClosed, authority = directoryGenerationAuthority, timeout,
+  apply = false, scope, isClosed, authority = directoryGenerationAuthority,
 } = {}) {
   const { library, registry } = webKitRoots(roots);
   if (!directDirectory(library)) return [];
@@ -178,7 +178,7 @@ export function cleanupStores(roots, {
   }
   if (!candidates.length) return report;
   const probes = scope ? candidates.flatMap(({ targets }) => targets.map(storagePath)) : [library];
-  const closed = isClosed ?? openFileSnapshot(probes, timeout);
+  const closed = isClosed ?? openFileSnapshot(probes);
   const batch = [];
   let descriptors = 0;
   for (const group of candidates) {
@@ -216,8 +216,7 @@ export function cleanupStores(roots, {
 async function retire(roots, scope, waitForWebKit) {
   const deadline = performance.now() + (waitForWebKit ? 3000 : 0);
   for (;;) {
-    const timeout = waitForWebKit ? Math.max(1, Math.ceil(deadline - performance.now())) : undefined;
-    const report = cleanupStores(roots, { scope, apply: true, timeout });
+    const report = cleanupStores(roots, { scope, apply: true });
     if (report.some(({ action }) => action === "failed")) throw new Error("WebKit retirement failed");
     if (!report.some(({ action }) => action === "kept")) return;
     if (!report.some(({ reason }) => reason === "open files") || performance.now() + 150 >= deadline) {
