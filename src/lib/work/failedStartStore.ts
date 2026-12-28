@@ -91,7 +91,7 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 				const server = target.source === "ssh"
 					? directConversations().getState().sources.find((source) => source.profile === profileId)?.server ?? target.remote.host
 					: null;
-				showErrorToast(startStepSentence(refusal, server, t));
+				showErrorToast(startStepSentence({ ...refusal, providerId: start.step?.providerId }, server, t));
 			} else showErrorToast(errorMessage(cause));
 			return false;
 		} finally {

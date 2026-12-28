@@ -204,6 +204,7 @@ describe("phone New", () => {
 	it.each([
 		["agent_spawn_provider_preflight_failed", "provider_executable_unavailable", "programMissingThere"],
 		["agent_spawn_provider_unavailable", "provider_executable_not_executable", "programBlockedThere"],
+		["agent_spawn_provider_preflight_failed", "launch_plan_missing", "terminalUseChatThere"],
 		["agent_spawn_provider_preflight_failed", "future_check", "general"],
 		["agent_spawn_provider_preflight_failed", null, "general"],
 	])("keeps %s / %s in the details of a refused start", async (code, reasonCode, key) => {

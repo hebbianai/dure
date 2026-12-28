@@ -23,12 +23,12 @@ describe("a provider refusing a start before a step is recorded", () => {
 		[preflight, "permission_mode_unsupported", "permissionUnsupported"],
 		[preflight, "model_selection_unsupported", "modelUnsupported"],
 		[preflight, "effort_selection_unsupported", "effortUnsupported"],
-		[preflight, "provider_runtime_integration_unavailable", "terminalUnavailable"],
-		[preflight, "provider_runtime_integration_invalid", "terminalUnavailable"],
-		[preflight, "provider_runtime_integration_unsupported", "terminalUnavailable"],
+		[preflight, "provider_runtime_integration_unavailable", "terminalReport"],
+		[preflight, "provider_runtime_integration_invalid", "terminalReport"],
+		[preflight, "provider_runtime_integration_unsupported", "terminalReport"],
 		[preflight, "provider_launch_settings_unavailable", "settingsUnavailable"],
-		[preflight, "provider_launch_settings_unsupported", "terminalUnavailable"],
-		[preflight, "launch_plan_missing", "terminalUnavailable"],
+		[preflight, "provider_launch_settings_unsupported", "terminalReport"],
+		[preflight, "launch_plan_missing", "terminalReport"],
 		[preflight, "conversation_resume_identity_invalid", "resumeUnsupported"],
 		[preflight, "conversation_resume_unsupported", "resumeUnsupported"],
 		[unavailable, "provider_executable_not_found", "programMissing"],
@@ -53,16 +53,28 @@ describe("a provider refusing a start before a step is recorded", () => {
 	});
 
 	it.each(["integration_document_missing", "integration_provider_unpublished"])(
-		"suggests opening Dure for %s only without a file fault", (requirement) => {
+		"suggests restarting Dure for %s only without a file fault", (requirement) => {
 			const reasonCode = "provider_runtime_integration_unavailable";
 			const details = { reasonCode, requirement };
 			const cause = (extra = {}) => ({ code: preflight, details: { ...details, ...extra } });
 			expect(quickDispatchFailureMessage(cause(), null)).toBe(t("agents.startFailure.terminalSetupHere"));
 			expect(quickDispatchFailureMessage(cause(), "Box")).toBe(t("agents.startFailure.terminalSetupThere", { host: "Box" }));
 			expect(quickDispatchFailureMessage(cause({ integrationFault: { problem: "invalid" } }), null))
-				.toBe(t("agents.startFailure.terminalUnavailableHere"));
+				.toBe(t("agents.startFailure.terminalReportHere"));
 		},
 	);
+
+	it.each([
+		["claude", "terminalUseChat"],
+		["codex", "terminalUseChat"],
+		["pi", "terminalUseChat"],
+		["cursor", "terminalReport"],
+		["not-an-agent", "terminalReport"],
+	])("offers Chat for a terminal that %s can't start in, where it has one", (providerId, key) => {
+		const cause = new DureAgentRunError(preflight, "refused", { reasonCode: "launch_plan_missing", providerId });
+		expect(quickDispatchFailureMessage(cause, null)).toBe(t(`agents.startFailure.${key}Here`));
+		expect(quickDispatchFailureMessage(cause, "Box")).toBe(t(`agents.startFailure.${key}There`, { host: "Box" }));
+	});
 
 	it("doesn't guess from a missing, malformed or unrelated reason", () => {
 		for (const reasonCode of [undefined, null, 1, "backend_transport_timeout", "provider_executable_not_found"]) {

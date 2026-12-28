@@ -7,7 +7,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
 import { START_STEP_FAILED } from "@/lib/agents/startStepFailure";
-import { providerSetupWords, type StartStepFailure } from "@/lib/agents/startStepWords";
+import { providerRefusal, providerSetupWords, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
 import {
@@ -971,6 +971,15 @@ function transportError(error: unknown): DureAgentRunError {
 	);
 }
 
+/** The backend's refusal of a provider doesn't name it. What a person can do
+ *  about it depends on which one it was. */
+function runFailure(error: unknown, providerId: string): DureAgentRunError {
+	const failure = transportError(error);
+	return providerRefusal(failure)
+		? new DureAgentRunError(failure.code, failure.message, { ...failure.details, providerId })
+		: failure;
+}
+
 function shouldReconcileApplyFailure(error: unknown): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
@@ -1349,7 +1358,7 @@ export function createDureAgentRunTransport(options?: {
 					routeAuthority.profileId,
 				);
 			} catch (error) {
-				throw transportError(error);
+				throw runFailure(error, request.providerId);
 			}
 		},
 	};

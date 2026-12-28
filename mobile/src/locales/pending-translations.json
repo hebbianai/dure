@@ -8,6 +8,7 @@
   "agents.startFailure.programUnreadableThere",
   "agents.startFailure.resumeUnsupported",
   "agents.startFailure.settingsUnavailableThere",
+  "agents.startFailure.terminalReportThere",
   "agents.startFailure.terminalSetupThere",
-  "agents.startFailure.terminalUnavailableThere"
+  "agents.startFailure.terminalUseChatThere"
 ]

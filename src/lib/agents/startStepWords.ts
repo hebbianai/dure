@@ -79,6 +79,7 @@ export function providerRefusal(cause: unknown): StartStepFailure | undefined {
 	return {
 		stage: "",
 		errorCode: code,
+		providerId: typeof details?.providerId === "string" ? details.providerId : undefined,
 		reasonCode: typeof reasonCode === "string" && reasonCode ? reasonCode : undefined,
 		// The app publishes the document on startup. It can't fix a bad
 		// configuration or a file the backend couldn't write.
@@ -97,8 +98,13 @@ const missing = {
 };
 const terminal = {
 	refusal: PREFLIGHT,
-	here: "agents.startFailure.terminalUnavailableHere",
-	there: "agents.startFailure.terminalUnavailableThere",
+	here: "agents.startFailure.terminalReportHere",
+	there: "agents.startFailure.terminalReportThere",
+};
+/** The same for an agent that also runs in Chat. */
+const terminalNotChat = {
+	here: "agents.startFailure.terminalUseChatHere",
+	there: "agents.startFailure.terminalUseChatThere",
 };
 const resume = { refusal: PREFLIGHT, here: "agents.startFailure.resumeUnsupported" };
 
@@ -170,13 +176,15 @@ export function providerSetupWords(code: string, reason: unknown): ProviderWords
 }
 
 function runtimeSentence(
-	{ errorCode, reasonCode, integrationMissing, detail }: StartStepFailure,
+	{ errorCode, reasonCode, integrationMissing, detail, providerId }: StartStepFailure,
 	hostName: string | null,
 	t: Translate,
 ): string | undefined {
 	if (isProviderRefusal(errorCode)) {
-		const words = providerSetupWords(errorCode, reasonCode);
-		if (!words) return t("agents.startFailure.general");
+		const check = providerSetupWords(errorCode, reasonCode);
+		if (!check) return t("agents.startFailure.general");
+		const words: PlaceWords =
+			check === terminal && PROVIDERS[providerId as Provider]?.structuredChat ? terminalNotChat : check;
 		if (reasonCode === "provider_runtime_integration_unavailable" && integrationMissing) {
 			return hostName === null
 				? t("agents.startFailure.terminalSetupHere")

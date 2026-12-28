@@ -20,12 +20,12 @@ export interface NewTrouble {
 }
 
 /** A refusal can arrive before the computer has a receipt to send. */
-export function newAgentRefusal(error: NewFailure, computer: string): NewTrouble {
+export function newAgentRefusal(error: NewFailure, computer: string, providerId?: string): NewTrouble {
 	const step = providerRefusal(error);
 	// An older computer may have sent an explanation with no details at all.
 	// The sentences name the computer, so they need one.
 	if (!step || !computer || (error.details === undefined && error.message !== error.code)) return { next: error.message };
-	return { next: startStepSentence(step, computer, t), details: startStepDetails(step) };
+	return { next: startStepSentence({ ...step, providerId }, computer, t), details: startStepDetails(step) };
 }
 
 /** `computer` is the name of the computer the agent was to start on. */
