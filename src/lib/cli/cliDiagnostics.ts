@@ -3,6 +3,10 @@ import {
   type AppCompatibility,
 } from "@/lib/ipc";
 import {
+  type DictationDiagnostics,
+  readDictationDiagnostics,
+} from "@/lib/ipc/dictationDiagnostics";
+import {
   type PaneRecoveryDiagnostics,
   readPaneRecoveryDiagnostics,
 } from "@/lib/ipc/paneRecoveryDiagnostics";
@@ -19,6 +23,7 @@ export function buildCliDiagnosticsReceipt(
   generatedAtMs: number,
   webviewDiagnostics?: WebviewDiagnostics,
   paneRecoveryDiagnostics?: PaneRecoveryDiagnostics,
+  dictationDiagnostics?: DictationDiagnostics,
 ) {
   return {
     ok: true as const,
@@ -27,6 +32,7 @@ export function buildCliDiagnosticsReceipt(
     compatibility,
     ...(webviewDiagnostics ? { webviewDiagnostics } : {}),
     ...(paneRecoveryDiagnostics ? { paneRecoveryDiagnostics } : {}),
+    ...(dictationDiagnostics ? { dictationDiagnostics } : {}),
   };
 }
 
@@ -37,6 +43,7 @@ export async function handleCliDiagnostics(
   now: () => number = Date.now,
   inspectWebview: () => Promise<WebviewDiagnostics> = readWebviewDiagnostics,
   inspectPaneRecovery: () => Promise<PaneRecoveryDiagnostics> = readPaneRecoveryDiagnostics,
+  inspectDictation: () => Promise<DictationDiagnostics> = readDictationDiagnostics,
 ) {
   if (!(await claim(requestId))) return null;
   try {
@@ -46,6 +53,7 @@ export async function handleCliDiagnostics(
       now(),
       await inspectWebview(),
       await inspectPaneRecovery(),
+      await inspectDictation(),
     );
   } catch (error) {
     return {

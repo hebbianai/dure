@@ -37,7 +37,7 @@ impl SqliteDomainStore {
         } else {
             "DELETE FROM agents_kept_awake WHERE agent_id = ?1"
         };
-        self.set_agent_switch(agent_id, statement, "keep_agent_awake")
+        self.set_agent_switch(agent_id, &[statement], "keep_agent_awake")
             .await
     }
 
@@ -45,7 +45,7 @@ impl SqliteDomainStore {
     pub(crate) async fn set_agent_switch(
         &self,
         agent_id: &AgentIdV1,
-        statement: &'static str,
+        statements: &[&'static str],
         operation: &'static str,
     ) -> Result<(), DomainStoreErrorV1> {
         let mut transaction = self.begin_immediate_with_retry(operation).await?;
@@ -60,11 +60,13 @@ impl SqliteDomainStore {
                 id: agent_id.as_str().to_owned(),
             });
         }
-        sqlx::query(statement)
-            .bind(agent_id.as_str())
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| map_sqlx(operation, error))?;
+        for statement in statements {
+            sqlx::query(*statement)
+                .bind(agent_id.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| map_sqlx(operation, error))?;
+        }
         transaction
             .commit()
             .await
