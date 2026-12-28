@@ -471,20 +471,13 @@ async fn storage_reclaim_keeps_ignored_files_unless_include_ignored_is_requested
 
 #[tokio::test]
 async fn storage_reclaim_binds_ignored_digest_per_worktree_in_one_request() {
-    let state = test_state().await;
-    let repository = tempdir().unwrap();
-    let repository_root = repository.path().join("repo");
-    fs::create_dir_all(&repository_root).unwrap();
-    git(&repository_root, &["init", "-b", "main"]);
-    git(&repository_root, &["config", "user.name", "Dure Test"]);
-    git(
-        &repository_root,
-        &["config", "user.email", "test@example.com"],
-    );
-    fs::write(repository_root.join("README.md"), "hello\n").unwrap();
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let repository = crate::workspace_git::tests::repository().await;
+    let repository_root = repository.path().canonicalize().unwrap();
     fs::write(repository_root.join(".gitignore"), ".env\noutput/\n").unwrap();
-    git(&repository_root, &["add", "README.md", ".gitignore"]);
-    git(&repository_root, &["commit", "-m", "initial"]);
+    git(&repository_root, &["add", ".gitignore"]);
+    git(&repository_root, &["commit", "-m", "ignore local files"]);
     register_project(
         &state.projects_catalog_path,
         "app".into(),
