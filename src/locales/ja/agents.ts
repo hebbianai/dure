@@ -662,6 +662,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.composerGone": "音声を文字にする前にメッセージ欄が閉じました。",
 	"agents.chat.dictation.failure.missing": "マイクが見つかりません。接続してから、もう一度マイクを押してください。",
 	"agents.chat.dictation.failure.microphone": "マイクを使用できません。マイクが接続され、システムで許可されているか確認してください。",
+	"agents.chat.dictation.failure.stopped": "録音が止まりました。マイクを押してもう一度始めてください。",
 	"agents.chat.dictation.failure.permission": "システム設定 › プライバシーとセキュリティ › マイクで「Dure Dictation」を許可してください。",
 	"agents.chat.dictation.failure.permissionWindows": "設定 › プライバシーとセキュリティ › マイクで、デスクトップアプリのマイク使用を許可してください。",
 	"agents.chat.dictation.failure.unsupported": "このコンピューターのプロセッサーは古いため、音声を文字にできません。",

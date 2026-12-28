@@ -661,6 +661,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.composerGone": "말을 글로 바꾸기 전에 메시지 상자가 닫혔습니다.",
 	"agents.chat.dictation.failure.missing": "마이크를 찾지 못했습니다. 마이크를 연결한 뒤 다시 누르세요.",
 	"agents.chat.dictation.failure.microphone": "마이크를 사용할 수 없습니다. 마이크가 연결되어 있고 시스템에서 허용되어 있는지 확인하세요.",
+	"agents.chat.dictation.failure.stopped": "녹음이 멈췄습니다. 마이크를 눌러 다시 시작하세요.",
 	"agents.chat.dictation.failure.permission": "시스템 설정 › 개인정보 보호 및 보안 › 마이크에서 “Dure Dictation”을 허용하세요.",
 	"agents.chat.dictation.failure.permissionWindows": "설정 › 개인 정보 및 보안 › 마이크에서 데스크톱 앱의 마이크 사용을 허용하세요.",
 	"agents.chat.dictation.failure.unsupported": "이 컴퓨터의 프로세서가 오래되어 말을 글로 바꿀 수 없습니다.",

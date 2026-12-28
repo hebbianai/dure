@@ -661,6 +661,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.composerGone": "La zone de message s'est fermée avant que votre voix soit convertie en texte.",
 	"agents.chat.dictation.failure.missing": "Aucun micro n'a été trouvé. Branchez-en un, puis appuyez de nouveau sur le micro.",
 	"agents.chat.dictation.failure.microphone": "Le micro n'a pas pu être utilisé. Vérifiez qu'un micro est connecté et que le système l'autorise.",
+	"agents.chat.dictation.failure.stopped": "L'enregistrement s'est arrêté. Appuyez sur le micro pour recommencer.",
 	"agents.chat.dictation.failure.permission": "Autorisez « Dure Dictation » dans Réglages Système › Confidentialité et sécurité › Micro.",
 	"agents.chat.dictation.failure.permissionWindows": "Autorisez les applications de bureau à utiliser le micro dans Paramètres › Confidentialité et sécurité › Microphone.",
 	"agents.chat.dictation.failure.unsupported": "Le processeur de cet ordinateur est trop ancien pour convertir la voix en texte.",

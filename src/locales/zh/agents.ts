@@ -662,6 +662,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.composerGone": "语音还没转成文字，消息框就关闭了。",
 	"agents.chat.dictation.failure.missing": "没有找到麦克风。请连接麦克风，然后再按一次。",
 	"agents.chat.dictation.failure.microphone": "无法使用麦克风。请确认已连接麦克风，并且系统允许使用。",
+	"agents.chat.dictation.failure.stopped": "录音停止了。按麦克风重新开始。",
 	"agents.chat.dictation.failure.permission": "请在系统设置 › 隐私与安全性 › 麦克风中允许“Dure Dictation”。",
 	"agents.chat.dictation.failure.permissionWindows": "请在设置 › 隐私和安全性 › 麦克风中允许桌面应用使用麦克风。",
 	"agents.chat.dictation.failure.unsupported": "这台电脑的处理器太旧，无法把语音转成文字。",

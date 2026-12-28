@@ -661,6 +661,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.dictation.composerGone": "The message box closed before your speech was turned into text.",
 	"agents.chat.dictation.failure.missing": "No microphone was found. Connect one, then press the microphone again.",
 	"agents.chat.dictation.failure.microphone": "The microphone could not be used. Check that one is connected and that the system allows it.",
+	"agents.chat.dictation.failure.stopped": "The recording stopped. Press the microphone to start again.",
 	"agents.chat.dictation.failure.permission": "Allow “Dure Dictation” in System Settings › Privacy & Security › Microphone.",
 	"agents.chat.dictation.failure.permissionWindows": "Let desktop apps use the microphone in Settings › Privacy & security › Microphone.",
 	"agents.chat.dictation.failure.unsupported": "This computer's processor is too old to turn speech into text.",
