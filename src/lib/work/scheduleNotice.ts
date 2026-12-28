@@ -38,7 +38,8 @@ export function missedNotice(
 		notice.ownerKey !== agentRuntimePresentationOwnerKey(agent)
 	) return undefined;
 	const key = dismissedKey(agent);
-	if ((dismissed[key] ?? readPresentationItem(browserLocalStorage(), key)) === agent.sessionId) return undefined;
+	// Another window may have dismissed it: this one remembers its own only.
+	if (dismissed[key] === agent.sessionId || readPresentationItem(browserLocalStorage(), key) === agent.sessionId) return undefined;
 	if (!notice.turn) return notice;
 	const now = sessionAgentRuntimeState[agent.sessionId];
 	// A turn that failed is not counted as completed.
