@@ -59,3 +59,49 @@ jobs:
           path: ${{ runner.temp }}/ghostty-vt-odd
           if-no-files-found: ignore
           retention-days: 7
+
+  turn-settings:
+    name: Claude Code turn settings
+    if: github.repository == 'hebbianai/dure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: |
+          corepack enable
+          node scripts/ci-prepare-pnpm.mjs
+      - name: Install Claude Code
+        env:
+          VERSION: ${{ inputs.version || 'latest' }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@$VERSION"
+          echo "$RUNNER_TEMP/claude/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install the pinned Claude Agent SDK
+        run: corepack pnpm --dir crates/dure-app/control-plane/provider-drivers/claude install --frozen-lockfile --ignore-scripts
+      - name: Ask it to take a model and effort in place
+        run: node scripts/qa/claude-turn-settings.mjs
+
+  report-turn-settings:
+    name: Report a failed night (turn settings)
+    needs: turn-settings
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' && needs.turn-settings.result != 'success' }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: The daily check of Claude Code's turn settings failed
+      body: >-
+        The [daily check](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        of Claude Code's in-place model and effort picks failed. If a Claude Chat no longer takes `applyFlagSettings`
+        between turns or mid-turn, leaves `settings.json` modified, or stops recording `requestedModel` and `effort`
+        in its JSONL transcript, `pnpm test:claude-turn-settings` reproduces it against `claude` on your PATH (#2718).
