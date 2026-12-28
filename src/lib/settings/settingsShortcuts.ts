@@ -50,6 +50,7 @@ export function switchDesktopKeys(position: number): readonly string[] | undefin
 const SHORTCUT_DEFINITIONS = Object.freeze({
 	"native-search": appShortcut("common.unifiedSearch", ["⌘", "P"]),
 	"quick-dispatch": appShortcut("work.new.title", ["⌘", "N"]),
+	"toggle-dictation": appShortcut("agents.chat.dictation.start", ["⌘", "⇧", "M"]),
 	"toggle-sidebar": appShortcut("settings.shortcuts.cmd.toggleSidebar", [
 		"⌘",
 		"S",
@@ -189,6 +190,10 @@ const SHORTCUT_GROUPS = [
 			"undo-pane-move",
 			"send-feedback",
 		],
+	},
+	{
+		group: "settings.shortcuts.group.composer",
+		items: ["toggle-dictation"],
 	},
 	{
 		group: "settings.shortcuts.group.terminalDisplay",
