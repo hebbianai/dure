@@ -34,6 +34,8 @@ const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
 const MOUSE_DOWN: u64 = (1 << 1) | (1 << 3) | (1 << 25);
 /// `NSEventMaskKeyDown`.
 const KEY_DOWN: u64 = 1 << 10;
+/// `NSEventTypeKeyDown`.
+const KEY_DOWN_TYPE: usize = 10;
 /// `NSApplicationActivationPolicyRegular`: an app with a place in the Dock.
 const REGULAR: isize = 0;
 
@@ -192,7 +194,14 @@ unsafe fn kind(app: &AnyObject) -> (Owner, i32) {
     let path =
         bundle.and_then(|bundle| -> Option<Retained<NSString>> { msg_send![&*bundle, path] });
     let path = path.map(|path| path.to_string());
-    (Owner::of(policy == REGULAR, path.as_deref()), pid)
+    let identifier: Option<Retained<NSString>> = msg_send![app, bundleIdentifier];
+    let own_helper = identifier
+        .as_deref()
+        .is_some_and(|id| id.to_string() == dure_dictation::helper::HELPER_BUNDLE_ID);
+    (
+        Owner::of(policy == REGULAR, path.as_deref(), own_helper),
+        pid,
+    )
 }
 
 /// Who has the front now, and as which process.
@@ -278,8 +287,17 @@ pub(in crate::quick_message) fn watch<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     let inside = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
         // SAFETY: the `NSEvent` AppKit hands its monitor.
-        let window: *mut AnyObject = unsafe { msg_send![event.as_ptr(), window] };
-        crate::quick_message::person_touched(&handle, window.cast::<c_void>());
+        let (window, event_type): (*mut AnyObject, usize) = unsafe {
+            (
+                msg_send![event.as_ptr(), window],
+                msg_send![event.as_ptr(), type],
+            )
+        };
+        crate::quick_message::person_touched(
+            &handle,
+            window.cast::<c_void>(),
+            event_type != KEY_DOWN_TYPE,
+        );
         event.as_ptr()
     });
     let handle = app.clone();
