@@ -23,6 +23,8 @@ use tokio::time::{Duration, timeout};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config};
 
+use crate::structured_provider_runtime::AGENT_ID_ENVIRONMENT_KEY;
+
 /// The largest message either side may send.
 pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Messages for the agent it has not read yet.
@@ -50,13 +52,14 @@ pub(crate) trait Relay {
     fn on_agent(&mut self, message: Value) -> Result<Vec<Output>, Error>;
 }
 
-/// Runs `[--account <PROVIDER>] [--secret <VARIABLE>] --endpoint <PATH> --
-/// <AGENT> [ARGS...]` until the agent exits. With `--account`, an agent
-/// launched on one of `PROVIDER`'s Dure accounts runs on it, as every process
-/// Dure starts on the account does
+/// Runs `[--account <PROVIDER>] [--secret <VARIABLE>] [--agent <AGENT_ID>]
+/// --endpoint <PATH> -- <AGENT> [ARGS...]` until the agent exits. With
+/// `--account`, an agent launched on one of `PROVIDER`'s Dure accounts runs on
+/// it, as every process Dure starts on the account does
 /// (`provider_account_process::apply_account_invocation`). With `--secret`,
 /// the agent finds a random secret of this run in `VARIABLE`, such as the
-/// password of a server it opens for itself.
+/// password of a server it opens for itself. With `--agent`, the `dure` of the
+/// agent's own shell acts for that Dure Agent.
 pub(crate) async fn run(
     agent: &str,
     mut arguments: impl Iterator<Item = OsString>,
@@ -79,6 +82,14 @@ pub(crate) async fn run(
             .next()
             .ok_or_else(|| format!("{agent} secret variable missing"))?;
         secret = Some((variable, random_secret()?));
+        flag = arguments.next();
+    }
+    let mut calling_agent = None;
+    if flag.as_deref() == Some(OsStr::new("--agent")) {
+        let id = arguments
+            .next()
+            .ok_or_else(|| format!("{agent} Dure agent ID missing"))?;
+        calling_agent = Some((AGENT_ID_ENVIRONMENT_KEY, id));
         flag = arguments.next();
     }
     if flag.as_deref() != Some(OsStr::new("--endpoint")) {
@@ -116,6 +127,7 @@ pub(crate) async fn run(
         command.env_remove(selection);
     }
     command.envs(secret);
+    command.envs(calling_agent);
     let mut child = command
         .args(arguments)
         .stdin(Stdio::piped())

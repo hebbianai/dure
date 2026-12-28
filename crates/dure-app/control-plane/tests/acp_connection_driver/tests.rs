@@ -691,15 +691,16 @@ async fn a_second_connection_answers_the_agent_and_gets_the_first_ones_prompt_an
 }
 
 /// The server an agent opens for itself has a password of its own each run,
-/// which the driver's own output never names.
+/// which the driver's own output never names, and the ID of the Dure Agent it
+/// runs for.
 #[cfg(unix)]
 #[tokio::test]
-async fn the_agent_gets_a_new_secret_each_run() {
+async fn the_agent_gets_its_id_and_a_new_secret_each_run() {
     let root = crate::fixture_files::private_root();
     let executable = root.path().join("agent");
     crate::fixture_executable::write_fixture_executable(
         &executable,
-        "#!/bin/sh\nprintf %s \"$AGENT_PASSWORD\" > \"$1\"\n",
+        "#!/bin/sh\nprintf '%s %s' \"$DURE_AGENT_ID\" \"$AGENT_PASSWORD\" > \"$1\"\n",
     );
     let mut secrets = std::collections::BTreeSet::new();
     for run in ["first", "second"] {
@@ -709,6 +710,8 @@ async fn the_agent_gets_a_new_secret_each_run() {
             "edits".into(),
             "--secret".into(),
             "AGENT_PASSWORD".into(),
+            "--agent".into(),
+            "agent-1".into(),
             "--endpoint".into(),
             root.path().join("driver.sock").into_os_string(),
             "--".into(),
@@ -717,9 +720,10 @@ async fn the_agent_gets_a_new_secret_each_run() {
         ];
         // The agent ends as soon as it has written its secret.
         let _ = super::run_from_arguments(arguments.into_iter()).await;
-        let secret = std::fs::read_to_string(written).unwrap();
+        let given = std::fs::read_to_string(written).unwrap();
+        let secret = given.strip_prefix("agent-1 ").unwrap();
         assert_eq!(secret.len(), 43);
-        secrets.insert(secret);
+        secrets.insert(secret.to_owned());
     }
     assert_eq!(secrets.len(), 2);
 
