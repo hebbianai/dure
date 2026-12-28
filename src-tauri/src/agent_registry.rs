@@ -161,21 +161,12 @@ pub(crate) fn publish_guarded(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        owner_only_options(&mut options);
-        let mut file = options
-            .open(&paths.temporary)
+        let mut file = dure_private_files::create_private_file(&paths.temporary)
             .map_err(|error| error.to_string())?;
         file.write_all(json.as_bytes())
             .map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .map_err(|error| error.to_string())?;
-        }
+        drop(file);
         before_replace()?;
         replace_file(&paths.temporary, destination, &paths.backup)?;
         #[cfg(unix)]
@@ -284,6 +275,18 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(destination).unwrap(), OLD);
         assert!(!paths.backup.exists());
+    }
+
+    /// The registry names the programs that start agents.
+    #[cfg(windows)]
+    #[test]
+    fn the_registry_opens_for_this_account_only_also_where_a_wider_one_lay() {
+        use crate::managed_hooks::windows_tests::{folder_open_to_all, opens_for_this_account_only};
+
+        let (_folder, destination) = folder_open_to_all("agents.json");
+        publish(&destination, NEW).unwrap();
+        assert!(opens_for_this_account_only(&destination));
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), NEW);
     }
 
     #[cfg(unix)]

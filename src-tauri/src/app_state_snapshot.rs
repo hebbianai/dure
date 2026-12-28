@@ -1,18 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::fs::OpenOptions;
-use std::io::Write;
 
 const MAX_SNAPSHOTS: usize = 20;
 const MIN_SNAPSHOT_INTERVAL_SECS: u64 = 600; // 10 minutes
-
-fn owner_only_options(_options: &mut OpenOptions) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        _options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-}
 
 fn snapshot_directory() -> Result<PathBuf, String> {
     let (app_root, _) = crate::app_home::app_root_resolution()?;
@@ -141,33 +131,8 @@ fn take_snapshot_in(directory: &Path, value: &str) -> Result<(), String> {
 
     let snapshot_name = format!("agent-ide-{}.json", timestamp);
     let snapshot_path = directory.join(snapshot_name);
-    let temp_path = directory.join(format!(".agent-ide-{}.tmp", timestamp));
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    owner_only_options(&mut options);
-
-    let mut file = options.open(&temp_path)
-        .map_err(|error| error.to_string())?;
-
-    file.write_all(value.as_bytes())
-        .map_err(|error| error.to_string())?;
-
-    file.sync_all().map_err(|error| error.to_string())?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| error.to_string())?;
-    }
-
-    drop(file);
-
-    std::fs::rename(&temp_path, &snapshot_path)
-        .map_err(|error| error.to_string())?;
-
-    Ok(())
+    crate::managed_hooks::write_owner_only_file(directory, &snapshot_path, value.as_bytes(), 0o600)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -192,6 +157,20 @@ mod tests {
         // Verify only the non-empty snapshot exists
         let snapshots = list_snapshots(directory.path()).unwrap();
         assert_eq!(snapshots.len(), 1);
+    }
+
+    /// A copy of the app's state holds the commands of its terminals.
+    #[test]
+    fn a_snapshot_opens_for_this_account_only() {
+        #[cfg(windows)]
+        let (directory, _) = crate::managed_hooks::windows_tests::folder_open_to_all("other");
+        #[cfg(unix)]
+        let directory = tempfile::tempdir().unwrap();
+        let state = r#"{"version":7,"state":{"agents":[{"id":"test"}],"accounts":[],"projects":[],"layouts":{}}}"#;
+        take_snapshot_in(directory.path(), state).unwrap();
+        let (snapshot, _) = list_snapshots(directory.path()).unwrap().remove(0);
+        assert!(dure_private_files::Entry::at(&snapshot).unwrap().owner_only());
+        assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), state);
     }
 
     #[test]

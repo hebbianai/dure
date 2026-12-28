@@ -248,7 +248,9 @@ async fn check(
     let source = lookup::Source::new(state, provider, profile);
     room.0.superseded_sign_out_at_ms = source.check_report(&login, now).await?;
     let listing = if suggestion {
-        let models = source.suggest(&login, now, needs_catalog).await?;
+        let models = source
+            .suggest(&login, now, needs_catalog, &mut room.0)
+            .await?;
         inconclusive = needs_catalog && models.is_none();
         models
     } else if needs_catalog && provider.as_str() == "codex" {
@@ -288,7 +290,9 @@ async fn check(
         };
         let (sign_in, listing) =
             tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
-        inconclusive = !sign_in.unwrap_or(Ok(false))?;
+        let (confirmed, login_expires_at_ms) = sign_in.unwrap_or(Ok((false, None)))?;
+        inconclusive = !confirmed;
+        room.0.login_expires_at_ms = login_expires_at_ms;
         match listing {
             Ok(result) => {
                 let models = result?;
@@ -563,6 +567,7 @@ fn included_room(
                 spares_other_model: false,
             })
         }),
+        login_expires_at_ms: None,
     };
     Ok((
         room,

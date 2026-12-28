@@ -199,6 +199,7 @@ impl Source {
         seen: &ProviderLoginObservationV1,
         now: i64,
         needs_models: bool,
+        room: &mut ProviderLaunchRoomV1,
     ) -> Result<Option<Value>, Value> {
         let login = self.bind(seen, now).await?;
         if !login.confirmed(now) {
@@ -213,8 +214,12 @@ impl Source {
                 return Err(unknown());
             }
         }
-        if login.lock().invalidated {
-            return Err(unknown());
+        {
+            let facts = login.lock();
+            if facts.invalidated {
+                return Err(unknown());
+            }
+            room.login_expires_at_ms = facts.expires_at_ms;
         }
         if !needs_models {
             return Ok(None);
@@ -241,7 +246,8 @@ impl Source {
                     .unwrap_or_else(|_| Err(unknown()));
             if !source.current(&login).await {
                 result = Err(unknown());
-            } else if matches!(result, Ok(true)) {
+            } else if let Ok((true, expires)) = &result {
+                login.lock().expires_at_ms = *expires;
                 // Never date a previous answer with a later failed attempt.
                 if let Ok(finished) = crate::now_ms() {
                     login.confirm(finished, finished);
@@ -255,7 +261,7 @@ impl Source {
             }
             let mut facts = login.lock();
             facts.asking = None;
-            send.send_replace(Some(result));
+            send.send_replace(Some(result.map(|(confirmed, _)| confirmed)));
         });
         recv
     }
@@ -270,7 +276,7 @@ impl Source {
         })
     }
 
-    pub(super) async fn prepare(&self, now: i64) -> Result<bool, Value> {
+    pub(super) async fn prepare(&self, now: i64) -> Result<(bool, Option<i64>), Value> {
         let answer = self.probe(now, super::super::LOGIN_PROBE).await;
         if answer.as_ref().is_err_and(|e| e["reason"] == "signed_out") {
             self.credentials.lookup.revoke(
@@ -282,7 +288,11 @@ impl Source {
         answer
     }
 
-    async fn probe(&self, now: i64, within: std::time::Duration) -> Result<bool, Value> {
+    async fn probe(
+        &self,
+        now: i64,
+        within: std::time::Duration,
+    ) -> Result<(bool, Option<i64>), Value> {
         let (provider, profile) = (&self.provider, &self.profile);
         match self
             .credentials
@@ -290,15 +300,15 @@ impl Source {
             .await
             .map_err(|_| unknown())?
         {
-            Some(true) => Ok(true),
-            Some(false) => Err(signed_out()),
-            None if provider.as_str() != "codex" => Ok(false),
+            Some(status) if status.is_signed_in() => Ok((true, status.login_expires_at_ms())),
+            Some(_) => Err(signed_out()),
+            None if provider.as_str() != "codex" => Ok((false, None)),
             None => {
                 let Some(runtime) = self.runtimes.resolve(provider) else {
-                    return Ok(false);
+                    return Ok((false, None));
                 };
                 match runtime.confirm_login(provider, profile, within).await {
-                    Ok(confirmed) => Ok(confirmed),
+                    Ok(confirmed) => Ok((confirmed, None)),
                     Err(error) if error.code == "codex_app_server_credential_unavailable" => {
                         Err(signed_out())
                     }

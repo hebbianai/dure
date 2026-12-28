@@ -427,3 +427,36 @@ async fn provider_suggestion_observes_a_report_until_a_newer_credential_or_usage
         );
     }
 }
+
+#[tokio::test]
+async fn provider_suggestion_keeps_a_known_last_hour_on_a_recently_confirmed_login() {
+    let (_root, mut state, _, _) =
+        recovery_pool_fixture_on("claude", None, &["east", "west"], &[], |_, _| false, None).await;
+    let (logins, wire) = install(&mut state);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let first = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(first["executionProfile"]["reference_id"], "east");
+    let provider = ProviderIdV1::new("claude").unwrap();
+    let profile = serde_json::from_value(first["executionProfile"].clone()).unwrap();
+    let now = now_ms().unwrap();
+    let seen = state
+        .credential_profiles
+        .observe_profile_login(&provider, &profile, now)
+        .await
+        .unwrap();
+    state.credential_profiles.lookup.listed_expiry(
+        &provider,
+        &profile,
+        &seen,
+        &crate::listed_sign_ins::ListedSignIn {
+            confirmed: true,
+            signed_in: Some(true),
+            login_expires_at_ms: Some(now + 30 * 60 * 1000),
+            ..Default::default()
+        },
+        now,
+    );
+    let next = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(next["executionProfile"]["reference_id"], "west");
+    assert_eq!(logins.probes.load(Ordering::SeqCst), 0);
+}

@@ -50,6 +50,7 @@ pub(super) type Answer = watch::Receiver<Option<ResultOfCheck>>;
 #[derive(Default)]
 pub(super) struct Facts {
     pub confirmed: Option<i64>,
+    pub expires_at_ms: Option<i64>,
     pub models: Option<(i64, Value)>,
     pub listing: bool,
     pub asking: Option<Answer>,
@@ -127,7 +128,9 @@ impl Login {
 
     pub fn confirmed(&self, now: i64) -> bool {
         let facts = self.lock();
-        !facts.invalidated && facts.confirmed.is_some_and(|at| self.accepts(at, now))
+        !facts.invalidated
+            && facts.expires_at_ms.is_none_or(|at| at > now)
+            && facts.confirmed.is_some_and(|at| self.accepts(at, now))
     }
 }
 
@@ -173,6 +176,31 @@ impl Memory {
         });
         entries.push(Arc::clone(&entry));
         entry
+    }
+
+    /// Keep an expiry the account list already knows, without using the
+    /// listing itself as evidence for an automatic choice.
+    pub(crate) fn listed_expiry(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        seen: &crate::provider_login_observation::ProviderLoginObservationV1,
+        sign_in: &crate::listed_sign_ins::ListedSignIn,
+        now: i64,
+    ) {
+        if sign_in.confirmed && sign_in.login_expires_at_ms.is_some() {
+            let login = self.bind(
+                Identity {
+                    provider: provider.clone(),
+                    profile: profile.clone(),
+                    account: seen.account.clone(),
+                    paid: seen.pay_by_use,
+                    written: sign_in.written_at_ms,
+                },
+                now,
+            );
+            login.lock().expires_at_ms = sign_in.login_expires_at_ms;
+        }
     }
 
     pub(crate) fn runtime_error(
