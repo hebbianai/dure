@@ -1115,14 +1115,17 @@ async function agyFolder(t, locks, shown) {
 }
 const reported = ["PreInvocation", "PostToolUse", "Stop"];
 
-test("the conversation agy's terminal shows names the agy process, and no other reports", async (t) => {
-  // The person opened `another` and left `conversationId`, where a timer may still start a turn.
+test("only the conversation agy's terminal shows names the agy process", async (t) => {
+  // The person opened `another` and left `conversationId`, where a turn may still
+  // end and a timer may start one: those move no Host.
   const report = await agyFolder(t, [conversationId, another], another);
   for (const name of reported) {
     const request = report(name, another);
     assert.equal(request.announcedByProcess, process.ppid, name);
     assert.equal(request.report.conversation_identity.conversation_id, another, name);
-    assert.equal(report(name, conversationId), undefined, name);
+    const left = report(name, conversationId);
+    assert.equal(left.report.conversation_identity.conversation_id, conversationId, name);
+    assert.equal("announcedByProcess" in left, false, name);
   }
 });
 
