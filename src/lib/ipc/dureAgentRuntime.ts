@@ -405,7 +405,9 @@ export interface DureAgentRuntimeClient
 	 * declares `agent_runtime.transition.at_rest.v1`. */
 	transitionAtRest(
 		request: DureAgentRuntimeTransitionRequestV1 & {
-			readonly atRest: { readonly replaces?: string };
+			/** `goesOn` only for one that declares
+			 * `agent_runtime.transition.at_rest.goes_on.v1`. */
+			readonly atRest: { readonly replaces?: string; readonly goesOn?: true };
 		},
 	): Promise<DureAgentRuntimeAtRestAnswerV1>;
 	reconcileNativeRehost(
@@ -1114,7 +1116,7 @@ export function createDureAgentRuntimeClient(options?: {
 			shareConversations,
 			routeAuthority,
 		}: DureAgentRuntimeTransitionRequestV1,
-		atRest?: { readonly replaces?: string },
+		atRest?: { readonly replaces?: string; readonly goesOn?: true },
 	) {
 		if (
 			(targetProviderId !== undefined && !provider(targetProviderId)) ||

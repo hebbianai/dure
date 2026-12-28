@@ -207,6 +207,10 @@ pub(super) struct CodexTimelineProjection {
     pub(super) compacting: Option<String>,
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
+    /// The starts of Dure's that Codex has not answered, or whose answer was
+    /// lost. Codex reports no acceptance: it has the message once its history
+    /// or an event names it.
+    pub(super) unanswered: BTreeSet<AgentClientMessageIdV1>,
     pub(super) text: BTreeMap<String, ProjectedText>,
     /// The answer that a page's running turn ended with. Its own end may
     /// never be told: the backend before this one can have taken that message
@@ -717,7 +721,7 @@ fn stream_broke(turn: &Value) -> bool {
 /// Why the turn failed, when that fault passes by itself, so that recovery can
 /// go on with the turn (#4529): Codex got no answer, or the provider answered
 /// with a server error or was overloaded.
-pub(super) fn passing_failure_cause(turn: &Value) -> Option<AgentTurnFailureCauseV1> {
+pub(crate) fn passing_failure_cause(turn: &Value) -> Option<AgentTurnFailureCauseV1> {
     if turn.get("status").and_then(Value::as_str) != Some("failed") {
         return None;
     }

@@ -28,6 +28,13 @@ describe("the backend operations windows send", () => {
 		expect(naming(screens, /\bDureBackendQaOperation\b/)).toEqual(requester);
 	});
 
+	it.each(["get", "set"])("admits follow_checks.%s on screen routes", (verb) => {
+		expect(operations.screens).toHaveProperty(
+			[`agent_runtime.follow_checks.${verb}`],
+			"agent_runtime.follow_checks.v1",
+		);
+	});
+
 	it("are each sent by a screen", () => {
 		const unsent = Object.keys({
 			...operations.screens,

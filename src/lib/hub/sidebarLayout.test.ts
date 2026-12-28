@@ -256,7 +256,7 @@ describe("buildSidebarLayout", () => {
 			[host("build"), host("plain")],
 		);
 		expect(servers).toEqual([
-			{ box_id: "build", backend_profile_id: "build-backend" },
+			{ box_id: "build", backend_profile_id: "build-backend", name: "build" },
 		]);
 		expect(buildSidebarLayout([], [], [], [], servers).servers).toBe(servers);
 	});

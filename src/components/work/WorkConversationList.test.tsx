@@ -507,6 +507,60 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect([tone("unknown"), tone("limit"), tone("chat")]).toEqual(["danger", "attention", "danger"]);
 	});
 
+	it("marks no failure where nobody knows whether the agent has the message of the turn that ended (#4817)", () => {
+		const errors = { lost: "agent_conversation_turn_unconfirmed", refused: null, failed: null, unavailable: "overloaded" };
+		const keys = Object.keys(errors) as (keyof typeof errors)[];
+		runsHere(keys, 3 * MINUTE);
+		useStore.setState({
+			agents: useStore.getState().agents.map((agent) => ({
+				...agent,
+				interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "here", interactionSessionId: agent.id },
+			})),
+			structuredAgentRuntimeTiers: {
+				here: Object.fromEntries(
+					keys.map((key) => [
+						key,
+						{
+							agentId: key,
+							interactionSessionId: key,
+							lifecycle: "running" as const,
+							activity: "waiting" as const,
+							attention: "error" as const,
+							timelineEpoch: "t",
+							turnCompletedSequence: "1",
+							turnFailure: {
+								reason: "provider_error" as const,
+								...(errors[key] && { cause: { error: errors[key], status: null, words: null, requiredRuntimeVersion: null } }),
+							},
+						},
+					]),
+				),
+			},
+		});
+		// An earlier message of the last two is the one nobody confirmed: the
+		// turn that ended is another one, and it failed.
+		listed.rows = keys.map((key) => {
+			const made = agentRow(key, 0, "error");
+			return key === "refused"
+				? made
+				: { ...made, waits: true, direct: { ...made.direct, messagesUnconfirmed: true } as DirectConversation };
+		});
+		render(<WorkConversationList />);
+		const button = (key: string) => screen.getByText(key).closest("button");
+		const failed = t("agents.chat.lifecycle.turn_failed");
+		const tone = (key: string) => button(key)?.querySelector("[data-agent-tone]")?.getAttribute("data-agent-tone");
+		expect(words("lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		expect(button("lost")?.textContent).not.toContain(failed);
+		expect(tone("lost")).not.toBe("danger");
+		expect(words("refused")).toBe(failed);
+		expect(tone("refused")).toBe("danger");
+		for (const key of ["failed", "unavailable"]) {
+			expect(words(key)).toBe(t("work.conversations.deliveryUnconfirmed"));
+			expect(tone(key), key).toBe("danger");
+		}
+		expect(button("failed")?.textContent).toContain(`, ${failed}`);
+	});
+
 	it("keeps them for an agent this app doesn't run", () => {
 		useStore.setState({ agents: [] });
 		listed.rows = [agentRow("elsewhere", 0, "working")];
@@ -542,8 +596,8 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 			const made = agentRow(key, unread, state);
 			return {
 				...made,
-				// Such a row waits for the person, as the list makes it.
-				waits: made.waits || extra?.messagesUnconfirmed === true,
+				// Such a row waits for the person, as the list makes it, unless its agent is stopped.
+				waits: made.waits || (extra?.messagesUnconfirmed === true && state !== "exited"),
 				agent: { ...(made.agent as NonNullable<WorkRow["agent"]>), profile: profile ?? "local" },
 				direct: { ...made.direct, ...extra } as DirectConversation,
 			};

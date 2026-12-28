@@ -728,6 +728,7 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
         wake_after_stop: true,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
         expected_idle: None,
     };

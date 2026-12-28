@@ -15,6 +15,7 @@ import {
 	providerSupportsAccountProfiles,
 } from "@/lib/agents/providers";
 import { preflightRemoteAccountLaunch } from "@/lib/agents/remoteAccountOverlay";
+import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { t } from "@/lib/i18n";
 import {
 	type Conversation,
@@ -53,6 +54,8 @@ export async function forkAgent(
 			: undefined;
 	if (project.kind === "ssh" && !host)
 		throw new Error(t("common.sshHostNotFound"));
+	const notHere = cannotRunHere(provider, { hostId: host?.id ?? null });
+	if (notHere) throw new Error(notHere);
 	const inheritedCredentialId =
 		provider === src.provider ? agentCredentialReferenceId(src) : undefined;
 	if (inheritedCredentialId && !providerSupportsAccountProfiles(provider)) {

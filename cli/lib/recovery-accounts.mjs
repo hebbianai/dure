@@ -6,9 +6,11 @@ import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   CHECK_ERROR_SIGNED_OUT,
+  formatLoginExpiryRow,
   formatSignedOutNote,
   formatSignedOutRow,
   mergeSignedOutDetails,
+  parseLoginExpiresAtMs,
   parseSignedOutDetail,
   signedOutFromCheckError,
 } from "./contracts/signed-out-detail.mjs";
@@ -346,6 +348,9 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
           ? mergeSignedOutDetails(parseSignedOutDetail(login?.usage?.signedOut), signedOutFromCheck(usage))
           : null,
       ) : null;
+    const loginExpiresAtMs = signedIn !== false
+      ? parseLoginExpiresAtMs(login?.loginExpiresAtMs)
+      : null;
     return {
       referenceId,
       aliasReferenceIds: ids.filter((id) => id !== referenceId),
@@ -356,6 +361,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       // that still looks valid to the backend.
       signedIn,
       ...(signedOutDetail ? { signedOut: signedOutDetail } : {}),
+      ...(loginExpiresAtMs !== null ? { loginExpiresAtMs } : {}),
       usage,
       organization: organizationSummary(login?.organization),
       ...(result.agents && { agents: ids.flatMap((id) => {
@@ -539,8 +545,10 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
   const labelWidth = Math.max(0, ...accounts.map((account) => accountLabel(account).length));
   for (const account of accounts) {
     const isSignedOut = account.signedIn === false;
+    const expiryRow = !isSignedOut ? formatLoginExpiryRow(account.loginExpiresAtMs, nowMs) : null;
     const summary = [
       isSignedOut ? formatSignedOutRow(account.signedOut, nowMs) : null,
+      expiryRow,
       account.recoveryListed === false ? NOT_LISTED : null,
       boundary ? formatOrganization(account.organization) : null,
       formatUsage(account.usage, nowMs, { signedOut: isSignedOut }),
@@ -588,8 +596,9 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
   lines.push(...listings.flatMap(({ providerId, accounts }) =>
     signInLines({ providerId, accounts, environment, homeDirectory })));
   if (listings.some(({ boundary }) => boundary)) {
-    lines.push("Automatic recovery moves an agent only to an account of its own organization, between two " +
-      "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
+    lines.push("Automatic recovery moves an agent only within a recovery group when either account is named " +
+      "in one; otherwise to an account of its own organization or between two personal plans " +
+      "(an unknown organization or plan counts as another one).");
   }
   if (listings.some(({ accounts }) => accounts.some(({ recoveryListed }) => recoveryListed === false))) {
     lines.push(`An account ${NOT_LISTED} is one automatic recovery never moves an agent to, and an agent on it ` +

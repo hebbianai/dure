@@ -1,7 +1,8 @@
 use dure_app::{
-    AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL, AgentGoalPutRequestV1, AgentGoalRecordV1,
-    AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentRuntimeSelectionV1,
+    AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL, AGENT_GOAL_START_UNCONFIRMED_DETAIL,
+    AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStatusV1, AgentGoalStore,
+    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionProfileV1, AgentRuntimeSelectionV1, AgentTimelineItemIdV1, AgentTimelineRowV1,
     AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -9,7 +10,8 @@ use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 use crate::SqliteDomainStore;
 use crate::agent_person_inputs;
 use crate::agent_timeline::{
-    automatic_turn_ready_on, binding_for_agent_on, record_goal_turn_intent_on, timeline_cursor_on,
+    automatic_turn_ready_on, binding_for_agent_on, ended_behind_another_on,
+    record_goal_turn_intent_on, timeline_cursor_on, timeline_row_from_row, went_on_after_on,
 };
 use crate::error::{corrupt_row, map_sqlx, serialization};
 
@@ -86,6 +88,23 @@ async fn save_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("write_agent_goal", error))?;
+    Ok(())
+}
+
+/// Only a handover continues the same work on an empty timeline. Move the
+/// active goal's boundary with it in the transaction that opens that epoch.
+pub(crate) async fn continue_handover_on(
+    connection: &mut SqliteConnection,
+    source: &AgentInteractionBindingV1,
+    target: &AgentInteractionBindingV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if let Some(mut goal) = read_on(connection, &source.agent_id).await?
+        && goal.status == AgentGoalStatusV1::Active
+        && goal.activation_cursor.epoch == source.timeline_epoch
+    {
+        goal.activation_cursor = timeline_cursor_on(connection, target).await?;
+        save_on(connection, &goal).await?;
+    }
     Ok(())
 }
 
@@ -379,13 +398,80 @@ async fn active_at_on(
         .filter(|goal| goal.status == AgentGoalStatusV1::Active && goal.revision == revision))
 }
 
+/// Goes on with the goal of `binding`'s agent when `closing`, the row that
+/// closed a start nobody answered, is all that failed it: the provider has
+/// that start's message, so its turn did not fail there (#4817). A goal that
+/// anything else stopped, or that someone set since, stays as it is.
+pub(crate) async fn go_on_after_confirmed_start_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    closing: &AgentTimelineItemIdV1,
+    observed_at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let Some(mut goal) = read_on(connection, &binding.agent_id)
+        .await?
+        .filter(|goal| {
+            goal.status == AgentGoalStatusV1::Failed
+                && goal.activation_cursor.epoch == binding.timeline_epoch
+                && matches!(
+                    goal.detail.as_deref(),
+                    Some("turn_failed" | AGENT_GOAL_START_UNCONFIRMED_DETAIL)
+                )
+        })
+    else {
+        return Ok(());
+    };
+    let since_set = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+           AND item_id = ?3 AND sequence > ?4)",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(closing.as_str())
+    .bind(goal.activation_cursor.sequence)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_goal_lost_start", error))?;
+    if !since_set || stopping_row_on(connection, binding, &goal).await?.is_some() {
+        return Ok(());
+    }
+    goal.revision = next_revision(goal.revision)?;
+    goal.status = AgentGoalStatusV1::Active;
+    goal.detail = None;
+    goal.updated_at_ms = observed_at_ms.max(goal.updated_at_ms);
+    save_on(connection, &goal).await
+}
+
 /// The newest stopping row since `goal` was set, as the kind of stop it
-/// names and, for a tool, the tool's name.
+/// names and, for a tool, the tool's name. What closed a start its provider
+/// has after all stops nothing, nor does the end of a turn told after another
+/// one began (#4817).
 async fn stopping_row_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     goal: &AgentGoalRecordV1,
 ) -> Result<Option<(String, Option<String>)>, DomainStoreErrorV1> {
+    let mut before = i64::MAX;
+    while let Some((row, stop, tool)) =
+        stopping_row_before_on(connection, binding, goal, before).await?
+    {
+        if !went_on_after_on(connection, binding, &row).await?
+            && !ended_behind_another_on(connection, binding, &row).await?
+        {
+            return Ok(Some((stop, tool)));
+        }
+        before = row.cursor.sequence;
+    }
+    Ok(None)
+}
+
+async fn stopping_row_before_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    goal: &AgentGoalRecordV1,
+    before: i64,
+) -> Result<Option<(AgentTimelineRowV1, String, Option<String>)>, DomainStoreErrorV1> {
     // A stopping row is a failed or canceled turn or session, a canceled
     // tool, or a request a person declined. A later ready/success event
     // cannot hide it until an explicit goal resume
@@ -397,13 +483,15 @@ async fn stopping_row_on(
     // goal only while it stands: the person's own message after it moves
     // past it, as it does for the guard in `put_on`.
     // Only this file's constant SQL is interpolated.
-    sqlx::query_as::<_, (String, Option<String>)>(AssertSqlSafe(format!("SELECT CASE json_extract(body_json, '$.type') \
+    let row = sqlx::query(AssertSqlSafe(format!("SELECT timeline_epoch, sequence, item_id, turn_id, \
+        client_message_id, provider_message_id, body_json, created_at_ms, \
+        CASE json_extract(body_json, '$.type') \
         WHEN 'tool' THEN 'tool_' || json_extract(body_json, '$.state') \
         WHEN 'pending_answer' THEN {DECLINE_STOP} \
-        ELSE json_extract(body_json, '$.state') END, \
-        CASE json_extract(body_json, '$.type') WHEN 'tool' THEN json_extract(body_json, '$.name') END \
+        ELSE json_extract(body_json, '$.state') END AS stop, \
+        CASE json_extract(body_json, '$.type') WHEN 'tool' THEN json_extract(body_json, '$.name') END AS tool \
         FROM agent_timeline_rows AS failure \
-        WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
+        WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 AND sequence < ?4 \
         AND ((json_extract(body_json, '$.type') = 'lifecycle' \
         AND json_extract(body_json, '$.state') IN ('turn_failed', 'turn_canceled', 'session_failed', 'session_exited')) \
         OR (json_extract(body_json, '$.type') = 'tool' AND json_extract(body_json, '$.state') = 'canceled') \
@@ -417,8 +505,15 @@ async fn stopping_row_on(
               AND effect.state = 'accepted') \
         ORDER BY sequence DESC LIMIT 1", standing_decline = standing_decline())))
         .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
-        .bind(goal.activation_cursor.sequence).fetch_optional(&mut *connection).await
-        .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))
+        .bind(goal.activation_cursor.sequence).bind(before).fetch_optional(&mut *connection).await
+        .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))?;
+    row.map(|row| {
+        let corrupt = |error| corrupt_row("agent_timeline_rows", error);
+        let stop = row.try_get("stop").map_err(corrupt)?;
+        let tool = row.try_get("tool").map_err(corrupt)?;
+        Ok((timeline_row_from_row(row)?, stop, tool))
+    })
+    .transpose()
 }
 
 /// Settles `goal` when its conversation stopped it, and returns it settled:

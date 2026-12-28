@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 #[path = "runtime/command_failure.rs"]
 mod command_failure;
@@ -201,7 +201,13 @@ fn ensure_current_build_from(
 ) -> Result<InstalledBuild, String> {
     if let Some(source) = bundled {
         if let Some(build_id) = bundled_build_id(source, build_info_timeout) {
-            if let Ok(current) = resolve_current_at(install_root) {
+            #[cfg(unix)]
+            let installed = resolve_current_at(install_root);
+            // Nothing on Windows follows `current`: the app starts the version
+            // it published by its own path.
+            #[cfg(windows)]
+            let installed = validate_installed_build(install_root, &build_id);
+            if let Ok(current) = installed {
                 if current.build_id == build_id
                     && installed_supports_app_sessions(&current, build_info_timeout)?
                 {
@@ -227,12 +233,13 @@ fn ensure_current_build_from(
     }
 }
 
+static BUNDLED_BUILD: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
 /// The build a bundled runtime reports, probed once per app process: the
 /// bundle does not change while the app runs, and every session operation
 /// resolves the runtime. Activation still inspects the source itself.
 fn bundled_build_id(source: &Path, timeout: Duration) -> Option<String> {
-    static BUNDLED_BUILD: OnceLock<Mutex<Option<(PathBuf, String)>>> = OnceLock::new();
-    let cache = BUNDLED_BUILD.get_or_init(|| Mutex::new(None));
+    let cache = &BUNDLED_BUILD;
     if let Ok(cached) = cache.lock() {
         if let Some((path, build_id)) = cached.as_ref() {
             if path == source {
@@ -255,10 +262,13 @@ fn app_activated(install_root: &Path, build: &InstalledBuild) -> bool {
 }
 
 pub(super) fn current_build_id() -> Option<String> {
-    install_root()
+    #[cfg(unix)]
+    return install_root()
         .ok()
         .and_then(|root| resolve_current_at(&root).ok())
-        .map(|build| build.build_id)
+        .map(|build| build.build_id);
+    #[cfg(windows)]
+    BUNDLED_BUILD.lock().ok()?.as_ref().map(|(_, build_id)| build_id.clone())
 }
 
 pub(super) fn update_policy_state() -> UpdatePolicyState {
@@ -467,7 +477,7 @@ pub(super) fn snapshot_with_version_cli(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn probe_with_version_cli_at(
     install_root: &Path,
     host_build_version: &str,
@@ -1122,7 +1132,7 @@ fn bundled_runtime_candidates<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
             candidates.push(directory.join(runtime_file_name()));
         }
     }
-    if let Ok(resources) = app.path().resource_dir() {
+    if let Ok(resources) = crate::app_resources::resource_dir(app) {
         candidates.push(resources.join(runtime_file_name()));
         candidates.push(resources.join("resources").join(runtime_file_name()));
     }
@@ -1168,11 +1178,9 @@ fn activate_current_symlink(install_root: &Path, build_id: &str) -> Result<(), S
         }
         replace_version_link(install_root, "current", build_id)
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (install_root, build_id);
-        Err("hmux_activation_unsupported: current activation requires symlinks".to_string())
-    }
+    // Only a shared `hmux` command follows `current`, and Windows has none.
+    #[cfg(windows)]
+    validate_installed_build(install_root, build_id).map(drop)
 }
 
 #[cfg(unix)]
@@ -1212,13 +1220,13 @@ fn replace_version_link(
         .map_err(|_| format!("hmux_activation_failed: {link_name} link could not be activated"))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn replace_version_link(
     _install_root: &Path,
     _link_name: &str,
     _build_id: &str,
 ) -> Result<(), String> {
-    Err("hmux_activation_unsupported: current activation requires symlinks".to_string())
+    Ok(())
 }
 
 fn protocol_contains(range: &VersionRange, selected: &ProtocolVersion) -> bool {
@@ -1396,10 +1404,14 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::fixture_executable::write_fixture_executable;
+    #[cfg(unix)]
     use std::time::Instant;
+    #[cfg(unix)]
     use tempfile::TempDir;
 
+    #[cfg(unix)]
     const FIXTURE_OPERATION_TIMEOUT: Duration = Duration::from_secs(20);
+    #[cfg(unix)]
     const FIXTURE_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[cfg(unix)]

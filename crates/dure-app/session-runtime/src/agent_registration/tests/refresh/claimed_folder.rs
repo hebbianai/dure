@@ -184,7 +184,7 @@ async fn a_failed_refresh_leaves_the_worktree_dure_made_reclaimable() {
         None,
         "one failed Refresh must not hold the worktree"
     );
-    let outcome = reclaim_checkout(&repository, &registration.instance, &[]);
+    let outcome = reclaim_checkout(&repository, &registration.instance, &[], &[]);
     assert!(
         matches!(outcome, GitCheckoutReclaimOutcome::Removed { .. }),
         "{outcome:?}"

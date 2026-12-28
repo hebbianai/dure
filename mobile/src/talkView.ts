@@ -130,6 +130,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let lost = left?.filesLost ?? [];
 	/** How far the computer knows the person read. */
 	let readThrough = row.lastReadSeq ?? 0;
+	/** How far the person saw on screen while this view was shown. */
+	let seenThrough = readThrough;
 	let marking = false;
 	let visible = false;
 	let disposed = false;
@@ -499,9 +501,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			});
 			return reading;
 		}
+		// A poll can wait for its next tick. Its older page must never stand
+		// in for the latest page requested by a notice or a resend check.
+		if (deliveryWait) return next ?? reading;
 		next ??= reading.then(() => {
 			next = undefined;
-			return refresh(deliveryWait);
+			return refresh();
 		});
 		return next;
 	}
@@ -586,11 +591,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What is on screen was read. One that fails is told with the next read. */
 	async function markRead(): Promise<void> {
-		const seq = newestSaid();
-		if (!visible || marking || stale || document.visibilityState === "hidden" || seq <= readThrough) return;
+		if (!disposed && visible && !stale && document.visibilityState !== "hidden") {
+			seenThrough = Math.max(seenThrough, newestSaid());
+		}
+		const seq = seenThrough;
+		if (marking || stale || seq <= readThrough) return;
 		marking = true;
-		if ((await told({ do: "mark_read", conversation: row.conversation, seq })) === "done") readThrough = seq;
+		if ((await told({ do: "mark_read", conversation: row.conversation, seq })) === "done") readThrough = Math.max(readThrough, seq);
 		marking = false;
+		if (seenThrough > seq) void markRead();
 	}
 
 	/** What became of a command: done, or why not (no reason: not sent). */

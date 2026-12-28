@@ -30,6 +30,7 @@ pub mod hub;
 mod image_size;
 mod images;
 pub mod inbox_wake;
+pub mod person_home;
 mod pi;
 pub mod prompt_attachments;
 mod tools;
@@ -38,7 +39,10 @@ pub use accounts::{
     CONVERSATION_NOT_FOUND, MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES,
     account_profile_directories, newest_conversation_file, read_newest,
 };
-pub use antigravity::{AntigravityWorkInputs, antigravity_turn, find_antigravity_conversation};
+pub use antigravity::{
+    ANTIGRAVITY_EFFORT_LEVELS, AntigravityWorkInputs, antigravity_turn,
+    find_antigravity_conversation, split_antigravity_effort,
+};
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
 use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
@@ -1575,7 +1579,7 @@ const NEAR_SESSION_SETTINGS_BYTES: u64 = 256 * 1024;
 /// Read the settings the conversation's latest turn ran with. A provider keeps
 /// an in-session model or effort change only in the running account's own
 /// configuration, or only in the session, so a relaunch cannot recover it
-/// from configuration. Both providers record it on every turn instead.
+/// from configuration. Claude, Codex and agy record it on every turn instead.
 ///
 /// Records written before `written_since_ms`, when given, say nothing: they
 /// are of what ran before Dure relaunched the conversation with a selection
@@ -1641,6 +1645,7 @@ pub fn read_latest_turn_run(
         }),
         "codex" => codex_latest_run(path, when_asked)
             .map_err(|error| format!("read provider transcript: {error}")),
+        "antigravity" => read_newest_records(path, antigravity::antigravity_latest_run),
         _ => Err(SETTINGS_UNSUPPORTED.to_string()),
     }
 }
@@ -1733,8 +1738,9 @@ fn codex_latest_run(
     Ok(Some(run))
 }
 
+/// Antigravity names a step's time `created_at`, the others `timestamp`.
 fn recorded_at(value: &Value) -> Option<String> {
-    recorded_setting(value.get("timestamp"))
+    recorded_setting(value.get("timestamp").or_else(|| value.get("created_at")))
 }
 
 /// What a conversation's records say of the model it runs now.
@@ -1801,11 +1807,8 @@ pub struct LimitMessage {
 /// usage limit among them, stopped a turn, as Claude does, which
 /// [`read_limit_message_roots`] and [`read_api_error_roots`] read.
 pub fn writes_api_errors(provider: &str) -> bool {
-    API_ERROR_WRITERS.contains(&provider)
+    provider == "claude"
 }
-
-/// The providers [`writes_api_errors`] says it of.
-pub const API_ERROR_WRITERS: &[&str] = &["claude"];
 
 /// Claude's message that an API error ended the conversation's turn: its own
 /// class for the error and the HTTP status of the request that failed, each
@@ -1914,6 +1917,7 @@ fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
     match provider {
         "claude" => Some(claude_turn_settings),
         "codex" => Some(codex_turn_settings),
+        "antigravity" => Some(antigravity::antigravity_turn_settings),
         _ => None,
     }
 }
@@ -1965,13 +1969,12 @@ fn written_since(
         .take_while(move |value| written_since_ms.is_none_or(|since| !written_before(value, since)))
 }
 
-/// Whether `value` names a time before `since_ms`. Both providers name one
+/// Whether `value` names a time before `since_ms`. The providers name one
 /// on every turn; records are written in order, so one that names none
 /// counts by where it is.
 fn written_before(value: &Value, since_ms: u64) -> bool {
-    value
-        .get("timestamp")
-        .and_then(Value::as_str)
+    recorded_at(value)
+        .as_deref()
         .and_then(unix_ms)
         .is_some_and(|at| at < since_ms)
 }
@@ -2137,11 +2140,7 @@ pub fn preflight_project_move_history(
         _ => return Err("agent_project_move_provider_history_unsupported"),
     };
     let home = profile_directory
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(directory))
-        })
+        .or_else(|| person_home::folder().map(|home| home.join(directory)))
         .ok_or("agent_project_move_history_unavailable")?;
     if provider_id == "claude" {
         return preflight_claude_project_move_history(&home.join("projects"), conversation);

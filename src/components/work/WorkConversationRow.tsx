@@ -17,6 +17,7 @@ import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
 import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -108,6 +109,9 @@ function useAgentWords(
 	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") {
+		// The turn that ended is the unconfirmed message's own: `unconfirmed` is
+		// all there is to say of it, and nothing failed for certain (#4817).
+		if (unconfirmed && now.cause?.error === DELIVERY_UNCONFIRMED_CODE) return { stopped: true, mark: "waiting" };
 		const { row: short, text, atLimit } = stopWords(now, undefined, now.atLimit);
 		return { words: short ?? text, stopped: true, mark: atLimit && "limit" };
 	}
@@ -228,7 +232,8 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 				? "work.conversations.notStartedMessageWaits"
 				: "work.conversations.notStarted";
 	// Nobody knows whether its agent has a message of the person's (#4301):
-	// the row waits for them and says why, in place of its agent's state.
+	// the row says so in place of its agent's state, and waits for them
+	// unless the agent is stopped (`unconfirmedWaits`).
 	const unconfirmed =
 		!failedStart &&
 		!folderWaits &&
@@ -362,8 +367,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 										className={cn(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
 											waits ? "text-foreground/90" : "text-muted-foreground",
-											// Why it stopped or didn't start is read whole, though nothing waits.
-											waits || said.stopped || failedStart?.folderDeclined ? "line-clamp-2" : "truncate",
+											// Why it stopped or didn't start, and that delivery was not
+											// confirmed, is read whole, though nothing waits.
+											waits || said.stopped || failedStart?.folderDeclined || unconfirmed ? "line-clamp-2" : "truncate",
 										)}
 									>
 										{words}

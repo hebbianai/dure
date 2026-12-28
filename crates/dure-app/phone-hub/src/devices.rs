@@ -758,7 +758,7 @@ impl DeviceRegistry {
         temporary.write_all(&body)?;
         temporary.as_file().sync_all()?;
         // Not `persist`: on Windows it can't replace a file somebody reads.
-        std::fs::rename(temporary.into_temp_path(), &self.path)?;
+        dure_private_files::replace_file(&temporary.into_temp_path(), &self.path)?;
         // `list` was read without them.
         self.unsaved().retain(|token| !list.removed.contains(token));
         Ok(())
@@ -1338,21 +1338,19 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
+    /// It holds the tokens, which are worth as much as the private key.
     #[test]
-    fn the_list_is_not_readable_by_others() {
-        use std::os::unix::fs::PermissionsExt as _;
+    fn the_list_opens_for_this_account_only_also_where_a_wider_one_lay() {
+        use crate::identity::tests::{let_others_read, opens_for_this_account_only};
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());
+        let list = root.path().join(DEVICES_FILE);
         registry.register("폰".into()).unwrap();
+        assert!(opens_for_this_account_only(&list));
 
-        let mode = std::fs::metadata(root.path().join(DEVICES_FILE))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-
-        // 토큰이 들어 있다 — 개인키와 같은 값어치다.
-        assert_eq!(mode, 0o600, "{mode:o}");
+        let_others_read(&list);
+        assert!(!opens_for_this_account_only(&list));
+        registry.register("태블릿".into()).unwrap();
+        assert!(opens_for_this_account_only(&list));
     }
 }

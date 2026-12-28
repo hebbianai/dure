@@ -279,7 +279,6 @@ fn admission_request(
     )
     .map_err(|_| "managed_recovery_launch_invalid")?
     .ok_or("managed_recovery_exact_resume_unsupported")?;
-    #[cfg(unix)]
     let recipe = match &intent {
         ManagedLaunchIntent::ExactResume { conversation_id } => {
             managed_rehost_recipe::with_session_settings(

@@ -15,6 +15,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import resendVectors from "../../../../crates/dure-app/testdata/failed-turn-resend-v1.json";
 
 function page(sequence = 1): AgentTimelinePageV1 {
@@ -1737,5 +1738,72 @@ describe("a failed turn sent again", () => {
 		expect(failure[0]?.recoveries.includes("retry")).toBe(
 			vector.onlyItsMessage,
 		);
+	});
+});
+
+describe("a start nobody confirmed (#4817)", () => {
+	type Row = AgentTimelinePageV1["rows"][number];
+	const at = (sequence: number, clientMessageId: string | null, body: Row["item"]["body"]): Row => {
+		const next = row(sequence);
+		next.item.clientMessageId = clientMessageId;
+		next.item.turnId = clientMessageId && "turn-1";
+		next.item.body = body;
+		return next;
+	};
+	const started = at(1, "message-1", { type: "lifecycle", state: "turn_started", detail: null });
+	const asked = at(2, "message-1", { type: "message", role: "user", markdown: "finish this" });
+	const saysSo = at(3, "message-1", {
+		type: "error",
+		code: "agent_conversation_turn_unconfirmed",
+		message: DELIVERY_UNCONFIRMED_WORDS,
+	});
+	const failed = at(4, "message-1", { type: "lifecycle", state: "turn_failed", detail: "provider_error" });
+	const confirmed = (sequence: number) =>
+		at(sequence, "message-1", {
+			type: "provider_evidence",
+			namespace: "dure.delivery",
+			kind: "confirmed",
+			value: { clientMessageId: "message-1" },
+		});
+	const again = at(6, "message-1", { type: "lifecycle", state: "turn_started", detail: null });
+	const answer = at(7, null, { type: "message", role: "assistant", markdown: "Done." });
+	const ended = (state: "turn_completed" | "turn_failed") =>
+		at(8, "message-1", { type: "lifecycle", state, detail: state === "turn_failed" ? "provider_error" : null });
+	const turns = (rows: Row[]) =>
+		projectAgentChatTranscript(rows).map((block) =>
+			block.kind === "turn"
+				? { state: block.state, rows: block.rows.map(({ timeline }) => timeline.item.body.type), copy: block.failure?.copy }
+				: block.row.timeline.item.body.type,
+		);
+
+	it("reads as not confirmed, said once, and as a failure where its host refused it", () => {
+		expect(turns([started, asked, saysSo, failed])).toEqual([
+			{ state: "failed", rows: ["message"], copy: "work.conversations.deliveryUnconfirmed" },
+		]);
+		expect(turns([started, asked, failed])).toEqual([
+			{ state: "failed", rows: ["message"], copy: "agents.chat.turnFailure.providerError" },
+		]);
+		// The page may begin after the message.
+		expect(turns([saysSo, failed])).toEqual([
+			{ state: "failed", rows: [], copy: "work.conversations.deliveryUnconfirmed" },
+		]);
+	});
+
+	it("goes on as one turn once the provider's event came, and ends as that turn ends", () => {
+		const settled = [started, asked, confirmed(3), confirmed(4), confirmed(5), again, answer];
+		expect(turns(settled)).toEqual([{ state: "active", rows: ["message", "message"], copy: undefined }]);
+		expect(turns([...settled, ended("turn_completed")])).toEqual([
+			{ state: "completed", rows: ["message", "message"], copy: undefined },
+		]);
+		expect(turns([...settled, ended("turn_failed")])).toEqual([
+			{ state: "failed", rows: ["message", "message"], copy: "agents.chat.turnFailure.providerError" },
+		]);
+	});
+
+	it("settles what a window already shows when the event arrives", () => {
+		const shown = { ...page(4), rows: [started, asked, saysSo, failed] };
+		const delta = { ...page(6), rows: [confirmed(5), again] };
+		const settled = convergeAgentChatDelta(shown, delta, { agentId: "agent-1", interactionSessionId: "interaction-1" });
+		expect(turns(settled.rows)).toEqual([{ state: "active", rows: ["message"], copy: undefined }]);
 	});
 });

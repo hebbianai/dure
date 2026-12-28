@@ -1,7 +1,7 @@
 use super::*;
 use dure_app::{
-    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1,
-    AgentGoalWriter,
+    AgentCompleteTurnEffectV1, AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore,
+    AgentGoalTurnRequestV1, AgentGoalWriter,
 };
 
 #[path = "agent_person_input_tests.rs"]
@@ -1051,6 +1051,164 @@ async fn failed_or_canceled_segments_require_an_explicit_resume_even_after_reope
     }
 }
 
+/// The provider's own word that it has the message of the start `turn` began.
+fn accepted(turn: &str, sequence: i64) -> AgentProviderEventCommitV1 {
+    provider_event(
+        sequence,
+        vec![AgentTimelineMutationV1::AcceptInput {
+            client_message_id: AgentClientMessageIdV1::new(format!("input-{turn}")).unwrap(),
+            accepted_at_ms: 130,
+        }],
+    )
+}
+
+/// An active goal whose turn `lost` began with a start nobody answered.
+async fn goal_with_a_lost_start(file: &std::path::Path) -> SqliteDomainStore {
+    let store = provision(file).await;
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
+    let start = continuation(&store, 1, "lost").await;
+    store
+        .prepare_agent_goal_turn(&start)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: start.intent.interaction_session_id.clone(),
+            runtime: start.intent.runtime.clone(),
+            client_message_id: start.intent.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(serde_json::json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: 120,
+        })
+        .await
+        .unwrap();
+    store
+}
+
+/// A start its provider took after all stopped nothing (#4817): the goal goes
+/// on, whether or not the lost answer had failed it already. The turn that
+/// then fails, fails it.
+#[tokio::test]
+async fn a_start_confirmed_later_does_not_fail_its_goal() {
+    let agent_id = goal_request().agent_id;
+    // What failed the goal before the provider's word came, if anything did.
+    for failed_by in [
+        None,
+        Some("turn_failed"),
+        Some("agent_goal_start_unconfirmed"),
+    ] {
+        for end in [
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+            AgentTimelineLifecycleStateV1::TurnFailed,
+        ] {
+            let case = format!("{failed_by:?}, {end:?}");
+            let root = TempDir::new().unwrap();
+            let store = goal_with_a_lost_start(&root.path().join("store.sqlite")).await;
+            match failed_by {
+                Some("turn_failed") => {
+                    let stopped = store.settle_stopped_agent_goal(&agent_id, 1, 121).await;
+                    let detail = stopped.unwrap().unwrap().detail;
+                    assert_eq!(detail.as_deref(), Some("turn_failed"));
+                }
+                Some(code) => {
+                    let failed = store.fail_agent_goal(&agent_id, 1, code, 121).await;
+                    assert_eq!(failed.unwrap().unwrap().status, AgentGoalStatusV1::Failed);
+                }
+                None => {}
+            }
+            store
+                .apply_agent_provider_event(&accepted("lost", 1))
+                .await
+                .unwrap();
+            let goal = store.agent_goal(&agent_id).await.unwrap().unwrap();
+            assert_eq!(goal.status, AgentGoalStatusV1::Active, "{case}");
+            assert_eq!(goal.detail, None, "{case}");
+            let revision = goal.revision;
+            assert_eq!(
+                store
+                    .settle_stopped_agent_goal(&agent_id, revision, 131)
+                    .await
+                    .unwrap(),
+                None,
+                "{case}"
+            );
+            store
+                .apply_agent_provider_event(&finish("lost", 2, end.clone()))
+                .await
+                .unwrap();
+            let next = continuation(&store, revision, "next").await;
+            let next = store.prepare_agent_goal_turn(&next).await.unwrap();
+            let failed = end == AgentTimelineLifecycleStateV1::TurnFailed;
+            assert_eq!(next.is_none(), failed, "{case}");
+            let goal = store.agent_goal(&agent_id).await.unwrap().unwrap();
+            assert_eq!(goal.status == AgentGoalStatusV1::Failed, failed, "{case}");
+        }
+    }
+}
+
+/// Only what the lost start stopped goes on: not a goal that something else
+/// stopped too, one a person changed since, or one whose turn failed.
+#[tokio::test]
+async fn a_start_confirmed_later_leaves_a_goal_stopped_by_anything_else() {
+    let agent_id = goal_request().agent_id;
+    for case in ["exited", "paused", "resumed since", "ended"] {
+        let root = TempDir::new().unwrap();
+        let store = goal_with_a_lost_start(&root.path().join("store.sqlite")).await;
+        store
+            .settle_stopped_agent_goal(&agent_id, 1, 121)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut said = accepted("lost", 1);
+        match case {
+            "exited" => said.mutations.insert(
+                0,
+                session_lifecycle("gone", AgentTimelineLifecycleStateV1::SessionExited, 122),
+            ),
+            "ended" => said.mutations.insert(
+                0,
+                finish("lost", 1, AgentTimelineLifecycleStateV1::TurnFailed)
+                    .mutations
+                    .remove(0),
+            ),
+            "paused" => {
+                set_goal(
+                    &store,
+                    AgentGoalWriter::Person,
+                    2,
+                    AgentGoalStatusV1::Paused,
+                )
+                .await;
+            }
+            _ => {
+                set_goal(
+                    &store,
+                    AgentGoalWriter::Person,
+                    2,
+                    AgentGoalStatusV1::Active,
+                )
+                .await;
+                store
+                    .fail_agent_goal(&agent_id, 3, "agent_goal_start_unconfirmed", 123)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+        let before = store.agent_goal(&agent_id).await.unwrap();
+        store.apply_agent_provider_event(&said).await.unwrap();
+        let after = store.agent_goal(&agent_id).await.unwrap();
+        assert_eq!(after, before, "{case}");
+    }
+}
+
 /// A goal whose conversation has no provider to start its next turn settles
 /// on the stop the conversation recorded since it was set, as that turn's
 /// preparation would, and only as the active goal at the revision asked
@@ -1262,4 +1420,67 @@ async fn canceling_a_goal_projection_read_does_not_poison_the_next_write() {
         "canceled snapshot poisoned the next goal write: {result:?}"
     );
     assert_eq!(tail(&store).await.goal, Some(result.unwrap()));
+}
+
+#[tokio::test]
+async fn a_goal_waits_for_the_handover_and_continues_in_the_new_epoch() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("goal.sqlite")).await;
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 101)
+        .await
+        .unwrap();
+    let old = interaction_binding();
+    let job = crate::ContextAction {
+        asked_at_ms: 100,
+        progress_at_ms: 100,
+        attempts: 0,
+        waiting: false,
+        agent: old.agent_id.clone(),
+        revision: 1,
+        conversation: "conversation-1".into(),
+        chat: Some(old.interaction_session_id.clone()),
+        terminal: None,
+        key: "handover-one".into(),
+        compact: false,
+        earlier: Default::default(),
+        messages: Default::default(),
+        step: crate::ContextStep::Ready("Work remains".into()),
+    };
+    store.keep_context_action(&job, None).await.unwrap();
+    let next = continuation(&store, 1, "automatic").await;
+    assert!(
+        store
+            .prepare_agent_goal_turn(&next)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut fresh = replacement(1, 2, 1, 200);
+    fresh.provider_conversation_ref = None;
+    let target = store
+        .replace_agent_interaction_runtime(&fresh)
+        .await
+        .unwrap();
+    let mut next = continuation(&store, 1, "later").await;
+    next.intent.runtime = target.runtime.clone();
+    next.intent.requested_at_ms = 220;
+    assert!(
+        store
+            .prepare_agent_goal_turn(&next)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.finish_context_action(&job.agent).await.unwrap();
+    let goal = store.agent_goal(&job.agent).await.unwrap().unwrap();
+    assert_eq!(goal.status, AgentGoalStatusV1::Active);
+    assert_eq!(goal.activation_cursor.epoch, target.timeline_epoch);
+    assert!(
+        store
+            .prepare_agent_goal_turn(&next)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

@@ -9,6 +9,7 @@ import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { servedLogin } from "@/test/loginUsageFixture";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
 vi.mock("@/lib/ipc", () => ({
@@ -106,6 +107,28 @@ it("offers the account the agent's backend takes first, and the one with the low
 		);
 	}
 	expect(suggestion).toHaveBeenCalledTimes(3);
+});
+
+it("offers an account whose full window reset since the cached reading", async () => {
+	const now = Math.floor(Date.now() / 1000);
+	const props = input();
+	props.failure.createdAtMs = now * 1000;
+	const id = "just-reset";
+	vi.mocked(usageRecent).mockResolvedValueOnce({
+		...(await usageRecent(5)),
+		codexLogins: [servedLogin(id, {
+			source: "check",
+			capturedAt: now - 60,
+			fiveHour: { usedPercent: 100, resetsAt: now - 10 },
+			weekly: { usedPercent: 27, resetsAt: now + 86400 },
+		})],
+	});
+	const pool = [{ ...props.pool[0]!, id }];
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool }));
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	expect(pane.result.current.view).toMatchObject({
+		decision: { kind: "handoff", targetCredentialId: id, usedPercent: 27 },
+	});
 });
 
 it("doesn't offer an account that is signed out", async () => {
@@ -247,6 +270,19 @@ it("says why recovery kept the conversation on its account instead of no account
 			t("agents.recovery.heldOtherOrganization", { account: "Personal" }),
 		],
 		[
+			{ reason: "outside_group", account: "Account A" },
+			t("agents.recovery.heldOutsideGroup", { account: "Account A" }),
+		],
+		[
+			{
+				reason: "outside_group",
+				account: "Account A",
+				detail:
+					"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list).",
+			},
+			"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list).",
+		],
+		[
 			{ reason: "pinned", account: "Personal" },
 			t("agents.recovery.heldPinned", { account: "Personal" }),
 		],
@@ -258,6 +294,27 @@ it("says why recovery kept the conversation on its account instead of no account
 		await act(async () => {});
 		view.unmount();
 	}
+	// A signed-out group mate causes a `failed` stop with `outside_group` held detail.
+	const signedOutStop = {
+		...recovery(null),
+		target: null,
+		stopped: { kind: "failed", code: "agent_recovery_target_signed_out" },
+	} as const;
+	const detail =
+		"Account C isn't in a group with Account A. Accounts in its group: Account D (signed out).";
+	const failedGroupView = renderHook(() =>
+		useUsageLimitHandoff({
+			...props,
+			recovery: signedOutStop,
+			held: { reason: "outside_group", account: "Account A", detail },
+		}),
+	);
+	expect(failedGroupView.result.current.view).toMatchObject({
+		kind: "failed",
+		error: detail,
+	});
+	await act(async () => {});
+	failedGroupView.unmount();
 });
 
 it("says nothing of accounts once Dure gave up on a passing fault, or the person left it stopped (#4529)", async () => {

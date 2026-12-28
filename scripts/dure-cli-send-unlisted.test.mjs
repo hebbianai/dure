@@ -675,6 +675,16 @@ describe("dure send to an Agent its backend found", () => {
     return { ...c, failures, f, printed: stdout.mock.calls.join("") };
   }
 
+  it.each([["worker"], ["chatty"], ["worker", "--track"]])(
+    "refuses a Session deadline when the backend names the agent %s", async (...target) => {
+      const c = await command([...target, "run", "tests", "--deadline-ms", "5000"]);
+      expect(c.sendExactSession).not.toHaveBeenCalled();
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      expect(c.f.writes()).toEqual([]);
+      expect(c.failures[0]).toContain("--deadline-ms");
+    },
+  );
+
   it("names a terminal Agent in the receipt and keeps the dure send header", async () => {
     const c = await command(["worker", "hello"]);
     expect(c.failures).toEqual([]);

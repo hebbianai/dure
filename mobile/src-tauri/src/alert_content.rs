@@ -24,6 +24,7 @@
 use crate::{
     alert_line::{first_line, notice_body, request_line, tool_request, whole_request},
     hub_store,
+    limit_alert::wall_time,
     push::{alerted_request, AlertActions},
     HubProbe, HubProbeSession,
 };
@@ -41,7 +42,7 @@ use dure_hub_protocol::{
 };
 use serde::Serialize;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The text an alert shows once its computer said who and what.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -317,6 +318,10 @@ fn message_said(
     } else {
         None
     };
+    // A group's sentences are said only under the title that counts it.
+    if answer.limit_count.is_none() || group_title.is_some() {
+        word_limit(&mut answer, actions);
+    }
     let (subtitle, body) = shown_notice(answer, actions, session.as_str())?;
     Some(MessageText {
         group_title,
@@ -342,6 +347,23 @@ fn split_group_title(answer: &mut HubNoticeAnswer, actions: &AlertActions) -> Op
     let title = first_line(&title)?;
     *text = rest.to_owned();
     Some(title)
+}
+
+/// Say a limit's facts in the phone's language and by its clock now, in place
+/// of the computer's English text. Without facts, or without the sentences for
+/// them, the text stays.
+fn word_limit(answer: &mut HubNoticeAnswer, actions: &AlertActions) -> Option<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let said = actions.limit.as_ref()?.body(
+        answer.limit_facts.as_ref()?,
+        answer.limit_count.unwrap_or(1),
+        i64::try_from(now.as_millis()).ok()?,
+        wall_time,
+    )?;
+    if let NoticeStatus::Found { text, .. } = &mut answer.status {
+        *text = said;
+    }
+    Some(())
 }
 
 /// The alert of a message: its words, or the relay's sentence. One that shows
@@ -921,6 +943,7 @@ mod tests {
             hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -1015,6 +1038,7 @@ mod tests {
             hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -1288,10 +1312,23 @@ mod tests {
         notice: HubNoticeAnswer,
         connections: usize,
     ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
+        computer_storing(catalog, serde_json::to_value(notice).unwrap(), connections)
+    }
+
+    /// The same, answering `notice` as that computer's version stored it.
+    fn computer_storing(
+        catalog: Value,
+        notice: Value,
+        connections: usize,
+    ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
         serve(catalog, connections, move |request| match request {
             HubRequest::NoticeV1 { notice: id } => (
                 format!("notice {id}"),
-                dure_hub_protocol::notice::encode(&notice).unwrap(),
+                dure_hub_protocol::frame::encode(
+                    &notice,
+                    dure_hub_protocol::notice::MAX_NOTICE_ANSWER_BYTES,
+                )
+                .unwrap(),
             ),
             _ => ("other".into(), Vec::new()),
         })
@@ -1889,6 +1926,156 @@ mod tests {
         catalog["folder_questions"] = vector["catalog"]["folder_questions"].clone();
         catalog["folder_answer"] = true.into();
         assert_eq!(input_alert(catalog), (None, ANSWER_WANTED.into()));
+    }
+
+    #[test]
+    fn a_limits_alert_says_its_facts_in_the_phones_language_or_the_text() {
+        let detail = "Studio is at its weekly limit for Fable. It resets in 4 days. ";
+        let one = format!("It stopped. {detail}It goes on when the limit resets.");
+        let two = format!("2 agents stopped. {detail}They go on when it resets.");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let ahead = now + 4 * 86_400_000;
+        let facts = |window: &str, resets_at_ms: i64, waiting: u16| {
+            json!({
+                "account": "Studio", "window": window, "scope": { "name": "Fable" },
+                "resets_at_ms": resets_at_ms, "waiting": waiting,
+            })
+        };
+        let worded = |facts: &Value, count| {
+            let facts = serde_json::from_value(facts.clone()).unwrap();
+            let copy = crate::limit_alert::tests::copy("ko");
+            let body = copy.body(&facts, count, now, crate::limit_alert::wall_time);
+            body.unwrap()
+        };
+        let (weekly, weekly_two) = (facts("weekly", ahead, 1), facts("weekly", ahead, 2));
+        assert!(
+            worded(&weekly, 1).starts_with("작업이 멈췄습니다. Studio 계정이 Fable의 주간 한도에")
+        );
+        let agent = "Fix the login · dure";
+        let group = "에이전트 2개가 멈췄습니다";
+        let rest = two.strip_prefix("2 agents stopped. ").unwrap();
+        let phone = Some("ko");
+        // The answer as the computer stored it, what the phone's mirror has,
+        // and the alert: `None` for a mirror from before the sentences.
+        for (why, text, count, facts, mirror, title, body) in [
+            (
+                "one",
+                &one,
+                None,
+                Some(weekly.clone()),
+                phone,
+                agent,
+                worded(&weekly, 1),
+            ),
+            (
+                "a group",
+                &two,
+                Some(2),
+                Some(weekly_two.clone()),
+                phone,
+                group,
+                worded(&weekly_two, 2),
+            ),
+            (
+                "read after the reset",
+                &one,
+                None,
+                Some(facts("weekly", now - 1, 1)),
+                phone,
+                agent,
+                "작업이 멈췄습니다.".into(),
+            ),
+            (
+                "an older computer",
+                &one,
+                None,
+                None,
+                phone,
+                agent,
+                one.clone(),
+            ),
+            (
+                "an older computer's group",
+                &two,
+                Some(2),
+                None,
+                phone,
+                group,
+                rest.into(),
+            ),
+            (
+                "an unknown limit",
+                &one,
+                None,
+                Some(facts("monthly", ahead, 1)),
+                phone,
+                agent,
+                one.clone(),
+            ),
+            (
+                "an unknown limit of a group",
+                &two,
+                Some(2),
+                Some(facts("monthly", ahead, 2)),
+                phone,
+                group,
+                rest.into(),
+            ),
+            (
+                "an older mirror",
+                &one,
+                None,
+                Some(weekly.clone()),
+                None,
+                agent,
+                one.clone(),
+            ),
+            (
+                "an older mirror's group",
+                &two,
+                Some(2),
+                Some(weekly_two.clone()),
+                None,
+                agent,
+                two.clone(),
+            ),
+        ] {
+            let mut stored = json!({
+                "hub_notice_version": 1, "status": "found", "text": text, "key": "managed_1",
+                "server": "Build box",
+            });
+            if let Some(count) = count {
+                stored["limit_count"] = json!(count);
+            }
+            if let Some(facts) = facts {
+                stored["limit_facts"] = facts;
+            }
+            let (relay, hub, served) = computer_storing(catalog_asking(Value::Null), stored, 2);
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay, &hub, true);
+            let path = AlertActions::path_in(root.path());
+            let mut actions = AlertActions::load(&path).unwrap();
+            if let Some(language) = mirror {
+                actions.stopped_agents = "에이전트 {count}개가 멈췄습니다".into();
+                actions.limit = Some(crate::limit_alert::tests::copy(language));
+            }
+            std::fs::write(path, serde_json::to_vec(&actions).unwrap()).unwrap();
+            let kind = if count.is_some() { "w" } else { "n" };
+            let payload = serde_json::to_vec(&json!({
+                "aps": { "alert": { "title": "Dure", "body": "An agent sent you a message." }, "mutable-content": 1 },
+                "dure": { "session": "managed_1", "kind": "message", "hub": hub,
+                    "notice": format!("{kind}.{}", "f".repeat(32)) },
+            }))
+            .unwrap();
+            let said = read(&payload, root.path()).unwrap();
+            served.join().unwrap();
+            assert_eq!(said.title, title, "{why}");
+            assert_eq!(said.subtitle.as_deref(), Some("via Build box"), "{why}");
+            assert_eq!(said.body, body, "{why}");
+        }
     }
 
     #[test]

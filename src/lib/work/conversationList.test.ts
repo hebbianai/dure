@@ -152,6 +152,41 @@ describe("workConversationList", () => {
 		]);
 	});
 
+	it("leaves a stopped agent's such row in its place, until the agent is resumed (#4301)", () => {
+		const lost = (agentId: string, atMs: number) =>
+			direct(agentId, atMs, {
+				newest: { seq: 2, atMs, author: "p-person", text: "still there?", files: 0 },
+				lastReadSeq: 2,
+				messagesUnconfirmed: true,
+			});
+		const rows = (stopped: Partial<ListAgent>) =>
+			workConversationList(
+				[agent("newer"), agent("stopped", stopped), agent("moved")],
+				[direct("newer", 300), lost("stopped", 100), lost("moved", 200)],
+			).rows.map((row) => [row.key, row.waits]);
+		// A stopped agent takes nothing until someone resumes it, so nothing calls
+		// the person for it. One that runs somewhere else stands on top.
+		expect(rows({ session: "ended" })).toEqual([
+			["local\nmoved", true],
+			["local\nnewer", false],
+			["local\nstopped", false],
+		]);
+		// Resumed, it waits like the others. So does one the app can't reach, which
+		// proves no stop, one that exited by itself, and one at rest whose computer
+		// doesn't answer.
+		for (const now of [
+			{ session: "live" },
+			{ session: "unreached" },
+			{ session: "ended", needsPerson: true },
+			{ session: "ended", restingSince: 50 },
+		] as const)
+			expect(rows(now)).toEqual([
+				["local\nmoved", true],
+				["local\nstopped", true],
+				["local\nnewer", false],
+			]);
+	});
+
 	it("counts an unread word as waiting", () => {
 		const list = workConversationList([agent("a"), agent("b")], [direct("a", 300), direct("b", 100, { unread: 2 })]);
 		expect(keys(list)).toEqual(["local\nb", "local\na"]);
@@ -360,6 +395,24 @@ describe("search over the Work list", () => {
 			[direct("far", 10, { with: [{ principal: "p-far", kind: "agent", agentId: "far", name: "Staging deploy" }] })],
 		);
 		expect(findWorkConversations(elsewhere.every, "staging", () => ({}))).toHaveLength(1);
+	});
+
+	it("finds waiting children by their displayed name or fallback agentId while keeping agent title precedence", () => {
+		const waiting = workConversationList(
+			[],
+			[],
+			undefined,
+			new Map([
+				["local\nreview", { child: { agentId: "review", name: "Patch reviewer", profile: "local", lead: "local\nlead" }, sinceMs: 10 }],
+				["local\nblank", { child: { agentId: "worker-42", name: "   ", profile: "local", lead: "local\nlead" }, sinceMs: 9 }],
+			]),
+		);
+		expect(findWorkConversations(waiting.every, "reviewer", () => ({})).map((row) => row.key)).toEqual(["local\nreview"]);
+		expect(findWorkConversations(waiting.every, "worker-42", () => ({})).map((row) => row.key)).toEqual(["local\nblank"]);
+		expect(findWorkConversations(waiting.every, "Custom title", () => ({ name: "Custom title" })).map((row) => row.key)).toEqual([
+			"local\nreview",
+			"local\nblank",
+		]);
 	});
 
 	it("is the list itself when it leaves nobody out", () => {

@@ -159,8 +159,8 @@ async fn a_subscriber_hears_of_a_mute_over_its_connection() {
         "body": { "schemaVersion": 1 },
         "connection": { "mode": "persistent_v1" }
     });
-    let (client, server) = UnixStream::pair().unwrap();
-    let served = tokio::spawn(handle_connection(Arc::clone(&state), server));
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let served = tokio::spawn(handle_connection(Arc::clone(&state), server.into()));
     let mut client = BufReader::new(client);
     let source = format!("{request}\n");
     client.get_mut().write_all(source.as_bytes()).await.unwrap();
@@ -281,6 +281,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
             text: Some("Done"),
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             server: None,
             key: Some(agent),
             sender: Some(&Sender {
@@ -293,6 +294,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
             }),
             told_by_host: &[],
             unless_read: None,
+            answer_finished_at_ms: None,
         })
     };
     // What a sidebar last said of it is nothing beside what the backend holds.

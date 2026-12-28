@@ -8,7 +8,7 @@ it("requests the Codex warning only in account settings", () => {
 		.map((file) => file.replace(/\\/g, "/")).sort();
 	expect(readers).toEqual([
 		"src/components/settings/AccountActions.tsx",
-		"src/components/settings/AccountsPage.tsx",
+		"src/components/settings/AccountRow.tsx",
 		"src/lib/ipc/system.ts",
 	]);
 });

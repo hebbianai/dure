@@ -51,7 +51,6 @@ pub(crate) mod listing;
 mod profile_pins;
 mod withdrawn;
 pub(crate) use listing::tell_windows_of_changes;
-#[cfg(not(windows))]
 pub(crate) use profile_pins::tell_lost_to;
 
 const RECORD_VERSION: u32 = 1;
@@ -812,14 +811,8 @@ fn create_owner_dir(dir: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(failed(error)),
     }
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir).map_err(failed)?;
+    // This may make the app's home too, which has to be as private.
+    dure_private_files::create_private_folders(dir).map_err(failed)?;
     Ok(true)
 }
 

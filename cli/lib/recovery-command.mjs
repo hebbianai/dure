@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
@@ -83,19 +84,31 @@ registered account the list leaves out stays on it (status shows held
 While recovery switches accounts, get marks each account the list leaves out
 "not on the recovery list", and dure runs switch-account says so when it
 moves an agent to one.
-Recovery keeps an agent's work inside its organization. It moves an agent only
-to an account whose provider reports the same organization as the agent's own
+Recovery keeps an agent's work inside its boundary. A recovery group is a
+closed boundary first: an account named in any group shares agents only with
+accounts it stands in a group with, whatever their organizations or plans (so
+grouping A and B keeps A off C and C off A and B, even when both are on
+personal plans or in the same organization). Accounts in no group move only to
+an account whose provider reports the same organization as the agent's own
 account (Claude's organization, Codex's ChatGPT workspace), or between two
 accounts on personal plans (Claude Free, Pro or Max; ChatGPT Free, Go, Plus or
 Pro), which no company owns. An account on a team, enterprise, business or
-education plan moves only within its own organization. An organization or plan
-the provider does not report counts as another organization. get shows each
-account's organization and plan. To allow moves across organizations, name the
-accounts in a group: --groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
+education plan moves only within its own organization, and an organization or
+plan the provider does not report counts as another organization. get shows
+each account's organization and plan. Name groups with:
+--groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
 (each put states the groups; omitted means none; default is the provider's own
-login). A move recovery refuses leaves the agent on its account; status then
-shows held "other_organization". dure run --no-recovery, or dure runs recovery
-NAME off later, keeps one agent on its account: status shows held "pinned".
+login). put warns when a group names an account that is not on --accounts.
+Known limit: groups match logins by account ID (and aliases registered for the
+same profile folder), not by provider account identity. An agent on the
+provider's default login ("default") or on a separate registered profile folder
+signed in to the same provider account is not treated as a member of the group
+unless that login is also named in it.
+A move recovery refuses leaves the agent on its account; status then shows
+held "outside_group" (with heldDetail naming refused accounts and what each
+account in the agent's group needs) or held "other_organization". dure run
+--no-recovery, or dure runs recovery NAME off later, keeps one agent on its
+account: status shows held "pinned".
 Whatever holds it, the agent waits for its limit to reset when
 --continue-after-reset is on, and otherwise stops at the limit.
 --continue-after-reset true (off unless given, so each put states it): when no
@@ -177,7 +190,8 @@ export function parseRecoveryCommand(args) {
     }
     if (!allowed.includes(flag) || Object.hasOwn(options, flag) ||
         rest[index + 1] === undefined) throw new Error(RECOVERY_HELP);
-    options[flag] = rest[index + 1];
+    const value = rest[index + 1];
+    options[flag] = flag === "--idempotency-key" ? checkedIdempotencyKey(value.startsWith("--") ? "" : value) : value;
   }
   if (action === "get") return { action, providerId: target, backend: options["--backend"], json };
   let body;
@@ -219,11 +233,38 @@ export function parseRecoveryCommand(args) {
   };
 }
 
+/** Warnings for accounts named in recovery groups that are not on the
+ * recovery list (`default` is never on a recovery list and is excluded). */
+function unlistedGroupAccountWarnings(accounts, groups) {
+  if (!Array.isArray(groups) || groups.length === 0) return [];
+  const listed = new Set(
+    (Array.isArray(accounts) ? accounts : [])
+      .map((entry) => entry?.profile?.referenceId)
+      .filter((id) => typeof id === "string"),
+  );
+  const byAccount = new Map();
+  for (const group of groups) {
+    const groupName = typeof group?.name === "string" ? group.name : "";
+    for (const id of Array.isArray(group?.accounts) ? group.accounts : []) {
+      if (typeof id !== "string" || id === "default" || listed.has(id)) continue;
+      const names = byAccount.get(id) ?? [];
+      if (groupName && !names.includes(groupName)) names.push(groupName);
+      byAccount.set(id, names);
+    }
+  }
+  return [...byAccount.entries()].map(([id, names]) => {
+    const label = names.map((name) => `"${name}"`).join(", ");
+    return `Account ${id} in recovery group ${label} is not on the recovery list; automatic ` +
+      "recovery won't move agents to it until it is added to --accounts.";
+  });
+}
+
 export async function runRecoveryCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
   loadRegistry = () => ({ state: "absent", agents: [] }),
   output = (text) => process.stdout.write(`${text}\n`),
+  warn = (text) => process.stderr.write(`${text}\n`),
   environment = process.env,
   homeDirectory = homedir(),
   now = Date.now,
@@ -254,7 +295,25 @@ export async function runRecoveryCommand(args, {
         operation: command.operation, body,
         requiredCapabilities: command.requiredCapabilities,
       }, backend.transportOptions);
-      output(JSON.stringify(response.result));
+      let result = response.result;
+      if (command.action === "put") {
+        const backendChecked = Array.isArray(result?.warnings);
+        const warnings = backendChecked
+          ? result.warnings
+          : unlistedGroupAccountWarnings(body.accounts, body.groups);
+        if (warnings.length > 0) {
+          const withWarnings = backendChecked ? result : { ...result, warnings };
+          for (const line of warnings) warn(`Warning: ${line}`);
+          output(JSON.stringify(withWarnings));
+          return true;
+        }
+        if (backendChecked) {
+          const { warnings: _empty, ...clean } = result;
+          output(JSON.stringify(clean));
+          return true;
+        }
+      }
+      output(JSON.stringify(result));
       return true;
     }
     const listing = await readRegisteredAccounts({ providerId: command.providerId, backend,

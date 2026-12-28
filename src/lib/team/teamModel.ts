@@ -506,7 +506,8 @@ export interface TeamRecentConversation {
 	conversation: ConversationId;
 	kind: TeamConversation["kind"];
 	with: readonly TeamParty[];
-	/** The person took back their queued messages in this conversation. */
+	/** The person took back or deleted all they wrote since its agent's last
+	 * answer, and none of it is still on its way to the agent. */
 	messagesWithdrawn?: true;
 	/** Its agent has all the person wrote since its last answer, besides what
 	 * they took back. Older backends don't say. */

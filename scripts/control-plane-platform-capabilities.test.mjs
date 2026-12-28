@@ -106,3 +106,16 @@ describe("a backend's own platform names", () => {
     );
   });
 });
+
+it("advertises the optional local context operation on every platform", () => {
+  expect(CONTROL_PLANE_CAPABILITIES).toContain("agent_runtime.reduce_context.v1");
+});
+
+it("knows Grok collection on remote Linux backends and advertises it only on Linux", () => {
+  const identity = parseBuildIdentityManifest(REPOSITORY_MANIFEST);
+  const grok = "account_usage.collect.grok.v1";
+  expect(KNOWN_CONTROL_PLANE_CAPABILITIES).toContain(grok);
+  expect(capabilitiesForPlatform(identity, "linux")).toContain(grok);
+  expect(capabilitiesForPlatform(identity, "darwin")).not.toContain(grok);
+  expect(capabilitiesForPlatform(identity, "win32")).not.toContain(grok);
+});

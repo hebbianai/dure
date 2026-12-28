@@ -1,6 +1,8 @@
 import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
-import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
+import { randomUUID } from "node:crypto";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
+import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
@@ -10,7 +12,7 @@ import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
-import { formatAccountSwitchWaiting, validWorkIds } from "./account-switch-wait.mjs";
+import { formatAccountSwitchWaiting, parseStopProcesses, validWorkIds } from "./account-switch-wait.mjs";
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
@@ -30,8 +32,10 @@ import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse
 import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, requestAgentLifecycle } from "./agent-lifecycle.mjs";
+import { firstPromptLines } from "./run-first-prompt.mjs";
 import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
+import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-messages.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
@@ -57,12 +61,16 @@ export const RUNS_HELP = `Usage:
   dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default [--anyway]
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]
-                           [--without-background-work ID[,ID...]]]] [--backend ID] [--json]
+                           [--without-background-work ID[,ID...]
+                            [--stop-processes PID:START[,PID:START...]]]]] [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
   dure runs follow-checks <agent> [on|off] [--backend ID] [--json]
+  dure runs handover <agent> [--backend ID] [--json]   Start fresh from the agent's written handover
+  dure runs compact <agent> [--backend ID] [--json]    Compact with a short summary
+  Both take a local Claude agent name or ID and wait for its current turn to end.
   dure runs keep-awake <agent> [on|off] [--backend ID] [--json]
   dure runs lifecycle <agent> [ephemeral|persistent] [--backend ID] [--json]
   dure runs response <agent> [--backend ID] [--json]
@@ -99,18 +107,19 @@ that (runtime.projectionContext.lastStart in --json).
 For Claude and Codex it names the model and effort the agent's latest turn ran on, as
 the provider recorded them, and warns when that is not the model the agent is set to
 (turnModel in --json: latestTurn, selected, and differs for the warning).
-For a Run that did not launch, show names the launch state, the stage and the error,
-and says when it waits for the person to trust its folder (launch in --json). It
-prints the open, switch-account and resume commands only for an Agent whose runtime
-the backend has recorded, as they are refused without one.
-Switch-account and resume read such an Agent's runtime once more before they refuse,
-and go on if the backend has recorded it since; otherwise they say how far its launch got.
+It counts messages that wait behind a handover or may not have arrived (waitingMessages in --json).
+For a Run that did not launch, show names the launch state, the stage and the error, and says when it
+waits for the person to trust its folder (launch in --json). It prints the open, switch-account and
+resume commands only for an Agent whose runtime the backend has recorded, as they are refused without
+one. Switch-account and resume read such an Agent's runtime once more before they refuse, and go on if
+the backend has recorded it since; otherwise they say how far its launch got.
 List shows recovery (on/off) and current liveness (alive/resting/exited); either is
 unknown when its backend cannot report it. These are recovery and liveness in --json.
 An agent that rests was stopped while idle and keeps its conversation; LIVE says for
 how long (restingSinceMs in --json), and a message starts it again where it can.
-launchState describes the original launch, not current process liveness. List is
-bounded to 64 records; continue with nextCursor until null. A name shared by
+launchState describes the original launch, not current process liveness.
+List and show report what became of a held first prompt (firstPrompt in JSON).
+List is bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
 with a command that selects each candidate. A
 retry_required or failed launch whose Agent never got a runtime does not make
@@ -259,7 +268,11 @@ lines with --json), and again when that differs ten minutes later. Background wo
 that still holds the switch then is named with the command that goes on without
 it: --without-background-work and its IDs. That restarts the session once on its
 old account, and the switch follows. The session loses the named work and any wakeup
-it set; a script it started may run on by itself. It restarts nothing while the
+it set. The notice also names the processes that session started, by ID and
+program, and its command lists them after --stop-processes with their start times:
+once the old session has ended, Dure stops those and no other, unless another
+process has the ID by then. Without that list a script may run on by itself, as may
+one the notice didn't name. It restarts nothing while the
 provider's records name other work, and still waits for a running turn, an open
 question or unsent text. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends
@@ -291,9 +304,10 @@ does at launch: at its usage limit it stays there, waiting for the limit to rese
 the provider's recovery policy continues after a reset, and dure recovery status says it
 is held there. An Agent on a registered account the recovery list leaves out is
 held the same way until on lets recovery move it. It applies from the Agent's next
-limit, and off also to a recovery that has not moved the Agent yet. Recovery never
-moves any Agent to an account of another organization unless both are on personal
-plans or a recovery group names both; see dure recovery --help.
+limit, and off also to a recovery that has not moved the Agent yet. A recovery
+group is a boundary first: an account named in any group shares agents only
+with accounts it stands in a group with; accounts in no group move only within
+their own organization or between two personal plans; see dure recovery --help.
 Keep-awake shows, or with on or off sets, whether the Agent stays awake however long it
 is idle, for example because a program it started has to keep running. Without it the
 backend's idle rule may stop the Agent; its conversation is kept and a message wakes it
@@ -329,9 +343,8 @@ export function parseRunsOptions(args) {
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
       agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
-      "run-parent": { type: "boolean" },
-      "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
-      "without-background-work": { type: "string" },
+      "run-parent": { type: "boolean" }, "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+      "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
@@ -361,8 +374,8 @@ export function parseRunsOptions(args) {
   if (values.conversation === undefined && (values.agent !== undefined || values["new-agent"])) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
-  return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
-    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), shareConversations: values["share-conversations"],
+  return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: checkedIdempotencyKey(values["idempotency-key"]), rest: positionals,
+    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), stopProcesses: values["stop-processes"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
 
@@ -451,7 +464,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "response", "rename"]
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]
         .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
@@ -466,6 +479,7 @@ export async function collectRunsCommand({
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
       (opts.withoutWork && (!opts.whenIdle || !validWorkIds(opts.withoutWork))) ||
+      (opts.stopProcesses !== undefined && (!opts.withoutWork || !parseStopProcesses(opts.stopProcesses))) ||
       (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
@@ -476,6 +490,15 @@ export async function collectRunsCommand({
   try {
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
+    const reduce = action === "handover" || action === "compact";
+    const operation = "agent_runtime.reduce_context.v1";
+    if (reduce && backend.profile.transport.kind !== "local") return failure({
+      code: "agent_context_unsupported", message: "This command needs a running Claude agent on this computer.",
+    });
+    if (reduce) {
+      const refused = backendCapabilityUnsupported(backend, operation, "reduce an agent's conversation");
+      if (refused) return failure(refused);
+    }
     // A project as people type it (project-selector.mjs); the move names its whole ID.
     const project = action === "move" ? await wholeProjectId(opts.project, { backend, requestBackend }) : {};
     if (project.error) return failure(project.error);
@@ -522,6 +545,18 @@ export async function collectRunsCommand({
         name: opts.rest[2], called, environment, loadRegistry, callerBackend });
       return renamed.error ? failure(renamed.error, owner()) : { ...base, ok: true,
         ...owner({ ...selected, givenName: renamed.name }), name: renamed.name, changed: renamed.changed, called };
+    }
+    if (reduce) {
+      const { agentId } = selected;
+      const { result } = await requestBackend(backend.profile, {
+        requestId: randomUUID(), operation, requiredCapabilities: [operation],
+        body: { schemaVersion: 1, agentId, action },
+      }, backend.transportOptions);
+      if (result?.schemaVersion !== 1 || result.agentId !== agentId || result.action !== action ||
+          !(action === "handover" ? ["waiting", "writing", "starting", "uncertain"] : ["waiting", "compacting"]).includes(result.state)) {
+        return failure({ code: "runs_response_invalid", message: "The backend did not confirm the request." }, owner());
+      }
+      return { ...base, ...owner(), ok: true, state: result.state };
     }
     if (action === "response") {
       const { answer, error } = await readFinalResponse({ backend, requestBackend, agentId: selected.agentId });
@@ -588,6 +623,7 @@ export async function collectRunsCommand({
         stay: opts.stay, anyway: opts.anyway, environment,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? { withoutWork: opts.withoutWork,
+          stopProcesses: opts.stopProcesses === undefined ? undefined : parseStopProcesses(opts.stopProcesses),
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
           resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
@@ -602,7 +638,8 @@ export async function collectRunsCommand({
         named: (entry) => withSelector(registry, entry) });
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        ...launch, ...manager, ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
+        ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
         ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -631,7 +668,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
-      opts.whenIdle || opts.withoutWork || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
+      opts.whenIdle || opts.withoutWork || opts.stopProcesses !== undefined || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
       // Only the Agent that has the conversation moves between accounts.
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||
@@ -787,6 +824,8 @@ function runsReportText(report, nowMs) {
     "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
     ...report.runs.map((entry) =>
       `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${livenessCell(entry, nowMs)}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+    ...report.runs.flatMap((entry) => (!entry.settlement || ["launch_failed", "unobservable"].includes(entry.settlement.state)) && ["let_go", "unknown"].includes(entry.firstPrompt?.state)
+      ? firstPromptLines(entry.firstPrompt, { name: listedName(entry), selector: entry.agentId, backendId: report.backendProfileId }) : []),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
@@ -794,6 +833,13 @@ function runsReportText(report, nowMs) {
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
   if (report.action === "follow-checks") return formatFollowChecks(report, reference.name);
+  if (report.action === "handover" && report.state === "uncertain")
+    return "The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it.";
+  if (report.action === "handover" && report.state === "starting")
+    return "The new conversation is starting. If it asks a question in its terminal, answer it there.";
+  if (report.action === "handover" || report.action === "compact") return report.state === "waiting"
+    ? "Starts when the agent finishes its current work."
+    : report.action === "handover" ? "Writing a handover…" : "Compacting";
   if (report.action === "keep-awake") return formatKeepAwake(report.keepAwake, reference.name);
   if (report.action === "lifecycle") return formatAgentLifecycle(report.lifecycle, reference.name);
   if (report.action === "parent") return formatAgentManagerChoice(report);
@@ -828,7 +874,7 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report, reference),
-    ...formatLastStart(runtime, nowMs),
+    ...formatLastStart(runtime, nowMs), ...formatWaitingMessages(report.waitingMessages),
     ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [

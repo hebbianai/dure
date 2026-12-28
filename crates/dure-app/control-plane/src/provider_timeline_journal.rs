@@ -16,6 +16,7 @@ struct Position {
     rows: BTreeSet<AgentTimelineItemIdV1>,
 }
 
+#[derive(Default)]
 pub(crate) struct HydratedTimeline {
     pub(crate) rows: Vec<AgentTimelineRowV1>,
     pub(crate) active_turn: Option<AgentTimelineActiveTurnV1>,
@@ -264,6 +265,77 @@ pub(crate) fn session_start(
             },
             created_at_ms: now_ms()?,
         },
+    })
+}
+
+/// The starts of Dure's whose answer was lost, by the timeline's rows (#4817).
+/// Codex and Pi report no acceptance of an input: their bridges emit
+/// [`AgentTimelineMutationV1::AcceptInput`] for one of these once the
+/// provider's own history or event names its message.
+pub(crate) struct LostStarts {
+    /// The messages whose delivery reads as not confirmed now.
+    unconfirmed: BTreeSet<AgentClientMessageIdV1>,
+}
+
+impl LostStarts {
+    pub(crate) fn new(rows: &[AgentTimelineRowV1]) -> Self {
+        let unconfirmed = rows
+            .iter()
+            .filter(|row| {
+                matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                    if code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            })
+            .filter_map(|row| row.item.client_message_id.clone())
+            .collect();
+        Self { unconfirmed }
+    }
+
+    /// Whether `row` ends the turn of such a start and names no turn of the
+    /// provider's: Dure's own end, which says nothing of how the provider
+    /// ended it.
+    pub(crate) fn closed_by(&self, row: &AgentTimelineRowV1) -> bool {
+        row.item.provider_message_id.is_none()
+            && matches!(
+                row.item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnCompleted
+                        | AgentTimelineLifecycleStateV1::TurnFailed
+                        | AgentTimelineLifecycleStateV1::TurnCanceled,
+                    ..
+                }
+            )
+            && row
+                .item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| self.unconfirmed.contains(id))
+    }
+
+    /// The starts the provider may still answer for: the lost ones among
+    /// `rows`, and the one whose turn is `open`, which a backend that ended
+    /// may have left unanswered.
+    pub(crate) fn unanswered(
+        &self,
+        rows: &[AgentTimelineRowV1],
+        open: Option<&AgentTimelineActiveTurnV1>,
+    ) -> BTreeSet<AgentClientMessageIdV1> {
+        rows.iter()
+            .filter(|row| self.closed_by(row))
+            .filter_map(|row| row.item.client_message_id.clone())
+            .chain(open.map(|turn| turn.client_message_id.clone()))
+            .collect()
+    }
+}
+
+/// Says that the provider has the message of the start `client_message_id`.
+/// It follows what the provider ended of that turn, so the store opens the
+/// turn again only while the provider runs it.
+pub(crate) fn accept_input(
+    client_message_id: AgentClientMessageIdV1,
+) -> Result<AgentTimelineMutationV1, Error> {
+    Ok(AgentTimelineMutationV1::AcceptInput {
+        client_message_id,
+        accepted_at_ms: now_ms()?,
     })
 }
 
