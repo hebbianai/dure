@@ -190,3 +190,52 @@ it("keeps the resend decision local and tied to the retained answer", async () =
 		episode: "attempt",
 	});
 });
+
+it("reads the messages behind a handover from any backend and drops what it can't", async () => {
+	const load = {
+		heldUpSeconds: 0,
+		todayCompactionCount: 0,
+		todayHeldUpSeconds: 0,
+		untilMs: 0,
+	};
+	const read = async (messages: unknown) =>
+		readAgentLoad(
+			"remote-a",
+			"agent",
+			undefined,
+			vi.fn().mockResolvedValue({
+				...agentRuntimeBackendEnvelope(),
+				routeAuthority: testDureBackendRouteAuthority(
+					"dure-local",
+					"backend-1",
+					"remote-a",
+				),
+				result: { schemaVersion: 1, load: { ...load, messages } },
+			}),
+		);
+	const unconfirmed = {
+		count: 2,
+		episode: "message-1",
+		state: "other_conversation",
+		text: "Run the tests.",
+	};
+	expect(await read({ waiting: 2, unconfirmed })).toEqual({
+		...load,
+		messages: { waiting: 2, unconfirmed },
+	});
+	// A newer backend's reason still says that nobody knows.
+	expect(
+		await read({ unconfirmed: { ...unconfirmed, state: "future" } }),
+	).toEqual({
+		...load,
+		messages: { unconfirmed: { ...unconfirmed, state: "uncertain" } },
+	});
+	for (const nothing of [
+		undefined,
+		"future",
+		{},
+		{ waiting: 0 },
+		{ waiting: -1, unconfirmed: { ...unconfirmed, text: 1 } },
+	])
+		expect(await read(nothing)).toEqual(load);
+});

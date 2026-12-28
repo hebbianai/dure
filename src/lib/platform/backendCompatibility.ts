@@ -46,6 +46,9 @@ export const BACKEND_FEATURES = {
   folderTrustAnswers: "folder-trust.answers-v1",
   /** The person's lasting yes to pushes of cloud agents (#4429). */
   cloudPushAllowed: "cloud-push.allowed-v1",
+  /** The person's "Use the cloud when possible" per repository (#4429). */
+  cloudUseAllowed: "cloud-use.allowed-v1",
+  cloudUseDeclined: "cloud-use.declined-v1",
   serverFolderTrustAnswers: "folder-trust.server-answers-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;

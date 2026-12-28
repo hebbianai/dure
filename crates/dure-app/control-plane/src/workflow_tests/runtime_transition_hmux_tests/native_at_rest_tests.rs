@@ -1712,3 +1712,50 @@ fn held_try(attempt: &str) -> (OperationIdV1, String) {
     ))
     .unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_real_host_nudges_the_pass_on_attach_and_when_a_turn_finishes() {
+    use crate::host_pass::{HostPass, HostReader, HostReading, Nudges};
+    struct Turns(tokio::sync::mpsc::UnboundedSender<bool>);
+    impl HostReader for Turns {
+        fn widens(&mut self, _: &ServiceState) -> bool {
+            true
+        }
+        fn wants(
+            &mut self,
+            _: &ServiceState,
+            _: &dure_app_sqlite::NativeTerminalAgentV1,
+            _: Option<&dure_app::AgentCheckpointBindingAuthorityV1>,
+        ) -> bool {
+            true
+        }
+        fn read(&mut self, _: &ServiceState, reading: &HostReading) {
+            self.0.send(reading.runtime.is_turn_running()).unwrap();
+        }
+        fn finish(&mut self, _: bool) {}
+        fn reads_between(&mut self, _: &ServiceState, between: crate::host_pass::Between) -> bool {
+            between == crate::host_pass::Between::Nudged
+        }
+    }
+    let Terminal {
+        hmux,
+        state,
+        source,
+        ..
+    } = working_terminal("host-pass", SLEEPS).await;
+    let (sent, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = Turns(sent);
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    tokio::select! {
+        () = pass.keep_reading(&state, &mut readers, &nudges) => unreachable!(),
+        result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            assert_eq!(reads.recv().await, Some(true)); // Listing.
+            assert_eq!(reads.recv().await, Some(true)); // Subscription seed.
+            rests(&hmux, &source);
+            while reads.recv().await.expect("turn state") {}
+        }) => result.expect("a turn should not wait for the next pass"),
+    }
+}

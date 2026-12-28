@@ -14,7 +14,7 @@ import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
-import { type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
+import { newAgentRefusal, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
 	changedRunSettings,
@@ -320,12 +320,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			loading ||
 			!defaulted("providerId");
 		feedback.replaceChildren();
-		const said = trouble();
+		const error = failure ?? kept.attempt?.refusal;
+		const said = trouble() ?? (notice === undefined && error ? newAgentRefusal(error, hub?.label ?? "", kept.attempt?.input.providerId ?? defaulted("providerId")) : undefined);
 		const text =
 			said?.next ??
 			(typeof notice === "string" ? notice : undefined) ??
-			failure?.message ??
-			kept.attempt?.refusal?.message ??
 			(busy
 				? t("new.checking")
 				: !hub?.reachable

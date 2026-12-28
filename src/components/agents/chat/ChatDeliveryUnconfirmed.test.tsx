@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -215,5 +216,120 @@ describe("the conversation's surface", () => {
 			expect(again(), JSON.stringify(patch)).toBeNull();
 			cleanup();
 		}
+	});
+});
+
+describe("a turn whose message nobody confirmed (#4817)", () => {
+	const words = t("work.conversations.deliveryUnconfirmed");
+	const goOn = t("agents.chat.recovery.goOn");
+	const sendAgainLabel = t("team.notDelivered.sendAgain");
+	const failure = t("agents.chat.turnFailure.providerError");
+	const failed: [Body, string] = [{ type: "lifecycle", state: "turn_failed", detail: "provider_error" }, "first"];
+	const confirmed: [Body, string] = [{ type: "provider_evidence", namespace: "dure.delivery", kind: "confirmed", value: {} }, "first"];
+	const asked = [started, said("fix the build", "first")] satisfies [Body, string | null][];
+	const refusedStart = [...asked, failed];
+	const lostStart = [...asked, unconfirmed("first"), failed];
+	/** The session of a start its backend closed with `rows`. */
+	const closed = (rows: readonly [Body, string | null][]): AgentChatSessionView => ({
+		...chatComposerSessionFixture("claude"),
+		page: {
+			...page(rows),
+			activeTurn: null,
+			latestFailure: { itemId: `item-${rows.length}`, createdAtMs: rows.length, reason: "provider_error", userInput: "fix the build" },
+		},
+	});
+	const reds = () => document.querySelectorAll('.text-destructive, .text-status-error, [data-tone="danger"]');
+	const names = () => screen.getAllByRole("button").map((each) => each.textContent || each.getAttribute("aria-label"));
+
+	it("says so once, in a neutral box that sends it again and offers no Go on", () => {
+		render(<AgentChatSurface session={closed(refusedStart)} />);
+		expect(screen.getByText(failure)).toBeTruthy();
+		expect(reds().length).toBeGreaterThan(0);
+		expect(names()).toContain(goOn);
+		expect(names()).not.toContain(sendAgainLabel);
+		cleanup();
+		const sendAgain = vi.fn(async () => {});
+		render(<AgentChatSurface session={{ ...closed(lostStart), sendUnconfirmedAgain: sendAgain }} />);
+		const box = document.querySelector("[data-agent-failed-turn]");
+		expect(box?.textContent).toContain(words);
+		expect(box?.textContent).toContain(t("agents.chat.turnFailure.sendAgainIfUnanswered"));
+		expect(screen.queryByText(failure)).toBeNull();
+		expect(line()).toBeNull();
+		expect(reds()).toHaveLength(0);
+		expect([...(box?.querySelectorAll("button") ?? [])].map((each) => each.textContent)).toEqual([sendAgainLabel]);
+		fireEvent.click(again()!);
+		expect(sendAgain).toHaveBeenCalledWith("first");
+	});
+
+	it("offers nothing more once it was sent again, and says to write it again where it can't be sent from here", () => {
+		const box = () => document.querySelector("[data-agent-failed-turn]");
+		const { rerender } = render(<AgentChatSurface session={{ ...closed(lostStart), sentAgainMessageId: "first" }} />);
+		for (const advice of ["sendAgainIfUnanswered", "writeAgainIfUnanswered"] as const)
+			expect(box()?.textContent).not.toContain(t(`agents.chat.turnFailure.${advice}`));
+		expect(box()?.querySelectorAll("button")).toHaveLength(0);
+		rerender(<AgentChatSurface session={{ ...closed(lostStart), sending: true }} />);
+		expect(box()?.textContent).toContain(t("agents.chat.turnFailure.writeAgainIfUnanswered"));
+		expect(box()?.querySelectorAll("button")).toHaveLength(0);
+	});
+
+	it("offers Send again for a message that waited in the queue", () => {
+		const queued: [Body, string] = [{ type: "queued_input", state: "dispatched" }, "first"];
+		const sendAgain = vi.fn(async () => {});
+		render(<AgentChatSurface session={{ ...closed([queued, ...lostStart]), sendUnconfirmedAgain: sendAgain }} />);
+		expect(document.querySelector("[data-agent-failed-turn]")?.textContent).toContain(words);
+		expect(line()).toBeNull();
+		expect(names()).not.toContain(goOn);
+		fireEvent.click(screen.getByRole("button", { name: t("team.notDelivered.sendAgain") }));
+		expect(sendAgain).toHaveBeenCalledWith("first");
+	});
+
+	it("keeps Send again while the provider runs a turn of its own, and after it, until it was sent (#4817)", () => {
+		const queued: [Body, string] = [{ type: "queued_input", state: "dispatched" }, "first"];
+		const own: [Body, null][] = [
+			[{ type: "lifecycle", state: "turn_started", detail: null }, null],
+			[{ type: "message", role: "assistant", markdown: "A task of mine ended." }, null],
+		];
+		const value = closed([queued, ...lostStart, ...own]);
+		if (!value.page) throw new Error("the fixture has a page");
+		value.page.rows = value.page.rows.map((row, at) =>
+			at < 5 ? row : { ...row, item: { ...row.item, turnId: "turn-own" } },
+		);
+		const ended = { ...value.page, latestFailure: null };
+		const running = { ...ended, activeTurn: { turnId: "turn-own", clientMessageId: "own" } };
+		const sendAgain = vi.fn(async () => {});
+		for (const now of [running, ended]) {
+			render(<AgentChatSurface session={{ ...value, page: now, sendUnconfirmedAgain: sendAgain }} />);
+			const box = document.querySelector("[data-agent-failed-turn]");
+			expect(box?.textContent).toContain(words);
+			expect([...(box?.querySelectorAll("button") ?? [])].map((each) => each.textContent)).toEqual([t("team.notDelivered.sendAgain")]);
+			fireEvent.click(again()!);
+			expect(sendAgain).toHaveBeenLastCalledWith("first");
+			cleanup();
+		}
+		render(<AgentChatSurface session={{ ...value, page: running, sentAgainMessageId: "first" }} />);
+		expect(screen.getByText(words)).toBeTruthy();
+		expect(again()).toBeNull();
+	});
+
+	it("says so without a failure's colour among the messages and where the page begins after the message", () => {
+		const { page: value } = closed(lostStart);
+		if (!value) throw new Error("the fixture has a page");
+		for (const rows of [value.rows, value.rows.slice(-2)]) {
+			render(<TranscriptContents page={{ ...value, rows, liveText: [] }} active loadingOlder={false} onLoadOlder={async () => {}} />);
+			expect(screen.getByText(words)).toBeTruthy();
+			expect(line()).toBeNull();
+			expect(reds()).toHaveLength(0);
+			cleanup();
+		}
+	});
+
+	it("leaves nothing of it once the provider's event came", () => {
+		const answer: [Body, null] = [{ type: "message", role: "assistant", markdown: "On it." }, null];
+		const value = page([...asked, confirmed, confirmed, confirmed, started, answer]);
+		render(<AgentChatSurface session={{ ...chatComposerSessionFixture("claude"), page: value }} />);
+		expect(screen.getByText("On it.")).toBeTruthy();
+		expect(screen.queryByText(words)).toBeNull();
+		expect(screen.queryByText(failure)).toBeNull();
+		expect(document.querySelector("[data-agent-failed-turn]")).toBeNull();
 	});
 });

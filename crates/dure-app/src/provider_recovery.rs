@@ -193,6 +193,8 @@ pub struct ProviderAccountRoomV1 {
     pub usage: ProviderRecoveryUsageV1,
     /// `None` when the provider reports no weekly window.
     pub week: Option<ProviderAccountWeekV1>,
+    /// When the provider says this sign-in ends (epoch ms), if known.
+    pub login_expires_at_ms: Option<i64>,
 }
 
 /// A possible new launch, including the provider's own login when there is
@@ -203,6 +205,8 @@ pub struct ProviderLaunchRoomV1 {
     pub account: Option<ProviderRecoveryAccountV1>,
     pub reading: Option<(f64, i64)>,
     pub week: Option<ProviderAccountWeekV1>,
+    /// When the provider says this sign-in ends (epoch ms), if known.
+    pub login_expires_at_ms: Option<i64>,
 }
 
 /// What makes an account's week worth using before another's.

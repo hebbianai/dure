@@ -33,6 +33,9 @@ export interface PreparedNewAgent {
 	accountNotice?: AccountNotice;
 	/** Dure's one decision for a start that asked for the cloud if possible. */
 	chosenPlace?: ChosenPlace;
+	/** What `askCloudOffer` sends once the start is through, where only the
+	 * person's choice was missing. Not read back from a kept attempt. */
+	cloudOffer?: Record<string, unknown>;
 }
 export interface NewAgentAttempt {
 	schemaVersion: 1;
@@ -146,6 +149,7 @@ export function readNewAgentAttempt(
 			body.note !== request.body ||
 			body.providerId !== request.provider ||
 			(request.cloudIfPossible !== undefined && request.cloudIfPossible !== true) ||
+			(request.cloudSetFor !== undefined && typeof request.cloudSetFor !== "string") ||
 			(prepared?.chosenPlace !== undefined &&
 				(!request.cloudIfPossible || !chosenPlace)) ||
 			!sameCloudPlace(body.worktree, startCloud(request as { cloud?: CloudPlace }, chosenPlace)) ||

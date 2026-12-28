@@ -207,7 +207,12 @@ export function findWorkConversations<A extends ListAgent, D extends ListDirect>
 	return every.filter((each) => {
 		const { name, project, messagesSearched } = wordsOf(each);
 		const party = each.direct?.with.find((one) => one.kind === "agent");
-		return matchesSpacesQuery(normalized, [name, project, party?.name, messagesSearched ? undefined : each.direct?.newest.text]);
+		return matchesSpacesQuery(normalized, [
+			workRowName(each, name || undefined),
+			project,
+			party?.name,
+			messagesSearched ? undefined : each.direct?.newest.text,
+		]);
 	});
 }
 

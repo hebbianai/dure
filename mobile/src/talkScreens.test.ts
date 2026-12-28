@@ -219,7 +219,7 @@ describe("a conversation with an agent, from home to the answer", () => {
 
 	describe("the live listing in a conversation (#4125)", () => {
 		const reads = () => native.invoke.mock.calls.filter(([command]) => command === "hub_open").length;
-		const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+		const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta .talk__terminal");
 		const waiting = [{ agent: AGENT, limit: "delivery.waiting" }];
 		const resting = { ...session, ready: false, presentation: { ...session.presentation, restingSinceMs: Date.now() } };
 
@@ -333,7 +333,7 @@ describe("a conversation with an agent, from home to the answer", () => {
 			kept.notify?.("changed");
 			await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Please check"));
 			root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
-			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta .talk__terminal");
 			await vi.waitFor(() => expect(button()?.textContent).toBe(t("chat.openTerminal")));
 			const before = button()!;
 			if (change === "Chat") kept.session = { ...session, agent_chat: true };
@@ -663,6 +663,50 @@ describe("the Work list over the last conversation", () => {
 		expect(root.querySelector(".workspace--drawer")).toBeNull();
 		expect(root.querySelector(".workspace__peek")).toBeNull();
 		expect(root.querySelector(".work-row--current")).toBeNull();
+	});
+
+	it("clears the Work unread mark when a second message arrives before the first read reply", async () => {
+		const kept = await open();
+		const invoke = native.invoke.getMockImplementation()!;
+		let confirm!: () => void;
+		const pending = new Promise<void>((resolve) => { confirm = resolve; });
+		native.invoke.mockImplementation(async (command, args) => {
+			const reply = await invoke(command, args);
+			if (command === "hub_personal_command") await pending;
+			return reply;
+		});
+		root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+		await vi.waitFor(() => expect(kept.read).toBe(1));
+		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "I took B." });
+		kept.notify!("changed");
+		await vi.waitFor(() => expect(root.querySelector(".talk")?.textContent).toContain("I took B."));
+		confirm();
+		await settled();
+		root.querySelector<HTMLButtonElement>(".list-back")!.click();
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("I took B."));
+		expect(root.querySelector(".work-row__unread")).toBeNull();
+	});
+
+	it("still clears the unread mark for a seen message if the person leaves before the first read reply settles", async () => {
+		const kept = await open();
+		const invoke = native.invoke.getMockImplementation()!;
+		let confirm!: () => void;
+		const pending = new Promise<void>((resolve) => { confirm = resolve; });
+		native.invoke.mockImplementation(async (command, args) => {
+			const reply = await invoke(command, args);
+			if (command === "hub_personal_command") await pending;
+			return reply;
+		});
+		root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+		await vi.waitFor(() => expect(kept.read).toBe(1));
+		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "I took B." });
+		kept.notify!("changed");
+		await vi.waitFor(() => expect(root.querySelector(".talk")?.textContent).toContain("I took B."));
+		// Leave back to Work before the first mark_read reply settles; a later unseen message must stay unread.
+		root.querySelector<HTMLButtonElement>(".list-back")!.click();
+		kept.messages.push({ ...kept.messages[0], id: "m-3", seq: 3, body: "One more thing." });
+		confirm();
+		await vi.waitFor(() => expect(kept.read).toBe(2));
 	});
 
 	it("keeps the conversation it opens as the last one, and stands over it on the way back", async () => {

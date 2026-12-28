@@ -55,6 +55,7 @@ impl Answers for ScreenAnswers {
             wire::SERVER_MESSAGES,
             wire::SERVER_MESSAGES_WATCH,
             wire::SERVER_MESSAGES_READS,
+            wire::SERVER_MESSAGES_ANSWERS,
             wire::SSH_KEY_ANSWER,
             wire::FOLDER_ANSWER,
         ]

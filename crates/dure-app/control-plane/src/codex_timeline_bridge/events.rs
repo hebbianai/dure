@@ -289,6 +289,14 @@ where
                 .await?;
         }
         let mut mutations = Vec::new();
+        // The message of a start Codex has yet to answer, which it names.
+        if matches!(method, "item/started" | "item/completed")
+            && let Some(id) = &client_message_id
+            && params["item"]["clientId"].as_str() == Some(id.as_str())
+            && projection.unanswered.remove(id)
+        {
+            mutations.push(accept_input(id.clone())?);
+        }
         let mut usage_boundary = None;
         match method {
             "thread/started" | "thread/status/changed" => return Ok(()),
