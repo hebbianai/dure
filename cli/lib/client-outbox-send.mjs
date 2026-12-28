@@ -336,6 +336,22 @@ export async function sendToClient({
   const scope = { backend, request, naming, transportOptions };
   let resolvedClientId = clientId;
   let clientResolved = clientId === undefined;
+  // Without --client (or --parent), pin the single linked computer before the
+  // first try so a waiting message stays with the computer it was meant for.
+  if (wait && !to.parent && resolvedClientId === undefined) {
+    if (signal?.aborted) throw interrupted(NOT_SENT);
+    let clients;
+    try {
+      clients = await readClients(backend, request, transportOptions);
+    } catch (error) {
+      if (signal?.aborted) throw interrupted(NOT_SENT);
+      throw error;
+    }
+    if (clients.length === 1 && typeof clients[0]?.clientId === "string") {
+      resolvedClientId = clients[0].clientId;
+      clientResolved = true;
+    }
+  }
   const mapRefusal = async (error) => {
     switch (remoteCode(error)) {
       case "client_outbox_no_linked_client":
@@ -345,8 +361,10 @@ export async function sendToClient({
       case "client_outbox_client_unknown":
         return refusal(clientId !== undefined
           ? NO_SUCH_COMPUTER
-          : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
-            (to.parent ? "." : `, or ${naming} names another computer.`), "client_outbox_client_unknown");
+          : resolvedClientId !== undefined
+            ? "The computer this message was waiting for no longer takes messages from this backend."
+            : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
+              (to.parent ? "." : `, or ${naming} names another computer.`), "client_outbox_client_unknown");
       // Only a backend from before --parent or --via refuses those as
       // invalid: the CLI sends nothing else it would refuse.
       case "client_outbox_request_invalid":
@@ -390,8 +408,10 @@ export async function sendToClient({
   const startedAt = now();
   const deadline = wait ? startedAt + wait.ms : undefined;
   let waiting = false;
+  let lastFullRefusal;
   for (;;) {
     if (signal?.aborted) throw interrupted(NOT_SENT);
+    if (lastFullRefusal && now() >= deadline) throw lastFullRefusal;
     sendDispatched = false;
     try {
       const receipt = await sendOnce();
@@ -399,11 +419,14 @@ export async function sendToClient({
       return receipt;
     } catch (error) {
       if (remoteCode(error) === "client_outbox_full") {
-        const fullRefusal = await mapRefusal(error);
-        if (deadline === undefined) throw fullRefusal;
+        // The backend accepted the computer ID as a whole ID when checking the
+        // queue, so keep it pinned across retries.
+        clientResolved = true;
+        lastFullRefusal = await mapRefusal(error);
+        if (deadline === undefined) throw lastFullRefusal;
         if (signal?.aborted) throw interrupted(NOT_SENT);
         const remaining = deadline - now();
-        if (remaining <= 0) throw fullRefusal;
+        if (remaining <= 0) throw lastFullRefusal;
         if (!waiting) {
           waiting = true;
           stderr(`Outbox is full; waiting up to ${wait.label} for room (trying again every 30s).\n`);
