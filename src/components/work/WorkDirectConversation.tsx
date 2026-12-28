@@ -301,7 +301,6 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					onOpenShell={agent ? shell.open : undefined}
 					onShowWork={side?.open ? undefined : showWork}
 				/>
-				{!row.direct && review.action}
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
@@ -328,6 +327,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					<WorkWriteFirst
 						profile={row.agent.profile}
 						agentId={row.agent.app.id}
+						reviewAction={review.action}
 						name={name}
 						now={now}
 						fileContext={fileContext}
@@ -450,11 +450,10 @@ function AgentWork({ row, agent, name }: {
 					onShowConversation={showConversation}
 					onOpenShell={shell.open}
 				/>
-				{review.action}
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
-					firstMessage={row.agent && { profile: row.agent.profile, name }}
+					firstMessage={row.agent && { profile: row.agent.profile, name, reviewAction: review.action }}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}

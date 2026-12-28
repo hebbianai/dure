@@ -14,6 +14,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { t } from "@/lib/i18n";
+import * as diffReview from "@/lib/ipc/diffReview";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import * as firstStart from "@/lib/sessions/launch/managedAgentFirstStart";
@@ -880,11 +881,27 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 	it.each([
 		{ view: "a transcript", app: recordedAgent("codex"), transcript: true },
 		{ view: "the first message box", app: agent("solo", { provider: "gemini" }), transcript: false },
-	])("opens changes from $view before a direct conversation exists", async ({ app, transcript }) => {
-		useStore.setState({ agents: [app] });
-		render(<WorkMain />);
-		if (transcript) expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
-		fireEvent.click(screen.getByText(t("work.review.open")));
+	])("opens the counted changes above the composer in $view before a direct conversation exists", async ({ app, transcript }) => {
+		const stat = vi.spyOn(diffReview, "agentDiffStat").mockResolvedValue({
+			baseRef: "main", mergeBase: "b",
+			files: [
+				{ path: "a.ts", oldPath: null, status: "M", added: 2, deleted: 1 },
+				{ path: "b.ts", oldPath: null, status: "A", added: 4, deleted: 0 },
+			],
+		});
+		useStore.setState({ agents: [app, agent("other", { worktreePath: "/other" })] });
+		useWorkConversationStore.setState({ selected: `local\n${app.id}` });
+		render(<><WorkConversationList /><WorkMain /></>);
+		const content = await screen.findByText(transcript ? "Fix the flaky test" : t("work.conversation.nothingYet"));
+		const action = (await screen.findByText(t("work.review.files", { n: 2, base: "main" }))).closest("button")!;
+		expect(stat).toHaveBeenCalledExactlyOnceWith(app.worktreePath);
+		expect(action.textContent).toContain("+6 −1");
+		expect(content.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const box = transcript
+			? composerOf(screen.getByRole("region", { name: t("work.conversation.label") }))
+			: screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent solo" }));
+		expect(action.nextElementSibling?.contains(box)).toBe(true);
+		fireEvent.click(action);
 		expect(screen.getByRole("tabpanel", { name: t("work.review.open") })).toBeTruthy();
 		expect(useWorkSideStore.getState().byRow.get(`local\n${app.id}`)?.tab).toBe("review");
 	});

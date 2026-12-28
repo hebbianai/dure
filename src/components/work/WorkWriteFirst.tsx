@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
@@ -77,6 +77,7 @@ export function WorkWriteFirst({
 	agentId,
 	name,
 	now,
+	reviewAction,
 	fileContext,
 	placement = "standalone",
 }: {
@@ -84,6 +85,7 @@ export function WorkWriteFirst({
 	agentId: string;
 	name: string;
 	now?: AgentNow;
+	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
 	placement?: "standalone" | "status" | "transcript" | "conversation";
 }) {
@@ -100,6 +102,7 @@ export function WorkWriteFirst({
 			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
 			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
 			{placement !== "conversation" && <WorkConversationAway profile={profile} />}
+			{reviewAction}
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}
 				here={here}
