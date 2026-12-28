@@ -805,6 +805,10 @@ export const agents: Record<string, string> = {
 		"Le compte «\u00a0{account}\u00a0» est déconnecté là où l’agent s’exécute, donc rien n’a été modifié.",
 	"agents.accountSwitch.targetOtherFolder":
 		"Là où l’agent s’exécute, Codex n’utilise pas le dossier du compte «\u00a0{account}\u00a0», donc rien n’a été modifié.",
+	"agents.move.unsentText": "Du texte non envoyé se trouve dans le terminal de {name}. Envoyez-le ou effacez-le, puis continuez avec {to}.",
+	"agents.move.conversationUnread": "Dure ne peut pas lire la conversation {from} de cet agent, donc {to} commencerait sans elle.",
+	"agents.move.stays": "{name} reste sur {from}.",
+	"agents.move.staysUntilReset": "{name} reste sur {from} et continuera quand la limite sera réinitialisée ({time}).",
 	"agents.accountSwitch.stateUnknown": "Dure ne peut pas encore savoir si l'agent est inactif, car il n'a rien signalé depuis son démarrage. Envoyez-lui un message, puis changez de compte quand il aura répondu.",
 	"agents.accountSwitch.accountFolder":
 		"Le dossier de ce compte contient déjà ses propres {entries} là où Dure partage ceux du fournisseur.",

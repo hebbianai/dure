@@ -14,11 +14,13 @@ import {
 	sharingUnsupported,
 	switchFailurePasses,
 	switchMayWorkAgain,
+	terminalMoveFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import {
 	AgentSessionWindowCommandError,
 	agentSessionWindowCommandRefusal,
 } from "@/lib/workspace/window/agentSessionWindowCommandRefusal";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { listOf, t } from "@/lib/i18n";
 import {
@@ -29,6 +31,7 @@ import {
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { momentLabel } from "@/lib/ui/moment";
 import { formatBytes } from "@/lib/usage/systemResources";
 import type { Project } from "@/types";
 
@@ -480,5 +483,42 @@ describe("why an account switch did not happen (#2046)", () => {
 			expect(accountSwitchFailureSentence(error)).toBeUndefined();
 		}
 		expect(inspect).not.toHaveBeenCalled();
+	});
+});
+
+describe("why a terminal agent didn't go on with Codex (#2857)", () => {
+	const claude = agentFixture({ id: "agent-claude", name: "deployer", provider: "claude", runtimeBinding: managedBindingFixture() });
+	const words = { name: "deployer", from: "Claude", to: "Codex" };
+
+	it("names the terminal that holds unsent text, and lets the press be made again", () => {
+		for (const code of ["agent_runtime_source_busy", "agent_runtime_source_retained"]) {
+			const failure = terminalMoveFailure(
+				claude,
+				"codex",
+				new DureAgentRuntimeSourceActiveError(
+					new DureBackendRequestError(code, "busy", { kind: "operation", disposition: "retry_same" }, { reasonCode: "controller_input_pending" }),
+				),
+			);
+			expect(credentialSwitchFailureDescription(failure?.message)).toBe(t("agents.move.unsentText", words));
+			expect(switchMayWorkAgain(failure)).toBe(true);
+		}
+	});
+
+	it("says that the conversation can't be read, then where the agent stays and until when", () => {
+		const unread = refused("agent_runtime_provider_conversation_unavailable");
+		const said = () => credentialSwitchFailureDescription(terminalMoveFailure(claude, "codex", unread)?.message);
+		const why = t("agents.move.conversationUnread", words);
+		expect(said()).toBe(`${why} ${t("agents.move.stays", words)}`);
+		const atMs = Date.now() + 60_000;
+		useAgentAttention.setState({ recoveryWaits: { "agent-claude": atMs } });
+		expect(said()).toBe(`${why} ${t("agents.move.staysUntilReset", { ...words, time: momentLabel(atMs, Date.now()) })}`);
+		useAgentAttention.setState({ recoveryWaits: {} });
+		expect(switchMayWorkAgain(terminalMoveFailure(claude, "codex", unread))).toBe(false);
+	});
+
+	it("leaves any other failure, and a Chat's, to the switch", () => {
+		expect(terminalMoveFailure(claude, "codex", refused("backend_busy"))).toBeUndefined();
+		const chat = { ...claude, runtimeBinding: undefined };
+		expect(terminalMoveFailure(chat, "codex", refused("agent_runtime_provider_conversation_unavailable"))).toBeUndefined();
 	});
 });

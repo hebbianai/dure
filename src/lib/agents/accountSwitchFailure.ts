@@ -3,6 +3,7 @@
 // where its facts are known, and travels as `<code>: <sentence>`, so the pane,
 // its large window, a waiting switch and the phone all say the same.
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -15,6 +16,7 @@ import {
 	parkedCheckWords,
 	underWayWords,
 } from "@/lib/agents/ownLoginCause";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { listOf, t } from "@/lib/i18n";
 import {
@@ -27,10 +29,11 @@ import {
 	DureBackendRequestError,
 	dureBackendRefusedForGood,
 } from "@/lib/ipc/dureBackend";
+import { momentLabel } from "@/lib/ui/moment";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 import {
 	type AccountFolderEntries,
 	accountFolderEntries,
@@ -497,6 +500,38 @@ function holderIn(agents: readonly Agent[], agent: Agent | undefined) {
 		);
 		return holder && agentDisplayName(holder);
 	};
+}
+
+/** Why an agent in a terminal didn't go on with another provider, for what
+ * only its terminal and its provider's own records can stop (#2857): text the
+ * person hasn't sent, and a conversation Dure can't read. Undefined for any
+ * other error, which is a switch's. */
+export function terminalMoveFailure(
+	agent: Agent,
+	targetProviderId: Provider,
+	error: unknown,
+): AccountSwitchFailure | undefined {
+	if (agent.runtimeBinding?.runtime !== "hmux_managed_v1") return undefined;
+	const refusal = error instanceof DureAgentRuntimeSourceActiveError ? error.requestError : error;
+	if (!(refusal instanceof DureBackendRequestError)) return undefined;
+	const words = {
+		name: agentDisplayName(agent),
+		from: PROVIDERS[agent.provider].label,
+		to: PROVIDERS[targetProviderId].label,
+	};
+	if (error !== refusal && refusal.details?.reasonCode === "controller_input_pending")
+		return new AccountSwitchFailure("account_move_unsent_text", t("agents.move.unsentText", words), refusal);
+	if (refusal.code !== "agent_runtime_provider_conversation_unavailable") return undefined;
+	const resumesAtMs = useAgentAttention.getState().recoveryWaits[agent.id];
+	return new AccountSwitchFailure(
+		"account_move_conversation_unread",
+		`${t("agents.move.conversationUnread", words)} ${
+			resumesAtMs === undefined
+				? t("agents.move.stays", words)
+				: t("agents.move.staysUntilReset", { ...words, time: momentLabel(resumesAtMs, Date.now()) })
+		}`,
+		refusal,
+	);
 }
 
 /** Words a switch the backend refused or could not finish. Whether the agent

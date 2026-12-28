@@ -218,12 +218,20 @@ function ChatAgentFailedTurn({
 		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
 	const model = presentedModel(launchSelection?.presentation);
-	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery, model);
+	const presented = launchSelection?.presentation;
+	const move = useWorkFailedTurnSwitch(
+		agent,
+		failure,
+		session.page?.recovery,
+		model,
+		undefined,
+		presented?.loaded ? presented.permissionMode : undefined,
+	);
 	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
 	const goOn = useGoOn(agent, failure?.itemId);
 	// A cloud conversation has no launch selection to change here.
 	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && move.recovery.limit, goOn);
-	if (onlyOffered && !goOnWithModel) return line;
+	if (onlyOffered && !goOnWithModel && !recovery.goOnWith && !recovery.moveFailure) return line;
 	// No turn failed: the agent's runtime ended, or a message waits for it.
 	const exit = currentProviderExit(session);
 	if (exit)
@@ -298,10 +306,11 @@ function TerminalAgentFailedTurn({
 		undefined,
 		launch?.loaded ? launch.model : null,
 		terminalResetAtMs,
+		launch?.loaded ? launch.permissionMode : undefined,
 	);
 	const goOnWithModel = useWorkGoOnWithModel(agent, move.recovery.limit, useTerminalGoOn(agent));
 	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery, goOnWithModel };
-	if (onlyOffered && !goOnWithModel) return line;
+	if (onlyOffered && !goOnWithModel && !recovery.goOnWith && !recovery.moveFailure) return line;
 	return (
 		<FailedTurnCard
 			said={presentTurnFailure(failure.reason, failure.cause)}
