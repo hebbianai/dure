@@ -850,7 +850,7 @@ pub(crate) use prepared::{InputStep, PreparedInput};
 /// Applies one input with a writer that completes synchronously, as the
 /// Windows Host does. Unix advances the same transaction in nonblocking steps
 /// without retaining Host state while waiting.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) fn apply_input_transaction(
     host: &mut SessionHost,
     fence: &SessionFence,

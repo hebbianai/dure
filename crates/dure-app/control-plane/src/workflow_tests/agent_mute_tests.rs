@@ -293,6 +293,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
             }),
             told_by_host: &[],
             unless_read: None,
+            answer_finished_at_ms: None,
         })
     };
     // What a sidebar last said of it is nothing beside what the backend holds.

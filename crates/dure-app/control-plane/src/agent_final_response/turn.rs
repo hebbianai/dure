@@ -394,7 +394,7 @@ async fn read_row(
     item: &AgentTimelineItemDraftV1,
     turn: &mut Completed,
 ) -> Result<(), BackendDispatchError> {
-    let origin = match &item.body {
+    match &item.body {
         AgentTimelineItemBodyV1::Lifecycle {
             state: AgentTimelineLifecycleStateV1::TurnStarted,
             ..
@@ -442,7 +442,7 @@ async fn read_row(
             return Ok(());
         }
         _ => return Ok(()),
-    };
+    }
 }
 
 async fn by_person(

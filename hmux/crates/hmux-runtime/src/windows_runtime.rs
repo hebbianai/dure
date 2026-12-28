@@ -3017,8 +3017,8 @@ fn serve_client(
                 &state.fence,
                 &selected_capabilities,
                 managed_agent_prompt_selection,
-                hello.input_actor,
             )?;
+            let surface = surface.with_input_actor(hello.input_actor);
             (Some(Arc::new(Mutex::new(surface))), Some(records))
         } else {
             (None, None)

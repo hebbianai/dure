@@ -45,7 +45,6 @@ impl WindowsTerminalSurface {
         fence: &SessionFence,
         selected_capabilities: &[String],
         agent_prompt: Option<AgentPromptCapabilitySelection>,
-        input_actor: Option<hmux_host::local_protocol::InputActor>,
     ) -> Result<(Self, Vec<Vec<u8>>)> {
         let base_protocol_minor =
             selected_terminal_base_protocol_minor(selected_capabilities)
@@ -78,7 +77,7 @@ impl WindowsTerminalSurface {
             base_protocol_minor,
             viewport_multipart,
             input,
-            input_actor,
+            input_actor: None,
             wheel,
             history_find,
             agent_prompt,
@@ -92,6 +91,14 @@ impl WindowsTerminalSurface {
             .capture(host, fence)?
             .ok_or("terminal viewport attach did not produce an initial frame")?;
         Ok((surface, records))
+    }
+
+    pub(crate) fn with_input_actor(
+        mut self,
+        input_actor: Option<hmux_host::local_protocol::InputActor>,
+    ) -> Self {
+        self.input_actor = input_actor;
+        self
     }
 
     pub(crate) fn capture(

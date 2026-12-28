@@ -129,15 +129,15 @@ impl PhoneActivity {
             }
             !list.is_empty()
         });
-        if !state.prompts.contains_key(key) && state.prompts.len() >= MAX_KEYS {
-            if let Some(oldest) = state
+        if !state.prompts.contains_key(key)
+            && state.prompts.len() >= MAX_KEYS
+            && let Some(oldest) = state
                 .prompts
                 .iter()
                 .min_by_key(|(_, list)| list.back().copied().unwrap_or(0))
                 .map(|(k, _)| k.clone())
-            {
-                state.prompts.remove(&oldest);
-            }
+        {
+            state.prompts.remove(&oldest);
         }
         let list = state.prompts.entry(key.to_string()).or_default();
         list.push_back(at_ms);
