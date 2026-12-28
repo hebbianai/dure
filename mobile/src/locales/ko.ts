@@ -199,6 +199,7 @@ export const ko: Record<string, string> = {
   "agents.status.limitReached": "한도 도달",
   "agents.status.unknown": "상태 확인 불가",
   "common.close": "닫기",
+  "common.copy": "복사",
   "common.connecting": "연결 중",
   "common.exited": "종료됨",
   "common.space": "스페이스",
