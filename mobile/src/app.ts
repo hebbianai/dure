@@ -79,7 +79,7 @@ import {
   type ServerDraft,
   confinementNote,
   draftToEntry,
-  entryToDraft,
+  entryToDraft, serverLabelEdit,
   formatEndpoint,
   sortServers,
 } from "./servers";
@@ -866,7 +866,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -3716,7 +3716,7 @@ export function startApp(root: HTMLElement): () => void {
     });
     const here = trackScreen();
     try {
-      const listing = await ipc.saveServer(result.entry);
+      const listing = await ipc.saveServer(result.entry, serverLabelEdit(next));
       if (epoch !== connectionEpoch) return;
       setState({
         screen: here() ? returnTo : state.screen,

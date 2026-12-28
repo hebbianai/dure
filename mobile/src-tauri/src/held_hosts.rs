@@ -267,6 +267,7 @@ mod tests {
     fn laptop(boxes: &[(&str, HostMachine)]) -> HubEntry {
         let boxes = boxes.iter().map(|(box_id, account)| HubBox {
             box_id: (*box_id).into(),
+            box_label: None,
             account: account.clone(),
         });
         HubEntry {

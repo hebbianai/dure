@@ -1165,6 +1165,7 @@ describe("developer Hmux build identity", { timeout: 20_000 }, () => {
       ...fixedBuildContext,
     });
 
+    expect(hmuxDevRuntimeStageRequired(["cli/lib/first-prompt-words.json"])).toBe(true);
     for (const input of HMUX_DEV_RUNTIME_INPUTS.filter(
       (candidate) => !candidate.recursive,
     )) {

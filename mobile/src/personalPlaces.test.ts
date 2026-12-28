@@ -61,4 +61,21 @@ describe("personalPlaces", () => {
 		const places = personalPlaces([{ id: "hub-mac", label: "Mac" }], {}, new Map());
 		expect(places).toEqual([{ id: "hub-mac", hubId: "hub-mac", label: "Mac" }]);
 	});
+
+	it("names a server without terminal rows by its HubBox box_label (#2690)", () => {
+		const places = personalPlaces(
+			[{ id: "hub-mac", label: "Mac" }],
+			{
+				"hub-mac": listing({
+					sessions: [],
+					boxes: [{ box_id: "quiet", box_label: "Quiet Build Box", ...account }],
+				}),
+			},
+			new Map(),
+		);
+		expect(places).toEqual([
+			{ id: "hub-mac", hubId: "hub-mac", label: "Mac" },
+			{ id: placeId("hub-mac", "quiet"), hubId: "hub-mac", label: "Quiet Build Box" },
+		]);
+	});
 });

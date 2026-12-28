@@ -750,12 +750,21 @@ async fn replace_runtime_on(
     let next_revision = replay_revision;
     // A replacement that resumes another conversation opens a new, empty
     // timeline epoch whose history the target seeds.
-    let target_timeline_epoch = current.replacement_timeline_epoch(
-        replacement.provider_conversation_ref.as_deref(),
-        &replacement.target,
-    )?;
+    let handover = replacement.provider_conversation_ref.is_none()
+        && replacement.target_provider_id.is_none()
+        && current.provider_conversation_ref.is_some()
+        && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
+            .await?;
+    let target_timeline_epoch = if handover {
+        current.new_timeline_epoch(&replacement.target, "")?
+    } else {
+        current.replacement_timeline_epoch(
+            replacement.provider_conversation_ref.as_deref(),
+            &replacement.target,
+        )?
+    };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline {
+    if opens_timeline && !handover {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -871,7 +880,7 @@ async fn replace_runtime_on(
     .bind(replacement.replaced_at_ms)
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
-    .bind(opens_timeline)
+    .bind(opens_timeline && !handover)
     .bind(
         replacement
             .target_provider_id
@@ -887,7 +896,11 @@ async fn replace_runtime_on(
         &replacement.target,
     )
     .await?;
-    required_binding(connection, &replacement.interaction_session_id).await
+    let target = required_binding(connection, &replacement.interaction_session_id).await?;
+    if handover {
+        crate::agent_goals::continue_handover_on(connection, &current, &target).await?;
+    }
+    Ok(target)
 }
 
 pub(crate) async fn provider_cursor(
@@ -1542,18 +1555,6 @@ async fn accept_input_on(
 
 fn is_provider_event_acceptance(receipt: Option<&serde_json::Value>) -> bool {
     receipt.is_some_and(|value| value.get("acceptedEventSequence").is_some())
-}
-
-fn is_unanswered_completion(completion: &AgentCompleteTurnEffectV1) -> bool {
-    completion.state == AgentTurnEffectStateV1::Failed
-        && completion
-            .provider_receipt
-            .as_ref()
-            .and_then(|value| value.get("errorCode"))
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|code| {
-                code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE || code == "steer_unanswered"
-            })
 }
 
 async fn establish_provider_conversation_on(
@@ -3392,6 +3393,8 @@ pub(crate) async fn automatic_turn_ready_on(
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     Ok(binding.history_complete
+        && !crate::agent_queue::context::held(connection, &binding.interaction_session_id, true)
+            .await?
         && !crate::agent_queue::has_pending_on(connection, &binding.interaction_session_id).await?
         && active_turn_for_session(connection, binding)
             .await?
@@ -3823,7 +3826,7 @@ async fn complete_turn_effect_on(
         if receipt.state == AgentTurnEffectStateV1::Accepted
             && is_provider_event_acceptance(receipt.provider_receipt.as_ref())
             && (completion.state == AgentTurnEffectStateV1::Accepted
-                || is_unanswered_completion(completion))
+                || dure_app::agent_input_is_unanswered(completion.provider_receipt.as_ref()))
         {
             receipt.newly_prepared = false;
             return Ok(receipt);

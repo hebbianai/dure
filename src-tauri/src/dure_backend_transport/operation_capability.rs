@@ -26,6 +26,9 @@ const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
 /// Older hosts keep the manual list and the existing launch path.
 pub(super) const SUGGEST_PROVIDER: &str = "agent_spawn.suggest_provider.v1";
 const AGENT_LOAD: &str = "agent_runtime.load.v1";
+/// Starts a handover, and keeps a message sent during one (#4422). Without it
+/// the message goes as before.
+const REDUCE_CONTEXT: &str = "agent_runtime.reduce_context.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
 const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
@@ -87,6 +90,11 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["team.personal_secret"],
         applies: |body| body.pointer("/held/seq").is_some(),
         capability: "agent_secret.release_once.v1",
+    },
+    BodyCapability {
+        operations: &["agent_runtime.native.input"],
+        applies: |body| body.get("keepDuringHandover").is_some(),
+        capability: REDUCE_CONTEXT,
     },
     BodyCapability {
         operations: &["agent_spawn.cloud_environments"],
@@ -187,6 +195,17 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("stopBackgroundWork").is_some(),
         capability: "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
     },
+    // The agent that ordered a stop or removal, so delivery does not wake it
+    // when the child rested (#4626); an older backend refuses the field.
+    BodyCapability {
+        operations: &[
+            "agent_runtime.stop",
+            "agent_runtime.remove",
+            "dispatch.stop.apply",
+        ],
+        applies: |body| body.get("caller").is_some() || body.get("callerClient").is_some(),
+        capability: "agent_runtime.stop.caller.v1",
+    },
     // A restart once the stop is recorded, the one request "Update agents"
     // sends per agent (#2694); an older backend would only stop the agent.
     BodyCapability {
@@ -201,6 +220,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["sessions.list"],
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
+    },
+    // A waiting change that tells its agent to go on once it applied (#4621).
+    // A backend that takes the field also keeps a change for its agent's
+    // rest. Before `atRest`, which holds it: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.pointer("/atRest/goesOn").is_some(),
+        capability: "agent_runtime.transition.at_rest.goes_on.v1",
     },
     // A change that waits for its agent's rest instead of being refused
     // while the agent is busy (#3902); an older backend refuses the field.
@@ -408,6 +435,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | MOVE_AVAILABILITY
                     | SUGGEST_PROVIDER
                     | AGENT_LOAD
+                    | REDUCE_CONTEXT
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
             ) && enabled_in_build(capability)
@@ -728,6 +756,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_runtime.reduce_context.v1",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_environments",
@@ -757,6 +786,10 @@ mod tests {
             super::window_operation_capability("agent_runtime.load.v1", false),
             Some(super::AGENT_LOAD)
         );
+        assert_eq!(
+            super::window_operation_capability("agent_runtime.reduce_context.v1", false),
+            Some(super::REDUCE_CONTEXT)
+        );
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
@@ -773,6 +806,7 @@ mod tests {
             super::MOVE_AVAILABILITY,
             super::SUGGEST_PROVIDER,
             super::AGENT_LOAD,
+            super::REDUCE_CONTEXT,
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
             "agent_runtime.native_session.resolve.v1",
@@ -906,6 +940,13 @@ mod tests {
     #[test]
     fn a_change_that_waits_for_rest_needs_the_backend_that_keeps_it() {
         let operation = "agent_runtime.transition";
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"agentId": "agent-1", "atRest": {"goesOn": true}})
+            ),
+            Some("agent_runtime.transition.at_rest.goes_on.v1")
+        );
         // Whatever else the body carries: the first match decides.
         for body in [
             serde_json::json!({"agentId": "agent-1", "atRest": {}}),
@@ -1381,6 +1422,38 @@ mod tests {
             ),
             Some("schedule.interaction_preference_v1")
         );
+    }
+
+    #[test]
+    fn a_stop_with_a_caller_requires_its_capability_while_a_plain_stop_stays_compatible() {
+        use super::operation_body_capability;
+        for operation in [
+            "agent_runtime.stop",
+            "agent_runtime.remove",
+            "dispatch.stop.apply",
+        ] {
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1, "caller": {"agentId": "agent-lead"}})
+                ),
+                Some("agent_runtime.stop.caller.v1")
+            );
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({
+                        "schemaVersion": 1,
+                        "callerClient": {"clientId": "client-1", "agentId": "agent-lead"}
+                    })
+                ),
+                Some("agent_runtime.stop.caller.v1")
+            );
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({"schemaVersion": 1})),
+                Some(operation)
+            );
+        }
     }
 
     #[test]

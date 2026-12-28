@@ -62,10 +62,21 @@ async fn reclamation_journal_page_is_bounded_validated_and_survives_reopen() {
     );
     sqlx::query("UPDATE agent_runtime_transitions SET journal_revision = 99 WHERE operation_id = 'hibernate-065'")
         .execute(&reopened.pool).await.unwrap();
-    assert!(
-        reopened.recent_agent_runtime_transitions().await.is_err(),
-        "column/record disagreement is not valid evidence"
-    );
+    // A column/record disagreement is no evidence, and neither is a record of
+    // a newer version. Each costs only its own row.
+    sqlx::query("UPDATE agent_runtime_transitions SET record_json = json_set(record_json, '$.future', 1) WHERE operation_id = 'hibernate-064'")
+        .execute(&reopened.pool).await.unwrap();
+    let (page, partial) = reopened.recent_agent_runtime_transitions().await.unwrap();
+    assert!(partial);
+    assert_eq!(page.len(), 62);
+    assert_eq!(page[0].intent.operation_id.as_str(), "hibernate-063");
+    reopened.agent_rest_outcomes(0).await.unwrap();
+    // When a runtime moved is still told of all of them.
+    let (times, _) = reopened
+        .recent_agent_runtime_transition_times()
+        .await
+        .unwrap();
+    assert_eq!(times.len(), 64);
 }
 
 fn deferred_plan() -> AgentRuntimeTransitionIntentV1 {

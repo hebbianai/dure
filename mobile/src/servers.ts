@@ -82,6 +82,16 @@ export interface ServerDraft {
   /** 편집 중인 항목이 페어링으로 들어왔는지. 저장할 때 그대로 보존한다. */
   paired?: boolean;
   attachKeyConfinement?: string;
+  /** True when the person edited the name field in this form session (#2690). */
+  labelTouched?: boolean;
+}
+
+/** How a form submission changed the server's name field (#2690). */
+export type ServerLabelEdit = "keep" | "given" | "clear";
+
+export function serverLabelEdit(draft: ServerDraft): ServerLabelEdit {
+  if (!draft.labelTouched) return "keep";
+  return draft.label.trim().length > 0 ? "given" : "clear";
 }
 
 const DEFAULT_SSH_PORT = 22;
