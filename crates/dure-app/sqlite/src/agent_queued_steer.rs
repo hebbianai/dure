@@ -728,9 +728,10 @@ async fn put_together_again_on(
 /// and stays. For any other the records of the turn's messages say what the
 /// turn held from the notice's first message on, without a row: the messages
 /// their provider acknowledged, on the runtime that the cut replaced. Such a
-/// notice holds a message that is gone where one of those is gone and it does
-/// not hold as many messages as are left. One whose first message has no
-/// record stays as it is: nothing names the messages of its turn.
+/// notice holds a message that is gone where one of those is gone, and it
+/// either does not hold as many messages as are left or holds the words that
+/// the record of one that is gone has. One whose first message has no record
+/// stays as it is: nothing names the messages of its turn.
 async fn withdraw_unreadable_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -764,7 +765,11 @@ async fn withdraw_unreadable_on(
         .await
         .map_err(failed)?;
         let first_gone = withdrawn_on(connection, session, waits).await?;
+        let holds = dure_app::cut_notice_messages(&kept.intent.input);
         let mut left = Vec::with_capacity(turn.len());
+        // Whether it holds the words of a message that is gone, as the
+        // record of that message has them.
+        let mut holds_gone = false;
         for id in &turn {
             let id = AgentClientMessageIdV1::new(id.as_str())
                 .map_err(|error| corrupt_identifier("held client_message_id", error))?;
@@ -772,11 +777,16 @@ async fn withdraw_unreadable_on(
                 || gone_on(connection, session, &id, deleted).await?;
             if !gone {
                 left.push(id);
+                continue;
             }
+            let said = turn_effect_on(connection, session, &id).await?;
+            holds_gone |= said.is_some_and(|said| holds.contains(&said.intent.input.as_str()));
         }
-        // Nothing of it is gone, or it holds what is left already.
-        let held = dure_app::cut_notice_messages(&kept.intent.input).len();
-        if left.len() == turn.len() || left.len() == held {
+        // Nothing of it is gone, or it holds what is left already: as many
+        // messages, and the words of none that is gone. The number alone
+        // would pass a notice that went on without another message, one
+        // whose record does not say that it is gone.
+        if left.len() == turn.len() || (left.len() == holds.len() && !holds_gone) {
             continue;
         }
         // Withdrawn before any message reads as not confirmed: such a
@@ -1067,10 +1077,10 @@ pub(crate) async fn requeue_refused_on(
 /// provider's own event stream later confirmed acceptance on the same runtime
 /// (#4301), or the notice of a cut turn that was withdrawn while the message
 /// it waited under is left ([`withdraw_unreadable_on`]). Both `queued` and
-/// already-`canceled` copies (from an older backend) are removed so they
-/// cannot resurface as a refused steer or withdrawal; a copy already
-/// `dispatched` into a turn is left intact. Returns whether a copy was
-/// removed.
+/// already-`canceled` copies (from an older backend, or that notice) are
+/// removed so they cannot resurface as a refused steer or withdrawal; a copy
+/// already `dispatched` into a turn is left intact. Returns whether a copy
+/// was removed.
 pub(crate) async fn take_back_fallback_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,

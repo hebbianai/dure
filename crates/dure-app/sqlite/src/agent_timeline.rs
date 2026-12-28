@@ -4128,10 +4128,13 @@ async fn say_unconfirmed_on(
 
 /// Leaves `message`, which its provider had acknowledged, as one of which
 /// nobody knows whether the agent has it, as a send that nobody answered is
-/// left: its record says so, and a row under it says so, once. Dure does that
-/// where it withdraws the notice of a cut turn that would have given the
-/// message again (#5068), so the message's sender decides whether to send it
-/// again. False for a message without an acknowledged record.
+/// left: its record says so, and a row under it says so. Dure does that where
+/// it withdraws the notice of a cut turn that would have given the message
+/// again (#5068), so the message's sender decides whether to send it again.
+/// False for a message without an acknowledged record, and for one that read
+/// so before, until its provider's own record named it: that provider has
+/// it, and the rows that said both stand. [`accept_input_on`] says the
+/// second of them once.
 pub(crate) async fn leave_unconfirmed_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -4144,6 +4147,23 @@ pub(crate) async fn leave_unconfirmed_on(
         return Ok(false);
     };
     if effect.state != AgentTurnEffectStateV1::Accepted {
+        return Ok(false);
+    }
+    let confirmed = stable_item_id("delivery-confirmed", &(session, message))?;
+    let settled: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           AND (item_id = ?4 \
+             OR (body_type = 'error' AND json_extract(body_json, '$.code') = ?3)))",
+    )
+    .bind(session.as_str())
+    .bind(message.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .bind(confirmed.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(failed)?;
+    if settled {
         return Ok(false);
     }
     sqlx::query(
@@ -4159,22 +4179,7 @@ pub(crate) async fn leave_unconfirmed_on(
     .execute(&mut *connection)
     .await
     .map_err(failed)?;
-    // A message that read so before, until its provider named it, has the
-    // row, which shows again now.
-    let said: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
-           AND body_type = 'error' AND json_extract(body_json, '$.code') = ?3)",
-    )
-    .bind(session.as_str())
-    .bind(message.as_str())
-    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(failed)?;
-    if !said {
-        say_unconfirmed_on(connection, binding, &effect.intent, at_ms).await?;
-    }
+    say_unconfirmed_on(connection, binding, &effect.intent, at_ms).await?;
     Ok(true)
 }
 
