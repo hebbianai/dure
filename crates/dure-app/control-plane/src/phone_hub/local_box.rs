@@ -37,6 +37,27 @@ pub(super) struct BackendBox {
 }
 
 impl LocalBox for BackendBox {
+    fn prompt_guard(
+        &self,
+        request: &PromptRequest,
+        permission: &PhonePermission,
+    ) -> Result<Box<dyn Send>, HubAgentPromptResult> {
+        let backend = self.records.backend().map_err(|_| {
+            HubAgentPromptResult::refused(
+                dure_hub_protocol::conversation::ConversationRefusal::Unavailable,
+                "The backend is closing",
+            )
+        })?;
+        let guard = self
+            .records
+            .wait(
+                Duration::from_secs(10),
+                terminal_prompt(&backend, request, permission),
+            )
+            .ok_or_else(|| HubAgentPromptResult::unknown("The backend did not answer in time"))??;
+        Ok(Box::new(guard))
+    }
+
     fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {
         Ok(LocalSessionCatalog::new(&self.hmux.discovery_root))
     }
@@ -78,7 +99,11 @@ pub(super) struct NudgedConversations<S> {
 
 impl<S> NudgedConversations<S> {
     fn wrote(&self, session_id: &str, result: HubAgentPromptResult) -> HubAgentPromptResult {
-        if result.state != AgentPromptState::Refused && self.owner.watch_runs() {
+        if matches!(
+            result.state,
+            AgentPromptState::WrittenToPty | AgentPromptState::Unknown
+        ) && self.owner.watch_runs()
+        {
             self.nudges.nudge(session_id);
         }
         result
@@ -132,7 +157,9 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
             match answer.state {
                 AgentPromptState::WrittenToPty => PhoneAnswerOutcome::Written,
                 AgentPromptState::Refused => PhoneAnswerOutcome::Refused,
-                AgentPromptState::Unknown => PhoneAnswerOutcome::Unknown,
+                AgentPromptState::Waiting | AgentPromptState::Unknown => {
+                    PhoneAnswerOutcome::Unknown
+                }
             },
         ));
     }
@@ -148,4 +175,88 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
         self.sink.watch(request)
     }
+}
+
+// Return the owned operation guard to the synchronous caller. It must live
+// through the Host's confirmed write, including any attachment transfer.
+pub(crate) async fn terminal_prompt(
+    state: &crate::ServiceState,
+    request: &PromptRequest,
+    permission: &PhonePermission,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, HubAgentPromptResult> {
+    use crate::agent_runtime_projection::{AgentRuntimeObservedV1 as Observed, read_locked};
+    use dure_app::AgentRuntimeBindingAuthorityV1::NativeCli;
+    let refuse = || {
+        HubAgentPromptResult::refused(
+            dure_hub_protocol::conversation::ConversationRefusal::Unavailable,
+            "This agent cannot take this message now",
+        )
+    };
+    let owners = crate::agent_runtime_session_lookup::session_owners(
+        state,
+        &request.session_id,
+        Some(&request.workspace_id),
+        2,
+    )
+    .await
+    .ok_or_else(refuse)?;
+    let [owner] = owners.as_slice() else {
+        if owners.is_empty()
+            && !state
+                .store
+                .context_queues_input(&request.session_id)
+                .await
+                .map_err(|_| refuse())?
+        {
+            return Ok(None);
+        }
+        return Err(refuse());
+    };
+    let id = &owner.binding.agent_id;
+    let guard = state.agent_operations.acquire(id).await;
+    let observed = read_locked(state, id).await.map_err(|_| refuse())?;
+    let (selection, authority) = match &observed {
+        Observed::Stable {
+            selection,
+            authority,
+        } => (selection.as_ref(), authority.as_ref()),
+        Observed::Transitioning { transition, .. } => (
+            &transition.intent.source,
+            &transition.intent.source_authority,
+        ),
+        _ => return Err(refuse()),
+    };
+    let NativeCli { authority } = authority else {
+        return Err(refuse());
+    };
+    if !state.is_mutation_authority()
+        || authority.binding.session_id != request.session_id
+        || authority.runtime_workspace_id != request.workspace_id
+        || authority.terminal_epoch != request.expected_terminal_epoch
+    {
+        return Err(refuse());
+    }
+    if !state
+        .store
+        .context_queues_input(&request.session_id)
+        .await
+        .map_err(|_| refuse())?
+    {
+        return Ok(Some(guard));
+    }
+    if !request.keep_during_handover
+        || !request.attachments.is_empty()
+        || permission.to_write().is_err()
+    {
+        return Err(refuse());
+    }
+    crate::agent_compaction::handover::hold_input(
+        state,
+        selection,
+        authority,
+        request.text.clone(),
+    )
+    .await
+    .map_err(|_| refuse())?;
+    Err(HubAgentPromptResult::waiting())
 }
