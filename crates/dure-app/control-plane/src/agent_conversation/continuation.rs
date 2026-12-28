@@ -40,12 +40,22 @@ pub(crate) struct Stalled {
 }
 
 impl Stalled {
-    fn owed(code: &'static str) -> Self {
+    pub(crate) fn owed(code: &'static str) -> Self {
         Self { code, owed: true }
     }
 
     fn settled(code: &'static str) -> Self {
         Self { code, owed: false }
+    }
+}
+
+/// A recovery store failure left no outcome recorded on the attempt, so the
+/// loop owes another try; every other recovery error settled its attempt.
+fn recovery_stalled(code: &'static str) -> Stalled {
+    if code == "agent_recovery_store_failed" {
+        Stalled::owed(code)
+    } else {
+        Stalled::settled(code)
     }
 }
 
@@ -281,7 +291,7 @@ pub(crate) async fn advance(
         .await
         .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?
     else {
-        return recovery.map(|_| wake_at_ms).map_err(Stalled::settled);
+        return recovery.map(|_| wake_at_ms).map_err(recovery_stalled);
     };
     // Before what waits: that was sent behind the lost turn. A question that
     // could not be asked never ends a goal.
@@ -339,7 +349,7 @@ pub(crate) async fn advance(
             Err(error) => Err(Stalled::owed(error.code())),
         };
     }
-    if recovery.map_err(Stalled::settled)?.owns() {
+    if recovery.map_err(recovery_stalled)?.owns() {
         return Ok(wake_at_ms);
     }
     // A provider that ended in the middle of a turn took no ending with it,

@@ -6,8 +6,9 @@ use crate::{
     AgentContinueTurnRequestV1, AgentExecutionProfileV1, AgentIdV1, AgentInteractionBindingV1,
     AgentInteractionProfileV1, AgentTimelineFailureV1, AgentTurnEffectReceiptV1,
     AgentTurnFailureReasonV1, DomainIdErrorV1, DomainStoreFuture, OperationIdV1,
-    ProviderAccountRoomV1, ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1, agent_runtime_transition_identity,
+    ProviderAccountNameV1, ProviderAccountRoomV1, ProviderCredentialProfileV1, ProviderIdV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
+    agent_runtime_transition_identity,
 };
 
 /// The provider evidence kind a runtime records in the failed turn, before
@@ -515,9 +516,64 @@ pub enum AgentRecoveryHoldV1 {
     /// The Agent runs on a registered account its provider's recovery list
     /// leaves out, and no person turned recovery on for it.
     Unlisted,
+    /// A recovery group bounds the Agent's account or every other allowed
+    /// account, so recovery cannot move across the group boundary.
+    OutsideGroup,
     /// Every other account recovery could use belongs to another
     /// organization than the Agent's account, or to one not known.
     OtherOrganization,
+}
+
+/// What another account in an Agent's recovery group needs before automatic
+/// recovery can move the Agent to it. Read on demand; never stored.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRecoveryGroupAccountNeedV1 {
+    /// The account is not on the provider's recovery list.
+    NotListed,
+    /// The account is signed out.
+    SignedOut,
+    /// The account's usage window for the Agent is full.
+    Full,
+    /// The account signs in as the same provider login as the Agent's current
+    /// account.
+    SameLogin,
+    /// No blocker observed now (for example, it recovered after the attempt
+    /// stopped).
+    Available,
+}
+
+/// One target account automatic recovery refused to move to because of a
+/// recovery group, with its one-sentence explanation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRecoveryRefusedTargetV1 {
+    pub account: String,
+    pub reason: String,
+}
+
+/// One other account in an Agent's recovery group, and what it needs before
+/// recovery can use it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRecoveryGroupAccountStatusV1 {
+    pub account_id: String,
+    pub account: String,
+    pub needs: AgentRecoveryGroupAccountNeedV1,
+}
+
+/// Read-only explanation of why a recovery group stopped or held an attempt:
+/// which targets the group refused, and which accounts in the Agent's own
+/// group it could use and what each needs. Computed from existing records;
+/// never stored.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRecoveryHeldDetailV1 {
+    pub account: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<AgentRecoveryRefusedTargetV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_accounts: Vec<AgentRecoveryGroupAccountStatusV1>,
 }
 
 impl AgentRecoveryHoldV1 {
@@ -687,6 +743,10 @@ pub trait AgentRecoveryStore: Send + Sync {
     /// attempt is stopped.
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryWaitV1>>;
 
+    /// Why each waiting Agent stays on its own account, reading each
+    /// provider's policy, registered accounts and account names at most once.
+    fn agent_recovery_wait_holds(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryHeldWaitV1>>;
+
     /// What a person chose for the Agent that waits in `attempt_id` after a
     /// passing fault: the wait is over at `now_ms`, or the attempt stops.
     /// False when that attempt no longer waits.
@@ -804,4 +864,44 @@ pub trait AgentRecoveryStore: Send + Sync {
         attempt_id: &'a str,
         evidence: Option<&'a WorkflowPromptDeliveryEvidenceV1>,
     ) -> DomainStoreFuture<'a, AgentNativeRecoveryRecordV1>;
+}
+
+/// Why a waiting Agent stays on its own account, with its raw display account
+/// name when known (stored name, else policy name, else reference ID).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentRecoveryHeldWaitV1 {
+    pub agent_id: AgentIdV1,
+    pub attempt_id: String,
+    pub reason: AgentRecoveryHoldV1,
+    pub account: Option<String>,
+}
+
+/// Resolves the human-readable name for `login` from a provider's stored
+/// account names and recovery policy: stored account name by credential
+/// generation first, else the name in `policy.accounts`. Returns `None` for
+/// the provider's default login or an unnamed credential reference.
+#[must_use]
+pub fn resolve_account_name(
+    names: &[ProviderAccountNameV1],
+    policy: Option<&ProviderRecoveryPolicyV1>,
+    login: &AgentExecutionProfileV1,
+) -> Option<String> {
+    if let AgentExecutionProfileV1::CredentialReference {
+        credential_generation: Some(generation),
+        ..
+    } = login
+        && let Some(named) = names
+            .iter()
+            .find(|entry| &entry.credential_generation == generation)
+    {
+        return Some(named.name.clone());
+    }
+    match login {
+        AgentExecutionProfileV1::ProviderDefault => None,
+        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
+            .iter()
+            .flat_map(|policy| &policy.accounts)
+            .find(|account| &account.profile.reference_id == reference_id)
+            .map(|account| account.name.clone()),
+    }
 }

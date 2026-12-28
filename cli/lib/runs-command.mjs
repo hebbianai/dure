@@ -298,9 +298,10 @@ does at launch: at its usage limit it stays there, waiting for the limit to rese
 the provider's recovery policy continues after a reset, and dure recovery status says it
 is held there. An Agent on a registered account the recovery list leaves out is
 held the same way until on lets recovery move it. It applies from the Agent's next
-limit, and off also to a recovery that has not moved the Agent yet. Recovery never
-moves any Agent to an account of another organization unless both are on personal
-plans or a recovery group names both; see dure recovery --help.
+limit, and off also to a recovery that has not moved the Agent yet. A recovery
+group is a boundary first: an account named in any group shares agents only
+with accounts it stands in a group with; accounts in no group move only within
+their own organization or between two personal plans; see dure recovery --help.
 Keep-awake shows, or with on or off sets, whether the Agent stays awake however long it
 is idle, for example because a program it started has to keep running. Without it the
 backend's idle rule may stop the Agent; its conversation is kept and a message wakes it
