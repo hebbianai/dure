@@ -23,10 +23,13 @@ const RESEND_PAUSE: Duration = Duration::from_millis(200);
 /// `hmux-client`'s receipt timeout so ordered reports can retry missed receipts
 /// within the overall `HOST_START_TIMEOUT` window.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Minimum combined budget (grant + report) guaranteed after `wait_for_host_start`
+/// succeeds near the end of `HOST_START_TIMEOUT`.
+const POST_START_FLOOR: Duration = Duration::from_secs(6);
 /// Hard wall-clock ceiling for the whole broker process (including stdin read,
 /// host-start wait, and delivery retries) so a fire-and-forget PreCompact or a
 /// SIGKILLed caller can never leave `hmux-runtime` running indefinitely (#4912).
-const BROKER_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(HOST_START_TIMEOUT.as_secs() + 5);
+const BROKER_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(HOST_START_TIMEOUT.as_secs() + 10);
 
 /// Private runtime ingress for provider lifecycle adapters. It resolves one
 /// exact managed generation, mints the one-use Host authorization grant, and
@@ -84,8 +87,8 @@ fn deliver(
         .wait_for_host_start(&expected_fence)
         .map_err(client_failure)?;
     // A Host that took almost all of HOST_START_TIMEOUT to become ready still
-    // gets one attempt's window before the overall watchdog ceiling.
-    let deadline = deadline.max(Instant::now() + ATTEMPT_TIMEOUT);
+    // gets a full grant + report attempt before the overall watchdog ceiling.
+    let deadline = deadline.max(Instant::now() + POST_START_FLOOR);
     // The Host drops an ordered report it already has, so one it did not
     // answer in time is sent again: Claude does not repeat its session start,
     // and a resumed conversation takes no prompt before it (#3458).

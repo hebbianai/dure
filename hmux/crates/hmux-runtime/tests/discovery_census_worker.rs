@@ -220,7 +220,7 @@ fn discovery_census_worker_exits_when_parent_dies() {
         .arg("-c")
         .arg(format!(
             r#"
-import os, subprocess, time
+import os, subprocess, sys, time
 child = subprocess.Popen(
     [{bin}, {subcmd}],
     stdin=0,
@@ -230,7 +230,20 @@ child = subprocess.Popen(
 with open({tmp}, "w") as f:
     f.write(str(child.pid))
 os.replace({tmp}, {pid})
-time.sleep(0.3)
+# Wait until the worker has actually started its parent-process watcher thread
+# before exiting, so Linux subreaper runners cannot reparent it before exit_with().
+if sys.platform.startswith("linux"):
+    task_dir = f"/proc/{{child.pid}}/task"
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        try:
+            if len(os.listdir(task_dir)) >= 2:
+                break
+        except OSError:
+            break
+        time.sleep(0.02)
+else:
+    time.sleep(0.5)
 os._exit(0)
 "#,
             bin = serde_json::to_string(runtime_bin).unwrap(),

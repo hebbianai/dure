@@ -2051,6 +2051,43 @@ enum BoundedHmuxCommandError {
     Failed,
 }
 
+struct BoundedHmuxProcess {
+    child: tokio::process::Child,
+    group: Option<owned_process_group::OwnedProcessGroup>,
+}
+
+impl BoundedHmuxProcess {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let child = owned_process_group::OwnedProcessGroup::lead(command).spawn()?;
+        let group = owned_process_group::OwnedProcessGroup::of(&child);
+        Ok(Self { child, group })
+    }
+
+    fn end_group(&mut self) {
+        let Some(group) = self.group.take() else {
+            return;
+        };
+        // On Unix, the PID of a child that was already reaped may be reused.
+        if cfg!(windows) || self.child.id().is_some() {
+            drop(group);
+        } else {
+            std::mem::forget(group);
+        }
+    }
+
+    async fn terminate_and_reap(&mut self) {
+        self.end_group();
+        let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
+    }
+}
+
+impl Drop for BoundedHmuxProcess {
+    fn drop(&mut self) {
+        self.end_group();
+    }
+}
+
 async fn run_bounded_hmux_command(
     hmux_identity: &HmuxToolchainIdentity,
     arguments: &[String],
@@ -2065,7 +2102,7 @@ async fn run_bounded_hmux_command(
         return Err(BoundedHmuxCommandError::IdentityChanged);
     }
     let mut command = Command::new(&hmux_identity.executable_path);
-    owned_process_group::OwnedProcessGroup::lead(&mut command)
+    command
         .kill_on_drop(true)
         .env_remove("DURE_HMUX_BIN")
         .env_remove("HMUX_DISCOVERY_ROOT")
@@ -2075,15 +2112,14 @@ async fn run_bounded_hmux_command(
         .arg(&hmux_identity.discovery_root)
         .arg("--json")
         .args(arguments);
-    let mut child = command
-        .spawn()
+    let mut process = BoundedHmuxProcess::spawn(&mut command)
         .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
-    let mut group = owned_process_group::OwnedProcessGroup::of(&child);
-    let mut stdout = child
+    let mut stdout = process
+        .child
         .stdout
         .take()
         .ok_or(BoundedHmuxCommandError::Unavailable)?;
-    let output = timeout(budget, async {
+    let output = match timeout(budget, async {
         let mut bytes = Vec::new();
         let mut bounded = (&mut stdout).take(max_output_bytes as u64 + 1);
         bounded
@@ -2091,19 +2127,28 @@ async fn run_bounded_hmux_command(
             .await
             .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
         if bytes.len() > max_output_bytes {
-            drop(group.take());
-            let _ = child.kill().await;
-            let _ = child.wait().await;
             return Err(BoundedHmuxCommandError::OutputLimit);
         }
-        let status = child
+        let status = process
+            .child
             .wait()
             .await
             .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
         Ok((status, bytes))
     })
     .await
-    .map_err(|_| BoundedHmuxCommandError::Timeout)??;
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            process.terminate_and_reap().await;
+            return Err(error);
+        }
+        Err(_) => {
+            process.terminate_and_reap().await;
+            return Err(BoundedHmuxCommandError::Timeout);
+        }
+    };
+    process.end_group();
     if !output.0.success() {
         return Err(BoundedHmuxCommandError::Failed);
     }

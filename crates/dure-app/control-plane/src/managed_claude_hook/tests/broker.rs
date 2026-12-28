@@ -274,17 +274,10 @@ async fn a_timed_out_broker_report_kills_the_runtime_child() {
     write_fixture_executable(
         &runtime,
         format!(
-            r#"#!/usr/bin/env python3
-import os, sys, time
-size = int.from_bytes(sys.stdin.buffer.read(4), "big")
-sys.stdin.buffer.read(size)
-with open({tmp}, "w") as f:
-    f.write(str(os.getpid()))
-os.replace({tmp}, {pid})
-time.sleep(30)
-"#,
-            tmp = serde_json::to_string(&pid_tmp).unwrap(),
-            pid = serde_json::to_string(&pid_file).unwrap(),
+            "#!/bin/sh\necho $$ > '{}'\nmv '{}' '{}'\ncat >/dev/null\nexec sleep 30\n",
+            pid_tmp.display(),
+            pid_tmp.display(),
+            pid_file.display(),
         ),
     );
     let event = serde_json::json!({ "hook_event_name": "Stop", "session_id": "c1" });
