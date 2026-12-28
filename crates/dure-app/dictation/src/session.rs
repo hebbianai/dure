@@ -17,6 +17,9 @@ pub struct Dictation {
     /// A quick retry can rejoin a load that is still in progress. A cancelled
     /// turn alone never keeps the result alive.
     pending: Weak<Load>,
+    // Each worker keeps a sender until even an unclaimed model is dropped.
+    // The receiver disconnects once shutdown and all workers let go.
+    workers: (mpsc::Sender<()>, mpsc::Receiver<()>),
 }
 
 // The worker holds the receiver alive for a retry, but never locks it.
@@ -41,6 +44,7 @@ impl Dictation {
             recording: None,
             model: None,
             pending: Weak::new(),
+            workers: mpsc::channel(),
         }
     }
 
@@ -76,6 +80,7 @@ impl Dictation {
         let (send, receive) = mpsc::channel();
         let load = Arc::new(Mutex::new(receive));
         let pending = Arc::clone(&load);
+        let worker = self.workers.0.clone();
         std::thread::Builder::new()
             .name("dictation-model-load".into())
             .spawn(move || {
@@ -84,6 +89,7 @@ impl Dictation {
                     .and_then(|bytes| engine.load(&bytes));
                 let _ = send.send(result);
                 drop(pending);
+                drop(worker);
             })
             .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
         self.pending = Arc::downgrade(&load);
@@ -103,12 +109,12 @@ impl Dictation {
 
     /// Release graphics resources before process exit, within the caller's
     /// remaining shutdown budget. Only shutdown and transcription ever wait.
-    pub fn shutdown(mut self, deadline: Instant) {
-        self.recording = None;
-        if let Some(pending) = self.pending.upgrade() {
-            let load = pending.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = load.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        }
+    pub fn shutdown(self, deadline: Instant) {
+        drop(self.recording);
+        drop(self.model);
+        let (workers, done) = self.workers;
+        drop(workers);
+        let _ = done.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 
     /// Stops listening and reads what was heard. Silence needs no decoding.
@@ -377,6 +383,23 @@ mod tests {
         );
         assert_eq!(bench.loads.load(Ordering::SeqCst), 1);
         assert_eq!(bench.readings.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_cancelled_load_releases_its_transcriber_before_reporting_completion() {
+        let (mut bench, resume) = loading_bench(voice(), false);
+        bench.dictation.start(&Stop::default()).unwrap();
+        bench.dictation.cancel();
+        let (workers, done) = bench.dictation.workers;
+        drop(workers);
+        assert_eq!(done.try_recv(), Err(mpsc::TryRecvError::Empty));
+        resume.send(()).unwrap();
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        // Only the bench and its engine still own the counter.
+        assert_eq!(Arc::strong_count(&bench.readings), 2);
     }
 
     #[test]
