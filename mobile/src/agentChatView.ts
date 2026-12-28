@@ -448,11 +448,16 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         "div",
         described ? "agent-chat__options agent-chat__options--described" : "agent-chat__options",
       );
+      const other = question.allow_other ? element("input", "agent-chat__other") : undefined;
       question.options.forEach((option, optionIndex) => {
         const button = questionOptionButton(option, "agent-chat");
         const selected = draft.selections[index]?.has(optionIndex) === true;
         button.setAttribute("aria-pressed", String(selected));
         presses.wire(button, pending.request_id, () => false, () => {
+          if (other) {
+            other.value = "";
+            draft.others[index] = "";
+          }
           draft.selections[index] = choose(draft.selections[index], optionIndex, question.multi_select);
           for (const [other, node] of [...options.children].entries()) {
             node.setAttribute("aria-pressed", String(draft.selections[index]?.has(other) === true));
@@ -462,13 +467,16 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         options.append(button);
       });
       card.append(options);
-      if (question.allow_other) {
-        const other = element("input", "agent-chat__other");
+      if (other) {
         other.type = question.is_secret ? "password" : "text";
         other.placeholder = t("agentChat.question.other");
         other.value = draft.others[index] ?? "";
         other.addEventListener("input", () => {
           draft.others[index] = other.value;
+          if (other.value && draft.selections[index]?.size) {
+            draft.selections[index] = new Set();
+            for (const node of options.children) node.setAttribute("aria-pressed", "false");
+          }
           refreshSubmit();
         });
         card.append(other);

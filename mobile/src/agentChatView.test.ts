@@ -1505,6 +1505,32 @@ describe("the chat of a chat-owned agent", () => {
     });
   });
 
+  it("sends the choices tapped after writing a custom answer on the phone", async () => {
+    vi.useFakeTimers();
+    const question = {
+      id: "checks", question: "Which checks?", options: [{ label: "Lint" }, { label: "Build" }],
+      multi_select: true, allow_other: true, is_secret: false,
+    };
+    const pending = [{ request_id: "request-2", kind: "question" as const, questions: [question] }];
+    const { container, options } = open({ fetch: async () => answer(timeline({ pending })) });
+    await flush();
+    const [lint, build] = container.querySelectorAll<HTMLButtonElement>(".agent-chat__option");
+    const other = container.querySelector<HTMLInputElement>(".agent-chat__other")!;
+    const submit = container.querySelector<HTMLButtonElement>(".agent-chat__card-actions button")!;
+    await stood(lint);
+    lint.click();
+    other.value = "Only run tests";
+    other.dispatchEvent(new Event("input"));
+    expect.soft(lint.getAttribute("aria-pressed")).toBe("false");
+    build.click();
+    expect.soft(other.value).toBe("");
+    submit.click();
+    await flush();
+    expect(options.act).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: "request-2", answer: { kind: "question", answers: { checks: "Build" } },
+    }));
+  });
+
   it("shows option descriptions whole on the chat's question card without hover (#3560)", async () => {
     const { container } = open({
       fetch: vi.fn(async () =>
