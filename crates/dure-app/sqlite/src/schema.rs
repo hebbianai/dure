@@ -2134,6 +2134,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
+    crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM,
     crate::agent_sent_inputs::CREATE_SENT_INPUTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
@@ -4213,6 +4214,28 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pull_request_events::CREATE_QUEUED_INDEX,
                     ],
                     "migrate_v107_to_v108",
+                )
+                .await?;
+            }
+            108 => {
+                // A waiting change may hold the stop its Agent goes on from
+                // (#4621). Every row keeps NULL: its Agent is told nothing.
+                let statements =
+                    if table_column_exists(pool, "agent_runtime_at_rest_changes", "goes_on_from")
+                        .await?
+                    {
+                        Vec::new()
+                    } else {
+                        vec![crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    108,
+                    109,
+                    &statements,
+                    "migrate_v108_to_v109",
                 )
                 .await?;
             }
