@@ -53,7 +53,8 @@
   color: var(--status-blocked);
 }
 
-/* One the conversation went on after, or that Dure goes on after by itself. */
+/* One the conversation went on after, one that Dure goes on after by itself,
+   or a turn whose message nobody confirmed. */
 .agent-chat__failure--quiet > .agent-chat__failure-sentence {
   color: var(--muted-foreground);
 }

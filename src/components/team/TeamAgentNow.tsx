@@ -101,7 +101,7 @@ export function FailedTurnBar({
 	// for it is there on hover.
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
-		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit || fromStop}>
+		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit || fromStop} unconfirmed={failure?.unconfirmed}>
 			<Quote message={reported} emphasis />
 			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 			{children}

@@ -71,7 +71,7 @@ function failureRow(
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
 ): HTMLElement {
-  const look = past ? " agent-chat__failure--quiet" : failure.atLimit ? " agent-chat__failure--limit" : "";
+  const look = past || failure.unconfirmed ? " agent-chat__failure--quiet" : failure.atLimit ? " agent-chat__failure--limit" : "";
   const block = element("div", `agent-chat__failure${look}`);
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
   // In place of the provider's words, as on the desktop: they may name another time.

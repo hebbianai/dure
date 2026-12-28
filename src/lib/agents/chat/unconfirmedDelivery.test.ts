@@ -12,6 +12,7 @@ import type {
 import {
 	isDeliveryConfirmedRow,
 	joinUnconfirmedDeliveries,
+	reconcileSettledDeliveryRow,
 	settleConfirmedDeliveries,
 } from "@/lib/agents/chat/unconfirmedDelivery";
 
@@ -207,6 +208,32 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 		// A page the word is not in comes back as it was given.
 		const plain = projectAgentChatTranscript(rows.slice(0, 4));
 		expect(joinUnconfirmedDeliveries(plain).blocks).toBe(plain);
+	});
+
+	it("settles the end the backend gave a start nobody answered, and no other failure (#4817)", () => {
+		const failed = (id: string) =>
+			row({ type: "lifecycle", state: "turn_failed", detail: "provider_error" }, id);
+		const confirmed = row(
+			{ type: "provider_evidence", namespace: "dure.delivery", kind: "confirmed", value: {} },
+			"first",
+		);
+		confirmed.cursor.sequence = 20;
+		const kinds = (rows: AgentTimelineRowV1[]) =>
+			settleConfirmedDeliveries(rows, [confirmed]).map(({ item: { body } }) =>
+				body.type === "provider_evidence" ? body.kind : body.type,
+			);
+		const lost = [started(), said("fix the build", "first"), unconfirmed("first"), failed("first")];
+		expect(kinds(lost)).toEqual(["lifecycle", "message", "confirmed", "confirmed"]);
+		// It went on and then failed: that end is real.
+		const later = [unconfirmed("first"), answered("On it."), failed("first")];
+		expect(kinds(later)).toEqual(["confirmed", "message", "lifecycle"]);
+		expect(kinds([unconfirmed("first"), failed("second")])).toEqual(["confirmed", "lifecycle"]);
+
+		// An older page read before the event joins the settled one.
+		const settled = settleConfirmedDeliveries(lost, [confirmed]);
+		const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+		expect(reconcileSettledDeliveryRow(settled[3]!, lost[3]!, equal)).toBe(settled[3]);
+		expect(reconcileSettledDeliveryRow(lost[3]!, settled[3]!, equal)).toBe(settled[3]);
 	});
 
 	it("clears the unconfirmed line and waiting fallback when a live delta confirms delivery", () => {

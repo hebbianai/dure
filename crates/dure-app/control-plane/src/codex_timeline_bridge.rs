@@ -768,13 +768,14 @@ mod tests {
     use crate::hmux_session_inspection::AgentBusyReason;
     use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
     use crate::timeline_bridge_test_support::{
-        conversation_fixture, newest_page, outlive_the_first_receipt,
+        conversation_fixture, newest_page, outlive_the_first_receipt, replace_runtime,
         replace_runtime_during_a_turn, session_starts, told_activity, told_failure, turn_ends,
     };
 
     /// A bridge `binding`'s runtime attaches to a Codex app server on
     /// `socket_path` that refuses every request, as one with no model list
-    /// does. Its incoming half and server stay alive as long as the bridge.
+    /// does, and ends its connection on a prompt. Its incoming half and server
+    /// stay alive as long as the bridge.
     async fn refusing_codex(
         socket_path: &Path,
         service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
@@ -811,6 +812,10 @@ mod tests {
                 let Some(id) = request.get("id") else {
                     continue;
                 };
+                // Codex took the prompt, and its answer is lost.
+                if request["method"] == "turn/start" {
+                    break;
+                }
                 let listed = (request["method"] == "hooks/list")
                     .then(|| lists.next())
                     .flatten();
@@ -2221,6 +2226,64 @@ mod tests {
             method: method.into(),
             id: None,
             params,
+        }
+    }
+
+    /// Codex took the prompt and its answer was lost with the connection:
+    /// nobody knows whether it has the message. The history the next runtime
+    /// reads says what Codex did with it, and the turn reads as that one turn
+    /// (#4817).
+    #[tokio::test]
+    async fn a_prompt_whose_answer_was_lost_goes_on_with_what_codex_recorded() {
+        for (status, end) in [
+            ("completed", "TurnCompleted"),
+            ("interrupted", "TurnCanceled"),
+        ] {
+            let (temporary, service, binding) =
+                conversation_fixture("codex", "thread-history").await;
+            let intent = AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("dure-turn").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("dure-message").unwrap(),
+                input: "Prompt 1".into(),
+                requested_at_ms: now_ms().unwrap(),
+            };
+            let (first, _first_incoming, _first_server) =
+                refusing_codex(&temporary.path().join("first.sock"), &service, &binding).await;
+            let error = service.start_turn(&first, &intent, None).await.unwrap_err();
+            let page = newest_page(&service, &binding).await;
+            let unconfirmed = |page: &dure_app::AgentTimelinePageV1| {
+                page.rows.iter().any(|row| {
+                    matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                        if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                })
+            };
+            assert!(unconfirmed(&page), "{error:?} {:?}", page.rows);
+            assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+
+            let replacement = replace_runtime(&service, &binding, "codex-relaunched").await;
+            let (relaunched, _incoming, _server) = refusing_codex(
+                &temporary.path().join("relaunched.sock"),
+                &service,
+                &replacement,
+            )
+            .await;
+            let mut turn = answering_turn(status, None);
+            turn["items"][0]["clientId"] = json!("dure-message");
+            relaunched
+                .reconcile_history(
+                    json!({ "thread": { "id": "thread-history", "turns": [turn] } }),
+                    0,
+                )
+                .await
+                .unwrap();
+
+            let page = newest_page(&service, &replacement).await;
+            assert!(!unconfirmed(&page), "{:?}", page.rows);
+            assert_eq!(turn_ends(&page), [end]);
+            assert!(told_failure(&page).is_none());
         }
     }
 

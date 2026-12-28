@@ -608,14 +608,7 @@ async fn settle_prepared_on(
         // Replacement can precede attach. The launch journal still tells
         // where the old provider took its input, even after an update.
         Recovery::Replace { continues } => {
-            let cloud = crate::agent_spawn::receipt_by_agent_id_on(connection, &binding.agent_id)
-                .await?
-                .is_some_and(|run| {
-                    matches!(
-                        run.plan.request.worktree,
-                        dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
-                    )
-                });
+            let cloud = crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
             (cloud, continues)
         }
     };
@@ -1278,6 +1271,19 @@ async fn apply_provider_event_on(
                     )
                     .await?;
                 }
+                if provider_worked(&item.body)
+                    && let Some(id) = &item.client_message_id
+                {
+                    timeline_changed |= confirm_lost_start_on(
+                        connection,
+                        &binding,
+                        event.event.sequence,
+                        id,
+                        &item.body,
+                        event.recorded_at_ms,
+                    )
+                    .await?;
+                }
                 let appended = append_item_on(connection, &binding, item).await?;
                 timeline_changed |= appended;
                 if appended
@@ -1473,6 +1479,84 @@ async fn accept_input_on(
     {
         return Ok(false);
     }
+    settle_accepted_on(
+        connection,
+        binding,
+        provider_sequence,
+        &effect,
+        accepted_at_ms,
+        true,
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Whether `body`, a row a provider's event adds, is something its provider
+/// did in a turn: said, thought or ran, or the turn's start or end. What Dure
+/// or the provider's host notes of a message is none of these.
+fn provider_worked(body: &AgentTimelineItemBodyV1) -> bool {
+    matches!(
+        body,
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            ..
+        } | AgentTimelineItemBodyV1::Reasoning { .. }
+            | AgentTimelineItemBodyV1::Tool { .. }
+            | AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted
+                    | AgentTimelineLifecycleStateV1::TurnCompleted
+                    | AgentTimelineLifecycleStateV1::TurnFailed
+                    | AgentTimelineLifecycleStateV1::TurnCanceled,
+                ..
+            }
+    )
+}
+
+/// Codex and Pi report no acceptance of an input. A row of theirs that says
+/// what they did in a turn is one for the message that began it, where that
+/// start was left unconfirmed (#4817). Their connection ends with the lost
+/// answer, so that row often comes from the runtime that follows.
+async fn confirm_lost_start_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    provider_sequence: i64,
+    client_message_id: &AgentClientMessageIdV1,
+    body: &AgentTimelineItemBodyV1,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let Some(effect) = turn_effect_on(connection, session, client_message_id)
+        .await?
+        .filter(|effect| {
+            effect.state == AgentTurnEffectStateV1::Failed
+                && dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+        })
+    else {
+        return Ok(false);
+    };
+    if !closed_unconfirmed_on(connection, binding, client_message_id).await? {
+        return Ok(false);
+    }
+    // A provider that took the message and is gone runs its turn no more, and
+    // a start or an end speaks for itself.
+    let runs = effect.intent.runtime == binding.runtime
+        && !matches!(body, AgentTimelineItemBodyV1::Lifecycle { .. });
+    settle_accepted_on(connection, binding, provider_sequence, &effect, at_ms, runs).await?;
+    Ok(true)
+}
+
+/// Records that the provider has the message of `effect`. `runs`: its turn
+/// goes on when Dure had closed it as unconfirmed.
+async fn settle_accepted_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    provider_sequence: i64,
+    effect: &AgentTurnEffectReceiptV1,
+    accepted_at_ms: i64,
+    runs: bool,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let client_message_id = &effect.intent.client_message_id;
     let receipt = serde_json::json!({
         "acceptedEventSequence": provider_sequence,
         "clientMessageId": client_message_id.as_str(),
@@ -1497,7 +1581,7 @@ async fn accept_input_on(
     // A `prepared` effect has neither an unconfirmed line nor a `<id>-queued`
     // fallback copy, so skip both lookups on the live push-before-reply path.
     if effect.state == AgentTurnEffectStateV1::Prepared {
-        return Ok(true);
+        return Ok(());
     }
     let took_back = crate::agent_queued_steer::take_back_fallback_on(
         connection,
@@ -1537,7 +1621,90 @@ async fn accept_input_on(
         )
         .await?;
     }
-    Ok(true)
+    // The turn Dure had closed goes on, unless another one began since. Its
+    // provider ends it as it ends any turn.
+    if runs
+        && latest_turn_boundary_on(connection, binding)
+            .await?
+            .is_some_and(|row| row.item.client_message_id.as_ref() == Some(client_message_id))
+        && closed_unconfirmed_on(connection, binding, client_message_id).await?
+    {
+        append_item_on(
+            connection,
+            binding,
+            &AgentTimelineItemDraftV1 {
+                item_id: stable_item_id("turn-went-on", &(session, client_message_id))?,
+                turn_id: Some(effect.intent.turn_id.clone()),
+                client_message_id: Some(client_message_id.clone()),
+                provider_message_id: None,
+                body: AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    detail: None,
+                },
+                created_at_ms: accepted_at_ms,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The row that closes the turn of a start its host refused, or one nobody
+/// answered.
+fn closed_start_item_id(
+    session: &AgentInteractionSessionIdV1,
+    client_message_id: &AgentClientMessageIdV1,
+) -> Result<AgentTimelineItemIdV1, DomainStoreErrorV1> {
+    stable_item_id("turn-start-rejected", &(session, client_message_id))
+}
+
+/// Whether the start ?3 closed (`closed_start_item_id`) was left unconfirmed:
+/// the row before it says so under the same message (#4817).
+pub(crate) const CLOSED_UNCONFIRMED_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM agent_timeline_rows AS closed \
+    JOIN agent_timeline_rows AS said \
+      ON said.interaction_session_id = closed.interaction_session_id \
+      AND said.timeline_epoch = closed.timeline_epoch \
+      AND said.sequence = closed.sequence - 1 \
+      AND said.client_message_id = closed.client_message_id \
+    WHERE closed.interaction_session_id = ?1 AND closed.timeline_epoch = ?2 \
+      AND closed.item_id = ?3 \
+      AND said.body_type = 'error' AND json_extract(said.body_json, '$.code') = ?4)";
+
+async fn closed_unconfirmed_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    client_message_id: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    sqlx::query_scalar(CLOSED_UNCONFIRMED_SQL)
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(closed_start_item_id(session, client_message_id)?.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unconfirmed_start", error))
+}
+
+/// Whether `row` closed the turn of a start that was left unconfirmed and
+/// whose provider has its message after all: that turn did not fail there.
+pub(crate) async fn went_on_after_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    row: &AgentTimelineRowV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let Some(id) = &row.item.client_message_id else {
+        return Ok(false);
+    };
+    if row.item.item_id != closed_start_item_id(session, id)? {
+        return Ok(false);
+    }
+    Ok(
+        crate::remote_message_notices::confirmed_input_on(connection, session, id).await?
+            && closed_unconfirmed_on(connection, binding, id).await?,
+    )
 }
 
 fn is_provider_event_acceptance(receipt: Option<&serde_json::Value>) -> bool {
@@ -3918,10 +4085,10 @@ async fn complete_turn_effect_on(
         }
         timeline_cursor_on(connection, &binding).await?.sequence
     } else if completion.state == AgentTurnEffectStateV1::Failed
-        && close_rejected_start_turn_on(connection, &binding, &receipt, completion.updated_at_ms)
-            .await?
+        && let Some(sequence) =
+            close_rejected_start_turn_on(connection, &binding, &receipt, completion).await?
     {
-        timeline_cursor_on(connection, &binding).await?.sequence
+        sequence
     } else {
         receipt.timeline_cursor.sequence
     };
@@ -3977,18 +4144,7 @@ async fn write_turn_outcome_on(
     if !reserved {
         if tell_sender {
             // The effect keeps naming the message's own row (#4301).
-            append_admission_rows_on(
-                connection,
-                binding,
-                &receipt.intent,
-                vec![AgentTimelineItemBodyV1::Error {
-                    code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
-                    message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
-                }],
-                receipt.updated_at_ms,
-                false,
-            )
-            .await?;
+            say_unconfirmed_on(connection, binding, &receipt.intent, receipt.updated_at_ms).await?;
         } else if !unconfirmed && receipt.state == AgentTurnEffectStateV1::Failed {
             crate::agent_queued_steer::requeue_refused_on(
                 connection,
@@ -4003,6 +4159,27 @@ async fn write_turn_outcome_on(
         crate::agent_sent_inputs::drop_on(connection, &receipt.intent).await?;
     }
     Ok(())
+}
+
+/// Says under a message that its delivery could not be confirmed.
+async fn say_unconfirmed_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    intent: &AgentStartTurnIntentV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    append_admission_rows_on(
+        connection,
+        binding,
+        intent,
+        vec![AgentTimelineItemBodyV1::Error {
+            code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+            message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
+        }],
+        at_ms,
+        false,
+    )
+    .await
 }
 
 /// Use the same user or notice row and diagnostic as an unanswered probe.
@@ -4078,29 +4255,38 @@ async fn append_admission_rows_on(
     Ok(())
 }
 
+/// Closes the running turn that the failed start of `receipt` began, and
+/// returns the row its effect names then: the one that closed the turn. Where
+/// nobody knows whether a local agent has the message, a row under it says so
+/// first, and the effect goes on naming the message's own row (#4301). An
+/// agent in a cloud writes its own words for that. `None` when the start began
+/// no turn that runs.
 async fn close_rejected_start_turn_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     receipt: &AgentTurnEffectReceiptV1,
-    failed_at_ms: i64,
-) -> Result<bool, DomainStoreErrorV1> {
-    let Some(active_turn) = active_turn_for_session(connection, binding).await? else {
-        return Ok(false);
+    completion: &AgentCompleteTurnEffectV1,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    let Some(active_turn) = active_turn_for_session(connection, binding)
+        .await?
+        .filter(|turn| turn.client_message_id == receipt.intent.client_message_id)
+    else {
+        return Ok(None);
     };
-    if active_turn.client_message_id != receipt.intent.client_message_id {
-        return Ok(false);
+    let failed_at_ms = completion.updated_at_ms;
+    let unconfirmed = dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
+        && !crate::agent_spawn::runs_in_cloud_on(connection, &binding.agent_id).await?;
+    if unconfirmed {
+        say_unconfirmed_on(connection, binding, &receipt.intent, failed_at_ms).await?;
     }
     let turn_id = active_turn.turn_id;
     let appended = append_item_on(
         connection,
         binding,
         &AgentTimelineItemDraftV1 {
-            item_id: stable_item_id(
-                "turn-start-rejected",
-                &(
-                    binding.interaction_session_id.clone(),
-                    active_turn.client_message_id.clone(),
-                ),
+            item_id: closed_start_item_id(
+                &binding.interaction_session_id,
+                &active_turn.client_message_id,
             )?,
             turn_id: Some(turn_id.clone()),
             client_message_id: Some(active_turn.client_message_id),
@@ -4117,10 +4303,15 @@ async fn close_rejected_start_turn_on(
         },
     )
     .await?;
-    if appended {
-        clear_turn_live_text_on(connection, &binding.interaction_session_id, &turn_id).await?;
+    if !appended {
+        return Ok(None);
     }
-    Ok(appended)
+    clear_turn_live_text_on(connection, &binding.interaction_session_id, &turn_id).await?;
+    Ok(Some(if unconfirmed {
+        receipt.timeline_cursor.sequence
+    } else {
+        timeline_cursor_on(connection, binding).await?.sequence
+    }))
 }
 
 pub(crate) async fn prepare_pending_answer(
@@ -4544,6 +4735,9 @@ pub(crate) async fn latest_failure_on(
         )
         .await?
     {
+        return Ok(None);
+    }
+    if went_on_after_on(connection, binding, &failure).await? {
         return Ok(None);
     }
     let user_input = failed_input_on(

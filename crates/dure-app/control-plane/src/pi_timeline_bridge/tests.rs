@@ -8,8 +8,9 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 use super::*;
 use crate::hmux_session_inspection::AgentBusyReason;
 use crate::timeline_bridge_test_support::{
-    ConversationService, conversation_fixture, newest_page, replace_runtime_during_a_turn,
-    session_starts, told_activity, told_failure, turn_boundaries, turn_ends,
+    ConversationService, conversation_fixture, newest_page, replace_runtime,
+    replace_runtime_during_a_turn, session_starts, told_activity, told_failure, turn_boundaries,
+    turn_ends,
 };
 
 const SESSION: &str = "f4be7e67-9d77-492b-9f6e-a0bc4bf968a1";
@@ -36,6 +37,7 @@ struct FakeSession {
     missed: usize,
     slash: Option<Value>,
     answered: usize,
+    loses_answer: bool,
 }
 
 impl FakeSession {
@@ -188,6 +190,9 @@ impl FakePi {
                         Err(message) => {
                             reply["error"] = json!({"code": -32000, "message": message});
                         }
+                    }
+                    if request["method"] == "prompt" && session.lock().unwrap().loses_answer {
+                        break;
                     }
                     socket
                         .send(Message::Text(reply.to_string().into()))
@@ -382,11 +387,23 @@ async fn attach_to_fake(
     binding: &AgentInteractionBindingV1,
     socket: &str,
 ) -> (FakePi, AttachedProviderConnection) {
+    attach_to_fake_with(temporary, service, binding, socket, Vec::new()).await
+}
+
+/// As [`attach_to_fake`], to a Pi whose session already holds `entries`.
+async fn attach_to_fake_with(
+    temporary: &TempDir,
+    service: &Arc<ConversationService>,
+    binding: &AgentInteractionBindingV1,
+    socket: &str,
+    entries: Vec<Value>,
+) -> (FakePi, AttachedProviderConnection) {
     let endpoint = temporary.path().join(socket);
     let transcript = temporary.path().join("session.jsonl");
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
     let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
+    pi.session().entries = entries;
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let login = AttachLogin::Serves {
         home: None,
@@ -692,6 +709,46 @@ async fn a_refused_prompt_fails_its_turn_once() {
         turn_ends(&newest_page(&service, &binding).await),
         ["TurnFailed provider_error", "TurnCompleted"]
     );
+}
+
+/// Pi took the prompt and its answer was lost with the connection: nobody
+/// knows whether it has the message. The session its successor reads holds
+/// what Pi did with it, and the turn reads as that one turn (#4817).
+#[tokio::test]
+async fn a_prompt_whose_answer_was_lost_goes_on_with_what_pi_recorded() {
+    let (temporary, service, binding, pi, bridge) = attached().await;
+    pi.session().loses_answer = true;
+    let lost = send(&service, &binding, &bridge, 1).await.unwrap_err();
+    assert!(
+        lost.contains(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE),
+        "{lost}"
+    );
+    let unconfirmed = |page: &AgentTimelinePageV1| {
+        page.rows.iter().any(|row| {
+            matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        })
+    };
+    let page = newest_page(&service, &binding).await;
+    assert!(unconfirmed(&page), "{:?}", rows(&page));
+    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+
+    pi.session().answer("stop");
+    let entries = pi.session().entries.clone();
+    let replacement = replace_runtime(&service, &binding, "pi-relaunched").await;
+    let _relaunched = attach_to_fake_with(
+        &temporary,
+        &service,
+        &replacement,
+        "relaunched.sock",
+        entries,
+    )
+    .await;
+
+    let page = newest_page(&service, &replacement).await;
+    assert!(!unconfirmed(&page), "{:?}", rows(&page));
+    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+    assert!(told_failure(&page).is_none());
 }
 
 /// A timeline written before a stopped turn was told apart from a failed one

@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -215,5 +216,73 @@ describe("the conversation's surface", () => {
 			expect(again(), JSON.stringify(patch)).toBeNull();
 			cleanup();
 		}
+	});
+});
+
+describe("a turn whose message nobody confirmed (#4817)", () => {
+	const words = t("work.conversations.deliveryUnconfirmed");
+	const failure = t("agents.chat.turnFailure.providerError");
+	const failed: [Body, string] = [{ type: "lifecycle", state: "turn_failed", detail: "provider_error" }, "first"];
+	const confirmed: [Body, string] = [{ type: "provider_evidence", namespace: "dure.delivery", kind: "confirmed", value: {} }, "first"];
+	const asked = [started, said("fix the build", "first")] satisfies [Body, string | null][];
+	const refusedStart = [...asked, failed];
+	const lostStart = [...asked, unconfirmed("first"), failed];
+	/** The session of a start its backend closed with `rows`. */
+	const closed = (rows: readonly [Body, string | null][]): AgentChatSessionView => ({
+		...chatComposerSessionFixture("claude"),
+		page: {
+			...page(rows),
+			activeTurn: null,
+			latestFailure: { itemId: `item-${rows.length}`, createdAtMs: rows.length, reason: "provider_error", userInput: "fix the build" },
+		},
+	});
+	const reds = () => document.querySelectorAll('.text-destructive, .text-status-error, [data-tone="danger"]');
+	const names = () => screen.getAllByRole("button").map((each) => each.textContent || each.getAttribute("aria-label"));
+
+	it("says so once, in a neutral box with the ways on a refused start has", () => {
+		render(<AgentChatSurface session={closed(refusedStart)} />);
+		expect(screen.getByText(failure)).toBeTruthy();
+		expect(reds().length).toBeGreaterThan(0);
+		const ways = names();
+		cleanup();
+		render(<AgentChatSurface session={closed(lostStart)} />);
+		expect(document.querySelector("[data-agent-failed-turn]")?.textContent).toContain(words);
+		expect(screen.queryByText(failure)).toBeNull();
+		expect(line()).toBeNull();
+		expect(reds()).toHaveLength(0);
+		expect(names()).toEqual(ways);
+	});
+
+	it("keeps Send again beside Go on for a message that waited in the queue", () => {
+		const queued: [Body, string] = [{ type: "queued_input", state: "dispatched" }, "first"];
+		const sendAgain = vi.fn(async () => {});
+		render(<AgentChatSurface session={{ ...closed([queued, ...lostStart]), sendUnconfirmedAgain: sendAgain }} />);
+		expect(document.querySelector("[data-agent-failed-turn]")?.textContent).toContain(words);
+		expect(line()).toBeNull();
+		expect(screen.getByRole("button", { name: t("agents.chat.recovery.goOn") })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("team.notDelivered.sendAgain") }));
+		expect(sendAgain).toHaveBeenCalledWith("first");
+	});
+
+	it("says so without a failure's colour among the messages and where the page begins after the message", () => {
+		const { page: value } = closed(lostStart);
+		if (!value) throw new Error("the fixture has a page");
+		for (const rows of [value.rows, value.rows.slice(-2)]) {
+			render(<TranscriptContents page={{ ...value, rows, liveText: [] }} active loadingOlder={false} onLoadOlder={async () => {}} />);
+			expect(screen.getByText(words)).toBeTruthy();
+			expect(line()).toBeNull();
+			expect(reds()).toHaveLength(0);
+			cleanup();
+		}
+	});
+
+	it("leaves nothing of it once the provider's event came", () => {
+		const answer: [Body, null] = [{ type: "message", role: "assistant", markdown: "On it." }, null];
+		const value = page([...asked, confirmed, confirmed, confirmed, started, answer]);
+		render(<AgentChatSurface session={{ ...chatComposerSessionFixture("claude"), page: value }} />);
+		expect(screen.getByText("On it.")).toBeTruthy();
+		expect(screen.queryByText(words)).toBeNull();
+		expect(screen.queryByText(failure)).toBeNull();
+		expect(document.querySelector("[data-agent-failed-turn]")).toBeNull();
 	});
 });

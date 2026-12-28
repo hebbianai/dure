@@ -108,6 +108,9 @@ function useAgentWords(
 	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") {
+		// Its turn ended without an answer: `unconfirmed` is all there is to say
+		// of it, and nothing failed for certain (#4817).
+		if (unconfirmed && now.reason === "provider_error" && !now.cause) return { stopped: true, mark: "waiting" };
 		const { row: short, text, atLimit } = stopWords(now, undefined, now.atLimit);
 		return { words: short ?? text, stopped: true, mark: atLimit && "limit" };
 	}

@@ -507,6 +507,28 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect([tone("unknown"), tone("limit"), tone("chat")]).toEqual(["danger", "attention", "danger"]);
 	});
 
+	it("marks no failure where nobody knows whether the agent has the message (#4817)", () => {
+		runsHere(["lost", "refused"], 3 * MINUTE);
+		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
+			sessionAgentRuntimeState: Object.fromEntries(
+				["lost", "refused"].map((key) => [`session-${key}`, { ...sessions[`session-${key}`], attention: "error", turnFailure: "provider_error" }]),
+			) as typeof sessions,
+		}));
+		const lost = agentRow("lost", 0, "error");
+		listed.rows = [
+			{ ...lost, waits: true, direct: { ...lost.direct, messagesUnconfirmed: true } as DirectConversation },
+			agentRow("refused", 0, "error"),
+		];
+		render(<WorkConversationList />);
+		const button = (key: string) => screen.getByText(key).closest("button");
+		const failed = t("agents.chat.lifecycle.turn_failed");
+		expect(words("lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		expect(button("lost")?.textContent).not.toContain(failed);
+		expect(button("lost")?.querySelector("[data-agent-tone]")?.getAttribute("data-agent-tone")).not.toBe("danger");
+		expect(words("refused")).toBe(failed);
+		expect(button("refused")?.querySelector("[data-agent-tone]")?.getAttribute("data-agent-tone")).toBe("danger");
+	});
+
 	it("keeps them for an agent this app doesn't run", () => {
 		useStore.setState({ agents: [] });
 		listed.rows = [agentRow("elsewhere", 0, "working")];

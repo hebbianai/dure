@@ -346,16 +346,20 @@ function accountActions(
  * row. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	clientMessageId,
 	onStep,
 	children,
 }: {
 	failure?: Pick<TurnFailurePresentation, "recoveries">;
+	/** The message that began the failed turn. */
+	clientMessageId?: string | null;
 	/** The person goes to do the step that a cloud start waits for. */
 	onStep?: () => void;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
+	const sendAgain = useSendUnconfirmedAgain(clientMessageId);
 	const environments = cloudProvider("codex")?.environments?.setup;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
@@ -370,6 +374,9 @@ export function ChatTurnFailureActions({
 		...(surface?.resend
 			? { retry: { label: t("common.retry"), run: surface.resend } }
 			: {}),
+		...(sendAgain && {
+			send_again: { label: t("team.notDelivered.sendAgain"), run: sendAgain },
+		}),
 		...(environments && {
 			set_up_environment: {
 				label: t("agents.chat.cloudStep.setUp"),
@@ -447,7 +454,7 @@ export function ChatTurnFailureActions({
 		: [];
 	const ways = (failure?.recoveries ?? []).filter((kind) => available[kind]);
 	const others = ways.filter((kind) => kind !== "go_on");
-	const otherWay = others.length > 0 || goOnWith !== undefined || withModel !== undefined || recovery?.continuesAtMs !== undefined;
+	const otherWay = others.some((kind) => kind !== "send_again") || goOnWith !== undefined || withModel !== undefined || recovery?.continuesAtMs !== undefined;
 	const failureActions = (otherWay ? others : ways).flatMap((kind) => {
 		const action = available[kind];
 		// The model with room is named already.

@@ -2132,6 +2132,27 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(line());
   });
 
+  it("says once that a turn's message is not confirmed, not that the turn failed (#4817)", async () => {
+    const closed = (items: AgentChatTimeline["items"]) => timeline({
+      items: [
+        { ...steered, sequence: 4 },
+        ...items,
+        { kind: "status", sequence: 6, state: "turn_failed", reason: "provider_error", client_message_id: "steered" },
+      ],
+      latest: 6,
+      latest_failure: { sequence: 6, user_input: "Also run lint" },
+    });
+    const { container } = await openOn(closed([{ ...unconfirmed, sequence: 5 }]));
+    const words = t("work.conversations.deliveryUnconfirmed");
+    expect(read(container)).toEqual(["Also run lint", words]);
+    const row = container.querySelector(".agent-chat__failure");
+    expect(row?.classList.contains("agent-chat__failure--quiet")).toBe(true);
+    controller?.dispose();
+    const refused = (await openOn(closed([]))).container.querySelector(".agent-chat__failure");
+    expect(refused?.textContent).toBe(t("agents.chat.turnFailure.providerError"));
+    expect(refused?.classList.contains("agent-chat__failure--quiet")).toBe(false);
+  });
+
   it("offers to send no such message again, and still offers it for another", async () => {
     const failed = (prompt: string) => timeline({
       items: [

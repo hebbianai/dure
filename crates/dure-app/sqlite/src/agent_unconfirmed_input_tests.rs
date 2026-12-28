@@ -1,5 +1,5 @@
 use super::*;
-use dure_app::AgentCompleteTurnEffectV1;
+use dure_app::{AgentCompleteTurnEffectV1, AgentSpawnJournalStore as _};
 use sqlx::Row as _;
 
 async fn seed_old_fallback(
@@ -2079,4 +2079,426 @@ async fn accept_input_clears_canceled_older_backend_fallback_without_hiding_orig
         })
         .unwrap();
     assert!(!shown.leaves_out(original_row));
+}
+
+/// A start, prepared as the provider's bridge prepares it before it sends.
+async fn prepared_start(store: &SqliteDomainStore) -> dure_app::AgentTurnEffectReceiptV1 {
+    store
+        .record_agent_turn_intent(&start_turn(), Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap()
+}
+
+/// What each row of the conversation's newest page is, in order.
+async fn read_rows(store: &SqliteDomainStore) -> Vec<String> {
+    let said = |body: &AgentTimelineItemBodyV1| match body {
+        AgentTimelineItemBodyV1::Lifecycle { state, detail } => {
+            format!("{state:?} {}", detail.as_deref().unwrap_or_default())
+        }
+        AgentTimelineItemBodyV1::Message { markdown, .. } => markdown.clone(),
+        AgentTimelineItemBodyV1::Error { code, .. } => code.clone(),
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace, kind, ..
+        } => format!("{namespace} {kind}"),
+        other => format!("{other:?}"),
+    };
+    let rows = tail(store).await.rows.into_iter();
+    rows.map(|row| said(&row.item.body).trim().to_owned())
+        .collect()
+}
+
+const UNCONFIRMED_START: [&str; 4] = [
+    "TurnStarted",
+    "Hello durable world",
+    "agent_conversation_turn_unconfirmed",
+    "TurnFailed provider_error",
+];
+
+/// Nobody knows whether the provider has a message that began a turn (#4817):
+/// the write that closes the turn says so first, under that message, as it
+/// does for one that joined a running turn.
+#[tokio::test]
+async fn a_start_left_unconfirmed_says_so_before_its_turn_closes() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed-start.sqlite")).await;
+    let prepared = prepared_start(&store).await;
+    // Told twice, as a caller that lost the store's answer tells it.
+    for _ in 0..2 {
+        let effect = store
+            .complete_agent_turn_effect(&left_unconfirmed(&start_turn()))
+            .await
+            .unwrap();
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
+        // The effect names the message's own row, as for any unconfirmed one.
+        assert_eq!(effect.timeline_cursor, prepared.timeline_cursor);
+    }
+    assert_eq!(read_rows(&store).await, UNCONFIRMED_START);
+    let page = tail(&store).await;
+    let AgentTimelineItemBodyV1::Error { message, .. } = &page.rows[2].item.body else {
+        panic!("{:?}", page.rows[2]);
+    };
+    assert_eq!(message, dure_app::AGENT_INPUT_UNCONFIRMED_WORDS);
+    let start = start_turn();
+    assert_eq!(page.rows[2].item.turn_id, Some(start.turn_id));
+    assert_eq!(
+        page.rows[2].item.client_message_id,
+        Some(start.client_message_id)
+    );
+    assert_eq!(page.active_turn, None);
+    assert_eq!(
+        page.latest_failure.unwrap().item_id,
+        page.rows[3].item.item_id
+    );
+    assert!(page.queued_inputs.inputs.is_empty());
+}
+
+/// So it is for a message that waited in the queue and began a turn there.
+#[tokio::test]
+async fn a_queued_message_whose_turn_was_left_unconfirmed_says_so_once() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed-head.sqlite")).await;
+    let input = queued_input(1);
+    store
+        .queue_agent_input(
+            &input,
+            Some(dure_app::AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+        )
+        .await
+        .unwrap();
+    store
+        .prepare_queued_agent_turn(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..2 {
+        store
+            .complete_agent_turn_effect(&left_unconfirmed(&input))
+            .await
+            .unwrap();
+    }
+    let said = said_unconfirmed(&store).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, input.client_message_id.as_str());
+    let page = tail(&store).await;
+    let closing = page.rows.last().unwrap();
+    assert_eq!(closing.cursor.sequence, said[0].2 + 1);
+    assert!(page.queued_inputs.inputs.is_empty());
+}
+
+/// A provider that refused the start has not got the message: that turn
+/// closes as it always did.
+#[tokio::test]
+async fn a_refused_start_closes_without_a_word_on_its_delivery() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("refused-start.sqlite")).await;
+    prepared_start(&store).await;
+    let effect = store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            provider_receipt: Some(json!({ "errorCode": "query_busy" })),
+            ..left_unconfirmed(&start_turn())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        read_rows(&store).await,
+        [
+            "TurnStarted",
+            "Hello durable world",
+            "TurnFailed provider_error"
+        ]
+    );
+    assert_eq!(
+        effect.timeline_cursor,
+        tail(&store).await.rows[2].cursor,
+        "a refused start's effect names the row that closed it"
+    );
+}
+
+/// An agent in a cloud says itself what became of its message there.
+#[tokio::test]
+async fn a_cloud_agents_unconfirmed_start_gets_no_row_of_dures() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cloud-start.sqlite")).await;
+    let plan = dure_app::create_agent_spawn_plan_v1(crate::agent_spawn_tests::spawn_draft(
+        "cloud",
+        "cloud-key",
+        false,
+        interaction_binding().agent_id.as_str(),
+        dure_app::AgentSpawnWorktreePolicyV1::Cloud {
+            environment_id: None,
+        },
+    ))
+    .unwrap();
+    store
+        .append_agent_spawn_event(&crate::agent_spawn_tests::planned(&plan))
+        .await
+        .unwrap();
+    prepared_start(&store).await;
+    store
+        .complete_agent_turn_effect(&left_unconfirmed(&start_turn()))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_rows(&store).await,
+        [
+            "TurnStarted",
+            "Hello durable world",
+            "TurnFailed provider_error"
+        ]
+    );
+}
+
+/// The provider's own event says that it has the message: what was written
+/// of the start reads as settled, and its turn is the running one again
+/// until the provider ends it. One that then fails, failed.
+#[tokio::test]
+async fn an_accepted_start_goes_on_as_the_turn_it_was() {
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnCompleted, TurnFailed};
+    for end in [TurnCompleted, TurnFailed] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("accepted-start.sqlite")).await;
+        let start = start_turn();
+        prepared_start(&store).await;
+        store
+            .complete_agent_turn_effect(&left_unconfirmed(&start))
+            .await
+            .unwrap();
+        let shown = tail(&store).await.final_cursor;
+        store
+            .apply_agent_provider_event(&accept_event(
+                1,
+                start.runtime.clone(),
+                &start.client_message_id,
+                210,
+            ))
+            .await
+            .unwrap();
+        let went_on = [
+            "TurnStarted",
+            "Hello durable world",
+            "dure.delivery confirmed",
+            "dure.delivery confirmed",
+            "dure.delivery confirmed",
+            "TurnStarted",
+        ];
+        assert_eq!(read_rows(&store).await, went_on);
+        let page = tail(&store).await;
+        let active = page.active_turn.unwrap();
+        assert_eq!(active.turn_id, start.turn_id);
+        assert_eq!(active.client_message_id, start.client_message_id);
+        assert_eq!(page.latest_failure, None);
+        // A window that only reads on learns it from the new rows.
+        let after = read_page(&store, AgentTimelineReadDirectionV1::After, Some(shown), 10).await;
+        assert_eq!(after.rows.len(), 2);
+
+        let mut ended = accept_event(2, start.runtime.clone(), &start.client_message_id, 220);
+        ended.mutations = vec![provider_row(&start.client_message_id, end.clone(), "ended")];
+        store.apply_agent_provider_event(&ended).await.unwrap();
+        let page = tail(&store).await;
+        assert_eq!(page.active_turn, None);
+        let failed = page
+            .latest_failure
+            .map(|failure| failure.item_id.to_string());
+        assert_eq!(failed, (end == TurnFailed).then(|| "ended".to_owned()));
+        assert_eq!(read_rows(&store).await[..6], went_on);
+    }
+}
+
+fn provider_row(
+    message: &AgentClientMessageIdV1,
+    state: dure_app::AgentTimelineLifecycleStateV1,
+    item: &str,
+) -> dure_app::AgentTimelineMutationV1 {
+    let failed = state == dure_app::AgentTimelineLifecycleStateV1::TurnFailed;
+    provider_said(
+        message,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state,
+            detail: failed.then(|| "provider_error".into()),
+        },
+        item,
+    )
+}
+
+fn provider_said(
+    message: &AgentClientMessageIdV1,
+    body: AgentTimelineItemBodyV1,
+    item: &str,
+) -> dure_app::AgentTimelineMutationV1 {
+    dure_app::AgentTimelineMutationV1::Append {
+        item: dure_app::AgentTimelineItemDraftV1 {
+            item_id: dure_app::AgentTimelineItemIdV1::new(item).unwrap(),
+            turn_id: Some(start_turn().turn_id),
+            client_message_id: Some(message.clone()),
+            provider_message_id: None,
+            body,
+            created_at_ms: 215,
+        },
+    }
+}
+
+/// Another turn began before the event came: that one stays the running turn.
+#[tokio::test]
+async fn an_accepted_start_leaves_a_later_turn_running() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accepted-behind.sqlite")).await;
+    let start = start_turn();
+    prepared_start(&store).await;
+    store
+        .complete_agent_turn_effect(&left_unconfirmed(&start))
+        .await
+        .unwrap();
+    let next = queued_input(1);
+    store.record_agent_turn_intent(&next, None).await.unwrap();
+    store
+        .apply_agent_provider_event(&accept_event(
+            1,
+            start.runtime.clone(),
+            &start.client_message_id,
+            210,
+        ))
+        .await
+        .unwrap();
+    let page = tail(&store).await;
+    assert_eq!(
+        page.active_turn.unwrap().client_message_id,
+        next.client_message_id
+    );
+    assert!(said_unconfirmed(&store).await.is_empty());
+}
+
+/// Codex and Pi report no acceptance. What they record of the turn is one,
+/// also when Dure reads it from the runtime that came after.
+#[tokio::test]
+async fn what_a_provider_did_for_a_lost_start_confirms_it() {
+    use dure_app::AgentTimelineLifecycleStateV1::{TurnCanceled, TurnCompleted, TurnStarted};
+    let answer = AgentTimelineItemBodyV1::Message {
+        role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+        markdown: "On it.".into(),
+    };
+    let ended = |state| AgentTimelineItemBodyV1::Lifecycle {
+        state,
+        detail: None,
+    };
+    for body in [
+        answer,
+        ended(TurnStarted),
+        ended(TurnCompleted),
+        ended(TurnCanceled),
+    ] {
+        for replaced in [false, true] {
+            let root = TempDir::new().unwrap();
+            let store = provision(&root.path().join("spoken-start.sqlite")).await;
+            let start = start_turn();
+            prepared_start(&store).await;
+            store
+                .complete_agent_turn_effect(&left_unconfirmed(&start))
+                .await
+                .unwrap();
+            let mut runtime = start.runtime.clone();
+            if replaced {
+                runtime = store
+                    .replace_agent_interaction_runtime(&replacement(1, 2, 1, 210))
+                    .await
+                    .unwrap()
+                    .runtime;
+            }
+            let mut said = accept_event(1, runtime, &start.client_message_id, 220);
+            // What Dure or the provider's host notes of a message says nothing
+            // of its delivery.
+            said.mutations = vec![provider_said(
+                &start.client_message_id,
+                AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "provider.pi".into(),
+                    kind: "prompt_anchor".into(),
+                    value: json!({}),
+                },
+                "anchor",
+            )];
+            store.apply_agent_provider_event(&said).await.unwrap();
+            assert_eq!(said_unconfirmed(&store).await.len(), 1);
+
+            said.event.sequence = 2;
+            said.source_fingerprint = "spoken".into();
+            said.mutations = vec![provider_said(
+                &start.client_message_id,
+                body.clone(),
+                "spoken",
+            )];
+            store.apply_agent_provider_event(&said).await.unwrap();
+            assert!(said_unconfirmed(&store).await.is_empty(), "{body:?}");
+            let effect = store
+                .agent_input_effect(&start.interaction_session_id, &start.client_message_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted);
+            let page = tail(&store).await;
+            assert_eq!(page.latest_failure, None, "{body:?}");
+            let ends = matches!(
+                &body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: TurnCompleted | TurnCanceled,
+                    ..
+                }
+            );
+            // An answer read from the runtime that came after is no work of
+            // that one: the provider that took the message is gone.
+            let runs = matches!(
+                &body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: TurnStarted,
+                    ..
+                }
+            ) || (!ends && !replaced);
+            assert_eq!(page.active_turn.is_some(), runs, "{body:?} {replaced}");
+        }
+    }
+}
+
+/// The turn went on and its runtime was then replaced: the message its
+/// provider had acknowledged is not sent again, neither from the queue nor
+/// in Dure's notice of the cut.
+#[tokio::test]
+async fn an_accepted_start_that_is_cut_is_not_given_again() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accepted-cut.sqlite")).await;
+    let start = start_turn();
+    prepared_start(&store).await;
+    store
+        .complete_agent_turn_effect(&left_unconfirmed(&start))
+        .await
+        .unwrap();
+    let mut accepted = accept_event(1, start.runtime.clone(), &start.client_message_id, 210);
+    let exit = |detail: &str| dure_app::AgentTimelineMutationV1::Append {
+        item: dure_app::AgentTimelineItemDraftV1 {
+            item_id: dure_app::AgentTimelineItemIdV1::new("exit").unwrap(),
+            turn_id: None,
+            client_message_id: None,
+            provider_message_id: None,
+            body: AgentTimelineItemBodyV1::Lifecycle {
+                state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                detail: Some(detail.into()),
+            },
+            created_at_ms: 220,
+        },
+    };
+    accepted
+        .mutations
+        .push(exit(r#"{"code":null,"signal":"SIGKILL"}"#));
+    store.apply_agent_provider_event(&accepted).await.unwrap();
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 230))
+        .await
+        .unwrap();
+    let page = tail(&store).await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    let cut = page.latest_failure.unwrap();
+    assert_eq!(
+        cut.reason,
+        dure_app::AgentTurnFailureReasonV1::RuntimeReplaced
+    );
+    assert!(dure_app::cut_turn_only_messages(&page.rows, &[], &cut.item_id).is_empty());
+    assert!(dure_app::cut_turn_unread_messages(&page.rows, &cut.item_id).is_empty());
 }

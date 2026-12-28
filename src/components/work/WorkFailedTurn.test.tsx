@@ -16,6 +16,7 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
@@ -1538,4 +1539,39 @@ it("keeps an unchanged Chat limit's reference when another agent's changes (#474
 	expect(useAgentAttention.getState().chatLimits).toBe(first);
 	setRecoveryFacts({ ...noFacts, chatLimits: { a: limit("a"), b: limit("b") } });
 	expect(useAgentAttention.getState().chatLimits.a).toBe(first.a);
+});
+
+/** The session of a start its backend closed: one nobody confirmed, or one its
+ * host refused (#4817). */
+function closedStart(unconfirmed: boolean) {
+	const { page } = chatComposerSessionFixture("claude");
+	const row = page?.rows[0];
+	if (!page || !row) throw new Error("the fixture has a row");
+	const at = (sequence: number, body: typeof row.item.body) => ({
+		cursor: { ...row.cursor, sequence },
+		item: { ...row.item, itemId: `start-${sequence}`, clientMessageId: "message-1", body },
+	});
+	return {
+		page: {
+			...page,
+			latestFailure: { itemId: "start-2", createdAtMs: 5, reason: "provider_error" as const, userInput: "Review the login" },
+			rows: [
+				...(unconfirmed ? [at(1, { type: "error", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS })] : []),
+				at(2, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+			],
+		},
+	};
+}
+
+it("says that a message's delivery is not confirmed, without a failure's colour and with the same presses", () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	failed("provider_error", closedStart(false));
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.providerError"));
+	const ways = names();
+	cleanup();
+	failed("provider_error", closedStart(true));
+	expect(screen.getByRole("status").textContent).toContain(t("work.conversations.deliveryUnconfirmed"));
+	expect(screen.getByRole("status").className).not.toContain("text-status-error");
+	expect(document.querySelector('[data-tone="danger"]')).toBeNull();
+	expect(names()).toEqual(ways);
 });

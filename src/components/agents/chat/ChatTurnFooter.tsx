@@ -155,7 +155,7 @@ export function TurnFooter({
 					className={
 						failure?.atLimit
 							? "text-status-warn"
-							: turn.state === "failed" && actionable && !repairs
+							: turn.state === "failed" && actionable && !repairs && !failure?.unconfirmed
 								? "text-destructive"
 								: undefined
 					}
@@ -177,7 +177,7 @@ export function TurnFooter({
 			{!boxed && !repairs && failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
 			{!boxed && moved}
 			{!boxed && !repairs && actionable && failure && (
-				<ChatTurnFailureActions failure={failure} />
+				<ChatTurnFailureActions failure={failure} clientMessageId={turn.clientMessageId} />
 			)}
 		</div>
 	);
@@ -203,11 +203,12 @@ export function TurnFooter({
 					text={t(boxed.copy, boxed.vars)}
 					atMs={boxed.failedAtMs}
 					atLimit={boxed.atLimit}
+					unconfirmed={boxed.unconfirmed}
 					inTranscript
 				>
 					<TurnFailureDetailLine failure={boxed} className="text-muted-foreground" />
 					{moved}
-					<ChatTurnFailureActions failure={boxed} />
+					<ChatTurnFailureActions failure={boxed} clientMessageId={turn.clientMessageId} />
 				</FailedTurnBox>
 			</div>
 			{footer}
