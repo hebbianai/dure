@@ -2341,8 +2341,7 @@ impl WindowsServerState {
         if let Some(reason) = agent_prompt_wait.and_then(|wait| {
             wait.not_written_reason(self.stopping.load(Ordering::Acquire) || exact_host_exiting)
         }) {
-            let (reason, held) =
-                admission.agent_prompt_refusal(&mut host, &self.fence, reason, None);
+            let (reason, held) = admission.agent_prompt_refusal(&mut host, &self.fence, reason);
             let receipt = windows_terminal::terminal_record(
                 &host,
                 &self.fence,

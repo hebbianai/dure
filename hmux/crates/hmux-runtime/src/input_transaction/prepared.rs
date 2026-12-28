@@ -161,7 +161,6 @@ impl<'a> PreparedInput<'a> {
                         host,
                         fence,
                         OperationReceiptReason::AgentRuntimeChanged,
-                        None,
                     );
                     return Ok(InputStep::Complete(InputTransaction {
                         outcome: self.failure(reason),
@@ -184,13 +183,12 @@ impl<'a> PreparedInput<'a> {
         if paste.is_some() && (scanner.is_in_paste() || !host.deferred_paste_ready()) {
             // The guarded CLI retries UnsubmittedDraft. Chat reads that
             // reason as proof that a person typed. Use its existing runtime
-            // recheck and count the prompt while the editor is unavailable.
+            // recheck. An unreadable editor alone needs no action by the person.
             let (reason, runtime_state) = if self.admission.agent_prompt().is_some() {
                 self.admission.agent_prompt_refusal(
                     host,
                     fence,
                     OperationReceiptReason::AgentRuntimeChanged,
-                    paste.as_ref(),
                 )
             } else {
                 (OperationReceiptReason::UnsubmittedDraft, None)

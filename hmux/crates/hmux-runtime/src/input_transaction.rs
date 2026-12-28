@@ -354,8 +354,7 @@ impl InputAdmission {
     /// conversation: say so, so the sender learns the agent reads its inbox
     /// once that text is submitted rather than that the provider runtime
     /// changed. A prompt the person's input holds back, that text or what
-    /// their Enter opened, or a paste waiting for a readable editor, is
-    /// counted among the held ones
+    /// their Enter opened, is counted among the held ones
     /// (`SessionHost::hold_agent_prompt`). Returns the projection to publish
     /// when that count changed. A fresh prompt keeps its own reason: any
     /// earlier write has used its one-shot authority.
@@ -364,7 +363,6 @@ impl InputAdmission {
         host: &mut SessionHost,
         fence: &SessionFence,
         reason: OperationReceiptReason,
-        waiting_paste: Option<&hmux_host::terminal_replay::DeferredPaste>,
     ) -> (OperationReceiptReason, Option<AgentRuntimeStateProjection>) {
         let Self::AgentPrompt(prompt) = self else {
             return (reason, None);
@@ -394,7 +392,6 @@ impl InputAdmission {
                 hmux_host::terminal_replay::HeldAgentPrompt {
                     key: prompt.key,
                     messages: prompt.messages.clone(),
-                    awaiting_editor: waiting_paste.is_some(),
                 },
             )
             .ok()
@@ -664,7 +661,7 @@ impl InputAdmission {
                 let reason = waited
                     .not_written_reason(host_exiting)
                     .expect("a wait that did not end ready has a refusal reason");
-                self.agent_prompt_refusal(host, fence, reason, None)
+                self.agent_prompt_refusal(host, fence, reason)
             }
             Self::DraftGuarded { .. }
                 if waited == AgentPromptWaitOutcome::TimedOut && !host_exiting =>

@@ -1,4 +1,4 @@
-//! Agent prompts held for the person or a readable editor.
+//! Agent prompts the person's input holds back.
 //!
 //! A prompt to the running conversation, such as an inbox message, is
 //! refused while the person's unsent text stands at the prompt: Dure never
@@ -52,14 +52,12 @@ impl AgentPromptKey {
     }
 }
 
-/// One refused agent prompt: its text's key, and
+/// One agent prompt the person's input refused: its text's key, and
 /// the messages its sender counted behind it, if it counted any.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeldAgentPrompt {
     pub key: AgentPromptKey,
     pub messages: Option<HeldMessages>,
-    /// A collapsed paste refused before its first byte needs a readable editor.
-    pub awaiting_editor: bool,
 }
 
 impl From<AgentPromptKey> for HeldAgentPrompt {
@@ -67,21 +65,17 @@ impl From<AgentPromptKey> for HeldAgentPrompt {
         Self {
             key,
             messages: None,
-            awaiting_editor: false,
         }
     }
 }
 
-/// What holds agent prompts back.
+/// What of the person's holds agent prompts back.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PromptsHeldBy {
     /// Text they typed and neither sent nor cleared.
     UnsentText,
     /// What their Enter may have opened where the prompt was.
     OpenedByEnter,
-    /// The Host could not establish an empty line. This is no evidence
-    /// of a person's draft and must never raise a wait for that person.
-    AwaitingEditor,
 }
 
 /// The most distinct prompts one hold counts. Past it the
@@ -103,7 +97,7 @@ pub(super) const HELD_PROMPTS_DUE_COUNT: u64 = 5;
 /// [`TURNLESS_SUBMIT_SETTLE`] or the turn it started is reported.
 pub(super) const ENTER_OPENED_SOMETHING: Duration = TURNLESS_SUBMIT_SETTLE.saturating_mul(2);
 
-/// Refused agent prompts, the largest count of the
+/// Agent prompts the person's input refused, the largest count of the
 /// messages behind them that a sender gave, and when the first of them was
 /// refused: in Unix time for the projection, and on the monotonic clock for
 /// the grace.
@@ -135,7 +129,7 @@ impl HeldAgentPrompts {
             self.by = Some(by);
         }
         let before = (self.count(), self.senders().to_vec());
-        let HeldAgentPrompt { key, messages, .. } = prompt;
+        let HeldAgentPrompt { key, messages } = prompt;
         let known = self.prompts.contains(&key)
             || (self.prompts.len() < MAX_HELD_AGENT_PROMPTS && self.prompts.insert(key));
         if let Some(messages) = messages {
@@ -209,7 +203,7 @@ impl HeldAgentPrompts {
             opened_by_enter: by == PromptsHeldBy::OpenedByEnter,
             draft: match by {
                 PromptsHeldBy::UnsentText => draft(),
-                PromptsHeldBy::OpenedByEnter | PromptsHeldBy::AwaitingEditor => None,
+                PromptsHeldBy::OpenedByEnter => None,
             },
             senders: self.senders().to_vec(),
         })
@@ -246,33 +240,23 @@ impl TerminalReplay {
         self.prompts_held_by() == Some(PromptsHeldBy::UnsentText)
     }
 
-    // An unreadable frame can extend a hold for a refused paste. It must
-    // never start one or count unrelated refusals as waiting for the editor.
-    fn continuing_prompt_hold(&self) -> Option<PromptsHeldBy> {
-        self.prompts_held_by().or_else(|| {
-            self.held_agent_prompts
-                .by
-                .filter(|by| *by == PromptsHeldBy::AwaitingEditor && !self.at_empty_qwen_editor())
-        })
-    }
-
     /// Releases the held prompts to their senders' retries once what held
     /// them back no longer does. Asked at every report and republication, so
     /// the count never outlives the hold. Text typed where an Enter had held
     /// them is another hold: whoever types it is there, and has the whole
     /// grace to finish.
     pub(super) fn release_unheld_prompts(&mut self) {
-        if self.continuing_prompt_hold() != self.held_agent_prompts.by {
+        if self.prompts_held_by() != self.held_agent_prompts.by {
             self.held_agent_prompts.release();
         }
     }
 
-    /// What visibly holds prompts back at `now`: the editor or unsent text
+    /// What holds prompts back at `now` that the person can end: their text
     /// at once, what an Enter opened once it outlasts an Enter that opened
     /// nothing ([`ENTER_OPENED_SOMETHING`]).
     fn prompts_wait_behind(&self, now: Instant) -> Option<PromptsHeldBy> {
-        self.continuing_prompt_hold().filter(|by| match by {
-            PromptsHeldBy::UnsentText | PromptsHeldBy::AwaitingEditor => true,
+        self.prompts_held_by().filter(|by| match by {
+            PromptsHeldBy::UnsentText => true,
             PromptsHeldBy::OpenedByEnter => self
                 .held_agent_prompts
                 .held_for(ENTER_OPENED_SOMETHING, now),
@@ -286,8 +270,8 @@ impl TerminalReplay {
     }
 
     /// Records that an agent prompt to the running conversation was refused
-    /// while awaiting the editor or the person. The pane and session
-    /// listings show how many prompts are held and since when, so
+    /// because the person's input holds it back. The pane and session
+    /// listings show how many prompts that input holds and since when, so
     /// nobody reads the agent as idle while its messages wait. Returns the
     /// projection to publish when the count changed, or when enough prompts
     /// are now held that their wait is the person's.
@@ -306,11 +290,7 @@ impl TerminalReplay {
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.release_unheld_prompts();
-        let Some(by) = self.prompts_held_by().or_else(|| {
-            prompt
-                .awaiting_editor
-                .then_some(PromptsHeldBy::AwaitingEditor)
-        }) else {
+        let Some(by) = self.prompts_held_by() else {
             return Ok(None);
         };
         if !self.held_agent_prompts.hold(prompt, by, now_unix_ms, now) {
@@ -339,7 +319,6 @@ mod tests {
     fn counted(text: &[u8], count: u64, senders: Vec<HeldMessageSender>) -> HeldAgentPrompt {
         HeldAgentPrompt {
             key: AgentPromptKey::of(text),
-            awaiting_editor: false,
             messages: Some(HeldMessages { count, senders }),
         }
     }

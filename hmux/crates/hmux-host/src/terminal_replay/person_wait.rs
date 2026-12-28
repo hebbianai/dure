@@ -151,10 +151,9 @@ fn raised_wait(observed: &AgentRuntimeStateProjection, facts: WaitFacts) -> Opti
             .filter(|_| {
                 observed.activity == AgentRuntimeActivity::Waiting || observed.background_work
             })
-            .and_then(|by| match by {
-                PromptsHeldBy::UnsentText => Some(AgentInputReason::HeldPrompts),
-                PromptsHeldBy::OpenedByEnter => Some(AgentInputReason::TerminalDialog),
-                PromptsHeldBy::AwaitingEditor => None,
+            .map(|by| match by {
+                PromptsHeldBy::UnsentText => AgentInputReason::HeldPrompts,
+                PromptsHeldBy::OpenedByEnter => AgentInputReason::TerminalDialog,
             })
             .map(RaisedWait::Input)
     }

@@ -390,13 +390,13 @@ fn an_unrecognised_qwen_editor_refuses_a_large_message_before_the_first_byte() {
 }
 
 #[test]
-fn an_unreadable_editor_holds_each_existing_prompt_once_without_claiming_a_person_typed() {
+fn an_unreadable_qwen_editor_refuses_the_prompt_without_publishing_a_hold() {
     let mut host = qwen_host();
     host.ingest_output(&fence(), b"\x1b[2J\x1b[Hunknown")
         .unwrap();
     let mut scanner = SubmitScanner::default();
     let input = existing_qwen_prompt(&vec![b'x'; 3000]);
-    for first in [true, false] {
+    for _ in 0..2 {
         let result = apply_input_transaction_with_actor(
             &mut host,
             &fence(),
@@ -413,15 +413,13 @@ fn an_unreadable_editor_holds_each_existing_prompt_once_without_claiming_a_perso
             InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
         );
         assert_eq!(result.admitted_agent_runtime_revision, None);
-        assert_eq!(result.runtime_state.is_some(), first);
         let current = host
             .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)
             .unwrap()
             .agent_runtime_state
             .unwrap();
-        let held = current.held_prompts.unwrap();
-        assert_eq!(held.count, 1);
-        assert!(held.draft.is_none() && !held.opened_by_enter);
+        assert_eq!(current.held_prompts, None);
+        assert!(result.runtime_state.is_none());
         assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
     }
     let rule = "─".repeat(80);
@@ -440,6 +438,42 @@ fn an_unreadable_editor_holds_each_existing_prompt_once_without_claiming_a_perso
             .held_prompts
             .is_none()
     );
+}
+
+#[test]
+fn a_real_qwen_draft_still_publishes_the_large_prompt_it_holds() {
+    let mut host = qwen_host();
+    let mut scanner = SubmitScanner::default();
+    assert_eq!(
+        write(
+            &mut host,
+            &mut scanner,
+            PtyInput::Bytes(b"mine"),
+            InputAdmission::Ordinary,
+            &mut Vec::new(),
+        ),
+        InputTransactionOutcome::Written
+    );
+    let input = existing_qwen_prompt(&vec![b'x'; 3000]);
+    let result = apply_input_transaction_with_actor(
+        &mut host,
+        &fence(),
+        &mut scanner,
+        PtyInput::Structured(&input),
+        ControllerInputEffect::DraftCapable,
+        admission(&input),
+        Some(hmux_host::local_protocol::InputActor::Person),
+        |_| panic!("a prompt must not overwrite a draft"),
+    )
+    .unwrap();
+    assert_eq!(
+        result.outcome,
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
+    );
+    let held = result.runtime_state.unwrap().held_prompts.unwrap();
+    assert_eq!(held.count, 1);
+    assert!(!held.opened_by_enter);
+    assert_eq!(held.draft.unwrap().preview, "mine");
 }
 
 #[test]
