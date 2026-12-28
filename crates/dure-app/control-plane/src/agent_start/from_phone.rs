@@ -4,7 +4,9 @@
 use super::*;
 use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
 use crate::{agent_spawn_discard, child_result_policy};
-use dure_app::{AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentSpawnStageV1};
+use dure_app::{
+    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentSpawnStageV1, ProviderCredentialProfileStore as _,
+};
 use std::time::Duration;
 
 /// The phone waits about twice as long for the whole start.
