@@ -304,6 +304,7 @@ pub(super) async fn tell_committed_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
     launched_at_ms: i64,
+    retry: Option<&AgentRuntimeSelectionV1>,
 ) {
     if committed.intent.starts_from_handover() {
         // The queue owns the first input, including after a lost commit reply.
@@ -317,26 +318,36 @@ pub(super) async fn tell_committed_target(
         return;
     }
     let intent = &committed.intent;
-    if let Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) =
-        &committed.target_authority
-        && conversation_is_gone(state, committed, launched_at_ms).await
-    {
-        // One that reached nobody is logged there.
-        send_successor_prompt(
-            state,
-            gone_conversation_notice(),
-            &authority.binding.runtime_kind_id,
-            &WorkflowSessionGenerationV1::from_checkpoint_authority(
-                authority,
-                &intent.source.provider_id,
-            ),
-            target_attempt_operation_id(committed),
-            None,
-            None,
-        )
-        .await;
-        return;
-    }
+    let change = committed
+        .ends_at_rest
+        .as_ref()
+        .and_then(|end| end.change_id.as_deref())
+        .filter(|_| intent.moves_account());
+    let restart = if let Some(id) = change {
+        match state.store.restart_outcomes(id).await {
+            // The app's restart message needs a terminal. A Chat gets
+            // only its usual continuation at commit, never a later wake.
+            Ok(Some(_))
+                if intent.target_interaction_profile
+                    == AgentInteractionProfileV1::StructuredProtocol =>
+            {
+                let _ = state.store.consume_restart_outcomes(id).await;
+                if retry.is_some() {
+                    return;
+                }
+                None
+            }
+            Ok(Some(outcomes)) if !outcomes.is_empty() => Some((id, outcomes)),
+            Ok(_) if retry.is_none() => None,
+            _ => return,
+        }
+    } else {
+        None
+    };
+    let gone = matches!(
+        &committed.target_authority,
+        Some(AgentRuntimeBindingAuthorityV1::NativeCli { .. })
+    ) && conversation_is_gone(state, committed, launched_at_ms).await;
     let recovery_continues =
         intent.continues_turn_stopped_by.is_some() && recovery_continues(state, intent).await;
     // Read now that the source has stopped, so the prompt it sets never
@@ -362,25 +373,43 @@ pub(super) async fn tell_committed_target(
     // Without the time, a wakeup is covered as one the records don't name.
     let wakeup = now_unix_ms.and(wakeup);
     let (Some(mut notice), Some(target)) = (
-        successor_notice(
-            intent,
-            recovery_continues,
-            gap,
-            wakeup.as_ref(),
-            &workflows,
-            now_unix_ms.unwrap_or_default(),
-        ),
+        if gone {
+            Some(gone_conversation_notice())
+        } else {
+            successor_notice(
+                intent,
+                recovery_continues,
+                gap,
+                wakeup.as_ref(),
+                &workflows,
+                now_unix_ms.unwrap_or_default(),
+            )
+            .or_else(|| {
+                restart.as_ref().map(|_| SuccessorNotice {
+                    title: "Account switched",
+                    text: "Dure switched this session to the requested account.".to_owned(),
+                    chat_notice: None,
+                })
+            })
+        },
         committed.target_authority.as_ref(),
     ) else {
         return;
     };
-    notice.text += &left_work::look_again(state, committed).await.text();
+    let mut prompt = Prompt::Now;
+    if let Some((change, outcomes)) = restart {
+        notice.text += &left_work::switch_text(state, outcomes, Some(committed)).await;
+        prompt = Prompt::Switch { change, retry };
+    } else if !gone {
+        notice.text += &left_work::look_again(state, committed).await.text();
+    }
     let operation_id = target_attempt_operation_id(committed);
     match target {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
             // One nobody was told shows, and can be sent again.
-            let shown = (intent.pending_scheduled_prompts.is_some()
-                || (intent.continues_turn_stopped_by.is_some() && !recovery_continues))
+            let shown = (!gone
+                && (intent.pending_scheduled_prompts.is_some()
+                    || (intent.continues_turn_stopped_by.is_some() && !recovery_continues)))
                 .then(|| intent.source.agent_id.clone());
             send_successor_prompt(
                 state,
@@ -391,7 +420,7 @@ pub(super) async fn tell_committed_target(
                     &committed.intent.source.provider_id,
                 ),
                 operation_id,
-                None,
+                prompt,
                 shown,
             )
             .await;
@@ -509,7 +538,7 @@ pub(crate) async fn tell_restored_session(
         &authority.binding.runtime_kind_id,
         &session,
         &operation_id,
-        Some(RESTORE_NOTICE_START_WAIT),
+        Prompt::Restore,
         None,
     )
     .await;
@@ -659,20 +688,28 @@ async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitio
     }
 }
 
+enum Prompt<'a> {
+    Now,
+    Restore,
+    Switch {
+        change: &'a str,
+        retry: Option<&'a AgentRuntimeSelectionV1>,
+    },
+}
+
 /// Sends `notice` to `session` as its first prompt, or leaves it in the
 /// session's inbox. The provider runs either way, so a notice that could not
-/// be sent never undoes the change. `start_wait` is how long the notice waits for a
-/// provider that is still starting before the Host keeps it, when that is
-/// less than the Host allows. `shown` is the Agent of a notice whose loss its
-/// clients say: one with the prompts scheduled in the last session, or that
-/// continues a stopped turn ([`super::schedule_notice`]).
+/// be sent never undoes the change. A restore caps the wait for a starting
+/// provider. `shown` is the Agent of a notice whose loss its clients say:
+/// one with the prompts scheduled in the last session, or that continues a
+/// stopped turn ([`super::schedule_notice`]).
 async fn send_successor_prompt(
     state: &ServiceState,
     notice: SuccessorNotice,
     runtime_kind_id: &RuntimeKindIdV1,
     session: &WorkflowSessionGenerationV1,
     operation_id: &OperationIdV1,
-    start_wait: Option<Duration>,
+    prompt: Prompt<'_>,
     shown: Option<AgentIdV1>,
 ) {
     let delivery = WorkflowPromptDeliveryRequestV1 {
@@ -681,13 +718,60 @@ async fn send_successor_prompt(
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
         handoff: notice.text.clone(),
-        start_wait,
+        start_wait: matches!(prompt, Prompt::Restore).then_some(RESTORE_NOTICE_START_WAIT),
     };
+    // The Host owns a held first prompt. After a restart its projection
+    // still decides whether the same notice needs the inbox.
+    if let Prompt::Switch {
+        change,
+        retry: Some(current),
+    } = prompt
+    {
+        let replaced = current.selected_by_operation_id.as_ref() != Some(operation_id);
+        let standing = if replaced {
+            state
+                .first_prompts
+                .standing_of_replaced(&session.terminal_epoch)
+        } else {
+            let Ok(host) = crate::agent_inbox::prompt_host(state, session).await else {
+                return;
+            };
+            state
+                .first_prompts
+                .standing(&session.terminal_epoch, Some(&host))
+        };
+        if standing == FirstPrompt::Written {
+            let _ = state.store.consume_restart_outcomes(change).await;
+            return;
+        }
+        if replaced || matches!(standing, FirstPrompt::LetGo(_)) {
+            let recipient = crate::child_result_delivery::ChildParent::Agent {
+                agent_id: current.agent_id.clone(),
+                session: None,
+            };
+            if let Ok(Some(inbox)) = AgentInbox::of(state, &recipient).await {
+                switch_inbox(state, inbox, notice, operation_id, change).await;
+            }
+            return;
+        }
+        if standing != FirstPrompt::NotSaid {
+            return;
+        }
+    }
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
-        Ok(_) => return,
+        Ok(_) => {
+            if let Prompt::Switch { change, .. } = prompt {
+                let _ = state.store.consume_restart_outcomes(change).await;
+            }
+            return;
+        }
         // Kept for the agent's start: what becomes of it then is followed.
         Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => {
             let held = HeldNotice {
+                switch: match prompt {
+                    Prompt::Switch { change, .. } => Some(change.to_owned()),
+                    _ => None,
+                },
                 notice,
                 operation_id: operation_id.clone(),
                 shown,
@@ -701,7 +785,14 @@ async fn send_successor_prompt(
     };
     // A notice that may have reached the provider is not repeated as a
     // Message, which would say it twice.
-    if !host.may_have_written
+    if let Prompt::Switch { change, .. } = prompt {
+        if !host.may_have_written {
+            let inbox = crate::agent_inbox::terminal_inbox(state, session.clone()).await;
+            switch_inbox(state, inbox, notice, operation_id, change).await;
+            return;
+        }
+        let _ = state.store.consume_restart_outcomes(change).await;
+    } else if !host.may_have_written
         && AgentInbox::Session(session.clone())
             .deliver(state, inbox_message(notice, operation_id))
             .await
@@ -710,6 +801,22 @@ async fn send_successor_prompt(
         return;
     }
     not_told(state, operation_id, host.may_have_written, shown.as_ref()).await;
+}
+
+async fn switch_inbox(
+    state: &ServiceState,
+    inbox: AgentInbox,
+    notice: SuccessorNotice,
+    operation_id: &OperationIdV1,
+    change: &str,
+) {
+    if inbox
+        .deliver(state, inbox_message(notice, operation_id))
+        .await
+        .is_ok()
+    {
+        let _ = state.store.consume_restart_outcomes(change).await;
+    }
 }
 
 async fn not_told(
@@ -734,6 +841,7 @@ async fn not_told(
 
 /// A notice the new session's Host holds as the session's first prompt.
 pub(crate) struct HeldNotice {
+    switch: Option<String>,
     notice: SuccessorNotice,
     operation_id: OperationIdV1,
     shown: Option<AgentIdV1>,
@@ -749,6 +857,14 @@ impl HeldNotice {
         session: &WorkflowSessionGenerationV1,
         answer: FirstPrompt,
     ) {
+        if let Some(change) = self.switch {
+            // A written prompt can be forgotten immediately. Otherwise the
+            // at-rest tick follows the Host and rebuilds the notice afresh.
+            if answer == FirstPrompt::Written {
+                let _ = state.store.consume_restart_outcomes(&change).await;
+            }
+            return;
+        }
         let uncertain = match answer {
             FirstPrompt::NotSaid | FirstPrompt::Written => return,
             FirstPrompt::LetGo(_) => {

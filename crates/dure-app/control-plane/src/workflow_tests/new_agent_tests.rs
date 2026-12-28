@@ -148,6 +148,11 @@ pub(super) async fn start(
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
     wire.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];
+    if body.get("startedByAgent").is_some() {
+        wire.expected
+            .required_capabilities
+            .push("agent_spawn.started_by_agent.v1".into());
+    }
     wire.body = body;
     dispatch(state, &wire).await
 }
@@ -855,6 +860,70 @@ fn client_note(key: &str, place: Value) -> Value {
         "clientId":super::client_outbox_tests::COMPUTER,"agentId":"agent-on-the-computer"
     });
     request
+}
+
+#[tokio::test]
+async fn an_agent_origin_requires_its_capability_and_only_accepts_true() {
+    assert!(control_plane_capabilities().contains(&"agent_spawn.started_by_agent.v1".to_string()));
+    let (root, state, launcher, _) = backend().await;
+    let mut body = cli_note("origin", &root);
+    body["startedByAgent"] = json!(true);
+    assert!(!agent_start::supported(
+        &body,
+        &[agent_start::CAPABILITY.into()]
+    ));
+    for invalid in [json!(false), Value::Null, json!("agent")] {
+        body["startedByAgent"] = invalid;
+        assert_eq!(
+            start(&state, body.clone()).await.unwrap_err().code,
+            "agent_spawn_request_invalid"
+        );
+    }
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_retry_keeps_the_remote_caller_when_its_lookup_fails_but_rejects_another() {
+    let (root, state, launcher, _) = backend().await;
+    let personal = cli_note("retry", &root);
+    let remote = client_note("retry", personal["place"].clone());
+    let mut prepare = remote.clone();
+    prepare["prepareOnly"] = json!(true);
+    start(&state, prepare).await.unwrap();
+    let original = recorded(&state, "retry").await.plan;
+    for (field, value) in [
+        ("agentId", "another-agent"),
+        ("clientId", "computer-fedcba9876543210"),
+    ] {
+        let mut changed = remote.clone();
+        changed["parentClient"][field] = json!(value);
+        assert_eq!(
+            start(&state, changed).await.unwrap_err().code,
+            "agent_spawn_idempotency_conflict"
+        );
+    }
+    assert!(launcher.requests().is_empty());
+    let sent = start(&state, personal).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded");
+    assert_eq!(sent["conversation"], Value::Null);
+    assert_eq!(recorded(&state, "retry").await.plan, original);
+    start(&state, remote).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_retry_cannot_add_a_remote_caller_when_its_lookup_recovers() {
+    let (root, state, launcher, _) = backend().await;
+    let mut first = cli_note("retry", &root);
+    first["startedByAgent"] = json!(true);
+    let remote = client_note("retry", first["place"].clone());
+    start(&state, first).await.unwrap();
+    let original = recorded(&state, "retry").await.plan;
+    assert!(original.request.parent_client.is_none());
+    let replay = start(&state, remote).await.unwrap();
+    assert_eq!(replay["conversation"], Value::Null);
+    assert_eq!(recorded(&state, "retry").await.plan, original);
+    assert_eq!(launcher.requests().len(), 1);
 }
 
 #[tokio::test]
