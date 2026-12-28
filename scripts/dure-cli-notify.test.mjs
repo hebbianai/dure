@@ -895,6 +895,22 @@ describe("dure notify asks the person (#2843)", () => {
     expect(older.output.stderr).toContain("Questions are kept only by this host's Dure backend");
   });
 
+  it("refuses to send a plain permission question as quiet progress", async () => {
+    const text = "May I publish the release notes?";
+    const quiet = withBackend({
+      answer: () => ({ result: {
+        schemaVersion: 1, status: "kept", alerted: false, progress: true, agent: builder, shown: text,
+        kept: { organizationId: "org-1", conversation: "cnv-1", throughSeq: 4 },
+        desktop: notSent("quiet_progress"), phone: notSent("quiet_progress"),
+      } }),
+      app: APP,
+    });
+    expect(await quiet.run(["--progress", "--permission", text], agent)).toBe(2);
+    expect(quiet.output.stderr).toContain("--progress cannot be combined");
+    expect(quiet.backendRequests).toEqual([]);
+    expect(quiet.appRequests).toEqual([]);
+  });
+
   it("sends quiet interim progress through the backend without falling back to desktop popups and refuses decisions", async () => {
     const quiet = withBackend({
       answer: () => ({
