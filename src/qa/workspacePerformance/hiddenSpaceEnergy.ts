@@ -44,7 +44,9 @@ function countRecords(hiddenAccess: "hidden" | "read_only"): EnergyModeSession {
  * - `every_frame`: every Space was visited, and the hidden panes that stayed
  *   attached take each frame, as they did before #1397. The native client
  *   decodes a record once in every mode, so this is cheaper than the old app.
- * - `held`: the same panes as the product attaches them.
+ * - `held`: the product's hidden attachment. Its count includes state changes
+ *   and, on older Hosts or gateways, paced frames. A quiet observer can have
+ *   zero records even while the terminal redraws.
  *
  * A pane takes its access when it hides, so each of the last two modes starts
  * with a visit to every Space. */

@@ -736,7 +736,7 @@ function completedStructuredBinding(completed) {
     ?.evidence.binding ?? null;
 }
 
-function completedRuntimeSession(completed) {
+export function completedRuntimeSession(completed) {
   return completed.find((item) => item.evidence.stage === "runtime_launch")
     ?.evidence.session ?? null;
 }

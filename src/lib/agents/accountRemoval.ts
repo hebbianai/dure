@@ -1,4 +1,8 @@
-import type { RecoveryPolicy } from "@/lib/agents/accountRecoveryContract";
+import type {
+	RecoveryAccount,
+	RecoveryPolicy,
+} from "@/lib/agents/accountRecoveryContract";
+import { recoveryProviders } from "@/lib/agents/accountRecoveryOverview";
 import { forgetAccountName } from "@/lib/agents/accountRename";
 import { providerAccountRemoval } from "@/lib/agents/providerSignIn";
 import {
@@ -14,7 +18,7 @@ import type { AccountProfile } from "@/types";
 
 type Snapshots = readonly Pick<
 	RecoverySettingsSnapshot,
-	"providerId" | "profiles" | "policy"
+	"providerId" | "profiles" | "policy" | "goOnWith"
 >[];
 
 /** The policy's accounts and groups without the login of `ids`, or null
@@ -41,9 +45,31 @@ function policyWithoutLogin(
 	return { accounts, groups: groups.filter((group) => group.accounts.length > 1) };
 }
 
+/** What one provider's recovery settings hold without the login of `ids`, or
+ * null when they name it nowhere: its own provider's among its accounts and
+ * groups, another's among the logins its agents go on with (#2857). */
+function settingsWithoutLogin(
+	account: Pick<AccountProfile, "provider">,
+	{ providerId, policy, goOnWith }: Snapshots[number],
+	ids: ReadonlySet<string>,
+):
+	| (Pick<RecoveryPolicy, "accounts" | "groups"> & {
+			goOnWith?: RecoveryAccount[];
+	  })
+	| null {
+	if (!policy) return null;
+	if (providerId === account.provider) return policyWithoutLogin(policy, ids);
+	const left = goOnWith?.filter(
+		({ profile }) =>
+			profile.providerId !== account.provider || !ids.has(profile.referenceId),
+	);
+	if (!left || left.length === goOnWith?.length) return null;
+	return { accounts: policy.accounts, groups: policy.groups, goOnWith: left };
+}
+
 /**
  * Whether removing the account from the app takes its login out of this
- * computer's automatic recovery (#2659): the policy allows it or one of its
+ * computer's automatic recovery (#2659): a policy allows it or one of its
  * groups names it, by the registry last read, and the login leaves the
  * app's list with the account. What the confirmation says; the removal
  * itself asks the backend again.
@@ -52,54 +78,55 @@ export function accountInRecovery(
 	account: Pick<AccountProfile, "id" | "provider">,
 	snapshots: Snapshots | undefined,
 ): boolean {
-	const policy = snapshots?.find(
-		({ providerId }) => providerId === account.provider,
-	)?.policy;
-	return (
-		!!policy &&
-		loginLeavesWithAccount(account, snapshots) &&
-		policyWithoutLogin(policy, new Set(loginReferenceIds(account, snapshots))) !==
-			null
+	if (!snapshots || !loginLeavesWithAccount(account, snapshots)) return false;
+	const ids = new Set(loginReferenceIds(account, snapshots));
+	return snapshots.some(
+		(snapshot) => settingsWithoutLogin(account, snapshot, ids) !== null,
 	);
 }
 
 /**
  * Takes the login of an account a person removes from the app out of this
- * computer's recovery policy, groups included, so Agents no longer move to
+ * computer's recovery policies, groups included, so Agents no longer move to
  * an account the person no longer sees. Agents running on it stay. Decides
  * by the backend's registry and policy as it reads them now, since the
  * page's may be older or missing a provider. Only when the backend can't
  * answer does the registry last read decide: an account it doesn't place
  * in recovery leaves all the same, and one it does, or a registry never
- * read, makes this throw. Writes the policy once; throws when it can't.
+ * read, makes this throw. Writes each policy once; throws when it can't.
  */
 async function leaveRecovery(
 	account: Pick<AccountProfile, "id" | "provider">,
 	snapshots: Snapshots | undefined,
 ): Promise<void> {
 	const client = createAccountRecoveryClient("local");
-	const now = await client.get(account.provider).catch((error: unknown) => {
-		if (snapshots && !accountInRecovery(account, snapshots)) return null;
-		throw error;
-	});
-	if (!now?.policy) return;
-	const { policy } = now;
-	const without =
-		loginLeavesWithAccount(account, [now]) &&
-		policyWithoutLogin(policy, new Set(loginReferenceIds(account, [now])));
-	if (!without) return;
-	await client.put(
-		{
-			providerId: account.provider,
-			expectedRevision: policy.revision,
-			idempotencyKey: `recovery-${crypto.randomUUID()}`,
-			enabled: policy.enabled,
-			accounts: without.accounts,
-			continueAfterReset: policy.continueAfterReset,
-			groups: without.groups,
-		},
-		now.routeAuthority,
+	const providers = new Set([account.provider, ...recoveryProviders()]);
+	const read = await Promise.all(
+		[...providers].map((provider) =>
+			client.get(provider).catch((error: unknown) => {
+				if (snapshots && !accountInRecovery(account, snapshots)) return null;
+				throw error;
+			}),
+		),
 	);
+	const settings = read.filter((one) => one !== null);
+	if (!loginLeavesWithAccount(account, settings)) return;
+	const ids = new Set(loginReferenceIds(account, settings));
+	for (const now of settings) {
+		const without = settingsWithoutLogin(account, now, ids);
+		if (!now.policy || !without) continue;
+		await client.put(
+			{
+				providerId: now.providerId,
+				expectedRevision: now.policy.revision,
+				idempotencyKey: `recovery-${crypto.randomUUID()}`,
+				enabled: now.policy.enabled,
+				continueAfterReset: now.policy.continueAfterReset,
+				...without,
+			},
+			now.routeAuthority,
+		);
+	}
 }
 
 /**

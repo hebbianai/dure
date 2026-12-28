@@ -2130,6 +2130,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
+    crate::agent_hand_offs::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -4312,6 +4313,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             113 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    113,
+                    114,
+                    &[crate::agent_hand_offs::CREATE],
+                    "migrate_v113_to_v114",
+                )
+                .await?;
+            }
+            114 => {
                 // The subfolder inside a checkout that a resumed Claude
                 // terminal session starts in (#2062), frozen once at spawn
                 // preview and transition admission so every retry sends the
@@ -4332,10 +4345,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    113,
                     114,
+                    115,
                     &statements,
-                    "migrate_v113_to_v114",
+                    "migrate_v114_to_v115",
                 )
                 .await?;
             }

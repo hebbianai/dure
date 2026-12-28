@@ -2559,5 +2559,21 @@ CREATE TABLE IF NOT EXISTS pull_request_review_starts (
 );
 
 -- step 113 -> 114 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_hand_offs (
+    agent_id TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    conversation_key TEXT NOT NULL,
+    episode_start_ms INTEGER,
+    reserved_at_ms INTEGER NOT NULL,
+    reuse_id TEXT,
+    recipient TEXT,
+    summary TEXT,
+    completed_at_ms INTEGER,
+    reporters_pending TEXT,
+    PRIMARY KEY(agent_id, request_key)
+);
+
+-- step 114 -> 115 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_spawn_events ADD COLUMN start_folder TEXT;
 ALTER TABLE agent_runtime_transitions ADD COLUMN start_folder TEXT;

@@ -30,6 +30,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
             .collect(),
         continue_after_reset: false,
         groups: Vec::new(),
+        go_on_with: None,
     }
 }
 
@@ -309,4 +310,60 @@ async fn continuing_after_a_reset_alone_activates_recovery_and_keeps_its_activat
         .await
         .unwrap();
     assert_eq!(both.activated_at_ms, Some(200));
+}
+
+/// A client that doesn't name the accounts of other providers, such as an
+/// app from before them, takes nothing back; naming none does (#2857).
+#[tokio::test]
+async fn a_policy_saved_without_going_on_keeps_it() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(&root.path().join("owner.sqlite"))
+        .await
+        .unwrap();
+    let elsewhere = ProviderRecoveryAccountV1 {
+        profile: ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            reference_id: "home".into(),
+            credential_generation: "generation-home".into(),
+        },
+        name: "Home".into(),
+    };
+    let mut request = ProviderRecoveryPolicyPutV1 {
+        enabled: false,
+        go_on_with: Some(vec![elsewhere.clone()]),
+        ..policy()
+    };
+    let mut at_ms = 100;
+    let mut put = async |go_on_with: Option<Vec<ProviderRecoveryAccountV1>>, enabled: bool| {
+        request.go_on_with = go_on_with;
+        request.enabled = enabled;
+        let saved = store
+            .put_provider_recovery_policy(&request, at_ms)
+            .await
+            .unwrap();
+        request.expected_revision = saved.revision;
+        request.idempotency_key = format!("save-{}", saved.revision);
+        at_ms += 100;
+        saved
+    };
+    let allowed = put(Some(vec![elsewhere.clone()]), false).await;
+    assert!(allowed.goes_on_at(100) && !allowed.goes_on_at(99));
+    // Allowing it alone turns on nothing else.
+    assert!(!allowed.active_at(100));
+    let kept = put(None, true).await;
+    assert_eq!(kept.go_on_with, vec![elsewhere]);
+    // Switching covers failures from when it was turned on.
+    assert!(kept.active_at(200) && !kept.active_at(199));
+    let off = put(Some(Vec::new()), true).await;
+    assert!(off.go_on_with.is_empty() && off.active_at(200));
+    let own = policy().accounts;
+    let refused = ProviderRecoveryPolicyPutV1 {
+        go_on_with: Some(own),
+        ..policy()
+    };
+    assert!(
+        refused.validate().is_err(),
+        "its own accounts are switched to"
+    );
 }

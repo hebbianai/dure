@@ -107,9 +107,8 @@ function taskPastGate(receipt, gate) {
 /** What `dure run` says about a Run whose prompt delivery stopped at a
  * first-run gate: that its agent was started, that only a person answers the
  * gate, how to show them the agent's waiting terminal, unless its pane is open
- * in the app, and what becomes of the task then. Of a prompt the Host holds it
- * says only what becomes of it: `startWait`, where there is one, says that the
- * agent runs and what it waits on. Null for any other Run. */
+ * in the app, and what becomes of the task then. A watched start already
+ * names the waiting terminal. Null for any other Run. */
 export function startupGateGuidance({ receipt, source, startWait }, presentation = null) {
   if (receipt?.state === "prompt_delivery_uncertain" && receipt.recovery?.error_code === FIRST_SETUP_OPEN) {
     const { agentId, request } = receipt.plan;
@@ -122,7 +121,13 @@ export function startupGateGuidance({ receipt, source, startWait }, presentation
   }
   if (holdsPrompt(receipt)) {
     const held = "Dure holds the task and types it once the agent takes one: do not send the task again.";
-    return startWait ? held : `${STARTED_NOT_WORKING} ${held}`;
+    const setup = receipt.plan.request.providerId === "claude" && (!startWait || startWait.on === "terminal")
+      ? "Even after folder trust, a new account may still ask you to choose a theme and review the security notes. " : "";
+    if (startWait) return setup + held;
+    const session = launchEvidence(receipt)?.session;
+    const where = presentation?.state === "opened" ? "Its pane is open in the app."
+      : `Check its terminal with ${waitingTerminalCommands({ agentId: receipt.plan.agentId, ...session, backendProfileId: source?.profileId })}.`;
+    return `${STARTED_NOT_WORKING} ${setup}${where} ${held}`;
   }
   // The gate the delivery's failure names: a gate the launch recorded may have
   // been answered since, before the delivery stopped for another reason.

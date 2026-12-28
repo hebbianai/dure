@@ -2196,7 +2196,8 @@ async fn amp_login_confirmed(
         dure_provider_adapter::managed_environment::managed_launch_program(&command)
             .map(PathBuf::from)
             .filter(|program| {
-                program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")
+                let name = if cfg!(windows) { "amp.exe" } else { "amp" };
+                program.is_absolute() && program.file_name().is_some_and(|own| own == name)
             })
     else {
         return false;

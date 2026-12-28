@@ -111,6 +111,7 @@ function parseKnownNotice(
 	if (notice.kind === "account_move") {
 		// A provider this app doesn't know reads by the summary, which names it.
 		const provider = PROVIDER_IDS.find((id) => id === notice.provider);
+		const fromProvider = PROVIDER_IDS.find((id) => id === notice.fromProvider);
 		if (
 			!hasOnlyKeys(notice, [
 				"kind",
@@ -118,6 +119,7 @@ function parseKnownNotice(
 				"revision",
 				"stoppedBy",
 				"provider",
+				"fromProvider",
 			]) ||
 			(notice.provider !== undefined && !provider) ||
 			!token(notice.revision) ||
@@ -133,6 +135,7 @@ function parseKnownNotice(
 			revision: notice.revision,
 			...(stoppedBy ? { stoppedBy } : {}),
 			...(provider ? { provider } : {}),
+			...(fromProvider ? { fromProvider } : {}),
 		};
 	}
 	if (notice.kind === "lost_answer" || notice.kind === "cut_turn") {
