@@ -101,6 +101,8 @@ describe("talkView", () => {
 		await settle();
 		input().value = "Half a thought";
 		input().dispatchEvent(new Event("input"));
+		// It stands there at once, before the computer lists it.
+		query.mockReturnValue(new Promise(() => {}));
 		expect(await view?.post("Push your changes.", "press-1")).toBeUndefined();
 		await settle();
 		expect(sent("post")).toEqual([{ do: "post", conversation: "cnv-1", body: "Push your changes.", clientId: "press-1" }]);
