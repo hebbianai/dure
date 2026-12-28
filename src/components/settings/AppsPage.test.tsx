@@ -127,9 +127,10 @@ describe("Apps › Mail", () => {
 	});
 
 	it("only retries removal once access has been stopped", async () => {
-		connections = [{ ...mail, needsSignIn: true, removing: true }];
+		connections = [{ ...mail, projects: [], needsSignIn: true, removing: true }];
 		show();
 		await screen.findByText(t("settings.mail.removing"));
+		expect(screen.getByText(t("settings.mail.none"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		action.mockResolvedValueOnce({ connections: [] });
@@ -142,13 +143,16 @@ describe("Apps › Mail", () => {
 		connections = [{ ...mail, removing, unsaved: true, needsSignIn: true }];
 		show();
 		await screen.findByText(t("settings.mail.unsaved"));
+		await screen.findByText("Studio");
+		expect(screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) })).toBeNull();
 		expect(screen.queryByText(t("settings.mail.finish"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.disconnect"))).toBeNull();
 		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
-		action.mockResolvedValueOnce({ connections: [] });
+		action.mockResolvedValueOnce({ connections: removing ? [] : [mail] });
 		press("common.retry");
-		await screen.findByText(t("settings.mail.setup"));
+		if (removing) await screen.findByText(t("settings.mail.setup"));
+		else await screen.findByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) });
 		expect(action).toHaveBeenCalledWith("mail_retry", { id: mail.id });
 	});
 
@@ -163,8 +167,20 @@ describe("Apps › Mail", () => {
 		});
 		press("settings.mail.disconnect");
 		await screen.findByText(t("settings.mail.setup"));
-		expect(screen.getByRole("status").textContent).toBe(t("settings.mail.missingSignIn"));
+		expect(screen.getByRole("status").textContent).toBe(t("settings.mail.missingSignIn", { address: mail.address }));
 		expect(screen.queryByText(mail.address)).toBeNull();
+	});
+
+	it("identifies the removed mailbox when other connections remain", async () => {
+		const other = { ...mail, id: "b".repeat(32), name: "Other", address: "other@example.org", removing: true };
+		connections = [mail, other];
+		show();
+		await screen.findByText(other.address);
+		action.mockResolvedValueOnce({ connections: [mail], missingSignIn: true });
+		press("settings.mail.finish");
+		await screen.findByText(t("settings.mail.missingSignIn", { address: other.address }));
+		expect(screen.getByText(mail.address)).toBeTruthy();
+		expect(screen.queryByText(other.address)).toBeNull();
 	});
 
 	it("points to Work when there are no projects", async () => {

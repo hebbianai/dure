@@ -53,6 +53,7 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 	change: (action: MailAction) => void;
 }) {
 	const { id, name, address, needsSignIn, temporary, removing, unsaved } = connection;
+	const recovering = unsaved || removing;
 	const options = mailProjectOptions(connection.projects, projects);
 	const granted = options.filter(option => option.granted);
 	const available = options.filter(option => !option.granted);
@@ -62,13 +63,13 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 	return (
 		<section aria-label={name} className="flex min-w-0 flex-col gap-3 border-t pt-5 text-xs [overflow-wrap:anywhere]">
 			<SettingRow title={name} desc={name !== address && address}>
-				{!unsaved && !removing && !confirm && (
+				{!recovering && !confirm && (
 					<Button size="xs" variant="ghost" className="text-muted-foreground" disabled={disabled} onClick={() => ask({ id })}>
 						{t("settings.mail.disconnect")}
 					</Button>
 				)}
 			</SettingRow>
-			{unsaved || removing ? (
+			{recovering ? (
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<span className="text-status-warn">{t(unsaved ? "settings.mail.unsaved" : "settings.mail.removing")}</span>
 					<Button size="sm" variant="outline" disabled={disabled} onClick={() => change({ command: unsaved ? "mail_retry" : "mail_disconnect", id })}>
@@ -93,33 +94,37 @@ function MailRow({ connection, projects, disabled, confirm, ask, change }: {
 							</Button>
 						</div>
 					)}
-					<div className="flex flex-wrap items-center gap-2">
-						{!selected && <span className="text-muted-foreground">{t("settings.mail.none")}</span>}
-						{granted.map(({ key, label, project }) => (
-							<span key={key} className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
-								<span className="min-w-0">{label}</span>
+				</>
+			)}
+			{!confirm && (
+				<div className="flex flex-wrap items-center gap-2">
+					{!selected && <span className="text-muted-foreground">{t("settings.mail.none")}</span>}
+					{granted.map(({ key, label, project }) => (
+						<span key={key} className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted pl-2">
+							<span className={recovering ? "min-w-0 py-1 pr-2" : "min-w-0"}>{label}</span>
+							{!recovering && (
 								<IconButton className="shrink-0" disabled={disabled} title={t("settings.mail.remove", { project: label })}
 									onClick={() => change({ command: "mail_project", id, project, allow: false })}>
 									<X />
 								</IconButton>
-							</span>
-						))}
-						{available.length > 0 && (
-							<DropdownMenu>
-								<DropdownMenuTrigger asChild>
-									<Button size="xs" variant="ghost" disabled={disabled}><Plus />{t("settings.mail.add")}</Button>
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="start" className="w-auto max-w-72">
-									{available.map(option => (
-										<DropdownMenuItem key={option.key} className="whitespace-normal [overflow-wrap:anywhere]" onSelect={() => ask({ id, grant: option })}>
-											{option.label}
-										</DropdownMenuItem>
-									))}
-								</DropdownMenuContent>
-							</DropdownMenu>
-						)}
-					</div>
-				</>
+							)}
+						</span>
+					))}
+					{!recovering && available.length > 0 && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button size="xs" variant="ghost" disabled={disabled}><Plus />{t("settings.mail.add")}</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="start" className="w-auto max-w-72">
+								{available.map(option => (
+									<DropdownMenuItem key={option.key} className="whitespace-normal [overflow-wrap:anywhere]" onSelect={() => ask({ id, grant: option })}>
+										{option.label}
+									</DropdownMenuItem>
+								))}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					)}
+				</div>
 			)}
 		</section>
 	);
@@ -134,7 +139,7 @@ export function AppsPage() {
 	const latest = useRef(0);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
-	const [missingSignIn, setMissingSignIn] = useState(false);
+	const [missingAddress, setMissingAddress] = useState<string>();
 	const [adding, setAdding] = useState(false);
 	const [confirm, ask] = useState<Confirmation>();
 	useEffect(() => {
@@ -165,14 +170,13 @@ export function AppsPage() {
 			list => {
 				if (!current || revision !== latest.current || !list) return;
 				setConnections(list.connections);
-				if (list.missingSignIn) setMissingSignIn(true);
 			},
 			failure => { if (current && revision === latest.current) setError(mailError(failure)); },
 		);
 		return () => { current = false; };
 	}, [attempt, connections, busy, revision]);
 	const connected = Boolean(connections?.length);
-	const showProjects = connections?.some(connection => !connection.removing && !connection.unsaved);
+	const showProjects = connections?.some(connection => connection.projects.length > 0 || (!connection.removing && !connection.unsaved));
 	useEffect(() => {
 		if (!showProjects) {
 			setProjects(undefined);
@@ -189,13 +193,14 @@ export function AppsPage() {
 
 	async function change(action: MailAction) {
 		if (revision !== latest.current) return;
+		const address = "id" in action ? connections?.find(connection => connection.id === action.id)?.address : undefined;
 		setBusy(true);
-		setMissingSignIn(false);
+		setMissingAddress(undefined);
 		setError(undefined);
 		try {
 			const list = await mailConnections(action);
 			if (!list) return;
-			if (list.missingSignIn) setMissingSignIn(true);
+			if (list.missingSignIn) setMissingAddress(address);
 			if (revision === latest.current) setConnections(list.connections);
 			setAdding(false);
 			ask(undefined);
@@ -218,7 +223,7 @@ export function AppsPage() {
 			</div>
 			<p className="text-sm text-muted-foreground">{t("settings.mail.description")}</p>
 			{(busy || (!connections && !error)) && <p role="status" className="text-xs">{t("common.loading")}</p>}
-			{missingSignIn && <p role="status" className="text-xs text-status-warn">{t("settings.mail.missingSignIn")}</p>}
+			{missingAddress && <p role="status" className="text-xs text-status-warn [overflow-wrap:anywhere]">{t("settings.mail.missingSignIn", { address: missingAddress })}</p>}
 			<ErrorText>{error && t(error)}</ErrorText>
 			{projectError && <ErrorText>{t("settings.mail.projectsFailed")}</ErrorText>}
 			{(!connections && error || projectError) && (

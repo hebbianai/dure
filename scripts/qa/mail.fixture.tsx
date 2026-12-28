@@ -13,16 +13,17 @@ document.documentElement.lang = lang;
 
 const studio = { id: "studio", scopeId: "personal", rootId: "desk", repositoryId: "art" };
 const garden = { id: "garden", scopeId: "personal", rootId: "home", repositoryId: "trees" };
+const work = { id: "a".repeat(32), name: "Work", address: "work@example.org", projects: scene === "empty" ? [] : [studio], needsSignIn: false, temporary: false, removing: false, unsaved: scene === "recovery" };
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const invoke = bridge.invoke.bind(bridge);
 bridge.invoke = async (command, args = {}) => {
 	if (command === "mail_connections") return {
-		missingSignIn: scene === "recovery",
 		connections: scene === "setup" ? [] : [
-			{ id: "a".repeat(32), name: "Work", address: "work@example.org", projects: scene === "empty" ? [] : [studio], needsSignIn: false, temporary: false, removing: false, unsaved: scene === "recovery" },
-			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projects: scene === "empty" ? [] : [garden], needsSignIn: true, temporary: false, removing: scene === "empty" },
+			work,
+			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projects: scene === "empty" ? [] : [garden], needsSignIn: true, temporary: false, removing: scene === "empty" || scene === "recovery" },
 		],
 	};
+	if (command === "mail_disconnect" && scene === "recovery") return { connections: [work], missingSignIn: true };
 	if (command === "mail_projects") return {
 		complete: true, projects: scene === "empty" ? [] : [{ project: studio, name: "Studio" }, { project: garden, name: "Garden" }],
 	};
@@ -35,13 +36,13 @@ if (root) createRoot(root).render(
 		<div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage /></div>
 	</TooltipProvider>,
 );
-if (scene === "disconnect" || scene === "grant") {
+if (scene === "disconnect" || scene === "grant" || scene === "recovery") {
 	const observer = new MutationObserver(() => {
 		if (!root?.textContent?.includes("Studio")) return;
 		const item = document.querySelector<HTMLElement>('[role="menuitem"]');
-		const label = t(scene === "grant" ? "settings.mail.add" : "settings.mail.disconnect");
+		const label = t(scene === "grant" ? "settings.mail.add" : scene === "recovery" ? "settings.mail.finish" : "settings.mail.disconnect");
 		const button = [...document.querySelectorAll("button")].find(it => it.textContent === label);
-		if (item || (button && scene === "disconnect")) {
+		if (item || (button && scene !== "grant")) {
 			observer.disconnect();
 			(item ?? button)?.click();
 		} else if (button && button.getAttribute("aria-expanded") === "false") {
