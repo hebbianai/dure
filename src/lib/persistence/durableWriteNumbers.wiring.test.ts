@@ -74,21 +74,18 @@ it("lets a frequent look wait for the save another window's notice tells of", as
 	stop();
 });
 
-// The Windows app lists its commands apart from the other desktops. A command
-// it lacks fails quietly: every save there would go ahead without looking.
-it.each(["src-tauri/src/lib.rs", "src-tauri/src/windows.rs"])(
-	"finds the commands registered in %s",
-	(file) => {
-		const source = readFileSync(file, "utf8");
-		const handler = source.slice(source.lastIndexOf("generate_handler!["));
-		const used = readFileSync("src/lib/ipc/durableWrites.ts", "utf8").matchAll(
-			/invoke<number>\("(\w+)"/g,
-		);
-		const commands = [...used].map(([, command]) => command);
-		expect(commands).toHaveLength(3);
-		for (const command of commands) {
-			expect(handler).toContain(`durable_writes::${command},`);
-		}
-		expect(source).toContain("durable_writes::DurableWrites::default()");
-	},
-);
+// A command the app lacks fails quietly: every save would go ahead without
+// looking.
+it("finds the commands registered in the app", () => {
+	const source = readFileSync("src-tauri/src/lib.rs", "utf8");
+	const handler = source.slice(source.lastIndexOf("generate_handler!["));
+	const used = readFileSync("src/lib/ipc/durableWrites.ts", "utf8").matchAll(
+		/invoke<number>\("(\w+)"/g,
+	);
+	const commands = [...used].map(([, command]) => command);
+	expect(commands).toHaveLength(3);
+	for (const command of commands) {
+		expect(handler).toContain(`durable_writes::${command},`);
+	}
+	expect(source).toContain("durable_writes::DurableWrites::default()");
+});

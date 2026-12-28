@@ -82,6 +82,8 @@ import {
 	serversToAsk,
 } from "@/lib/settings/serverPhones";
 import { cn } from "@/lib/utils";
+import { WholeWords } from "@/components/ui/whole-words";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** The code on screen. Keep its identity until the hub confirms withdrawal. */
 interface Offer extends PairingCode {
@@ -394,6 +396,16 @@ export function MobileConnectivityPage({
 		deviceCount: devices.length,
 		readFailed: readError !== undefined,
 	});
+
+	if (detectDesktopPlatform() === "windows")
+		return (
+			<>
+				<PageTitle title={t("settings.nav.phone")} />
+				<p className="text-sm text-muted-foreground">
+					<WholeWords text={t("settings.hubRelay.notOnWindows")} />
+				</p>
+			</>
+		);
 
 	if (pairingServer)
 		return (

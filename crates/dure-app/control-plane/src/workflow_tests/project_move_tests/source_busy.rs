@@ -1805,6 +1805,89 @@ async fn a_restart_stopping_background_work_rejects_invalid_and_conflicting_atte
     assert_eq!(active_switch(&state).await, Some(admitted));
 }
 
+/// A person's list goes with the restart that ends background work alone, and
+/// holds process IDs with their start times as text and nothing else (#4681).
+#[tokio::test]
+async fn a_list_of_processes_goes_only_with_the_restart_that_ends_background_work() {
+    let (_root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let named = json!([{ "processId": 4242, "startTime": "17" }]);
+    let mut plain = update_request(&state, "plain", false);
+    plain.body["stopProcesses"] = named;
+    let mut invalid = vec![plain];
+    for (attempt, list) in [
+        ("number", json!([{ "processId": 4242, "startTime": 17 }])),
+        ("no-start", json!([{ "processId": 4242 }])),
+        (
+            "name",
+            json!([{ "processId": 4242, "startTime": "17", "program": "node" }]),
+        ),
+        (
+            "too-many",
+            (1..=17)
+                .map(|pid| json!({ "processId": pid, "startTime": "17" }))
+                .collect(),
+        ),
+    ] {
+        let mut request = stop_background_update_request(&state, attempt);
+        request.body["stopProcesses"] = list;
+        invalid.push(request);
+    }
+    for request in invalid {
+        assert_eq!(
+            dispatch(&state, &request).await.unwrap_err().code,
+            "agent_runtime_hibernate_request_invalid",
+            "{}",
+            request.body
+        );
+    }
+    assert_eq!(active_switch(&state).await, None);
+}
+
+/// Before the restart a person reads which processes it would stop: their
+/// IDs, start times and programs, never their arguments, and only while such a
+/// restart would be admitted (#4681).
+#[tokio::test]
+async fn the_processes_a_restart_would_stop_are_named_without_their_arguments() {
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    let old = LeavingProvider::start(root.path()).await;
+    let background = json!({ "activity": "working", "background_work": true });
+    for (case, runtime, names) in [
+        ("background", background, cfg!(unix)),
+        ("turn", json!({ "activity": "working" }), false),
+    ] {
+        write_restart_inspection_of(
+            &mut state,
+            "claude",
+            runtime,
+            false,
+            None,
+            CONVERSATION,
+            Some(old.provider.id()),
+        );
+        let mut request = update_request(&state, case, false);
+        request.operation = "agent_runtime.at_rest.inspect".into();
+        request.body = json!({ "schemaVersion": 1, "agentId": "coordinator-1" });
+        let answer = dispatch(&state, &request).await.unwrap();
+        if !names {
+            assert_eq!(answer, json!({ "schemaVersion": 1 }), "{case}");
+            continue;
+        }
+        let mut expected = [old.survives, old.second].map(|pid| {
+            let pid = u32::try_from(pid).unwrap();
+            let started = hebbian_process_sampler::process_start_time(pid).unwrap();
+            json!({ "processId": pid, "startTime": started.to_string(), "program": "sleep" })
+        });
+        expected.sort_by_key(|one| one["processId"].as_u64());
+        let mut named = answer["backgroundProcesses"].as_array().unwrap().clone();
+        named.sort_by_key(|one| one["processId"].as_u64());
+        assert_eq!(named, expected, "{case}");
+        assert_eq!(answer.get("reasonCode"), None, "no change waits: {answer}");
+    }
+}
+
 /// `endedConversation` goes with `wakeAfterStop` alone, and always says
 /// whether there is a conversation. A session that runs is refused.
 #[tokio::test]
@@ -2452,7 +2535,7 @@ async fn a_notice_names_a_left_process_without_its_arguments() {
     old.end_provider();
     let typed = &deliverer.requests()[0].handoff;
     assert!(
-        typed.contains(&format!("stopped none of them: {} (sleep). ", old.survives)),
+        typed.contains(&format!("stopped none of them: sleep ({}). ", old.survives)),
         "{typed}"
     );
     assert!(!typed.contains("621"), "{typed}");

@@ -31,11 +31,11 @@ function pullRequestLabel(
 	if (pr.state === "closed") {
 		return t("work.side.team.prClosed", { number: pr.number });
 	}
-	return t("work.side.team.pr", { number: pr.number });
+	return t(pr.checksFailed ? "work.side.team.prChecksFailed" : "work.side.team.pr", { number: pr.number });
 }
 
 const NUMBER_CHIP_CLASS =
-	"inline-flex items-center rounded border border-border/70 bg-background/60 px-1.5 py-px text-[10px] leading-4 text-muted-foreground tabular-nums";
+	"inline-flex max-w-full items-center [overflow-wrap:anywhere] rounded border border-border/70 bg-background/60 px-1.5 py-px text-[10px] leading-4 text-muted-foreground tabular-nums";
 
 /** The Team tab of a conversation's right side (#2651): one row per job for
  * an agent that manages others, grouped into Waits for you, In progress, and
@@ -191,7 +191,8 @@ function TeamRow({
 								"m-0 min-w-0 text-meta [overflow-wrap:anywhere]",
 								row.waits
 									? "line-clamp-2 text-foreground/90"
-									: "truncate text-muted-foreground",
+									: // That delivery was not confirmed is read whole, though nothing waits.
+										row.unconfirmed ? "line-clamp-2 text-muted-foreground" : "truncate text-muted-foreground",
 							)}
 						>
 							{subtitle}
@@ -245,7 +246,8 @@ function TeamRow({
 										}}
 										className={cn(
 											NUMBER_CHIP_CLASS,
-											"pointer-events-auto relative z-10 hover:border-border hover:text-foreground",
+											"pointer-events-auto relative z-10 hover:border-border",
+											pr.checksFailed ? "text-status-warn" : "hover:text-foreground",
 										)}
 									>
 										{label}

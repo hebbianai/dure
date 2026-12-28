@@ -12,6 +12,18 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+/// The person's folder, which their own programs start from too.
+pub(crate) use dure_agent_transcripts::person_home::folder as person_home;
+
+/// [`person_home`] as text, for what takes no other path.
+pub(crate) fn person_home_text() -> Result<String, String> {
+    person_home()
+        .ok_or_else(|| "Could not find the home directory".to_string())?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "The home directory's path isn't valid Unicode".to_string())
+}
+
 /// Resolve under the explicit home without reading ambient environment.
 /// Fixtures must retain their supplied isolation boundary. Callers validate or
 /// create this canonical path and fail closed on unsafe entries; legacy state

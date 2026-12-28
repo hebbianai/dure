@@ -13,6 +13,7 @@ use dure_provider_profile::transcript::{claude_project_key, codex_turn, safe_id,
 use message_title::last_message_title_from_windows;
 use serde::{Deserialize, Serialize};
 
+#[cfg(unix)]
 use crate::login_shell::resolve_login_shell;
 use crate::shell_words;
 
@@ -331,7 +332,7 @@ fn read_bounded_text_prefix(path: &Path, max_bytes: u64) -> Option<String> {
 fn gemini_root() -> PathBuf {
     let home = std::env::var_os("GEMINI_CLI_HOME")
         .filter(|value| !value.is_empty())
-        .or_else(|| std::env::var_os("HOME"))
+        .or_else(|| crate::app_home::person_home().map(Into::into))
         .unwrap_or_default();
     PathBuf::from(home).join(".gemini")
 }
@@ -623,7 +624,7 @@ fn grok_root() -> PathBuf {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".grok")
+            crate::app_home::person_home().unwrap_or_default().join(".grok")
         })
 }
 
@@ -819,14 +820,8 @@ fn ensure_conversation_credential_profile_supported(
     Ok(())
 }
 
-fn parse_conversation_home(home: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
-    home.filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| "conversation_home_unavailable".to_string())
-}
-
 pub(crate) fn conversation_home() -> Result<PathBuf, String> {
-    parse_conversation_home(std::env::var_os("HOME"))
+    crate::app_home::person_home().ok_or_else(|| "conversation_home_unavailable".to_string())
 }
 
 pub fn list(
@@ -1266,22 +1261,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!((ids(&local), ids(&remote)), (vec!["renamed".into()], vec!["renamed".into()]));
-    }
-
-    #[test]
-    fn conversation_home_rejects_missing_and_empty_values() {
-        assert_eq!(
-            parse_conversation_home(None).unwrap_err(),
-            "conversation_home_unavailable"
-        );
-        assert_eq!(
-            parse_conversation_home(Some(std::ffi::OsString::new())).unwrap_err(),
-            "conversation_home_unavailable"
-        );
-        assert_eq!(
-            parse_conversation_home(Some(std::ffi::OsString::from("/home/test"))).unwrap(),
-            PathBuf::from("/home/test")
-        );
     }
 
     #[test]
