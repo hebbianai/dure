@@ -388,11 +388,35 @@ describe("agent runtime replacement target preparation", () => {
 		expect(agentRuntimeReplacementResultMatches(required, plan, result)).toBe(
 			true,
 		);
+		// The model and effort are the conversation's own, the permissions not.
+		const ranOn = {
+			...result,
+			launchSelection: { ...result.launchSelection, effort: "high" },
+		};
+		expect(agentRuntimeReplacementResultMatches(required, plan, ranOn)).toBe(
+			true,
+		);
 		expect(
 			agentRuntimeReplacementResultMatches(required, plan, {
 				...result,
-				launchSelection: { ...result.launchSelection, effort: "high" },
+				launchSelection: {
+					...result.launchSelection,
+					permissionMode: "plan",
+				},
 			}),
 		).toBe(false);
+		const asked = resolveAgentRuntimeReplacementTarget(required, {
+			...inheritedTarget(required),
+			launchSelection: required.targetLaunchSelection,
+		});
+		if (!asked || asked.kind === "prepare_execution_profile") {
+			throw new Error("expected an executable repair plan");
+		}
+		expect(agentRuntimeReplacementResultMatches(required, asked, result)).toBe(
+			true,
+		);
+		expect(agentRuntimeReplacementResultMatches(required, asked, ranOn)).toBe(
+			false,
+		);
 	});
 });

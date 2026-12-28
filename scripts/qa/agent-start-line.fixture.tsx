@@ -6,8 +6,9 @@
 // an SSH Host with a long name; `several` three at once; `list` one while other
 // agents are in the list, its line closed; `room` one refused for want of room;
 // `changed` one refused because Claude's program there was changed, and
-// `changed-here` the same on this computer; `chat` one whose chat program didn't
-// start; `branch` one whose branch is open in another worktree; `late` one that
+// `changed-here` the same on this computer and `changed-windows` in a folder on
+// Windows; `missing` one whose program isn't on the server and `mode` one with a
+// permission mode it doesn't have; `chat` one whose chat program didn't start; `branch` one whose branch is open in another worktree; `late` one that
 // failed after minutes, beside the next start. `?lang=ko` reads it in Korean.
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
@@ -73,6 +74,12 @@ async function fail(over: Partial<NewQuickDispatchIntent>, cause: unknown, code:
 const refuse = (over: Partial<NewQuickDispatchIntent>, code: string, step: Record<string, string>) =>
 	fail(over, Object.assign(new Error(code), { code: "agent_run_stage_failed", details: { errorCode: code, ...step } }), code);
 
+/** A start that a check of the provider refused before any step. */
+const refuseCheck = (over: Partial<NewQuickDispatchIntent>, reasonCode: string) => {
+	const code = "agent_spawn_provider_preflight_failed";
+	return fail(over, Object.assign(new Error(`provider preflight check failed: ${reasonCode}`), { code, details: { reasonCode } }), reasonCode);
+};
+
 // As claude-runtime-provision.mjs words it.
 const changedProgram = (home: string, target: string) =>
 	`Claude's program was changed after Dure installed it, so Dure doesn't run it. Delete the folder ${home}/.dure/runtimes/claude-code/sdk-0.3.346/cli-2.1.346/${target} on this host and start the chat again: Dure then downloads the program again.`;
@@ -96,6 +103,12 @@ const SCENES: Record<string, () => Promise<unknown>> = {
 		),
 	changed: () => refuse(onServer, "claude_conversation_runtime_changed", { detail: changedProgram("/home/dev", "linux-x64-gnu") }),
 	"changed-here": () => refuse({}, "claude_conversation_runtime_changed", { detail: changedProgram("/Users/kim", "darwin-arm64") }),
+	"changed-windows": () =>
+		refuse({}, "claude_conversation_runtime_changed", {
+			detail: `Claude's program was changed after Dure installed it, so Dure doesn't run it. Delete the folder C:\\Users\\Kim Lee\\.dure\\runtimes\\claude-code\\sdk-0.3.346\\cli-2.1.346\\win32-x64 on this host and start the chat again: Dure then downloads the program again.`,
+		}),
+	missing: () => refuseCheck(onServer, "provider_executable_unavailable"),
+	mode: () => refuseCheck({}, "permission_mode_unsupported"),
 	chat: () =>
 		refuse(onServer, "claude_conversation_host_attach_failed", {
 			stage: "structured_launch",

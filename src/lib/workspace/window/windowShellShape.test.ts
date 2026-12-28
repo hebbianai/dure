@@ -17,7 +17,9 @@ import {
   secondaryTitleInset,
   trafficLightSpacerWidth,
   useWindowShellShape,
+  windowHasNativeCaption,
 } from "@/lib/workspace/window/windowShellShape";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const { isFullscreen, onResized, nativeWindowCornerRadius } = vi.hoisted(() => ({
   isFullscreen: vi.fn(),
@@ -133,6 +135,19 @@ describe("shell shape", () => {
   it("leaves room for window buttons in a secondary window's title strip on macOS alone", () => {
     expect(secondaryTitleInset(true)).toBe(82);
     expect(secondaryTitleInset(false)).toBe(12);
+  });
+
+  it("reports a native window caption on Windows and Linux, not macOS", () => {
+    expect(windowHasNativeCaption(true)).toBe(false);
+    expect(windowHasNativeCaption(false)).toBe(true);
+
+    setDesktopPlatform("windows");
+    expect(windowHasNativeCaption()).toBe(true);
+    setDesktopPlatform("linux");
+    expect(windowHasNativeCaption()).toBe(true);
+    setDesktopPlatform("macos");
+    expect(windowHasNativeCaption()).toBe(false);
+    setDesktopPlatform("linux");
   });
 
   it("창 모드에서는 셸 반경을 시스템 반경에 맞춘다", async () => {

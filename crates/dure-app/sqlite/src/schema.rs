@@ -2251,7 +2251,11 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_DELIVERIES,
     crate::pull_request_events::CREATE_DELIVERY_INDEX,
     crate::pull_request_events::CREATE_QUEUED_INDEX,
+<<<<<<< HEAD
     crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS,
+=======
+    crate::pull_request_events::CREATE_REVIEW_STARTS,
+>>>>>>> origin/main
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4298,16 +4302,28 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             112 => {
-                // Durable dismissals ("It's fine as it is") of unfinished-agent
-                // episodes (#4859).
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     112,
                     113,
-                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    &[crate::pull_request_events::CREATE_REVIEW_STARTS],
                     "migrate_v112_to_v113",
+                )
+                .await?;
+            }
+            113 => {
+                // Durable dismissals ("It's fine as it is") of unfinished-agent
+                // episodes (#4859).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    113,
+                    114,
+                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    "migrate_v113_to_v114",
                 )
                 .await?;
             }

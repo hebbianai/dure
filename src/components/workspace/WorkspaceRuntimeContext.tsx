@@ -61,6 +61,7 @@ interface WorkspaceRuntimeState {
 	presentationRoleStore: TerminalPresentationRoleStore;
 	terminalRecoveryAdmission: StructuredTerminalRecoveryAdmission;
 	commitLayout: () => boolean;
+	returnPopoutWindow?: () => void;
 }
 
 const WorkspaceRuntimeContext = createContext<
@@ -73,6 +74,7 @@ export function WorkspaceRuntimeProvider({
 	frozen = false,
 	presentationRoleStore,
 	commitLayout,
+	returnPopoutWindow,
 	children,
 }: {
 	desktopId: string;
@@ -80,6 +82,9 @@ export function WorkspaceRuntimeProvider({
 	frozen?: boolean;
 	presentationRoleStore: TerminalPresentationRoleStore;
 	commitLayout: () => boolean;
+	/** Closes the enclosing popout window and returns its panes, when that
+	 *  window delegates Return to the pane header instead of its own strip. */
+	returnPopoutWindow?: () => void;
 	children: ReactNode;
 }) {
 	const runtimeRef = useRef<WorkspaceRuntimeStore | null>(null);
@@ -101,6 +106,7 @@ export function WorkspaceRuntimeProvider({
 			presentationRoleStore,
 			terminalRecoveryAdmission,
 			commitLayout,
+			returnPopoutWindow,
 		}),
 		[
 			desktopId,
@@ -108,6 +114,7 @@ export function WorkspaceRuntimeProvider({
 			presentationRoleStore,
 			terminalRecoveryAdmission,
 			commitLayout,
+			returnPopoutWindow,
 		],
 	);
 	return (
@@ -147,6 +154,12 @@ export function useWorkspaceDurableLayoutCommit() {
 
 export function useWorkspaceTerminalRecoveryAdmission() {
 	return useContext(WorkspaceRuntimeContext)?.terminalRecoveryAdmission;
+}
+
+/** Return-to-origin handler for a popout window whose OS caption replaced Dure's
+ *  top strip, so pane headers offer Return without adding a row. */
+export function useWorkspacePopoutReturn() {
+	return useContext(WorkspaceRuntimeContext)?.returnPopoutWindow;
 }
 
 const subscribeDetached = () => () => {};
