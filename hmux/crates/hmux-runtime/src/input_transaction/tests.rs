@@ -1,4 +1,5 @@
 mod attention_response;
+mod cli_editors;
 mod controller_input;
 mod draft_resolution;
 mod resubmit;

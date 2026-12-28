@@ -993,6 +993,148 @@ impl ProbeReceipt {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConversationAgent {
+    agent_id: AgentIdV1,
+    name: String,
+}
+
+/// A superseded run needs two positive observations: its exact Host is
+/// gone and another Agent runs the same provider conversation now. Neither
+/// a later binding nor an unreachable Host establishes either fact.
+pub(crate) async fn superseded(
+    state: &ServiceState,
+    provider: &dure_app::ProviderIdV1,
+    source: Option<&AgentCheckpointBindingAuthorityV1>,
+) -> HashMap<String, ConversationAgent> {
+    use dure_app::AgentRuntimeBindingAuthorityV1;
+    let conversation = source.and_then(|a| a.binding.provider_conversation_id.as_deref());
+    if source.is_some() && conversation.is_none() {
+        return HashMap::new();
+    }
+    let candidates = state
+        .store
+        .shared_conversation_agents(provider, conversation)
+        .await
+        .unwrap_or_default();
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+    if let Some(old) = source {
+        // Ask the inspected Agent's own Host first so a running Agent never
+        // waits on unreachable Hosts from older records of its conversation.
+        let Ok((
+            AgentRuntimeObservedV1::Stable {
+                selection,
+                authority,
+            },
+            false,
+        )) = agent_runtime_projection::read_unwaited(state, &old.binding.agent_id).await
+        else {
+            return HashMap::new();
+        };
+        if &selection.provider_id != provider
+            || !matches!(
+                *authority,
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority } if &authority == old
+            )
+        {
+            return HashMap::new();
+        }
+        let receipts = query_batch(state, selectors(std::iter::once(old)))
+            .await
+            .unwrap_or_default();
+        if !receipts.iter().any(|p| p.gone(old)) {
+            return HashMap::new();
+        }
+    }
+    let mut live = HashMap::<String, Vec<ConversationAgent>>::new();
+    let mut terminals = Vec::new();
+    for (agent_id, name) in candidates {
+        if source.is_some_and(|old| old.binding.agent_id == agent_id) {
+            continue;
+        }
+        let Ok((
+            AgentRuntimeObservedV1::Stable {
+                selection,
+                authority,
+            },
+            false,
+        )) = agent_runtime_projection::read_unwaited(state, &agent_id).await
+        else {
+            continue;
+        };
+        let Some(id) = authority.provider_conversation_ref().map(str::to_owned) else {
+            continue;
+        };
+        if &selection.provider_id != provider || conversation.is_some_and(|wanted| wanted != id) {
+            continue;
+        }
+        let name = crate::account_usage::by_agent::agent_name(agent_id.as_str(), &name).to_owned();
+        let agent = ConversationAgent { agent_id, name };
+        match *authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                terminals.push((authority, id, agent));
+            }
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+                if let Some(runtime) = state.structured_runtimes.resolve(provider)
+                    && matches!(runtime.live_generation(&binding).await, Ok(Some(_)))
+                {
+                    live.entry(id).or_default().push(agent);
+                }
+            }
+        }
+    }
+    let mut gone = Vec::new();
+    if let (Some(old), Some(id)) = (source, conversation) {
+        gone.push((old.binding.agent_id.as_str(), id.to_owned()));
+    }
+    for batch in terminals.chunks(BATCH as usize) {
+        let receipts = query_batch(
+            state,
+            selectors(batch.iter().map(|(authority, ..)| authority)),
+        )
+        .await
+        .unwrap_or_default();
+        for (authority, id, agent) in batch {
+            if let Some(probe) = receipts.iter().find(|p| p.observes(authority)) {
+                if probe.conversation(authority).is_some_and(|c| {
+                    c.provider_id() == provider.as_str() && c.conversation_id == *id
+                }) {
+                    live.entry(id.clone()).or_default().push(agent.clone());
+                }
+            } else if source.is_none() && receipts.iter().any(|p| p.gone(authority)) {
+                gone.push((agent.agent_id.as_str(), id.clone()));
+            }
+        }
+    }
+    gone.into_iter()
+        .filter_map(|(old, id)| {
+            let [holder] = live.get(&id)?.as_slice() else {
+                return None;
+            };
+            (holder.agent_id.as_str() != old).then(|| (old.to_owned(), holder.clone()))
+        })
+        .collect()
+}
+
+/// Hmux refuses a batch that names one session twice.
+fn selectors<'a>(
+    authorities: impl Iterator<Item = &'a AgentCheckpointBindingAuthorityV1>,
+) -> Vec<serde_json::Value> {
+    let mut named = BTreeSet::new();
+    authorities.map(|authority| (
+        authority.binding.session_id.as_str(),
+        authority.runtime_workspace_id.as_str(),
+    ))
+    .filter(|session| named.insert(*session))
+    .map(|(session_id, workspace_id)| {
+        serde_json::json!({ "sessionId": session_id, "workspaceId": workspace_id })
+    })
+    .collect()
+}
+
 /// What one probe batch shows.
 #[derive(Default)]
 struct Probed<'a> {
@@ -1017,22 +1159,9 @@ async fn probe<'a>(
     cached: Vec<Option<ProbeReceipt>>,
 ) -> Result<Probed<'a>, &'static str> {
     // In the batch's order, which the rotation sets.
-    let mut named = BTreeSet::new();
-    let selectors = batch
-        .iter()
-        .zip(&cached)
-        .filter_map(|(target, saved)| (saved.is_none() && !target.readers.is_empty()).then_some(target))
-        .map(|target| {
-            (
-                target.authority.binding.session_id.as_str(),
-                target.authority.runtime_workspace_id.as_str(),
-            )
-        })
-        .filter(|session| named.insert(*session))
-        .map(|(session_id, workspace_id)| {
-            serde_json::json!({ "sessionId": session_id, "workspaceId": workspace_id })
-        })
-        .collect::<Vec<_>>();
+    let selectors = selectors(batch.iter().zip(&cached).filter_map(|(target, saved)| {
+        (saved.is_none() && !target.readers.is_empty()).then_some(&target.authority)
+    }));
     let results = if selectors.is_empty() {
         Vec::new()
     } else {

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { prepareAntigravityPlugin } from "../../crates/dure-app/resources/managed-antigravity-plugin.mjs";
 import { controlPlanePrograms, run } from "./managed-provider-fixture.mjs";
 
 const VERSION = "1.6.4";
@@ -46,6 +47,8 @@ async function agyProgram() {
 const observations = [];
 // The joined messages that each request holds, the whole conversation included.
 const joinedMessages = [];
+// The Dure Agents that the commands' own shells named.
+const callers = new Set();
 const server = http.createServer(async (request, response) => {
   let bytes = "";
   for await (const chunk of request) bytes += chunk;
@@ -56,12 +59,13 @@ const server = http.createServer(async (request, response) => {
   const { contents } = JSON.parse(bytes);
   const newest = JSON.stringify(contents.at(-1));
   joinedMessages.push([...JSON.stringify(contents).matchAll(/DURE_QA_JOINED ([a-z-]+)/gu)].map((match) => match[1]));
+  for (const [, caller] of JSON.stringify(contents.filter((content) => content.parts?.some((part) => part.functionResponse))).matchAll(/released by ([\w-]+)/gu)) callers.add(caller);
   const joined = newest.includes("DURE_QA_JOINED");
   const command = newest.match(/DURE_QA_COMMAND_(\w+?)_END/u)?.[1];
   observations.push(joined ? "joined" : command ? `command ${command}` : "answer");
   // The command runs until the test makes its file.
   const parts = joined ? [{ text: "Read the joined message." }]
-    : command ? [{ functionCall: { name: "run_command", args: { CommandLine: `until [ -e release-${command} ]; do sleep 0.1; done; echo released`, WaitMsBeforeAsync: 9000, toolSummary: "Wait for the test" } } }]
+    : command ? [{ functionCall: { name: "run_command", args: { CommandLine: `until [ -e release-${command} ]; do sleep 0.1; done; echo "released by $DURE_AGENT_ID"`, WaitMsBeforeAsync: 9000, toolSummary: "Wait for the test" } } }]
     : [{ text: "The command ended." }];
   response.writeHead(200, { "Content-Type": "text/event-stream" });
   response.end(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] })}\n\n`);
@@ -73,6 +77,13 @@ try {
   // agy opens a browser to sign in, which a test must never do.
   for (const name of ["open", "xdg-open"]) fs.writeFileSync(path.join(programs, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   fs.writeFileSync(path.join(state, "settings.json"), JSON.stringify({ modelProvider: "gemini", trustedWorkspaces: [path.join(root, "workspace-0")] }), { mode: 0o600 });
+  // The plugin a terminal launch installs, and the reporter such a launch
+  // selects, inherited as by a Dure that was started from an agy terminal.
+  // Chat's agy must run neither.
+  const reported = path.join(root, "reported");
+  const reporter = path.join(root, "reporter.mjs");
+  fs.writeFileSync(reporter, `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(reported)}, "ran\\n"); console.log("{}");\n`, { mode: 0o600 });
+  fs.symlinkSync(process.execPath, path.join(programs, "node"));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const env = {
     HOME: home, PATH: `${programs}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: root, LANG: "en_US.UTF-8",
@@ -80,13 +91,19 @@ try {
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     GEMINI_API_KEY: "fixture-only", GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${server.address().port}`,
     DURE_QA_AGY_BIN: agy, DURE_QA_AGY_RUNTIME_ROOT: root, DURE_QA_CONTROL_PLANE_BIN: controlPlane, DURE_QA_HMUX_RUNTIME: hmuxRuntime,
+    DURE_ANTIGRAVITY_HOOK_V2_PATH: reporter,
   };
+  const integration = path.join(root, "integration");
+  fs.mkdirSync(integration, { mode: 0o700 });
+  prepareAntigravityPlugin(integration, env);
   assert.match(await run(agy, ["--version"], { env }), new RegExp(`(^|\\s)${VERSION.replaceAll(".", "\\.")}(\\s|$)`, "u"), "qualify and update the pinned provider contract before changing this version");
   process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_antigravity_"], { env }));
   console.log(`The model was asked: ${observations.join(", ")}`);
   assert.equal(observations.filter((entry) => entry === "joined").length, 2, "each message that joined a turn is answered once");
   assert.deepEqual(joinedMessages.at(-1), ["one", "two"], "the conversation holds each message agy took, once");
   assert.deepEqual([...new Set(joinedMessages.flat())], ["one", "two"], "the model never gets a message agy refused or a Stop dropped");
+  assert.deepEqual([...callers], ["agent-antigravity-scale-0"], "a command's own shell names the Chat's Agent");
+  assert(!fs.existsSync(reported), "Chat's agy runs no hook that a terminal launch selected");
   console.log(`agy ${VERSION} conformance passed`);
 } finally {
   server.closeAllConnections();

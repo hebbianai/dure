@@ -5,7 +5,6 @@ import { formatLastTurnFailure } from "./last-turn-failure.mjs";
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { conversationHolderSteps, runRecoverySteps } from "./run-recovery.mjs";
-import { serversStayingLine } from "./servers-staying.mjs";
 import { SHARE_CONVERSATIONS_FLAG, sharingLines, staysBehindLines } from "./account-conversation-sharing.mjs";
 import { accountFolderEntries, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
@@ -65,6 +64,25 @@ const occupiedFolderSteps = (report, reference) => {
   return steps;
 };
 
+function refusedSteps(report, reference, account) {
+  if (report.supersededBy) return [];
+  if (isOccupiedFolderRefusal(report)) return occupiedFolderSteps(report, reference);
+  if (report.error?.remoteCode === "hmux_descriptor_unavailable") {
+    return [`Check the Agent's runtime: ${runCommandLine(reference, "show")}`];
+  }
+  const retry = switchCommandLine(report, reference);
+  if (report.waited?.backendUnanswered) return [`Once Dure's backend answers: ${retry}`];
+  if (triesAgainAtOnce(report.error)) return keptSourceSteps(report.error, retry, account);
+  const idle = `Retry once the session is idle: ${retry}`;
+  if (report.asksOnce) return [idle,
+    "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
+    `To have this one wait, cancel that one first. Its preview: ${dureCommandLine(report.continuation.cancelPending)}`];
+  if (report.whenIdle || report.waited) return [idle];
+  const wait = switchCommandLine(report, reference, "--when-idle");
+  return report.fromSelf ? [`To schedule this switch for when this turn ends: ${wait}`]
+    : [idle, `Or wait and switch as soon as it is idle: ${wait}`];
+}
+
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
@@ -73,20 +91,7 @@ const NEXT_STEPS = {
   not_agreed: (report, reference) => [`Apply and agree: ${switchCommandLine(report, reference)}`],
   not_shared: (report, reference) => ["Nothing was stopped or switched.",
     `Once that is resolved: ${switchCommandLine(report, reference)}`],
-  refused: (report, reference, account) => isOccupiedFolderRefusal(report)
-    ? occupiedFolderSteps(report, reference)
-    : report.waited?.backendUnanswered
-      ? [`Once Dure's backend answers: ${switchCommandLine(report, reference, "--when-idle")}`]
-      : triesAgainAtOnce(report.error)
-        ? keptSourceSteps(report.error, switchCommandLine(report, reference), account)
-        : report.asksOnce
-          ? [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
-            "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
-            `To have this one wait, cancel that one first. Its preview: ${dureCommandLine(report.continuation.cancelPending)}`]
-          : report.fromSelf
-            ? [`To schedule this switch for when this turn ends: ${switchCommandLine(report, reference, "--when-idle")}`]
-            : [`Retry once the session is idle: ${switchCommandLine(report, reference)}`,
-              `Or wait and switch as soon as it is idle: ${switchCommandLine(report, reference, "--when-idle")}`],
+  refused: refusedSteps,
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.",
     ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
@@ -152,7 +157,6 @@ export function formatRunAccountSwitch(report, reference) {
       `Take it back: ${dureCommandLine(report.continuation.cancel)}`,
       ...(report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
       ...(report.recoveryListed === false ? [unlistedLine(reference, account)] : []),
-      ...(report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
     ], reference).join("\n");
   }
   return withAgentId([
@@ -168,7 +172,6 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
-    ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork, report.agreedProcesses),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +

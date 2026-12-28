@@ -782,7 +782,13 @@ function parseRuntimeReceipt(
 			? { scheduleNotice: {
 				state: notice.state, revision: notice.revision,
 				...(!schedule && { turn: true as const }), ...(schedule?.handover === true && { handover: true as const }),
-			} } : {}),
+			} }
+			: provider(receipt.movedFromProvider)
+				? { scheduleNotice: {
+						state: "moved" as const, revision: 0 as const, from: receipt.movedFromProvider, to: receipt.providerId, executionProfile,
+						...(continuesTurnStoppedBy && { stoppedBy: continuesTurnStoppedBy }),
+					} }
+				: {}),
 		interactionProfile: "native_cli",
 		sessionId: binding.sessionId,
 		workspaceId: checkpoint.runtimeWorkspaceId,

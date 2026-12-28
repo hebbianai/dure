@@ -15,7 +15,6 @@ import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
 import { AccountUsageSummary } from "./AccountUse";
 import { accountAttention, agentAccountUsage, accountUsageSummary } from "@/lib/settings/agentAccountUsage";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState, useAccountFolders } from "@/components/settings/useAccountsPageState";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Alert } from "@/components/ui/alert";
@@ -112,7 +111,6 @@ export function AccountsPage({
 				return entry ? [{ ...entry, providerId, agentRan: entry.agentRan ?? null }] : [];
 			})
 		: [];
-	const [tools, setTools] = useState<Provider>();
 	const withoutAgentRuns = accountsWithoutAgentRuns(registry, accounts);
 	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])];
 	const cli = useProviderDetails(providers, !!embedded && local);
@@ -571,18 +569,6 @@ export function AccountsPage({
 					{embedded && local && (
 						<>
 							{!supportsStructuredChat(provider) && <p className="text-muted-foreground">{t("settings.agents.terminal")}</p>}
-							{pool.length > 0 && (
-								<Disclosure
-									label={t("settings.accounts.toolServers")}
-									open={tools === provider}
-									onOpenChange={(open) => setTools(open ? provider : undefined)}
-								>
-									{tools === provider &&
-										pool.map((a) => (
-											<AccountServersRow key={a.id} account={a} others={pool.filter((other) => other.id !== a.id)} />
-										))}
-								</Disclosure>
-							)}
 							{cli.details(provider)}
 						</>
 					)}

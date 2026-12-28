@@ -107,6 +107,8 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         #[serde(skip_serializing_if = "Option::is_none")]
         pending_native_rehost: Option<PendingNativeRehost>,
         receipt: Box<AgentRuntimeTransitionApplyReceiptV1>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        superseded_by: Option<crate::host_pass::ConversationAgent>,
         /// The change the Agent keeps for its rest, or the one that ended
         /// without applying (#3902).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,13 +202,24 @@ pub(crate) async fn inspect_projection(
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
         return Err("agent_runtime_projection_inspect_request_invalid".into());
     }
-    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    let observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
-    project_inspection(
-        state,
-        inspect_observed(state, body.agent_id, observed).await?,
-    )
-    .await
+    let mut projection = {
+        let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+        inspect_projection_locked(state, body.agent_id).await?
+    };
+    // Never wait on other Hosts while holding the Agent's operation lock.
+    if let AgentRuntimeProjectionInspectObservationV1::Stable {
+        receipt,
+        pending_native_rehost: None,
+        superseded_by,
+        ..
+    } = &mut projection
+        && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &receipt.authority
+    {
+        *superseded_by = crate::host_pass::superseded(state, &receipt.provider_id, Some(authority))
+            .await
+            .remove(receipt.agent_id.as_str());
+    }
+    Ok(projection)
 }
 
 /// The projection a change answers with once it ran, from a single read.
@@ -288,6 +301,7 @@ async fn project_inspection(
             pending_native_rehost,
         } => Ok(AgentRuntimeProjectionInspectObservationV1::Stable {
             schema_version,
+            superseded_by: None,
             pending_native_rehost,
             projection_context: Box::new(
                 crate::agent_runtime_projection_context::read(

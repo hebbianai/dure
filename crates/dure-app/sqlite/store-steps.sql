@@ -2625,6 +2625,10 @@ CREATE TABLE IF NOT EXISTS project_readers (
 );
 
 -- step 120 -> 121 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN start_folder TEXT;
+ALTER TABLE agent_runtime_transitions ADD COLUMN start_folder TEXT;
+
+-- step 121 -> 122 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_unfinished_dismissals (
     agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
     episode TEXT NOT NULL CHECK (length(episode) > 0),

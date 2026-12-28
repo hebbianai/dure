@@ -156,6 +156,8 @@ impl ManagedProviderExecutable {
                     .map_err(|_| invalid())?;
                 command.extend([
                     "pi-connection-driver".into(),
+                    "--agent".into(),
+                    binding.agent_id.to_string(),
                     "--endpoint".into(),
                     files.endpoint.to_string_lossy().into_owned(),
                     "--".into(),
@@ -193,6 +195,8 @@ impl ManagedProviderExecutable {
                 command.extend([
                     "--secret".into(),
                     "OPENCODE_SERVER_PASSWORD".into(),
+                    "--agent".into(),
+                    binding.agent_id.to_string(),
                     "--endpoint".into(),
                     files.endpoint.to_string_lossy().into_owned(),
                     "--".into(),
@@ -207,6 +211,8 @@ impl ManagedProviderExecutable {
                     "acp-connection-driver".into(),
                     "--account".into(),
                     self.kind.id().into(),
+                    "--agent".into(),
+                    binding.agent_id.to_string(),
                     "--endpoint".into(),
                     files.endpoint.to_string_lossy().into_owned(),
                     "--".into(),
