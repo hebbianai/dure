@@ -3,6 +3,7 @@ import type {
 	RecoveryProfile,
 } from "@/lib/agents/accountRecoveryContract";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import type { BlockedProfile } from "@/lib/ipc/dureAccountRecovery";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Provider } from "@/types";
 
@@ -215,6 +216,12 @@ export function unlistedLoginAccounts({
 /** A login offered under one of its IDs: one of this computer's accounts
  * (with its profile directory), or a login a backend registered, with what
  * that backend observed of it on its host when that was read. */
+interface AccountChoiceBlocked {
+	readonly check: string;
+	readonly names: readonly string[];
+	readonly more: number;
+}
+
 export interface AccountChoice {
 	id: string;
 	name: string;
@@ -223,6 +230,9 @@ export interface AccountChoice {
 	unnamed?: true;
 	dir?: string;
 	reading?: RegisteredLoginReading;
+	/** Conflicting own entries in this account's folder reported read-only by
+	 * `provider_recovery.get` (`blockedProfiles`, #3530). */
+	blocked?: AccountChoiceBlocked;
 }
 
 /** The profile directory a login registered under `id` lives in on its
@@ -289,6 +299,7 @@ export function accountChoices({
 	accounts,
 	readings,
 	names,
+	blockedProfiles,
 }: {
 	provider: Provider;
 	profiles: readonly RecoveryProfile[];
@@ -296,9 +307,20 @@ export function accountChoices({
 	accounts: readonly AccountProfile[];
 	readings?: ReadonlyMap<string, RegisteredLoginReading> | null;
 	names?: ReadonlyMap<string, string> | null;
+	blockedProfiles?: readonly BlockedProfile[] | null;
 }): AccountChoices {
 	const ofProvider = (profile: RecoveryProfile) =>
 		profile.providerId === provider;
+	const blockedByGeneration = new Map<string, AccountChoiceBlocked>();
+	for (const entry of blockedProfiles ?? []) {
+		if (entry.profile.providerId === provider) {
+			blockedByGeneration.set(entry.profile.credentialGeneration, {
+				check: entry.check,
+				names: entry.entries,
+				more: entry.more,
+			});
+		}
+	}
 	const policyAccounts = (policy?.accounts ?? []).filter(({ profile }) =>
 		ofProvider(profile),
 	);
@@ -329,6 +351,7 @@ export function accountChoices({
 			referenceIds[0];
 		const name =
 			names?.get(credentialGeneration) ?? account?.name ?? named.get(id);
+		const blocked = blockedByGeneration.get(credentialGeneration);
 		choices.push({
 			...(name === undefined
 				? registeredLoginChoice(provider, id)
@@ -336,6 +359,7 @@ export function accountChoices({
 			...(readings
 				? { reading: readings.get(credentialGeneration) ?? UNOBSERVED }
 				: {}),
+			...(blocked ? { blocked } : {}),
 		});
 		for (const ref of [...referenceIds, ...(account ? [account.id] : [])])
 			choiceIds.set(ref, id);
