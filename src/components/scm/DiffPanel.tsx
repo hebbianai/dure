@@ -1,6 +1,7 @@
 import { type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
+import { BreakableCode } from "@/components/ui/breakable-code";
 import type { IDockviewPanelProps } from "dockview-react";
 import {
   Columns2,
@@ -15,6 +16,7 @@ import {
 import { vcsStatusTone } from "@/lib/scm/status/vcsStatusTone";
 import type { AgentDiffStat, ReviewSnapshotV1 } from "@/lib/ipc";
 import { ResizablePanel } from "@/components/ui/resizable-panel";
+import { recentFileLabel } from "@/lib/files/recentFilePathLabel";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { panelWidthCeiling } from "@/lib/workspace/panelResize";
 import { statLabel, statTotals } from "@/lib/scm/diff/diffReview";
@@ -58,6 +60,18 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
     }
   }, [api, params, id]);
   return <DiffReview params={params} reviewId={params.reviewId ?? id} paneId={api.id} revealed={revealed} />;
+}
+
+function ReviewFilePath({ path }: { path: string }) {
+  const { name, directory } = recentFileLabel(path);
+  return (
+    <span className="min-w-0 flex-1">
+      <span className="block wrap-anywhere whitespace-pre-wrap">
+        <BreakableCode>{name}</BreakableCode>
+      </span>
+      {directory && <span className="block truncate text-meta text-muted-foreground">{directory}</span>}
+    </span>
+  );
 }
 
 /** A review can also open beside a conversation or in its own window.
@@ -252,26 +266,26 @@ export function DiffReview(props: {
   };
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col bg-glass-pane">
+    <div className="@container/review flex h-full min-h-0 min-w-0 flex-1 flex-col bg-glass-pane">
       {/* A refused read leaves nothing for this line to name or toggle, and
           the refusal carries its own Refresh: the line returns with the next
           read that succeeds. */}
       {readFailure === null && (
-        <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
+        <div className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_repeat(3,auto)] items-center gap-x-2 border-b px-2 py-1 @2xl/review:flex @2xl/review:h-7 @2xl/review:py-0">
           <GitCommitHorizontal className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate font-mono text-xs text-muted-foreground">
+          <span className="font-mono text-xs wrap-anywhere text-muted-foreground @max-2xl/review:line-clamp-2 @2xl/review:truncate">
             {stat ? `${stat.baseRef} @ ${stat.mergeBase.slice(0, 8)} → ${revisionLabel}` : "…"}
           </span>
           <Titled title={resolvedWorktreePath || shownWorktreePath}>
             <span
-              className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/70"
+              className="col-start-2 row-start-2 min-w-0 font-mono text-meta wrap-anywhere text-muted-foreground @max-2xl/review:line-clamp-2 @2xl/review:truncate @2xl/review:text-[10px] @2xl/review:text-muted-foreground/70"
               aria-label={resolvedWorktreePath || shownWorktreePath}
             >
               {resolvedWorktreePath}
             </span>
           </Titled>
           {stat && (
-            <span className="ml-1 shrink-0 font-mono text-xs">
+            <span className="col-span-3 col-start-3 row-start-2 ml-1 shrink-0 justify-self-end font-mono text-xs">
               <span className="text-vcs-added">+{totals.added}</span>{" "}
               <span className="text-vcs-deleted">−{totals.deleted}</span>
               {totals.binary > 0 && (
@@ -326,7 +340,7 @@ export function DiffReview(props: {
           <GitFailureScreen failure={readFailure} hostId={sshHostId} onRefresh={refresh} busy={busy} />
         )
       ) : (
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 @max-2xl/review:flex-col">
         {showFileList && (
         <ResizablePanel
           side="left"
@@ -337,8 +351,11 @@ export function DiffReview(props: {
             return { min: Math.min(160, max), max, initial: DEFAULT_UI_PREFS.diffFileListWidth };
           }}
           onWidth={(width) => persistDiffFileListWidth(width ?? DEFAULT_UI_PREFS.diffFileListWidth)}
-          style={{ minWidth: lineAction ? "min(160px, 40%)" : "min(160px, 50%)", maxWidth: lineAction ? "40%" : "50%" }}
-          className="border-r"
+          className={cn(
+            "@max-2xl/review:max-h-2/5 @max-2xl/review:border-b @max-2xl/review:min-w-full @max-2xl/review:max-w-full",
+            "@max-2xl/review:[&>[role=separator]]:hidden @2xl/review:min-w-[160px] @2xl/review:border-r",
+            lineAction ? "@2xl/review:max-w-2/5" : "@2xl/review:max-w-1/2",
+          )}
         >
         <div className="h-full overflow-auto py-1">
           <button type="button"
@@ -363,14 +380,14 @@ export function DiffReview(props: {
               <button
                 type="button"
                 className={cn(
-                  "flex w-full items-center gap-2 px-2 py-1 text-left font-mono text-xs hover:bg-accent",
+                  "flex w-full items-start gap-2 px-2 py-1 text-left font-mono text-xs hover:bg-accent",
                   selected === f.path && "bg-accent",
                 )}
                 onClick={() => { setSelected(f.path); setCursorLine(1); }}
                 aria-label={f.path}
               >
                 <span className={cn("w-3 shrink-0", vcsStatusTone(f.status))}>{f.status}</span>
-                <span className="min-w-0 flex-1 truncate">{f.path}</span>
+                <ReviewFilePath path={f.path} />
                 <span className="shrink-0 text-muted-foreground">{statLabel(f)}</span>
               </button>
             </Titled>
@@ -379,7 +396,7 @@ export function DiffReview(props: {
         </ResizablePanel>
         )}
 
-        <div className="min-w-0 flex-1">
+        <div className="min-h-0 min-w-0 flex-1">
           {diffView === "split" ? (
             <SplitDiffView diffText={shownDiff} />
           ) : (
