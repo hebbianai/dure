@@ -1412,6 +1412,8 @@ async fn tell_ended(state: &ServiceState, change: &AgentRuntimeAtRestChangeV1, c
                 .store
                 .consume_restart_outcomes(&change.change_id)
                 .await;
+        } else {
+            let _ = state.store.drop_expired_restart(&change.change_id).await;
         }
         state.at_rest.mark_notified(&change.change_id);
     }
@@ -1427,7 +1429,11 @@ pub(crate) async fn settle_restarts(state: &ServiceState) {
         let Some(_guard) = state.agent_operations.try_acquire(&change.agent_id) else {
             continue;
         };
-        let Ok(Some(outcomes)) = state.store.restart_outcomes(&change.change_id).await else {
+        let Ok(outcomes) = state.store.restart_outcomes(&change.change_id).await else {
+            continue;
+        };
+        let Some(outcomes) = outcomes else {
+            let _ = state.store.drop_expired_restart(&change.change_id).await;
             continue;
         };
         // The Agent may have restarted again. The operation that switched

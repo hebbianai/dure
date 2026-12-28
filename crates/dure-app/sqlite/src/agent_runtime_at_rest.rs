@@ -128,25 +128,34 @@ impl SqliteDomainStore {
             return Ok(None);
         };
         if expired == Some(true) {
-            self.consume_restart_outcomes(change).await?;
-            log::warn!("Dropped an undelivered restart report after one day for change {change}");
-            return Ok(Some(RestartOutcomes::new()));
+            // An expired list says nothing about delivery of the switch
+            // notice. Leave it consumable until that notice is accepted.
+            return Ok(None);
         }
         serde_json::from_str(&json)
             .map(Some)
             .map_err(|e| serialization("restart_outcomes", e))
     }
 
+    /// A missing list can also mean there was never a discard. Only
+    /// log an expiry if there was still a report to remove.
+    pub async fn drop_expired_restart(&self, change: &str) -> Result<(), DomainStoreErrorV1> {
+        if self.consume_restart_outcomes(change).await? {
+            log::warn!("Dropped an undelivered restart report after one day for change {change}");
+        }
+        Ok(())
+    }
+
     /// An empty list distinguishes a settled report from a switch without
     /// a discard. A crash between the Host accepting the notice and this
     /// write can repeat it. The Host and SQLite share no transaction.
-    pub async fn consume_restart_outcomes(&self, change: &str) -> Result<(), DomainStoreErrorV1> {
-        sqlx::query(CONSUME_RESTARTS)
+    pub async fn consume_restart_outcomes(&self, change: &str) -> Result<bool, DomainStoreErrorV1> {
+        let result = sqlx::query(CONSUME_RESTARTS)
             .bind(change)
             .execute(&self.pool)
             .await
             .map_err(|e| map_sqlx("consume_restart_outcomes", e))?;
-        Ok(())
+        Ok(result.rows_affected() != 0)
     }
 
     /// Applied and withdrawn changes no longer have a waiting row. Recover

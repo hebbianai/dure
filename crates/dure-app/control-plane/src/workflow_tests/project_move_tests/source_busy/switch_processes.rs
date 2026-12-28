@@ -430,42 +430,65 @@ async fn adding_a_model_to_a_waiting_switch_carries_the_restart_silently() {
 }
 
 #[tokio::test]
-async fn an_uncertain_switch_prompt_is_not_repeated_when_the_host_says_nothing() {
+async fn an_immediate_switch_after_a_refusal_still_reports_its_schedule_and_survivors() {
     let mut switch = Switch::waiting(false).await;
-    let _old = switch.restart("drop").await;
-    switch
-        .host
-        .prompts
-        .outcomes
-        .lock()
-        .unwrap()
-        .push_front(DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true));
-    let mut middle = LeavingProvider::start(switch.roots.0.path()).await;
-    switch.apply(&mut middle, false).await;
-    switch.reboot();
-    switch.tick().await;
-    assert_eq!(switch.only().intent, Intent::FreshAgent);
-    assert!(
-        switch
-            .state
-            .store
-            .settled_restart_changes()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let old = switch.restart("drop").await;
+    switch.refuse().await;
+    assert!(switch.only().handoff.contains("login_missing"));
+    let mut next = LeavingProvider::start(switch.roots.0.path()).await;
+    switch.show(Some(next.provider.id()), true, true);
+    let mut body = switch_to(AgentInteractionProfileV1::NativeCli);
+    body.expected_source_revision = Some(switch.revision);
+    let _ = agent_runtime_transition_apply::apply(&switch.state, "now", body).await;
+    switch.finish(&mut next).await;
+    let messages = switch.host.prompts.requests();
+    assert_eq!(messages.len(), 2);
+    let text = &messages[1].handoff;
+    assert!(text.contains("cron job"));
+    assert!(text.contains(&format!("sleep ({})", next.survives)));
+    assert!(!text.contains(&format!("sleep ({})", old.survives)));
 }
 
 #[tokio::test]
-async fn a_day_old_undelivered_restart_does_not_wake_a_resumed_agent() {
-    let mut switch = Switch::waiting(false).await;
-    let _old = switch.restart("drop").await;
-    switch
-        .state
-        .store
-        .remove_agent_runtime_at_rest_change(&switch.agent, &switch.change)
-        .await
-        .unwrap();
+async fn an_uncertain_switch_prompt_is_not_repeated_when_the_host_says_nothing() {
+    for scheduled in [false, true] {
+        let mut switch = Switch::waiting(false).await;
+        let _old = switch.restart("drop").await;
+        switch
+            .host
+            .prompts
+            .outcomes
+            .lock()
+            .unwrap()
+            .push_front(DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true));
+        let mut middle = LeavingProvider::start(switch.roots.0.path()).await;
+        switch.apply(&mut middle, scheduled).await;
+        switch.reboot();
+        switch.tick().await;
+        assert_eq!(switch.only().intent, Intent::FreshAgent);
+        assert!(
+            switch
+                .state
+                .store
+                .settled_restart_changes()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        if scheduled {
+            let state = &switch.state;
+            let journal = state
+                .store
+                .agent_runtime_transition(switch.session.as_ref().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(schedule_notice(state, &journal).await["state"], "uncertain");
+        }
+    }
+}
+
+async fn age_restart(switch: &Switch) {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(switch.state.store.database_path()),
     )
@@ -491,6 +514,33 @@ async fn a_day_old_undelivered_restart_does_not_wake_a_resumed_agent() {
             .is_some()
     );
     pool.close().await;
+}
+
+#[tokio::test]
+async fn a_day_old_restart_does_not_hide_the_end_of_the_switch() {
+    let mut switch = Switch::waiting(false).await;
+    let _old = switch.restart("drop").await;
+    age_restart(&switch).await;
+    switch.refuse().await;
+    let text = switch.only().handoff;
+    assert!(text.contains("login_missing"));
+    assert!(!text.contains("background processes"));
+    switch.reboot();
+    switch.tick().await;
+    switch.only();
+}
+
+#[tokio::test]
+async fn a_day_old_undelivered_restart_does_not_wake_a_resumed_agent() {
+    let mut switch = Switch::waiting(false).await;
+    let _old = switch.restart("drop").await;
+    switch
+        .state
+        .store
+        .remove_agent_runtime_at_rest_change(&switch.agent, &switch.change)
+        .await
+        .unwrap();
+    age_restart(&switch).await;
     switch.reboot();
     switch.tick().await;
     assert!(switch.host.prompts.requests().is_empty());

@@ -278,7 +278,7 @@ pub(super) async fn tell_committed_target(
                 None
             }
             Ok(Some(outcomes)) if !outcomes.is_empty() => Some((id, outcomes)),
-            Ok(None) if retry.is_none() => None,
+            Ok(_) if retry.is_none() => None,
             _ => return,
         }
     } else {
@@ -746,16 +746,13 @@ async fn send_successor_prompt(
     // A notice that may have reached the provider is not repeated as a
     // Message, which would say it twice.
     if let Prompt::Switch { change, .. } = prompt {
-        if host.may_have_written {
-            not_told(operation_id, true);
-            let _ = state.store.consume_restart_outcomes(change).await;
-        } else {
+        if !host.may_have_written {
             let inbox = crate::agent_inbox::terminal_inbox(state, session.clone()).await;
             switch_inbox(state, inbox, notice, operation_id, change).await;
+            return None;
         }
-        return None;
-    }
-    if !host.may_have_written
+        let _ = state.store.consume_restart_outcomes(change).await;
+    } else if !host.may_have_written
         && AgentInbox::Session(session.clone())
             .deliver(state, inbox_message(notice, operation_id))
             .await
