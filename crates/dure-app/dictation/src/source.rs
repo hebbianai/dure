@@ -73,11 +73,15 @@ pub enum Ended {
 }
 
 /// One recording that is going on. It closes its device as soon as its meter
-/// says it has ended, and keeps the sound until `finish`. Dropping it stops the device and throws
-/// the sound away.
+/// says it has ended. Dropping it stops the device and throws the sound away.
 pub trait Recording: Send {
     fn meter(&self) -> Arc<dyn Meter>;
-    /// Stops the device and hands over everything it heard.
+    /// Takes the sound since the previous call without stopping the device.
+    /// Sources with no intermediate samples deliver everything at finish.
+    fn drain(&self) -> Option<Captured> {
+        None
+    }
+    /// Stops the device and hands over the remaining sound.
     fn finish(self: Box<Self>) -> Result<Captured, DictationError>;
 }
 
