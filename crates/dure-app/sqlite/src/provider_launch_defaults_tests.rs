@@ -450,6 +450,7 @@ async fn omitted_permission_is_resolved_and_frozen_in_the_atomic_spawn_plan() {
             spawn_draft("inherit-a"),
             OperationEventIdV1::new("event-inherit-a").unwrap(),
             11,
+            false,
             Ok,
         )
         .await
@@ -487,6 +488,7 @@ async fn omitted_permission_is_resolved_and_frozen_in_the_atomic_spawn_plan() {
             spawn_draft("inherit-b"),
             OperationEventIdV1::new("event-inherit-b").unwrap(),
             13,
+            false,
             Ok,
         )
         .await
@@ -499,6 +501,73 @@ async fn omitted_permission_is_resolved_and_frozen_in_the_atomic_spawn_plan() {
         second.plan.provider_launch_defaults.unwrap().revision,
         bypass.document.revision + 1
     );
+}
+
+#[tokio::test]
+async fn the_planned_event_keeps_agent_origin_outside_the_version_one_plan() {
+    let root = tempfile::tempdir().unwrap();
+    let mut events = Vec::new();
+    for marked in [false, true] {
+        let path = root.path().join(format!("origin-{marked}.sqlite3"));
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let receipt = store
+            .append_agent_spawn_plan_resolving_provider_defaults(
+                spawn_draft("same"),
+                OperationEventIdV1::new("event-same").unwrap(),
+                9,
+                marked,
+                Ok,
+            )
+            .await
+            .unwrap();
+        if !marked {
+            // Reopen a plan made before the column existed.
+            for statement in [
+                "ALTER TABLE agent_spawn_events DROP COLUMN started_by_agent",
+                "UPDATE store_metadata SET schema_version = 112",
+            ] {
+                sqlx::query(statement).execute(&store.pool).await.unwrap();
+            }
+        }
+        store.close().await;
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        let row = sqlx::query(
+            "SELECT started_by_agent, body_json FROM agent_spawn_events WHERE operation_id = ?1 AND sequence = 1",
+        )
+        .bind(receipt.operation_id.as_str())
+        .fetch_one(&reopened.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row.get::<Option<i64>, _>("started_by_agent"),
+            marked.then_some(1)
+        );
+        assert_eq!(
+            reopened
+                .agent_spawn_started_by_agent(&receipt.operation_id)
+                .await
+                .unwrap(),
+            marked
+        );
+        events.push(row.get::<String, _>("body_json"));
+        let body: dure_app::AgentSpawnJournalEventBodyV1 =
+            serde_json::from_str(row.get("body_json")).unwrap();
+        assert_eq!(
+            body,
+            dure_app::AgentSpawnJournalEventBodyV1::Planned {
+                plan: Box::new(receipt.plan.clone())
+            }
+        );
+        assert_eq!(
+            reopened
+                .agent_spawn_receipt(&receipt.operation_id)
+                .await
+                .unwrap(),
+            Some(receipt)
+        );
+    }
+    // The old strict reader verifies both the field set and the plan token.
+    assert_eq!(events[0], events[1]);
 }
 
 /// A Run launches with the features its plan resolved, however often its
@@ -530,6 +599,7 @@ async fn launch_features_are_frozen_beside_the_spawn_plan() {
             spawn_draft("before-on"),
             OperationEventIdV1::new("event-before-on").unwrap(),
             9,
+            false,
             Ok,
         )
         .await
@@ -543,6 +613,7 @@ async fn launch_features_are_frozen_beside_the_spawn_plan() {
             spawn_draft("while-on"),
             OperationEventIdV1::new("event-while-on").unwrap(),
             11,
+            false,
             Ok,
         )
         .await
@@ -579,6 +650,7 @@ async fn provider_admission_failure_rolls_back_the_atomic_spawn_plan() {
             spawn_draft("rejected"),
             OperationEventIdV1::new("event-rejected").unwrap(),
             10,
+            true,
             |_| {
                 Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
                     code: "agent_spawn_provider_unavailable",
@@ -618,6 +690,7 @@ async fn a_busy_spawn_plan_waits_for_the_writer_and_admits_once() {
         spawn_draft("busy"),
         OperationEventIdV1::new("event-busy").unwrap(),
         10,
+        false,
         |plan| {
             admissions += 1;
             Ok(plan)

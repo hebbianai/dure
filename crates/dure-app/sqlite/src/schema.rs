@@ -2269,6 +2269,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_consents::CREATE_PROMPT_PAUSE,
     crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
     crate::agent_spawn::ADD_LAUNCH_FEATURES,
+    crate::agent_spawn::ADD_STARTED_BY_AGENT,
     crate::client_link_consents::CREATE_CLIENT,
     crate::client_link_delivery::CREATE_ALL[0],
     crate::client_link_delivery::CREATE_ALL[1],
@@ -4293,6 +4294,24 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     112,
                     &[crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES],
                     "migrate_v111_to_v112",
+                )
+                .await?;
+            }
+            112 => {
+                let statements =
+                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
+                        Vec::new()
+                    } else {
+                        vec![crate::agent_spawn::ADD_STARTED_BY_AGENT]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    112,
+                    113,
+                    &statements,
+                    "migrate_v112_to_v113",
                 )
                 .await?;
             }

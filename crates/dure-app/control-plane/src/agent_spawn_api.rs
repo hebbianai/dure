@@ -161,6 +161,12 @@ enum WorktreeBaseReconciliation {
     ServiceResolved,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct StartIdentity<'a> {
+    pub nonce: &'a str,
+    pub started_by_agent: bool,
+}
+
 struct PreviewInput<'a> {
     backend_id: &'a str,
     backend_generation: &'a str,
@@ -168,7 +174,7 @@ struct PreviewInput<'a> {
     request: AgentSpawnPreviewIntentV1,
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
-    nonce: Option<&'a str>,
+    start: Option<StartIdentity<'a>>,
 }
 
 pub(crate) fn runtime_kind_id() -> RuntimeKindIdV1 {
@@ -231,7 +237,7 @@ pub(crate) async fn preview(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
-            nonce: None,
+            start: None,
         },
     )
     .await
@@ -256,7 +262,7 @@ pub(crate) async fn preview_with_service_resolved_base(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
-            nonce: None,
+            start: None,
         },
     )
     .await
@@ -271,9 +277,9 @@ pub(crate) async fn preview_for_start(
     project: ProjectProjection,
     request: AgentSpawnPreviewIntentV1,
     recorded_at_ms: i64,
-    identity: (&str, bool),
+    identity: (StartIdentity<'_>, bool),
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
-    let (nonce, service_resolved_base) = identity;
+    let (start, service_resolved_base) = identity;
     preview_inner(
         store,
         agent_providers,
@@ -283,7 +289,7 @@ pub(crate) async fn preview_for_start(
             project,
             request,
             recorded_at_ms,
-            nonce: Some(nonce),
+            start: Some(start),
             worktree_base_reconciliation: if service_resolved_base {
                 WorktreeBaseReconciliation::ServiceResolved
             } else {
@@ -306,7 +312,7 @@ async fn preview_inner(
         request,
         worktree_base_reconciliation,
         recorded_at_ms,
-        nonce,
+        start,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
     let runtime = spawn_runtime_plan();
@@ -342,7 +348,7 @@ async fn preview_inner(
         );
     }
 
-    let nonce = nonce.map(str::to_owned).map_or_else(random_nonce, Ok)?;
+    let nonce = start.map_or_else(random_nonce, |start| Ok(start.nonce.to_owned()))?;
     let draft = build_intent_draft(
         authority.clone(),
         request.clone(),
@@ -370,6 +376,7 @@ async fn preview_inner(
             draft,
             event_id,
             recorded_at_ms,
+            start.is_some_and(|start| start.started_by_agent),
             |plan| {
                 if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
                     return Ok(plan);

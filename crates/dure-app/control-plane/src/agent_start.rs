@@ -23,6 +23,7 @@ use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 pub(crate) const OPERATION: &str = "agent_spawn.start";
 pub(crate) const SUGGEST_NAME: &str = "agent_spawn.suggest_name";
 pub(crate) const CAPABILITY: &str = "agent_spawn.start.v1";
+const AGENT_ORIGIN: &str = "agent_spawn.started_by_agent.v1";
 
 mod attachments;
 mod cloud_choice;
@@ -56,11 +57,17 @@ struct Start {
     /// so a start that goes on once a person trusted its folder is theirs.
     #[serde(default)]
     unattended: bool,
+    /// An order can have no return address, even by choice (--no-parent).
+    #[serde(default)]
+    started_by_agent: bool,
     #[serde(flatten)]
     launch: Map<String, Value>,
 }
 
 pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
+    if body.get("startedByAgent").is_some() && !capabilities.iter().any(|cap| cap == AGENT_ORIGIN) {
+        return false;
+    }
     if body["providerId"] == "auto"
         && !capabilities
             .iter()
@@ -249,6 +256,8 @@ pub(crate) async fn start(
 ) -> Result<Value, BackendDispatchError> {
     let incoming: Start = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
     if incoming.schema_version != 1
+        || (body.get("startedByAgent").is_some()
+            && (!incoming.started_by_agent || matches!(source, Source::Phone)))
         || !crate::valid_token(&incoming.idempotency_key)
         || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
         || (body["providerId"] == "auto"
@@ -372,11 +381,15 @@ pub(crate) async fn start(
     if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
     }
+    let identity = crate::agent_spawn_api::StartIdentity {
+        nonce: &nonce,
+        started_by_agent: incoming.started_by_agent,
+    };
     let mut planned = match crate::agent_spawn_preview::preview_agent_spawn_at(
         state,
         authority,
         &preview,
-        Some((project, &nonce, !resolved.owned)),
+        Some((project, identity, !resolved.owned)),
     )
     .await
     {
@@ -550,6 +563,10 @@ pub(crate) fn account_label<'a>(
         .map_or(reference_id, |name| name.name.as_str())
 }
 
+/// The first plan owns the origin. A retry from an older command cannot
+/// erase it, and a newer command cannot reclassify an earlier personal start.
+/// Without the flag, keep the original rules for independently updated clients.
+///
 /// Only an agent on another computer sends a parent client, in any place.
 /// A local parent agent can also mean a person chose "Reports to". The phone
 /// has its own entry point and desktop sends only Folder or NoProject. Keep
@@ -566,7 +583,13 @@ async fn started_by_agent(
     place: &Place,
 ) -> Result<bool, BackendDispatchError> {
     let request = &receipt.plan.request;
-    if request.parent_client.is_some() {
+    if request.parent_client.is_some()
+        || state
+            .store
+            .agent_spawn_started_by_agent(&receipt.operation_id)
+            .await
+            .map_err(crate::agent_spawn_support::store_error)?
+    {
         return Ok(true);
     }
     Ok(matches!(source, Source::DesktopOrCli)

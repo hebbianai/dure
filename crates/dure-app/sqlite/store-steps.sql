@@ -2551,3 +2551,6 @@ CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
     outcome_id TEXT PRIMARY KEY NOT NULL,
     message_id TEXT NOT NULL
 );
+
+-- step 112 -> 113 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN started_by_agent INTEGER;

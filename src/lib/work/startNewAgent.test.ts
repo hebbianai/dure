@@ -689,6 +689,8 @@ describe("New's shared start adapter", () => {
 		expect(start?.[1].place).toEqual(place);
 		expect(preview?.[1]).not.toHaveProperty("parentClient");
 		expect(start?.[1]).not.toHaveProperty("parentClient");
+		expect(preview?.[1]).not.toHaveProperty("startedByAgent");
+		expect(start?.[1]).not.toHaveProperty("startedByAgent");
 	});
 	it("passes an exact folder and explicit parent and never derives a branch from the name", async () => {
 		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];

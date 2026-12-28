@@ -78,38 +78,71 @@ describe("a Run on a remote backend records the agent of this computer that star
 describe("dure run warns the caller before starting a worker it cannot hear from", () => {
   const chat = { DURE_AGENT_ID: CLIENT.agentId, ...CALLER_ENV };
   const terminal = { id: CLIENT.agentId, runtimeBinding: { source: "local", hostId: "local", ...SESSION } };
+  const origin = "agent_spawn.started_by_agent.v1";
 
   async function start({ environment = chat, agents = [], noParent, client = CLIENT, recorded = CLIENT,
-    messages = true, capabilities = [CLIENT_OUTBOX_CAPABILITY] } = {}) {
-    const target = backend({ capabilities: ["agent_spawn.start.v1", ...capabilities] });
+    messages = true, kind, selector, workspaceId, capabilities = [CLIENT_OUTBOX_CAPABILITY] } = {}) {
+    const target = backend({ kind, capabilities: ["agent_spawn.start.v1", ...capabilities] });
     const identify = vi.fn(async () => client);
-    const { parent, source } = await resolveRunParentAcrossBackends({
-      environment, backend: target, registry: { state: "available", agents }, noParent,
+    const { parent, source, startedByAgent } = await resolveRunParentAcrossBackends({
+      environment, backend: target, registry: { state: "available", agents }, noParent, selector, workspaceId,
     }, { identify, callerBackend: async () => null });
     const order = [];
     const bodies = [];
-    const requestBackend = async (_profile, { operation, body }) => {
+    const required = [];
+    const requestBackend = async (_profile, { operation, body, requiredCapabilities }) => {
       expect(operation).toBe("agent_spawn.start");
+      required.push(requiredCapabilities);
       order.push(body.prepareOnly ? "prepare" : "start");
       bodies.push(body);
       const receipt = body.prepareOnly ? canonicalNativeReceipt() : succeededNativeReceipt();
       receipt.plan.request.agentNameSupplied = true;
       if (body.parentClient) receipt.plan.request.parentClient = body.parentClient;
+      if (body.parent) receipt.plan.request.parent = body.parent;
       return {
         backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 },
           capabilities: target.profile.expected.capabilities, observedAtMs: Date.now() },
         result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo/dure" },
-          conversation: body.prepareOnly || body.parentClient ? null : { conversation: "personal-start", seq: 1 } },
+          conversation: body.prepareOnly || body.parentClient || body.startedByAgent ? null : { conversation: "personal-start", seq: 1 } },
       };
     };
     const { report } = await collectAgentRun({
       ...request(), newAgent: true, agentNameSupplied: true, prompt: "never serialize this prompt",
-      backend: target, requestBackend, parent, parentSource: source, warn: (line) => order.push(line),
+      backend: target, requestBackend, parent, parentSource: source, startedByAgent, warn: (line) => order.push(line),
       recordRun: async () => recorded, messagesFrom: async () => messages, introduce: async () => CLIENT,
     });
     expect(report.receipt?.state, JSON.stringify(report.error)).toBe("succeeded");
-    return { bodies, order, report, identify };
+    return { bodies, order, report, identify, required };
   }
+
+  it.each([
+    ["a Chat agent with a client", {}],
+    ["a remote start without a link", { client: null }],
+    ["--no-parent inside Chat", { noParent: true }],
+    ["--no-parent inside a terminal agent", { environment: CALLER_ENV, agents: [terminal], noParent: true }],
+    ["a local terminal agent", { environment: CALLER_ENV, agents: [terminal], kind: "local" }],
+    ["an agent naming another parent", { selector: "agent-coordinator", agents: [terminal], kind: "local" }],
+  ])("marks both requests independently of the parent for %s", async (_why, options) => {
+    const { bodies, required, report } = await start({ ...options,
+      capabilities: [origin, CLIENT_OUTBOX_CAPABILITY, "agent_spawn.parent_link.v1"] });
+    expect(bodies.map((body) => body.startedByAgent)).toEqual([true, true]);
+    for (const caps of required) expect(caps).toContain(origin);
+    expect(report.receipt.plan.request).not.toHaveProperty("startedByAgent");
+    if (options.noParent || options.client === null) {
+      for (const body of bodies) expect(body.parentClient ?? body.parent ?? body.parentClaim ?? body.parentAgent).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["an older backend", { capabilities: [CLIENT_OUTBOX_CAPABILITY] }],
+    ["a person's own terminal", { kind: "local", environment: CALLER_ENV }],
+    ["a person's unattended script", { environment: {} }],
+    ["a person naming a parent", { kind: "local", environment: {}, selector: terminal.id, agents: [terminal] }],
+  ])("omits the origin and capability for %s", async (_why, options) => {
+    const { bodies, required } = await start({ capabilities: [origin, "agent_spawn.parent_link.v1"], ...options });
+    for (const body of bodies) expect(body).not.toHaveProperty("startedByAgent");
+    for (const caps of required) expect(caps).not.toContain(origin);
+  });
 
   it("sends the Chat agent through both starts, ahead of the runtime Session", async () => {
     const { order, bodies, identify, report } = await start();

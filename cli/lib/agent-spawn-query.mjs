@@ -1234,7 +1234,7 @@ export async function collectAgentSpawnQuery({
   action,
   newAgent = false,
   implicitProject = false,
-  accountChoice, unattended = false,
+  accountChoice, unattended = false, startedByAgent,
   projectId,
   projectPath,
   providerId,
@@ -1334,11 +1334,11 @@ export async function collectAgentSpawnQuery({
     (detail) => spawnFailureDetail(detail, request));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
-  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended) : {};
+  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended, startedByAgent) : {};
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts
-    ? startRequest(request, { prompt, implicitProject, accountChoice: choice, unattended,
+    ? startRequest(request, { prompt, implicitProject, accountChoice: choice, unattended, required,
         name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" })
     : action === "status"
       ? { schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION, ...(operationId !== undefined ? { operationId } : { idempotencyKey }) }

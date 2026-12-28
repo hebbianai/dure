@@ -143,6 +143,11 @@ pub(super) async fn start(
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
     wire.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];
+    if body.get("startedByAgent").is_some() {
+        wire.expected
+            .required_capabilities
+            .push("agent_spawn.started_by_agent.v1".into());
+    }
     wire.body = body;
     dispatch(state, &wire).await
 }
@@ -846,6 +851,26 @@ fn client_note(key: &str, place: Value) -> Value {
         "clientId":super::client_outbox_tests::COMPUTER,"agentId":"agent-on-the-computer"
     });
     request
+}
+
+#[tokio::test]
+async fn an_agent_origin_requires_its_capability_and_only_accepts_true() {
+    assert!(control_plane_capabilities().contains(&"agent_spawn.started_by_agent.v1".to_string()));
+    let (root, state, launcher, _) = backend().await;
+    let mut body = cli_note("origin", &root);
+    body["startedByAgent"] = json!(true);
+    assert!(!agent_start::supported(
+        &body,
+        &[agent_start::CAPABILITY.into()]
+    ));
+    for invalid in [json!(false), Value::Null, json!("agent")] {
+        body["startedByAgent"] = invalid;
+        assert_eq!(
+            start(&state, body.clone()).await.unwrap_err().code,
+            "agent_spawn_request_invalid"
+        );
+    }
+    assert!(launcher.requests().is_empty());
 }
 
 #[tokio::test]

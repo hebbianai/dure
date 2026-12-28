@@ -1,4 +1,5 @@
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { acceptsAgentOrigin } from "./agent-start-query.mjs";
 import { recordedLocalBackend, requestWithin } from "./backend-query-context.mjs";
 import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -215,13 +216,21 @@ export async function resolveRunParentAcrossBackends(options, {
       ...(requestBackend ? { requestBackend } : {}),
     });
   const resolved = resolveRunParent({ ...withSession, registry });
-  if (resolved.parent !== undefined || options.backend?.error || options.selector !== undefined) return resolved;
+  if (options.backend?.error) return resolved;
   const { backend, environment = process.env } = options;
-  const client = !options.noParent && await callerAsClient(backend, { environment, identify });
-  if (client) return { parent: client, source: "caller_client" };
-
+  const client = !resolved.parent && !options.noParent && await callerAsClient(backend, { environment, identify });
+  const link = client ? { parent: client, source: "caller_client" } : resolved;
+  const acceptsOrigin = acceptsAgentOrigin(backend?.profile);
+  if (link.parent && !acceptsOrigin) return link;
+  // --parent can name someone else. Only the calling environment and this
+  // computer's evidence about it say who placed the order.
   const caller = callerClaim(environment);
-  const known = caller?.agentId || (caller?.session &&
+  const known = client || caller?.agentId || (caller?.session &&
     await terminalAgent(caller.session, registry, callerBackend, requestBackend));
-  return known ? { parent: undefined, source: "unlinked_agent" } : resolved;
+  if (!known) return link;
+  return {
+    ...link,
+    ...(!link.parent ? { source: "unlinked_agent" } : {}),
+    ...(acceptsOrigin ? { startedByAgent: true } : {}),
+  };
 }
