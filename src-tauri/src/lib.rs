@@ -2619,6 +2619,7 @@ pub fn run() {
             dropped_files::save_received_copy,
             dropped_files::save_temp_files,
             dropped_files::save_received_file,
+            dropped_files::open_received_video,
             dropped_files::save_files_to_directory,
             dropped_files::ssh_upload_files_to_directory,
             dropped_files::ssh_upload_files_to_temp_directory,

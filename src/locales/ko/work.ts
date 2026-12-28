@@ -287,6 +287,8 @@ export const work: Record<string, string> = {
 	"work.side.files.links": "링크",
 	"work.side.files.goToMessage": "메시지로 이동",
 	"work.side.files.open": "열기",
+	"work.side.files.openWindow": "새 창에서 열기",
+	"work.side.files.cannotPlay": "여기서 재생할 수 없습니다.",
 	"work.side.files.previewFailed": "이 파일을 미리 볼 수 없습니다.",
 	"work.side.team.waitsForYou": "확인을 기다림",
 	"work.side.team.inProgress": "진행 중",

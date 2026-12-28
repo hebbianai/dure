@@ -400,6 +400,8 @@ function defaultReadAttachment(
 
 describe("WorkSideFiles", () => {
 	beforeEach(() => {
+		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 		mocks.openExternalUrl.mockReset();
 		mocks.readAttachment.mockReset().mockImplementation(defaultReadAttachment);
 		mocks.readAttachmentHead.mockReset().mockImplementation(defaultReadHead);
@@ -435,6 +437,7 @@ describe("WorkSideFiles", () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		cleanup();
+		vi.restoreAllMocks();
 		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
 		useChannelsView.setState({ messageJump: null });
 	});
@@ -575,12 +578,15 @@ describe("WorkSideFiles", () => {
 		const streamVideo = vi.fn(async () => ({ src: "dure-media://localhost/test", release }));
 		const source = buildSource([clip]);
 		source.actions.streamVideo = streamVideo;
-		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 		const view = render(preview(source, clip));
 		const video = await screen.findByLabelText<HTMLVideoElement>(clip.name);
 		expect(video.controls).toBe(true);
 		expect(video.autoplay).toBe(false);
+		fireEvent.loadedMetadata(video);
+		expect(video.muted).toBe(false);
+		video.muted = true;
+		fireEvent.play(video);
+		expect(video.muted).toBe(true);
 		expect(video.getAttribute("src")).toBe("dure-media://localhost/test");
 		expect(streamVideo).toHaveBeenCalledWith(CONV_KEY, clip, 2);
 		view.rerender(preview(source, clip));
@@ -598,19 +604,29 @@ describe("WorkSideFiles", () => {
 		const release = vi.fn();
 		const source = buildSource([clip]);
 		source.actions.streamVideo = async () => ({ src: "dure-media://localhost/test", release });
-		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 		const open = vi.spyOn(source.actions, "openAttachment");
 		render(preview(source, clip));
-		fireEvent.error(await screen.findByLabelText(clip.name));
+		const video = await screen.findByLabelText(clip.name);
+		fireEvent.play(video);
+		fireEvent.error(video);
+		expect(screen.getByText(t("work.side.files.cannotPlay"))).toBeTruthy();
 		expect(screen.queryByLabelText(clip.name)).toBeNull();
 		expect(release).toHaveBeenCalledTimes(1);
 		expect(screen.getByRole("button", { name: t("work.side.files.goToMessage") })).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: t("work.side.files.open") }));
+		fireEvent.click(screen.getByRole("button", { name: t("work.side.files.openWindow") }));
 		expect(mocks.openAttachment).toHaveBeenCalledTimes(1);
 		await waitFor(() => expect(screen.getByRole("button", { name: t("panels.fileViewer.openInDefaultApp") }).hasAttribute("disabled")).toBe(false));
 		fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.openInDefaultApp") }));
 		expect(open).toHaveBeenLastCalledWith(CONV_KEY, clip, 2, "default");
+	});
+
+	it("shows ordinary file details without a playback warning when the header is not MP4", async () => {
+		const source = buildSource([clip]);
+		source.actions.streamVideo = async () => { throw new Error("not a video"); };
+		render(preview(source, clip));
+		await waitFor(() => expect(screen.getAllByText(clip.name)).toHaveLength(2));
+		expect(screen.queryByText(t("work.side.files.cannotPlay"))).toBeNull();
+		expect(mocks.openAttachment).not.toHaveBeenCalled();
 	});
 
 	it("releases a late stream after the tab is closed and never reads a video in the list", async () => {

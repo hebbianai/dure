@@ -302,7 +302,7 @@ pub(crate) fn serve_ranges(
                 end - start + 1,
             )
         }
-        RangeRequest::Whole if len > max_whole => {
+        RangeRequest::Whole if *method != Method::HEAD && len > max_whole => {
             return empty(StatusCode::PAYLOAD_TOO_LARGE);
         }
         RangeRequest::Whole => (response.status(StatusCode::OK), 0, len),

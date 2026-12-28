@@ -400,7 +400,9 @@ export function channelsActions(
 			streamVideo(conversationOf(key).conversation, attachment, seq)),
 		openAttachment: async (key, attachment, seq, target) => {
 			if (!files) throw new Error("team_files_unsupported");
-			await files.show(attachment, await readFile(key, attachment, seq), target);
+			const bytes = await readFile(key, attachment, seq);
+			if (target) await files.show(attachment, bytes, target);
+			else await files.show(attachment, bytes);
 		},
 		createChannel: async (organization, channel) => {
 			const outcome = await store.send(organization, { do: "create_channel", ...channel });

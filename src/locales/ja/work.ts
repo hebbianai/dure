@@ -287,6 +287,8 @@ export const work: Record<string, string> = {
 	"work.side.files.links": "リンク",
 	"work.side.files.goToMessage": "メッセージへ移動",
 	"work.side.files.open": "開く",
+	"work.side.files.openWindow": "別のウィンドウで開く",
+	"work.side.files.cannotPlay": "ここでは再生できません。",
 	"work.side.files.previewFailed": "このファイルをプレビューできませんでした。",
 	"work.side.team.waitsForYou": "確認待ち",
 	"work.side.team.inProgress": "進行中",

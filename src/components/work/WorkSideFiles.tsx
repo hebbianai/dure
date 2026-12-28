@@ -6,7 +6,7 @@ import {
 	GitPullRequest,
 	Image as ImageIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TextViewerBody } from "@/components/agents/chat/MessagePictures";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { VideoViewerBody } from "@/components/files/VideoViewerBody";
@@ -411,8 +411,8 @@ function FilePreviewPane({
 					disabled={opening}
 					onClick={() => void open()}
 				>
-					<ExternalLink aria-hidden="true" className="size-3.5" />
-					{t("work.side.files.open")}
+					{!isVideo && <ExternalLink aria-hidden="true" className="size-3.5" />}
+					{isVideo ? t("work.side.files.openWindow") : t("work.side.files.open")}
 				</Button>
 				{isVideo && (
 					<Button
@@ -422,6 +422,7 @@ function FilePreviewPane({
 						disabled={opening}
 						onClick={() => void open("default")}
 					>
+						<ExternalLink aria-hidden="true" className="size-3.5" />
 						{t("panels.fileViewer.openInDefaultApp")}
 					</Button>
 				)}
@@ -468,7 +469,7 @@ function FilePreviewPane({
 	);
 }
 
-function FileDetails({ attachment }: { attachment: TeamAttachment }) {
+function FileDetails({ attachment, failed }: { attachment: TeamAttachment; failed?: boolean }) {
 	return (
 		<div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
 			<FileText
@@ -481,6 +482,7 @@ function FileDetails({ attachment }: { attachment: TeamAttachment }) {
 			<p className="m-0 text-meta text-muted-foreground tabular-nums">
 				{fileDetail(attachment)}
 			</p>
+			{failed && <p role="status" className="text-meta text-muted-foreground">{t("work.side.files.cannotPlay")}</p>}
 		</div>
 	);
 }
@@ -492,6 +494,7 @@ function VideoAttachment({ stream, target }: {
 	const { conversation, attachment, seq } = target;
 	const [player, setPlayer] = useState<AttachmentStream>();
 	const [failed, setFailed] = useState(false);
+	const played = useRef(false);
 	useEffect(() => {
 		if (failed) return;
 		let closed = false;
@@ -510,11 +513,16 @@ function VideoAttachment({ stream, target }: {
 		};
 	}, [stream, conversation, attachment, seq, failed]);
 
-	if (failed) return <FileDetails attachment={attachment} />;
+	if (failed) return <FileDetails attachment={attachment} failed={played.current} />;
 	return (
 		<div className="flex min-h-0 flex-1 flex-col items-center justify-center p-4">
 			{player ? (
-				<VideoViewerBody src={player.src} name={attachment.name} onError={() => setFailed(true)} />
+				<VideoViewerBody
+					src={player.src}
+					name={attachment.name}
+					onPlay={() => { played.current = true; }}
+					onError={() => setFailed(true)}
+				/>
 			) : (
 				<DureLoader size={14} label={t("work.conversation.reading")} />
 			)}

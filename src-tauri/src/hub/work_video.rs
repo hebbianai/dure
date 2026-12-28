@@ -241,6 +241,12 @@ mod tests {
             response.headers()["content-range"],
             "bytes 4096-135167/1700000"
         );
+        let head = Request::head("/token").body(vec![]).unwrap();
+        let metadata = serve_ranges(&head, size, "video/mp4", limit, limit, |_, _| panic!());
+        assert_eq!(metadata.status(), StatusCode::OK);
+        assert_eq!(metadata.headers()["content-length"], "1700000");
+        assert_eq!(metadata.headers()["accept-ranges"], "bytes");
+        assert!(metadata.body().is_empty());
         let whole = Request::get("/token").body(vec![]).unwrap();
         assert_eq!(
             serve_ranges(&whole, size, "video/mp4", limit, limit, |_, _| panic!()).status(),
