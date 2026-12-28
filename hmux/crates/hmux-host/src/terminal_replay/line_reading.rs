@@ -957,7 +957,9 @@ impl super::TerminalReplay {
         // Before startNewSession the status has an empty model field.
         // The compact layout pads it up to the right-hand separator.
         // With the status off the composer has a blank spacer instead.
-        if let Some(status) = bar.strip_prefix(" ─ ") {
+        let mut voice_off = false;
+        let status = bar.strip_prefix(" ─ ");
+        if let Some(status) = status {
             let mut fields = status.split(" │ ");
             let first = fields.next()?;
             if first.starts_with(['⚡', '🔋']) && first.ends_with('%') {
@@ -966,6 +968,34 @@ impl super::TerminalReplay {
             let model = fields.next()?.trim();
             if model.is_empty() || model.starts_with(['│', '─']) {
                 return None;
+            }
+            // useMainApp marks dictation as REC or STT. The same dots
+            // also mark focus and cache time, so match the whole field.
+            // appChrome omits voice entirely on narrow terminals.
+            for field in fields {
+                let label = field.split(" ─ ").next()?.trim_end();
+                match label.strip_suffix(" [tts]").unwrap_or(label) {
+                    "● REC" | "● KAYIT" | "● ЗАПИС" | "● تسجيل" | "● 录音" | "● 錄音" | "◉ STT"
+                    | "◉ 轉寫" | "◉ 转写" => return None,
+                    "voice off"
+                    | "stem af"
+                    | "الصوت معطّل"
+                    | "Sprache aus"
+                    | "voz desactivada"
+                    | "voix désactivée"
+                    | "guth as"
+                    | "hang ki"
+                    | "voce off"
+                    | "音声 オフ"
+                    | "음성 꺼짐"
+                    | "voz desativada"
+                    | "голос выкл"
+                    | "ses kapalı"
+                    | "голос вимк"
+                    | "語音已關"
+                    | "语音已关" => voice_off = true,
+                    _ => {}
+                }
             }
         } else if !above.trim().is_empty() {
             return None;
@@ -1005,13 +1035,16 @@ impl super::TerminalReplay {
                 line.pop();
             }
         }
-        if !visible {
-            return hermes_suggestion(&lines[0], styles.get(start..)?).then_some(Editor::Empty);
+        if !visible || (count == 1 && lines[0].is_empty()) {
+            let empty = if visible {
+                usize::from(column) == start && !paste_hint
+            } else {
+                hermes_suggestion(&lines[0], styles.get(start..)?, width, voice_off)
+            };
+            return (empty && (status.is_some() || self.hermes_session_started()))
+                .then_some(Editor::Empty);
         }
         let cursor = usize::from(column).checked_sub(start)?;
-        if count == 1 && lines[0].is_empty() {
-            return (cursor == 0 && !paste_hint).then_some(Editor::Empty);
-        }
         Some(Editor::Draft {
             width,
             lines,
@@ -1021,6 +1054,26 @@ impl super::TerminalReplay {
                 paste_hint,
             }),
         })
+    }
+
+    // With the status bar disabled, useMainApp sets OSC 0 to "Hermes"
+    // until session info supplies the model for OSC 2. Windows can use
+    // process.title instead. Only in the absence of that signal, give
+    // the first empty composer two seconds without another redraw.
+    fn hermes_session_started(&self) -> bool {
+        let Ok(frame) = self.terminal.viewport_metadata(self.terminal_event_id) else {
+            return false;
+        };
+        match frame.title.as_str() {
+            "Hermes" => false,
+            title if title.starts_with("✓ ") || title.starts_with("⏳ ") => true,
+            _ => {
+                self.fresh_agent_prompt_consumed
+                    || self
+                        .last_output_at
+                        .is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
+            }
+        }
     }
 
     // OpenClaude draws a nonbreaking space after the marker, a two-cell
@@ -1592,9 +1645,9 @@ impl super::TerminalReplay {
     }
 }
 
-// composerPromptText draws an optional profile ID and one skin glyph.
-// A second chevron typed by a person cannot make the first one a
-// profile. The "$" prompt belongs to Hermes shell mode.
+// PromptPrefix prints the profile and skin symbol in bold, then
+// a one-cell gap. A multi-part symbol may contain its own spaces.
+// Never absorb a question, a shell "$" or ordinary input into it.
 fn hermes_prefix(cells: &[RowCell], styles: &[ProjectedStyle]) -> Option<usize> {
     use RowCell::{Blank, Text, WideTail};
     let end = 1 + cells.get(1..)?.iter().position(|c| *c == Blank)?;
@@ -1608,24 +1661,66 @@ fn hermes_prefix(cells: &[RowCell], styles: &[ProjectedStyle]) -> Option<usize> 
     let Text { text, faint: false } = cells.get(marker)? else {
         return None;
     };
-    let gap = marker + 1 + usize::from(cells.get(marker + 1) == Some(&WideTail));
-    let bold = styles.get(marker)?.flags & 1 != 0;
-    (cells.get(gap)? == &Blank && text != "$" && (bold || text == "❯")).then_some(gap + 1)
+    if text == "$" {
+        return None;
+    }
+    let bold = |i: usize| styles.get(i).is_some_and(|style| style.flags & 1 != 0);
+    let mut gap = marker + 1 + usize::from(cells.get(marker + 1) == Some(&WideTail));
+    if bold(marker) {
+        while bold(gap) && (cells.get(gap) != Some(&Blank) || bold(gap + 1)) {
+            gap += 1;
+        }
+        let symbol = super::approval_dialog::text_of(&cells[marker..gap]);
+        if symbol.chars().count() > 1
+            && symbol.contains(|ch: char| ch.is_alphanumeric() || ch == '$')
+        {
+            return None;
+        }
+    } else if text != "❯" {
+        return None;
+    }
+    (cells.get(gap)? == &Blank).then_some(gap + 1)
 }
 
-// Hermes textInput.tsx uses a colored block for the first glyph of
-// a placeholder. Its background becomes the foreground of the rest.
-// Do not equate an arbitrary single-color draft with a muted hint.
-fn hermes_suggestion(cells: &[RowCell], styles: &[ProjectedStyle]) -> bool {
-    if cells.iter().all(|c| c.is_blank() || c.is_faint_text()) {
+// textInput draws a block in the hint color, then uses it for
+// the following text. composerHint draws streaming speech identically.
+// If the voice field or the color is missing, only a known hint from
+// Hermes v1.1.2 (composer.placeholders, interruptHint or Tab) counts.
+fn hermes_suggestion(
+    cells: &[RowCell],
+    styles: &[ProjectedStyle],
+    width: usize,
+    voice_off: bool,
+) -> bool {
+    if cells.is_empty() {
         return true;
     }
     let color = styles[0].background;
-    color != ProjectedColor::Default
-        && cells.iter().zip(styles).skip(1).all(|(cell, style)| {
-            cell.is_blank()
-                || (style.foreground == color && style.background == ProjectedColor::Default)
+    let styled = cells.iter().all(|c| c.is_blank() || c.is_faint_text())
+        || (color != ProjectedColor::Default
+            && cells.iter().zip(styles).skip(1).all(|(cell, style)| {
+                cell.is_blank()
+                    || (style.foreground == color && style.background == ProjectedColor::Default)
+            }));
+    if styled && voice_off {
+        return true;
+    }
+    if !styled
+        && styles.iter().take(cells.len()).any(|s| {
+            s.foreground != ProjectedColor::Default
+                || s.background != ProjectedColor::Default
+                || s.flags != 0
         })
+    {
+        return false;
+    }
+    let hint = super::approval_dialog::text_of(cells);
+    hint.ends_with("  ⇥ Tab")
+        || include_str!("hermes_hints.txt")
+            .lines()
+            .any(|known| known == hint)
+        || (hint == "Try \"how does the config loader"
+            && (hint.len().."Try \"how does the config loader work?\"".len()).contains(&width))
 }
 
 pub(super) struct HermesLayout {
