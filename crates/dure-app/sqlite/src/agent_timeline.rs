@@ -3348,13 +3348,15 @@ pub(crate) async fn prepare_continuation_on(
     connection: &mut SqliteConnection,
     request: &AgentContinueTurnRequestV1,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
-    prepare_continuation_with_goal_on(connection, request, None).await
+    prepare_continuation_with_body_on(connection, request, None).await
 }
 
-pub(crate) async fn prepare_continuation_with_goal_on(
+/// `body` is what the conversation shows for the input, when not the input
+/// itself as the person's message.
+pub(crate) async fn prepare_continuation_with_body_on(
     connection: &mut SqliteConnection,
     request: &AgentContinueTurnRequestV1,
-    goal: Option<&dure_app::AgentGoalRecordV1>,
+    body: Option<AgentTimelineItemBodyV1>,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
     let intent = &request.intent;
     // A replay observes its original effect even if that effect advanced the
@@ -3378,14 +3380,11 @@ pub(crate) async fn prepare_continuation_with_goal_on(
     {
         return Ok(None);
     }
-    match goal {
-        Some(goal) => {
-            record_goal_turn_intent_on(connection, intent, &goal.objective, goal.revision)
-                .await
-                .map(Some)
-        }
-        None => record_turn_intent_on(connection, intent).await.map(Some),
+    match body {
+        Some(body) => record_turn_intent_with_body_on(connection, intent, body).await,
+        None => record_turn_intent_on(connection, intent).await,
     }
+    .map(Some)
 }
 
 pub(crate) async fn automatic_turn_ready_on(
@@ -4457,8 +4456,13 @@ async fn read_on(
     )
     .await?;
     let active_turn = active_turn_for_session(connection, &binding).await?;
-    let latest_failure = latest_failure_on(connection, &binding).await?;
+    let mut latest_failure = latest_failure_on(connection, &binding).await?;
     let recovery = crate::agent_recovery::latest_on(connection, &binding).await?;
+    if let Some(failure) = &mut latest_failure {
+        failure.held_until_ms =
+            crate::agent_recovery::held_until_on(connection, &binding, failure, recovery.as_ref())
+                .await?;
+    }
     let goal = crate::agent_goals::read_on(connection, &binding.agent_id).await?;
     let queued_inputs =
         crate::agent_queue::pending_on(connection, &binding.interaction_session_id, 0).await?;
@@ -4571,6 +4575,7 @@ pub(crate) async fn latest_failure_on(
         created_at_ms: failure.item.created_at_ms,
         reason,
         user_input,
+        held_until_ms: None,
     }))
 }
 

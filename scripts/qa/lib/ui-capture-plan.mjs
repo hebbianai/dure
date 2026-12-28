@@ -71,6 +71,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "kept-values": {
+    page: "scripts/qa/kept-values.fixture.html",
+    viewport: { width: 760, height: 760 },
+    scenes: ["list", "list-ko", "left", "left-ko", "forgotten", "forgotten-ko"],
+    about: "Settings › Kept passwords and keys: two values, one that couldn't be removed, and after Forget",
+  },
   "markdown-svg": {
     ...markdownSvg,
     viewport: { width: 960, height: 840 },
@@ -171,6 +177,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow"],
     about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane",
+  },
+  "chat-goes-on": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["goes_on", "goes_on-narrow", "goes_on-ko", "goes_on-narrow-ko", "goes_on_unreached", "goes_on_soon", "goes_on_went", "failed_again"],
+    about: "A Chat whose turn a passing fault cut off: the wait with its two choices, in Korean and in a narrow pane, while the provider can't be reached, before the wait is set, after it went on, and once Dure gave up",
   },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -363,8 +375,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined"],
-    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
+    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

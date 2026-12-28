@@ -289,7 +289,10 @@ impl<'a> TableBuilder<'a> {
     ) -> Result<(Vec<TerminalCell>, u32), TerminalReplayError> {
         let mut cells = Vec::with_capacity(row.cells.len());
         let mut span = 0_u32;
-        for (column, cell) in row.cells.iter().enumerate() {
+        // The blank where a wide character didn't fit is no part of the line.
+        // With it, the row would reach into the next one.
+        let line_cells = row.cells.len() - usize::from(row.spacer_head);
+        for (column, cell) in row.cells[..line_cells].iter().enumerate() {
             let width = projected_cell_width(&row.cells, column);
             self.reduced |= cell.reduced;
             cells.push(TerminalCell {
@@ -470,6 +473,7 @@ mod tests {
         ProjectedRow {
             wraps: false,
             continues: false,
+            spacer_head: false,
             cells,
         }
     }
@@ -499,6 +503,7 @@ mod tests {
         let mut row = |text: &str, wraps, continues| ProjectedRow {
             wraps,
             continues,
+            spacer_head: false,
             cells: vec![source.cell(text, 1, ProjectedStyle::default(), "")],
         };
         let rows = vec![

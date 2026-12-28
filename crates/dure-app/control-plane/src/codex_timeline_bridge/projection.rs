@@ -5,7 +5,8 @@ use dure_app::{
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1,
     AgentTimelineStreamIdV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
+    MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -707,6 +708,56 @@ pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReason
     }
 }
 
+fn stream_broke(turn: &Value) -> bool {
+    turn.pointer("/error/message")
+        .and_then(Value::as_str)
+        .is_some_and(|words| words.starts_with("stream disconnected before completion"))
+}
+
+/// Why the turn failed, when that fault passes by itself, so that recovery can
+/// go on with the turn (#4529): Codex got no answer, or the provider answered
+/// with a server error or was overloaded.
+pub(super) fn passing_failure_cause(turn: &Value) -> Option<AgentTurnFailureCauseV1> {
+    if turn.get("status").and_then(Value::as_str) != Some("failed") {
+        return None;
+    }
+    let (error, status) = match turn.pointer("/error/codexErrorInfo")? {
+        Value::String(info) => match info.as_str() {
+            "serverOverloaded" => ("overloaded", None),
+            // Codex names an HTTP 500 so, and leaves its status out.
+            "internalServerError" => ("server_error", Some(500)),
+            // Codex 0.180 classifies a broken stream only while it still
+            // tries again. The turn it then gives up on says so in its words.
+            "other" if stream_broke(turn) => ("server_error", None),
+            _ => return None,
+        },
+        Value::Object(info) => {
+            let (kind, detail) = info.iter().next()?;
+            if !matches!(
+                kind.as_str(),
+                "httpConnectionFailed"
+                    | "responseStreamConnectionFailed"
+                    | "responseStreamDisconnected"
+                    | "responseTooManyFailedAttempts"
+            ) {
+                return None;
+            }
+            let status = detail.get("httpStatusCode").and_then(Value::as_u64);
+            (
+                "server_error",
+                status.and_then(|status| status.try_into().ok()),
+            )
+        }
+        _ => return None,
+    };
+    let cause = AgentTurnFailureCauseV1 {
+        error: Some(error.into()),
+        status,
+        required_runtime_version: None,
+    };
+    cause.passing().is_some().then_some(cause)
+}
+
 /// The reason a failed turn carries as its lifecycle detail; `None` for any
 /// other terminal status, so callers cannot attach a reason to a completed
 /// or interrupted turn.
@@ -1105,6 +1156,59 @@ mod turn_failure_reason_tests {
             Some(AgentTurnFailureReasonV1::ProviderError)
         );
         assert_eq!(codex_error_reason(&json!({ "message": "boom" })), None);
+    }
+
+    #[test]
+    fn only_a_fault_that_passes_keeps_its_cause() {
+        use dure_app::AgentPassingFaultCauseV1::{ConnectionLost, Overloaded, ServerError};
+        let http = |kind: &str, status: Value| json!({ kind: { "httpStatusCode": status } });
+        for (info, expected) in [
+            (
+                http("responseStreamDisconnected", Value::Null),
+                Some(ConnectionLost),
+            ),
+            (
+                http("httpConnectionFailed", Value::Null),
+                Some(ConnectionLost),
+            ),
+            (
+                http("responseTooManyFailedAttempts", json!(503)),
+                Some(ServerError),
+            ),
+            (json!("serverOverloaded"), Some(Overloaded)),
+            (json!("internalServerError"), Some(ServerError)),
+            (http("httpConnectionFailed", json!(403)), None),
+            (http("someFutureVariant", Value::Null), None),
+            (json!("badRequest"), None),
+            (json!("usageLimitExceeded"), None),
+        ] {
+            let cause =
+                passing_failure_cause(&failed(json!({ "message": "m", "codexErrorInfo": info })));
+            assert_eq!(cause.and_then(|cause| cause.passing()), expected, "{info}");
+        }
+        assert_eq!(
+            passing_failure_cause(&failed(json!({ "message": "m" }))),
+            None
+        );
+        // As Codex 0.180 ends a turn whose stream broke, and one the provider
+        // refused.
+        for (message, expected) in [
+            (
+                "stream disconnected before completion: Transport error: network error: error \
+                 decoding response body",
+                Some(ConnectionLost),
+            ),
+            ("{\"error\":{\"message\":\"bad\"}}", None),
+        ] {
+            let cause = passing_failure_cause(&failed(
+                json!({ "message": message, "codexErrorInfo": "other" }),
+            ));
+            assert_eq!(
+                cause.and_then(|cause| cause.passing()),
+                expected,
+                "{message}"
+            );
+        }
     }
 
     #[test]

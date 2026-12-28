@@ -720,8 +720,18 @@ impl WatchedRows {
                 presentation.terminal_dialog = None;
                 presentation.held_prompts = None;
                 presentation.activity_at = chat.activity_at_ms;
-                presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
-                if presentation.continues_at_ms.is_some()
+                // Its backend reports no error of a turn it repairs (#4529).
+                let fault_wait = recovery
+                    .fault_waits
+                    .get(&row.agent_id)
+                    .filter(|_| shows.display_state == row_state::RowState::Waiting);
+                presentation.continues_at_ms = match fault_wait {
+                    Some(wait) => wait.continues_at_ms,
+                    None => recovery.continues_at_ms.get(&row.agent_id).copied(),
+                };
+                presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
+                if fault_wait.is_none()
+                    && presentation.continues_at_ms.is_some()
                     && let Some((reason, account)) = recovery.held.get(&row.agent_id)
                 {
                     presentation.held_reason = Some(reason.clone());

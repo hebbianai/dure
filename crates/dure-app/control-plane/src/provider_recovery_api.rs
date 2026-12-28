@@ -546,7 +546,9 @@ pub(crate) async fn invoke(
                     json!({
                         "agentId": wait.agent_id,
                         "attemptId": wait.attempt_id,
-                        "cause": fault.as_ref().and_then(|fault| fault.cause),
+                        "cause": wait
+                            .fault_cause
+                            .or(fault.as_ref().and_then(|fault| fault.cause)),
                         "unreached": fault.is_some_and(|fault| fault.unreached),
                     })
                 })
