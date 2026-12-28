@@ -2,6 +2,7 @@ mod chat_limits;
 mod parent_account;
 mod passing_fault;
 mod provider_choice;
+mod provider_lookup;
 mod quota_group;
 mod recovery_group_identity;
 
@@ -62,6 +63,7 @@ struct RecoveryRuntime {
     store: Arc<SqliteDomainStore>,
     registry: Arc<AgentConversationRuntimeRegistry>,
     commands: Arc<RecoveryCommands>,
+    login_probe: StdMutex<Option<provider_lookup::Probe>>,
     stops: AtomicUsize,
     opens: AtomicUsize,
     attaches: AtomicUsize,
@@ -96,9 +98,26 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         &'a self,
         _: &'a ProviderIdV1,
         login: &'a AgentExecutionProfileV1,
-        _: std::time::Duration,
+        within: std::time::Duration,
     ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        if let Some(probe) = self.login_probe.lock().unwrap().clone() {
+            return Box::pin(async move { probe.confirm(within).await });
+        }
         Box::pin(async move { Ok(login.reference_id() != Some("unconfirmed")) })
+    }
+
+    fn login_catalog<'a>(
+        &'a self,
+        _: &'a ProviderIdV1,
+        _: &'a AgentExecutionProfileV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Vec<Value>>> {
+        if matches!(
+            *self.login_probe.lock().unwrap(),
+            Some(provider_lookup::Probe::SignedOut)
+        ) {
+            return Box::pin(async { Err(crate::codex_structured_connection::signed_out()) });
+        }
+        Box::pin(async { Ok(None) })
     }
 
     fn open(
@@ -427,6 +446,7 @@ fn run_chat(
         store: Arc::clone(&state.store),
         registry: Arc::clone(&registry),
         commands: Arc::new(RecoveryCommands::default()),
+        login_probe: StdMutex::default(),
         stops: AtomicUsize::new(0),
         opens: AtomicUsize::new(0),
         attaches: AtomicUsize::new(0),
