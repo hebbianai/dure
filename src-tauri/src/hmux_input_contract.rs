@@ -301,14 +301,21 @@ mod tests {
 
     #[test]
     fn provider_adapter_is_the_only_fresh_prompt_target_authority() {
-        assert_eq!(
-            provider_fresh_prompt_target(NativeProviderLaunch::Direct, "qwen-code"),
-            AgentProviderPromptTargetV1::LaunchArgument
-        );
-        assert_eq!(
-            provider_fresh_prompt_target(NativeProviderLaunch::Managed, "qwen-code"),
-            AgentProviderPromptTargetV1::ProviderEvent
-        );
+        for provider_id in ["qwen-code", "pi"] {
+            assert_eq!(
+                provider_fresh_prompt_target(NativeProviderLaunch::Direct, provider_id),
+                AgentProviderPromptTargetV1::LaunchArgument
+            );
+            // A managed launch on Windows has no hook that reports.
+            assert_eq!(
+                provider_fresh_prompt_target(NativeProviderLaunch::Managed, provider_id),
+                if cfg!(windows) {
+                    AgentProviderPromptTargetV1::LaunchArgument
+                } else {
+                    AgentProviderPromptTargetV1::ProviderEvent
+                }
+            );
+        }
         for launch in [NativeProviderLaunch::Managed, NativeProviderLaunch::Direct] {
             assert_eq!(
                 provider_fresh_prompt_target(launch, "codex"),
