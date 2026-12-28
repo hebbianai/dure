@@ -215,6 +215,28 @@ describe("sliding the Work drawer", () => {
 		}
 	});
 
+	it("ignores a tap on the invisible peek until the slide is cancelled", () => {
+		const { code, peek, close } = drawer();
+		move(code, "touchstart", 300, 0);
+		move(code, "touchmove", 170, 200);
+		peek.click();
+		expect(close).not.toHaveBeenCalled();
+		move(code, "touchcancel", 170, 210);
+		peek.click();
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("lets a closing drag start within a fractional pixel of the right edge", () => {
+		const { code, close } = drawer();
+		code.style.overflowX = "auto";
+		Object.defineProperties(code, { scrollWidth: { value: 400 }, clientWidth: { value: 200 } });
+		code.scrollLeft = 199.5;
+		move(code, "touchstart", 300, 0);
+		expect(move(code, "touchmove", 170, 200)).toBe(true);
+		move(code, "touchend", 170, 220);
+		expect(close).toHaveBeenCalledOnce();
+	});
+
 	it("lets a code scroller move left until it reaches its far end", () => {
 		const { code, close } = drawer();
 		code.style.overflowX = "scroll";

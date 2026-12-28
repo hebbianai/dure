@@ -12,7 +12,7 @@ import { element } from "./dom";
 import { t } from "./i18n";
 import { holdsConversation, type LastConversation } from "./lastConversation";
 import { type RemoteSession, sessionTitle } from "./sessions";
-import { swipeOpensList } from "./swipeToList";
+import { type SwipeAction, swipeOpensList } from "./swipeToList";
 import { type WorkList, workItems } from "./workList";
 
 /** The chat drawn under the list, as its screen names it, where one opens
@@ -34,7 +34,7 @@ export interface ConversationBehind {
 	/** A terminal may already have a chat mounted when the drawer opens. */
 	readonly terminal?: { readonly source: ReturnType<typeof hubSessionOrigin>; readonly session: RemoteSession };
 	/** Closes the list onto it. */
-	readonly open: () => void;
+	readonly open: SwipeAction;
 }
 
 /**
@@ -47,7 +47,10 @@ export function conversationBehind(
 	last: LastConversation | undefined,
 	said: readonly RecentSource[] | undefined,
 	rows: readonly UnifiedRow[],
-	ways: { readonly openTalk: (talk: RecentListRow) => void; readonly openSession: (source: UnifiedSource) => void },
+	ways: {
+		readonly openTalk: (talk: RecentListRow) => void | Promise<void>;
+		readonly openSession: (source: UnifiedSource) => void | Promise<void>;
+	},
 ): ConversationBehind | undefined {
 	if (!last) return undefined;
 	if ("talk" in last) {
@@ -102,7 +105,7 @@ export function waitingElsewhere(list: WorkList, open: LastConversation | undefi
 export function drawerParts(
 	page: HTMLElement,
 	name: string,
-	open: () => void,
+	open: SwipeAction,
 ): { readonly behind: HTMLElement; readonly peek: HTMLElement } {
 	const behind = element("div", "workspace__behind");
 	behind.inert = true;
@@ -112,20 +115,31 @@ export function drawerParts(
 	peek.type = "button";
 	peek.setAttribute("aria-label", t("work.peek", { name }));
 	peek.append(element("span", "workspace__peek-grip"));
-	peek.addEventListener("click", open);
+	peek.addEventListener("click", () => {
+		if (!peek.closest(".workspace--sliding")) void open();
+	});
 	return { behind, peek };
 }
 
-/** The sidebar has a box even on a phone so it can keep its scroll position. */
+// Match the two-column @media (min-width: 840px) in styles.css. The hidden
+// sidebar has a box on phones too, and jsdom doesn't lay out the stylesheet.
+const WIDE_WORKSPACE_PX = 840;
+
 export function wideWorkspace(): boolean {
-	return window.innerWidth >= 840;
+	return window.innerWidth >= WIDE_WORKSPACE_PX;
+}
+
+/** A redraw while a terminal attaches or detaches must keep the same endpoint. */
+export function holdDrawer(workspace: HTMLElement, closing: boolean): void {
+	workspace.classList.add("workspace--sliding", "workspace--settling");
+	workspace.style.setProperty("--work-offset", closing ? "-100%" : "100%");
 }
 
 /** Both screens translate the same detail layer. CSS adds the drawer's
  * starting position and limits travel to the width of the list. */
 export function swipeDrawer<E extends HTMLElement>(
 	surface: E,
-	change: (() => void) | undefined,
+	change: SwipeAction | undefined,
 	{ closing = false, available, lock, restore }: {
 		closing?: boolean;
 		available?: () => boolean;
@@ -137,7 +151,7 @@ export function swipeDrawer<E extends HTMLElement>(
 	return swipeOpensList(surface, change, {
 		closing,
 		enabled() {
-			return !wideWorkspace() && (available?.() ?? true);
+			return !wideWorkspace() && !surface.closest(".workspace--settling") && (available?.() ?? true);
 		},
 		lock() {
 			const host = surface.closest<HTMLElement>(".workspace");
@@ -154,20 +168,26 @@ export function swipeDrawer<E extends HTMLElement>(
 			const detail = workspace.querySelector<HTMLElement>(".workspace__detail")!;
 			// Flush the last move even if the lift arrived in the same frame.
 			void getComputedStyle(detail).transform;
-			workspace.classList.add("workspace--settling");
-			workspace.style.setProperty("--work-offset", commit ? (closing ? "-100%" : "100%") : "0px");
-			const done = (complete: boolean) => {
-				workspace.style.removeProperty("--work-offset");
-				workspace.classList.remove("workspace--sliding", "workspace--settling");
-				if (!workspace.isConnected) return;
-				if (complete && commit && !wideWorkspace()) commit();
-				else restore?.();
+			if (commit) holdDrawer(workspace, closing);
+			else {
+				workspace.classList.add("workspace--settling");
+				workspace.style.setProperty("--work-offset", "0px");
+			}
+			const done = async (complete: boolean) => {
+				try {
+					// A live terminal can keep this very screen mounted until detach resolves.
+					if (complete && commit && workspace.isConnected && !wideWorkspace()) await commit();
+				} finally {
+					workspace.style.removeProperty("--work-offset");
+					workspace.classList.remove("workspace--sliding", "workspace--settling");
+					if (workspace.isConnected) restore?.();
+				}
 			};
 			// No transition when already at the endpoint or motion is reduced.
 			const slide = detail.getAnimations?.().find((animation) =>
 				"transitionProperty" in animation && animation.transitionProperty === "transform");
 			if (slide) void slide.finished.then(() => done(true), () => done(false));
-			else done(true);
+			else void done(true);
 		},
 	});
 }

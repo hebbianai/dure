@@ -42,23 +42,25 @@ function ownsSideways(target: EventTarget | null, surface: HTMLElement, closing:
 		if (node.matches(CONTROLS)) return true;
 		const { overflowX } = getComputedStyle(node);
 		if (overflowX !== "auto" && overflowX !== "scroll") continue;
-		if (closing ? node.scrollLeft + node.clientWidth < node.scrollWidth : node.scrollLeft > 0) return true;
+		if (closing ? node.scrollLeft + node.clientWidth < node.scrollWidth - 1 : node.scrollLeft > 0) return true;
 	}
 	return false;
 }
+
+export type SwipeAction = () => void | Promise<void>;
 
 interface SwipeMotion {
 	readonly closing: boolean;
 	enabled(): boolean;
 	lock(): boolean;
 	move(dx: number): void;
-	settle(commit?: () => void): void;
+	settle(commit?: SwipeAction): void;
 }
 
 /** Bind only where Back leads to Work, or on the drawer that leads back
  * to the conversation. Navigation belongs to the completed settle. */
 export function swipeOpensList<E extends HTMLElement>(
-	surface: E, open: (() => void) | undefined, motion?: SwipeMotion,
+	surface: E, open: SwipeAction | undefined, motion?: SwipeMotion,
 ): E {
 	if (!open) return surface;
 	const closing = motion?.closing ?? false;
@@ -68,7 +70,7 @@ export function swipeOpensList<E extends HTMLElement>(
 	let last = { dx: 0, at: 0 };
 	let sample = last;
 
-	function finish(commit?: () => void) {
+	function finish(commit?: SwipeAction) {
 		start = undefined;
 		if (!locked) return;
 		locked = false;

@@ -694,14 +694,22 @@
     --work-start: var(--work-travel);
   }
 
-  /* Leave the conversation in place through an asynchronous reattach. */
-  .workspace--returning > .workspace__detail {
-    --work-start: 0px;
-  }
-
-  .workspace--returning > .workspace__peek,
   .workspace--sliding > .workspace__peek {
     opacity: 0;
+    pointer-events: none;
+  }
+
+  /* The session header explicitly accepts pointer events. Catch the next
+     touch above it and the list until navigation finishes. */
+  .workspace--settling {
+    touch-action: none;
+  }
+
+  .workspace--settling::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 4;
   }
 
   @media (prefers-reduced-motion: no-preference) {

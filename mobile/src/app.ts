@@ -8,6 +8,7 @@ import { showRemoval } from "./workFailedStart";
 import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
+import type { SwipeAction } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
@@ -138,7 +139,7 @@ import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, type ConversationBehind, conversationBehind, renderWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { behindKey, conversationBehind, holdDrawer, renderWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -695,8 +696,15 @@ export function startApp(root: HTMLElement): () => void {
   const keyboardHeight = createKeyboardHeightRecorder(document.documentElement);
   // What the last render showed, so the next knows what is new (#851).
   let motion: MotionLedger = EMPTY_LEDGER;
-  let swiped = false;
-  const afterSlide = (navigate: () => void) => () => { swiped = true; navigate(); };
+  let slideFrom: Screen | undefined;
+  const afterSlide = (navigate: SwipeAction) => async () => {
+    const from = state.screen;
+    slideFrom = from;
+    try { await navigate(); } finally {
+      // A superseded navigation can finish without changing screens.
+      if (slideFrom === from) { slideFrom = undefined; setState({}); }
+    }
+  };
   let state: State = {
     screen: { kind: "home" },
     settings: loadSettingsPreferences(),
@@ -753,7 +761,7 @@ export function startApp(root: HTMLElement): () => void {
   const reconnectLostTerminal = (signal?: Event) => {
     const screen = state.screen;
     const lost = state.terminalUnavailable;
-    if (disposed || screen.kind !== "terminal" || !lost?.connectionLost ||
+    if (disposed || slideFrom === screen || screen.kind !== "terminal" || !lost?.connectionLost ||
       lost.attachmentId !== screen.attached.terminal.attachment_id ||
       state.opening === screen.session.session_id ||
       document.visibilityState !== "visible" || !navigator.onLine) return;
@@ -1107,17 +1115,16 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Home controls are also reachable beside a terminal in a wide window. */
-  function leaveForHomeAction(action: () => void): void {
+  async function leaveForHomeAction(action: () => void): Promise<void> {
     const attachmentId = liveAttachment(state.screen);
     if (!attachmentId) { action(); return; }
     const from = state.screen;
     const detached = leaveTerminal(pendingHubAttach === sessionOpenGeneration ? undefined : attachmentId);
     const generation = sessionOpenGeneration;
-    void detached.then(() => {
-      // A newer selection keeps this screen until its attach resolves. Screen
-      // identity alone cannot protect that pending selection from a late leave.
-      if (!disposed && state.screen === from && sessionOpenGeneration === generation) action();
-    });
+    await detached;
+    // A newer selection keeps this screen until its attach resolves. Screen
+    // identity alone cannot protect that pending selection from a late leave.
+    if (!disposed && state.screen === from && sessionOpenGeneration === generation) action();
   }
 
   /**
@@ -1228,9 +1235,9 @@ export function startApp(root: HTMLElement): () => void {
       }
       const columns = renderWorkspace(renderCensus(), home, under, page);
       deferredListing = false;
-      if (swiped && state.opening) columns.workspace.classList.add("workspace--returning");
+      if (slideFrom === state.screen) holdDrawer(columns.workspace, home);
       if (under) swipeDrawer(columns.workspace, afterSlide(under.open), {
-        closing: true, restore: () => { if (deferredListing) publishHome({}, true, true); },
+        closing: true, available: () => !state.opening, restore: () => { if (deferredListing) publishHome({}, true, true); },
       });
       // Git sheets guard navigation while occupying only the detail column.
       columns.sidebar.inert = state.screen.kind === "source-control" &&
@@ -1514,9 +1521,9 @@ export function startApp(root: HTMLElement): () => void {
       nativeBack.bind(() => setState({ workSearch: undefined }));
     nativeBack.commit();
 
-    // The slide already brought the next screen in. A terminal may still be attaching.
-    motion = markEntrances(view, state.screen.kind, swiped ? { ...motion, screen: undefined } : motion);
-    if (!state.opening) swiped = false;
+    // Only the destination render consumes the slide, even if the source redraws first.
+    motion = markEntrances(view, state.screen.kind, slideFrom ? { ...motion, screen: undefined } : motion);
+    if (state.screen !== slideFrom) slideFrom = undefined;
 
     // The home list can be pulled to ask again. Bound here rather than inside
     // the view because it is a gesture on a node the view does not own after it
@@ -2015,14 +2022,12 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  function behind(): ConversationBehind | undefined {
-    return conversationBehind(state.lastConversation, homeListing().said, listedRows(), { openTalk, openSession: actionsOpenSession });
-  }
+  const behind = () => conversationBehind(state.lastConversation, homeListing().said, listedRows(), { openTalk, openSession: actionsOpenSession });
 
   /** A back to Work counts what waits elsewhere. An open tray owns the gesture. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
   const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
-  const swipeToList = (to: Screen, back: () => void) => toList(to) ? afterSlide(back) : undefined;
+  const swipeToList = (to: Screen, back: SwipeAction) => toList(to) ? afterSlide(back) : undefined;
 
   /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
    * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
@@ -2434,8 +2439,8 @@ export function startApp(root: HTMLElement): () => void {
   });
 
   /** A terminal opened from a conversation returns there. List actions return to Work. */
-  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open", returnTo: Screen = { kind: "sessions" }): void {
-    void openSession(sessionOrigin(source), source.session, returnTo, intent);
+  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open", returnTo: Screen = { kind: "sessions" }): Promise<void> {
+    return openSession(sessionOrigin(source), source.session, returnTo, intent);
   }
 
   /** Return a refusal only when the observer should still be tried. */
@@ -2521,8 +2526,7 @@ export function startApp(root: HTMLElement): () => void {
     // on its chat, and a terminal open beside it is let go first.
     if (source.kind === "hub" && opensChatOnly(session)) {
       const screen: Screen = { kind: "agent-chat", source, session, returnTo };
-      leaveForHomeAction(() => setState({ banner: undefined, opening: undefined, screen }));
-      return;
+      return leaveForHomeAction(() => setState({ banner: undefined, opening: undefined, screen }));
     }
     const write = source.kind === "hub" && intent === "open" && !session.ready && chatOnly.restingWrite({ source, session });
     if (write && state.opening === session.session_id) return;
@@ -3914,7 +3918,7 @@ export function startApp(root: HTMLElement): () => void {
       attached.role === "controller" && liveAttachment(state.screen) === attachmentId &&
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
-    const back = nativeBack.bind(() => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined })));
+    const back = () => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined }));
     return swipeDrawer(renderSessionScreen(
       {
         machineLabel: source.label,
@@ -3937,7 +3941,7 @@ export function startApp(root: HTMLElement): () => void {
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
       },
       {
-        back,
+        back: nativeBack.bind(() => { if (slideFrom !== screenState) void back(); }),
         transcript: stage => transcriptHost(attached, session, stage),
         chat: container => chatFor(screenState)?.mount(container),
         switchView: next => switchSessionView(next),

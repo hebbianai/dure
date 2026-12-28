@@ -5763,12 +5763,8 @@ describe("페어링한 컴퓨터", () => {
     }
   });
 
-  it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
-    const root = await openConversation();
-    const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;
-    field.value = "still writing";
-    field.dispatchEvent(new Event("input"));
-    const swipe = (selector: string, from: number, to: number, claimed: boolean) => {
+  function sessionSwipe(root: HTMLElement) {
+    return (selector: string, from: number, to: number, claimed: boolean) => {
       const target = pick(root, selector);
       for (const [type, x, at] of [["touchstart", from, 0], ["touchmove", to, 200], ["touchend", to, 220]] as const) {
         const event = new Event(type, { bubbles: true, cancelable: true });
@@ -5779,6 +5775,75 @@ describe("페어링한 컴퓨터", () => {
         if (type === "touchmove") expect(event.defaultPrevented).toBe(claimed);
       }
     };
+  }
+
+  it.each(["chat", "terminal"])("holds Work open through a pending detach and redraw on the %s tab", async (tab) => {
+    const root = await openConversation();
+    if (tab === "terminal") pick(root, '.session__view[data-view="terminal"]').click();
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    holdNextDetach = true;
+    const surface = tab === "chat" ? ".chat__row" : ".session__stage";
+    const swipe = sessionSwipe(root);
+    swipe(surface, 20, 190, true);
+    await settle();
+    expect(releaseHeldDetach).toBeDefined();
+    const held = () => {
+      const workspace = pick(root, ".workspace--detail.workspace--sliding");
+      expect(workspace.style.getPropertyValue("--work-offset")).toBe("100%");
+      return workspace;
+    };
+    const first = held();
+    pick(root, ".list-back").click();
+    swipe(surface, 20, 190, false);
+    expect(invocations.filter(({ command }) => command === "detach_session")).toHaveLength(1);
+    // A terminal read can fail while the phone is still letting go of it.
+    pendingTerminalReads.get(activeAttachmentId!)!.reject(new Error("Connection lost"));
+    await vi.waitFor(() => expect(held()).not.toBe(first));
+    releaseHeldDetach?.();
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__peek")).not.toBeNull();
+    expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(view.classList.contains("motion-screen")).toBe(false);
+  });
+
+  it.each(["success", "superseded"] as const)("prevents a second swipe or peek during reattach until %s", async (outcome) => {
+    const root = await openConversation();
+    pick(root, ".list-back").click();
+    await settle();
+    const view = pick(root, ".view");
+    view.dispatchEvent(new Event("animationend"));
+    holdNextWritableAttach = true;
+    const swipe = sessionSwipe(root);
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    expect(releaseHeldWritableAttach).toBeDefined();
+    const attaches = () => invocations.filter(({ command }) => command === "attach_hub_session").length;
+    const before = attaches();
+    expect(before).toBe(2);
+    swipe(".workspace__list", 300, 80, false);
+    pick(root, ".workspace__peek").click();
+    expect(attaches()).toBe(before);
+    expect(pick(root, ".workspace--drawer.workspace--sliding").style.getPropertyValue("--work-offset")).toBe("-100%");
+    releaseHeldWritableAttach?.(outcome);
+    await settle();
+    expect(root.querySelector(".workspace--sliding")).toBeNull();
+    expect(pick(root, ".workspace").style.getPropertyValue("--work-offset")).toBe("");
+    expect(view.classList.contains("motion-screen")).toBe(false);
+    if (outcome === "superseded") {
+      pick(root, ".workspace__peek").click();
+      await settle();
+      expect(attaches()).toBe(before + 1);
+    }
+    expect(root.querySelector(".workspace--detail .chat__input")).not.toBeNull();
+  });
+
+  it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
+    const root = await openConversation();
+    const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    field.value = "still writing";
+    field.dispatchEvent(new Event("input"));
+    const swipe = sessionSwipe(root);
     const view = pick(root, ".view");
     view.dispatchEvent(new Event("animationend"));
     swipe(".chat__row", 20, 190, true);
