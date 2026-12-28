@@ -3466,6 +3466,11 @@ describe("script test CI coverage", () => {
     expect(job["timeout-minutes"]).toBeGreaterThan(bounded);
   });
 
+  it("refreshes apt before installing a missing sshd even with zsh cached", () => {
+    const setup = workflow.jobs["scripts-vitest"].steps.map((step) => step.run).join("\n");
+    expect(setup).toMatch(/if \[ ! -x \/usr\/sbin\/sshd \]; then\s+sh scripts\/ci-apt-update\.sh\s+sudo apt-get install -y --no-install-recommends openssh-server\s+fi/);
+  });
+
   it("keeps the apt mirror out of the grouped script jobs", () => {
     expect(workflow.jobs["scripts-grouped"].steps.map((step) => step.run ?? "").join("\n")).not.toMatch(
       /apt-get|ci-apt-update/,

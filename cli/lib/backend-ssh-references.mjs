@@ -1,4 +1,5 @@
 import { dirname, isAbsolute, join } from "node:path";
+import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import {
@@ -171,6 +172,8 @@ export function resolveBackendSshReferencesFromEnvironment(
   return Object.freeze({
     pin: () => pinBackendSshMaterial(material),
     hostKeys: () => material.knownHostsFile.hostKeys,
+    // Only saved profiles have a Host link to refresh. Read it on refusal.
+    hostLink: (id) => backendHostLinksOrNone({ environment }).get(id),
     ...(route ? { route } : {}),
   });
 }
