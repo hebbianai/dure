@@ -95,7 +95,7 @@ pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
 // refusal of that login names beside its code as `reasonCheck`, and the
 // clients word (`PREPARATION_CHECK_WORDS` in the same contract): the
 // domain's closed list, which a transition's journal also keeps (#2662).
-use dure_app::AGENT_RUNTIME_LOGIN_CHECKS as PREPARATION_CHECKS;
+pub(crate) use dure_app::AGENT_RUNTIME_LOGIN_CHECKS as PREPARATION_CHECKS;
 
 /// Checks a start's message names only by their code, which its detail
 /// still names, with the endings of the messages that are read as them (any,

@@ -1,6 +1,7 @@
 use crate::failures::*;
 use dure_app::{
-    AgentExecutionProfileV1, AgentProviderRuntimeFenceV1, AgentTimelineEpochV1, ProviderIdV1,
+    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentTimelineEpochV1, ProviderIdV1,
 };
 
 fn binding(generation: &str) -> AgentInteractionBindingV1 {
@@ -395,7 +396,7 @@ fn a_runtime_that_took_the_conversation_meanwhile_keeps_none() {
     assert_eq!(failures.of(&failed), None);
 }
 
-const CONTRACT: &str = include_str!("../../../../cli/lib/contracts/agent-login-failures.mjs");
+const CONTRACT: &str = include_str!("../../../../../cli/lib/contracts/agent-login-failures.mjs");
 
 /// The part of the clients' contract between `start` and `end`.
 fn part(start: &str, end: &str) -> &'static str {
