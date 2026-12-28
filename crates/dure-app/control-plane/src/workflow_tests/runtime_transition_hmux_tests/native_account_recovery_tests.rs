@@ -3047,6 +3047,53 @@ async fn a_terminal_that_may_not_go_on_elsewhere_stays_uses_real_hmux() {
     fixture.close("provider-stays").await;
 }
 
+/// A usage reading taken while the move waits for unsent text says that the
+/// limit is over: the terminal stays, also once the text is gone.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_waiting_move_ends_with_its_limit_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("provider-limit-over", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let (state, agent_id) = (&fixture.state, &fixture.agent_id);
+    let original = fixture.hmux.session(&fixture.source);
+    fixture.write_records(&[asked_for_semicolons()]);
+    terminals_go_on(&fixture, &ask(), true, Vec::new()).await;
+    stops_at_the_limit_again(&fixture).await;
+    let controller = hmux_client::LocalSessionCatalog::new(&fixture.hmux.discovery)
+        .open(&hmux_client::SessionSelector::new(
+            &fixture.source.session_id,
+            Some(fixture.source.workspace_id.clone()),
+        ))
+        .unwrap();
+    controller.send_input(b"ab".to_vec()).unwrap();
+    for _ in 0..2 {
+        let _ = agent_recovery::advance(state, agent_id).await;
+    }
+    assert_eq!(held(state, agent_id).await.as_deref(), Some("unsent_text"));
+
+    // Readings count in seconds, and this window resets after the stop.
+    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+    let now_s = now_ms().unwrap() / 1_000;
+    fs::write(
+        state.home.join("claude-usage-snapshots.json"),
+        json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "account",
+            "capturedAt": now_s - 60, "attemptedAt": now_s - 60, "error": null,
+            "windows": [{ "id": "weekly", "kind": "weekly", "model": null,
+                "usedPercent": 97.0, "resetsAt": now_s }] }] })
+        .to_string(),
+    )
+    .unwrap();
+    let _ = agent_recovery::advance(state, agent_id).await;
+    assert_eq!(held(state, agent_id).await, None);
+    controller.send_input(b"\x7f\x7f".to_vec()).unwrap();
+    let _ = agent_recovery::advance(state, agent_id).await;
+    let running = fixture.hmux.session(&fixture.source);
+    assert!(running.same_generation(&original));
+    assert_eq!(fixture.hmux.requests().len(), 1);
+    assert!(fixture.prompts.requests().is_empty());
+    fixture.close("provider-limit-over").await;
+}
+
 /// The permission taken back while the move waits for unsent text ends the
 /// move: once the text is gone, the terminal is as it was.
 #[tokio::test]

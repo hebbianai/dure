@@ -254,7 +254,7 @@ impl HmuxSessionInspection {
     /// When the pending question, approval or error began, where the Host
     /// says it.
     pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
-        self.agent_runtime_state.as_ref()?.attention_since_unix_ms
+        self.agent_runtime_state.as_ref()?.attention_since_unix_ms()
     }
 
     /// Whether the provider is stopped at its sign-in now, whatever else is
@@ -912,6 +912,11 @@ impl AgentRuntimeState {
         self.turn_failure
             .as_deref()
             .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
+    }
+
+    /// See [`HmuxSessionInspection::attention_since_unix_ms`].
+    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
+        self.attention_since_unix_ms
     }
 
     /// Why the provider's turn cannot go on without someone, from the

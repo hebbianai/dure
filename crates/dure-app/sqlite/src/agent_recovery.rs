@@ -1500,6 +1500,11 @@ async fn reselect_on(
     };
     if let AgentRecoveryAttemptV1::Native(record) = &mut attempt {
         record.kept_for_text += u32::from(set_aside.kept_for_text);
+        if set_aside.limit_over
+            && let Some(window) = &mut record.native_failure.go_on_window
+        {
+            window.limit_ends_at_ms = window.limit_ends_at_ms.min(observed_at_ms);
+        }
     }
     if attempt.target().is_none()
         && !stays

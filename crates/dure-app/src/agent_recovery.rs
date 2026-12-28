@@ -772,6 +772,9 @@ pub struct AgentRecoverySetAsideV1 {
     /// The move kept the source for text typed just before the stop: no login
     /// is at fault, and the next try needs a runtime transition of its own.
     pub kept_for_text: bool,
+    /// The limit a terminal Agent stopped at is over: it goes on with no other
+    /// provider for it.
+    pub limit_over: bool,
 }
 
 pub trait AgentRecoveryStore: Send + Sync {

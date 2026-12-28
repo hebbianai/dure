@@ -342,8 +342,14 @@ pub(crate) async fn terminal_reading(
             attempt.resume_at_ms,
         ),
         None => {
+            let since = shown
+                .attention_since_unix_ms()
+                .and_then(|since| i64::try_from(since).ok());
             let unattempted = unattempted(state, &selection.provider_id, now_ms, |policy, at| {
-                policy.active_at(at) || policy.goes_on_at(AgentInteractionProfileV1::NativeCli, at)
+                policy.active_at(at)
+                    || since.is_some_and(|since| {
+                        policy.goes_on_at(AgentInteractionProfileV1::NativeCli, since)
+                    })
             })
             .await?;
             // Recovery active + Claude dialog confirmed without usage reading yet.

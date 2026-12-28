@@ -819,6 +819,73 @@ fn may_go_on(failure: &AgentNativeTurnFailureV1, now_ms: i64) -> bool {
     window.is_some_and(|window| now_ms < window.limit_ends_at_ms)
 }
 
+/// When the limit that stopped a terminal Agent on `source` at
+/// `stopped_at_ms` ended or will end, as `reading` of its login says.
+async fn stopped_limit_end(
+    state: &ServiceState,
+    reading: &crate::provider_login_observation::ProviderLoginObservationV1,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+    stopped_at_ms: i64,
+    now_ms: i64,
+) -> Option<i64> {
+    agent_runtime_transition_apply::native::waiting_limit(
+        state,
+        reading,
+        source,
+        conversation,
+        now_ms,
+    )
+    .await
+    .map(|limit| limit.resets_at_ms)
+    .or_else(|| reading.stopped_limit_ends_at_ms(stopped_at_ms))
+}
+
+/// Whether the limit is over that a terminal's move to another provider is for:
+/// by the end known when it stopped, or by a newer reading, since the reading
+/// then may have been too old to say which window ran out.
+async fn limit_is_over(
+    state: &ServiceState,
+    record: &AgentRecoveryAttemptV1,
+    now_ms: i64,
+) -> Result<bool, &'static str> {
+    let AgentRecoveryAttemptV1::Native(native) = record else {
+        return Ok(false);
+    };
+    let Some(window) = native.native_failure.go_on_window else {
+        return Ok(false);
+    };
+    if record.other_provider().is_none() {
+        return Ok(false);
+    }
+    if window.limit_ends_at_ms <= now_ms {
+        return Ok(true);
+    }
+    let Some((source, authority, Ok(inspection))) = stable_native(state, record.agent_id()).await?
+    else {
+        return Ok(false);
+    };
+    let Some(reading) = state
+        .credential_profiles
+        .observe_profile_login(&source.provider_id, &source.execution_profile, now_ms)
+        .await
+    else {
+        return Ok(false);
+    };
+    let conversation =
+        agent_runtime_transition_apply::native_source_conversation(&authority, &inspection);
+    let ends_at_ms = stopped_limit_end(
+        state,
+        &reading,
+        &source,
+        conversation.as_deref(),
+        window.stopped_at_ms,
+        now_ms,
+    )
+    .await;
+    Ok(ends_at_ms.is_some_and(|ends_at_ms| ends_at_ms <= now_ms))
+}
+
 /// Why the attempt's Agent can't go on with the other provider it holds once
 /// its terminal has no unsent text: Dure can't read its conversation.
 async fn unread_conversation(
@@ -1074,21 +1141,22 @@ async fn may_start(
             {
                 may_start = MayStartV1::Yes;
             }
-            // Text typed at the limit holds a move back and ends nothing.
+            // Text typed at the limit holds a move back, or the wait for the
+            // reset, and ends nothing.
             if may_start == MayStartV1::Superseded
-                && let Some(target) = &record.target
-                && may_go_on(
-                    &record.native_failure,
-                    now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
-                )
+                && record.native_failure.go_on_window.is_some()
                 && inspection.terminal_epoch == record.native_failure.terminal_epoch
                 && inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
                 && inspection.turn_failure_beside_text() == Some(record.native_failure.reason)
             {
-                return Ok(if target.profile.provider_id == record.provider_id {
-                    MayStartV1::Undecided
-                } else {
+                let goes_elsewhere = record
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.profile.provider_id != record.provider_id);
+                return Ok(if goes_elsewhere {
                     MayStartV1::Yes
+                } else {
+                    MayStartV1::Undecided
                 });
             }
             if may_start == MayStartV1::Superseded
@@ -1568,6 +1636,15 @@ async fn advance_attempt(
         }
         if transition.is_none() && other_provider_withdrawn(state, &record).await? {
             let set_aside = AgentRecoverySetAsideV1::default();
+            record = reselect(state, &record, &set_aside, observed_at_ms).await?;
+            continue;
+        }
+        // Its own provider can take the turn again, so the move is off.
+        if transition.is_none() && Box::pin(limit_is_over(state, &record, observed_at_ms)).await? {
+            let set_aside = AgentRecoverySetAsideV1 {
+                limit_over: true,
+                ..AgentRecoverySetAsideV1::default()
+            };
             record = reselect(state, &record, &set_aside, observed_at_ms).await?;
             continue;
         }
@@ -2283,16 +2360,17 @@ async fn observe_native_failure(
             stopped_at_ms,
             limit_ends_at_ms: match (&reached, &reading) {
                 (Some(reached), _) => Some(reached.resets_at_ms),
-                (None, Some(reading)) => agent_runtime_transition_apply::native::waiting_limit(
-                    state,
-                    reading,
-                    &source,
-                    conversation.as_deref(),
-                    observed_at_ms,
-                )
-                .await
-                .map(|limit| limit.resets_at_ms)
-                .or_else(|| reading.stopped_limit_ends_at_ms(stopped_at_ms)),
+                (None, Some(reading)) => {
+                    stopped_limit_end(
+                        state,
+                        reading,
+                        &source,
+                        conversation.as_deref(),
+                        stopped_at_ms,
+                        observed_at_ms,
+                    )
+                    .await
+                }
                 (None, None) => None,
             }
             // Later than that, nothing says that the limit still stands.

@@ -2824,12 +2824,13 @@ mod native {
         };
         let attempt = prepare_native(&store, &native).await.unwrap();
         assert!(attempt.target.is_some());
-        let look_again = async |at_ms, kept_for_text| {
+        let look_again = async |at_ms, kept_for_text, limit_over| {
             store
                 .reselect_agent_recovery_target(
                     &attempt.attempt_id,
                     &AgentRecoverySetAsideV1 {
                         kept_for_text,
+                        limit_over,
                         ..AgentRecoverySetAsideV1::default()
                     },
                     &[],
@@ -2840,19 +2841,20 @@ mod native {
                 .await
                 .unwrap()
         };
-        let look = async |at_ms| look_again(at_ms, false).await;
+        let look = async |at_ms| look_again(at_ms, false, false).await;
         let same = look(resets_at_ms - 2).await;
         assert!(same.other_provider().is_some());
         // Kept for text typed just before the stop: the same account, by a
         // runtime transition of its own.
-        let kept = look_again(resets_at_ms - 1, true).await;
+        let kept = look_again(resets_at_ms - 2, true, false).await;
         assert_eq!(kept.target(), same.target());
         assert_eq!(kept.unusable_targets(), same.unusable_targets());
         let (first, next) = (same.runtime_operation_id(), kept.runtime_operation_id());
         assert_ne!(first, next);
         assert!(kept.owns_runtime_operation(&first.unwrap()));
         assert!(kept.owns_runtime_operation(&next.unwrap()));
-        let over = look(resets_at_ms).await;
+        // A newer reading says that it ended before the time known at the stop.
+        let over = look_again(resets_at_ms - 1, false, true).await;
         assert!(over.target().is_none() && over.stopped().is_none());
         assert!(over.resume_at_ms().is_some());
     }
