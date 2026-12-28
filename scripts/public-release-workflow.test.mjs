@@ -22,6 +22,7 @@ const SIGNING_RUNNER_JOBS = {
   "host-preflight": "macos-15",
   build: "macos-15",
   "linux-sign": "ubuntu-24.04",
+  "linux-manifests": "ubuntu-24.04",
 };
 const CERTIFICATE_PRESENCE =
   "${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}";
@@ -469,9 +470,10 @@ test("only the protected build step receives signing credentials and offers the 
   expect(build.env).not.toHaveProperty("TAURI_BUNDLER_DMG_IGNORE_CI");
   expect(build.env).not.toHaveProperty("APPLE_CERTIFICATE");
   expect(build.env).not.toHaveProperty("APPLE_CERTIFICATE_PASSWORD");
-  const linuxSigning = workflow.jobs["linux-sign"].steps.find(
-    (step) => step.name === "Sign the Linux packages",
-  );
+  const linuxSigning = [
+    workflow.jobs["linux-sign"].steps.find((step) => step.name === "Sign the Linux packages"),
+    workflow.jobs["linux-manifests"].steps.find((step) => step.name === "Sign the Linux install manifests"),
+  ];
   // The step that publishes the version refs gets the tag deploy key and no
   // other secret (#1598).
   const tagPush = workflow.jobs.version.steps.find((step) => step.id === "version");
@@ -479,11 +481,11 @@ test("only the protected build step receives signing credentials and offers the 
   for (const [name, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps ?? []) {
       // Before the tag a job may learn only whether the certificate exists.
-      if (name !== "build" && step !== linuxSigning && step !== tagPush && !isCertificatePresenceCheck(step))
+      if (name !== "build" && !linuxSigning.includes(step) && step !== tagPush && !isCertificatePresenceCheck(step))
         expect(JSON.stringify(step)).not.toContain("secrets.");
       if (!isCertificateImport(step))
         expect(JSON.stringify(step)).not.toMatch(/secrets\.APPLE_CERTIFICATE(?:_PASSWORD)? }}/);
-      if (step !== build && step !== linuxSigning)
+      if (step !== build && !linuxSigning.includes(step))
         expect(JSON.stringify(step)).not.toContain(
           "secrets.TAURI_SIGNING_PRIVATE_KEY",
         );
@@ -590,7 +592,7 @@ test("the workflow stops at immutable draft staging and never changes the client
 
 test("separates protected workflow helpers from the immutable selected application checkout", () => {
   const checks = (name) => workflow.jobs[name].steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
-  for (const name of ["candidate", "version", "build", "linux-sign", "draft"]) {
+  for (const name of ["candidate", "version", "build", "linux-manifests", "linux-sign", "draft"]) {
     const [control, source] = checks(name);
     expect(control.with.ref).toBe("${{ github.sha }}");
     expect(control.with.path).toBeUndefined();
@@ -686,6 +688,7 @@ test("Linux packages stay off until the repository variable switches them on", (
     "artifact-prefix": "linux-packages-${{ needs.version.outputs.tag }}",
     telemetry: true,
     "published-host-tools": true,
+    "signed-manifests": "${{ needs.version.outputs.linux_manifests == 'true' }}",
     "release-dependencies": "${{ needs.source.outputs.release_of_main == 'true' }}",
   });
   expect(packages.permissions).toEqual({ contents: "read", actions: "read" });
@@ -843,6 +846,32 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
   expect(checkout.with.ref).toBe("${{ needs.supply.outputs.sha }}");
 });
 
+test("only the protected manifest signer takes the key while the desktop compiles", () => {
+  const job = workflow.jobs["linux-manifests"];
+  expect(job.needs).toEqual(["source", "version"]);
+  expect(job.permissions).toEqual({ contents: "read", actions: "read" });
+  expect(job.if).toContain("needs.version.outputs.linux_manifests == 'true'");
+  const signer = job.steps.find((step) => step.name === "Sign the Linux install manifests");
+  expect(signer.env).toEqual({
+    TAURI_SIGNING_PRIVATE_KEY: "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}",
+  });
+  expect(signer.run).toBe('node ../scripts/linux-release-packages.mjs manifests "$RUNNER_TEMP" "$RUNNER_TEMP/signatures"');
+  expect(job.steps.at(-1).with).toMatchObject({
+    name: "linux-packages-${{ needs.version.outputs.tag }}-signatures", path: "${{ runner.temp }}/signatures",
+  });
+  const steps = linuxWorkflow.jobs.package.steps;
+  const upload = steps.findIndex((step) => step.with?.name === "${{ env.ARTIFACT_PREFIX }}-backend-${{ matrix.arch }}");
+  const build = steps.findIndex((step) => step.name === "Build the AppImage and Debian packages");
+  const finish = steps.findIndex((step) => step.name === "Finish the AppImage and Debian packages");
+  expect(steps[upload].if).toBe("inputs.signed-manifests");
+  expect(steps[upload - 1].run).toContain("beforeBuildCommand");
+  expect(upload).toBeLessThan(build);
+  expect(steps[build].run).toContain('"beforeBuildCommand":""');
+  expect(steps[finish - 1].run).toContain("linux-manifest-artifacts.mjs");
+  expect(steps[finish - 1].if).toBe("inputs.signed-manifests");
+});
+
 test("only the protected Linux signing step receives the updater key, and nothing else", () => {
   const job = workflow.jobs["linux-sign"];
   expect(job.needs).toEqual(["source", "version", "linux-packages"]);
@@ -904,6 +933,7 @@ test("linux-sign downloads exactly both packages in parallel, bounded, with one 
   const check = steps.findIndex((step) => step.name === "Check the AppImages' lists of the SSH host programs");
   expect(steps.indexOf(retry) + 1).toBe(check);
   expect(steps[check]["continue-on-error"]).toBeUndefined();
+  expect(steps[check].run).toContain('node ../scripts/linux-release-packages.mjs check "$RUNNER_TEMP/linux-packages"');
   expect(steps[check].run).toContain('node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages"');
   expect(check + 1).toBe(steps.findIndex((step) => step.name === "Sign the Linux packages"));
   // Both bounded attempts fit inside the job deadline with room to sign and upload.

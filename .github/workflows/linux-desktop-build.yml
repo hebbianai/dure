@@ -33,6 +33,10 @@ on:
         required: false
         default: false
         type: boolean
+      signed-manifests:
+        description: Take the release signature before packing the staged CLI
+        type: boolean
+        default: false
       release-dependencies:
         description: Start from the compiled dependencies the last release of main kept, and keep this build's; only a release of main does
         required: false
@@ -239,6 +243,24 @@ jobs:
           mkdir "$RUNNER_TEMP/linux-supply"
           tar -C "$RUNNER_TEMP/linux-supply" -xzf "$RUNNER_TEMP/linux-supply-archive/linux-supply.tar.gz"
           node scripts/linux-desktop-supply.mjs stage "$RUNNER_TEMP/linux-supply"
+      - name: Stage the CLI before compiling the desktop
+        if: inputs.signed-manifests
+        env:
+          DURE_TELEMETRY_KEY: ${{ inputs.telemetry && vars.DURE_TELEMETRY_KEY || '' }}
+        run: |
+          bash -ec "$(node -p "require('./src-tauri/tauri.linux.conf.json').build.beforeBuildCommand")"
+          version=src-tauri/resources/dure-cli/current
+          mkdir "$RUNNER_TEMP/backend"
+          cp "$version/install.json" "$version/bin/dure-control-plane" "$RUNNER_TEMP/backend/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.signed-manifests
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-backend-${{ matrix.arch }}
+          path: ${{ runner.temp }}/backend
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 1
       - name: Build the AppImage and Debian packages
         env:
           DURE_TELEMETRY_KEY: ${{ inputs.telemetry && vars.DURE_TELEMETRY_KEY || '' }}
@@ -252,6 +274,9 @@ jobs:
           fi
           [ -n "$DURE_TELEMETRY_KEY" ] || unset DURE_TELEMETRY_KEY
           set -- --bundles appimage,deb
+          if [ "${{ inputs.signed-manifests }}" = true ]; then
+            set -- --config '{"build":{"beforeBuildCommand":""}}' "$@"
+          fi
           if [ -n "$TAURI_CONFIG_FILE" ]; then set -- --config "$TAURI_CONFIG_FILE" "$@"; fi
           # The macOS build publishes the programs' archives (#4117). An earlier
           # source carries the programs itself.
@@ -260,6 +285,23 @@ jobs:
             set -- --config src-tauri/tauri.host-tools.conf.json "$@"
           fi
           corepack pnpm tauri build "$@"
+      # Older tags with signature-aware launchers predate the artifact helper.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.signed-manifests
+        with:
+          ref: ${{ github.sha }}
+          path: release-tools
+          sparse-checkout: |
+            scripts/lib/run-artifact.mjs
+            scripts/lib/linux-manifest-artifacts.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Add the release signature to the one CLI all three packages take
+        if: inputs.signed-manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node release-tools/scripts/lib/linux-manifest-artifacts.mjs "${{ matrix.arch }}"
       # linuxdeploy rewrites every ELF file in the AppDir, which breaks the
       # static Hmux executables; put their exact bytes back. Add the Dure CLI
       # payload the build staged to both packages, then repack the AppImage.

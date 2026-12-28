@@ -31,6 +31,11 @@
 //   collect <bundle-root> <x86_64|aarch64> <new-output-directory>
 //     On the packaging host: take exactly the AppImage, Debian package and
 //     backend payload written for this version and architecture.
+//   take <directory> | manifests <directory> <output>
+//     Download the two staged programs and manifests, then in a separate
+//     protected step check their bytes and sign only the two manifests.
+//   check <package-directory>
+//     Check the three packaged copies of each signed backend before signing.
 //   sign <package-directory> <new-output-directory>
 //     On the signing host: check that exactly this version's packages and
 //     backend payloads (or, from a source before them, the packages alone)
@@ -47,6 +52,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LINUX_UPDATER_PACKAGES } from "./lib/release-feed.mjs";
+import { extractAppImageFiles } from "./lib/host-tools.mjs";
+import { takeBackends } from "./lib/linux-manifest-artifacts.mjs";
+import { debDataArchive } from "../cli/lib/deb-archive.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import {
   LINUX_BACKEND_PAYLOAD_ROOT,
@@ -557,72 +565,87 @@ function tauriSign(root, file) {
   });
 }
 
-function gzipToFile(args, destination, options) {
-  const fd = fs.openSync(destination, "wx");
-  try {
-    execFileSync("gzip", args, { ...options, stdio: ["ignore", fd, "pipe"] });
-  } finally {
-    fs.closeSync(fd);
+function signAndCheck(root, file, sign, publicKey) {
+  sign(root, file);
+  const signature = fs.readFileSync(`${file}.sig`, "utf8").trim();
+  verifyUpdaterSignature(file, publicKey, signature);
+}
+
+function backendManifest(file, program, version, arch) {
+  requirePackageFile(file);
+  requirePackageFile(program);
+  if (fs.statSync(file).size > 64 * 1024) throw new Error("oversized install.json");
+  const manifest = JSON.parse(fs.readFileSync(file));
+  const bytes = fs.readFileSync(program);
+  if (manifest.schemaVersion !== 3 || manifest.packageVersion !== version ||
+      !manifest.buildId?.startsWith(`${version}+`) || !/^[0-9.]+\+[a-f0-9]{16}$/.test(manifest.buildId) ||
+      manifest.controlPlaneCommand !== "dure-control-plane" || !isElf(bytes) || bytes.readUInt16LE(18) !== ELF_MACHINE[arch] ||
+      manifest.bundle?.controlPlane?.digest !== createHash("sha256").update(bytes).digest("hex")) {
+    throw new Error(`the ${arch} backend payload does not match its install.json`);
+  }
+  return manifest;
+}
+
+export function signLinuxManifests({ root = process.cwd(), input, output, sign = tauriSign }) {
+  const { version, plugins } = readConfig(root);
+  fs.mkdirSync(output);
+  for (const { arch } of LINUX_BACKEND_PAYLOADS) {
+    const request = path.join(input, arch);
+    const file = path.join(request, "install.json");
+    backendManifest(file, path.join(request, "dure-control-plane"), version, arch);
+    // Give the signer a file of our own, never a path in the download.
+    const copy = path.join(output, "install.json");
+    fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
+    signAndCheck(root, copy, sign, plugins.updater.pubkey);
+    fs.renameSync(`${copy}.sig`, path.join(output, `${arch}.sig`));
+    fs.unlinkSync(copy);
   }
 }
 
-// Read only the two entries needed for handover. Never unpack or run the
-// downloaded payload on the signing host.
-function backendManifest(tar, version, options) {
-  const entries = execFileSync("tar", ["-tf", tar], {
-    ...options, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
-  }).split("\n");
-  const prefix = `${LINUX_BACKEND_PAYLOAD_ROOT}/versions/`;
-  const manifests = entries.filter((name) =>
-    name.startsWith(prefix) && name.endsWith("/install.json") && name.split("/").length === 4);
-  const [entry] = manifests;
-  const build = entry?.split("/")[2];
-  if (manifests.length !== 1 || !build.startsWith(`${version}+`) ||
-      !/^[0-9.]+\+[a-f0-9]{16}$/.test(build) || entries.includes(`${entry}.sig`)) {
-    throw new Error("expected one unsigned backend install.json for this release");
+// This runs without signing credentials. Read just the selected files and
+// the current link, without executing either architecture's AppImage.
+function extractBackend(file, format, product, directory) {
+  const folder = format === "backend" ? LINUX_BACKEND_PAYLOAD_ROOT : `usr/lib/${product}/${DURE_CLI}`;
+  const files = ["current", "versions/*/install.json", "versions/*/install.json.sig", "versions/*/bin/dure-control-plane"]
+    .map((name) => `${folder}/${name}`);
+  if (format === "appimage") {
+    extractAppImageFiles(file, directory, ...files);
+  } else {
+    const deb = format === "deb";
+    const args = ["-xzf", deb ? "-" : file, "-C", directory, "--wildcards", "--no-wildcards-match-slash"];
+    const { offset, size } = deb ? debDataArchive(file) : {};
+    const input = deb ? fs.readFileSync(file).subarray(offset, offset + size) : undefined;
+    execFileSync("tar", [...args, ...files.map((name) => deb ? `./${name}` : name)], { input });
   }
-  const read = (name, maxBuffer) => execFileSync("tar", ["-xOf", tar, name], { ...options, maxBuffer });
-  const bytes = read(entry, 64 * 1024);
-  const manifest = JSON.parse(bytes);
-  const program = `${prefix}${build}/bin/dure-control-plane`;
-  if (manifest.schemaVersion !== 3 || manifest.buildId !== build ||
-      manifest.controlPlaneCommand !== "dure-control-plane" ||
-      entries.filter((name) => name === program).length !== 1 ||
-      manifest.bundle?.controlPlane?.digest !== createHash("sha256").update(read(program, 256 * 1024 * 1024)).digest("hex")) {
-    throw new Error("the backend payload does not match its install.json");
-  }
-  return { entry, bytes };
+  return path.join(directory, folder);
 }
 
-function signBackendManifest(source, destination, version, signAndCheck) {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "dure-sign-backend-"));
-  // Only the pinned signer needs the signing environment.
-  const options = { cwd: scratch, env: { PATH: process.env.PATH, COPYFILE_DISABLE: "1" } };
-  try {
-    const tar = path.join(scratch, "payload.tar");
-    gzipToFile(["-dc", path.resolve(source)], tar, options);
-    const { entry, bytes } = backendManifest(tar, version, options);
-    const file = path.join(scratch, entry);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, bytes);
-    signAndCheck(file);
-    // Use the manifest's package metadata, independent of the signing host.
-    execFileSync("python3", ["-I", "-c", `
-import os, sys, tarfile
-archive, manifest = sys.argv[1:]
-with tarfile.open(archive, "a", format=tarfile.USTAR_FORMAT) as bundle:
-    source = bundle.getmember(manifest)
-    entry = tarfile.TarInfo(manifest + ".sig")
-    entry.uid, entry.gid = source.uid, source.gid
-    entry.uname, entry.gname = source.uname, source.gname
-    entry.mtime, entry.mode = source.mtime, 0o644
-    with open(entry.name, "rb") as signature:
-        entry.size = os.fstat(signature.fileno()).st_size
-        bundle.addfile(entry, signature)
-`, tar, entry], options);
-    gzipToFile(["-nc", tar], destination, options);
-  } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
+export function checkLinuxManifests({ root = process.cwd(), input }) {
+  const { version, productName, plugins } = readConfig(root);
+  const signatures = new Map();
+  for (const { name, format, arch } of packagesFor(version)) {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "dure-package-check-"));
+    try {
+      const cli = extractBackend(path.join(input, name), format, productName, scratch);
+      const builds = fs.readdirSync(path.join(cli, "versions"));
+      if (builds.length !== 1 || fs.readlinkSync(path.join(cli, "current")) !== `versions/${builds[0]}`) {
+        throw new Error(`expected one selected backend in ${name}`);
+      }
+      const build = path.join(cli, "versions", builds[0]);
+      const file = path.join(build, "install.json");
+      const manifest = backendManifest(file, path.join(build, "bin/dure-control-plane"), version, arch);
+      const sidecar = `${file}.sig`;
+      requirePackageFile(sidecar);
+      const signature = fs.readFileSync(sidecar, "utf8");
+      verifyUpdaterSignature(file, plugins.updater.pubkey, signature.trim());
+      if (manifest.buildId !== builds[0] || (fs.statSync(sidecar).mode & 0o111) ||
+          (signatures.has(arch) && signatures.get(arch) !== signature)) {
+        throw new Error(`unexpected signed manifest in ${name}`);
+      }
+      signatures.set(arch, signature);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
   }
 }
 
@@ -639,25 +662,12 @@ export function signLinuxPackages({ root = process.cwd(), input, output, sign = 
   }
   // Every download is checked before the updater key signs any of them.
   for (const name of expected) requirePackageFile(path.join(input, name));
-  const signAndCheck = (file) => {
-    sign(root, file);
-    const signature = fs.readFileSync(`${file}.sig`, "utf8").trim();
-    verifyUpdaterSignature(file, config.plugins.updater.pubkey, signature);
-  };
-  // The workflow can sign an older tag whose launcher counts an extra file
-  // in its immutable digest. Check the launcher from the tag being packaged.
-  const launcher = path.join(root, "cli/lib/dure-cli-channel-launcher.mjs");
-  const signsManifest = backend && fs.readFileSync(launcher, "utf8").includes('"install.json.sig"');
   fs.mkdirSync(output);
   for (const entry of packages) {
     const file = path.join(output, entry.name);
     const source = path.join(input, entry.name);
-    if (entry.format === "backend" && signsManifest) {
-      signBackendManifest(source, file, config.version, signAndCheck);
-    } else {
-      fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL);
-    }
-    signAndCheck(file);
+    fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL);
+    signAndCheck(root, file, sign, config.plugins.updater.pubkey);
   }
   const written = fs.readdirSync(output).sort();
   if (JSON.stringify(written) !== JSON.stringify(linuxReleaseAssetNames(tag, { backend }))) {
@@ -680,12 +690,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     } else if (command === "collect" && rest.length === 3) {
       const [bundleRoot, arch, output] = rest;
       console.log(collectLinuxPackages({ bundleRoot: path.resolve(bundleRoot), arch, output: path.resolve(output) }));
+    } else if (command === "take" && rest.length === 1) {
+      await takeBackends(rest[0], readConfig(process.cwd()).version, LINUX_BACKEND_PAYLOADS);
+    } else if (command === "manifests" && rest.length === 2) {
+      signLinuxManifests({ input: rest[0], output: rest[1] });
+    } else if (command === "check" && rest.length === 1) {
+      checkLinuxManifests({ input: rest[0] });
     } else if (command === "sign" && rest.length === 2) {
       const [input, output] = rest;
       console.log(signLinuxPackages({ input: path.resolve(input), output: path.resolve(output) }));
     } else {
       throw new Error(
-        "usage: linux-release-packages.mjs finish <bundle-root> <x86_64|aarch64> | collect <bundle-root> <x86_64|aarch64> <output> | sign <packages> <output>",
+        "usage: linux-release-packages.mjs finish <bundle-root> <x86_64|aarch64> | collect <bundle-root> <x86_64|aarch64> <output> | take <directory> | manifests <directory> <output> | check <packages> | sign <packages> <output>",
       );
     }
   } catch (error) {

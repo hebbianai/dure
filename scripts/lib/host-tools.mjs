@@ -122,15 +122,15 @@ export function appImageFileSystemOffset(image) {
   }
 }
 
-const unsquash = (image, output, folder) => execFileSync("unsquashfs",
-  ["-no-progress", "-offset", String(appImageFileSystemOffset(image)), "-dest", output, image, folder],
+export const extractAppImageFiles = (image, output, ...files) => execFileSync("unsquashfs",
+  ["-no-progress", "-offset", String(appImageFileSystemOffset(image)), "-dest", output, image, ...files],
   { stdio: ["ignore", "ignore", "inherit"] });
 
 /** Refuse unless each AppImage of `version` in `directory` lists the programs
  * the Debian package of its architecture lists. That list is compared with the
  * archives wherever a release is checked; an AppImage opens only on Linux, so
  * this runs once, on the bytes the release then signs. */
-export function checkAppImageHostTools(directory, version, extract = unsquash) {
+export function checkAppImageHostTools(directory, version, extract = extractAppImageFiles) {
   const folder = "usr/lib/Dure/resources/hmux-remote";
   for (const [image, deb] of [["amd64", "amd64"], ["aarch64", "arm64"]].map(([a, d]) =>
     [`Dure_${version}_${a}.AppImage`, `Dure_${version}_${d}.deb`])) {

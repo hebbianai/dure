@@ -5,13 +5,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { artifactDigest } from "../cli/lib/dure-cli-channel-launcher.mjs";
+import { stageSignature } from "./lib/linux-manifest-artifacts.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import { verifyUpdaterSignature } from "./lib/public-release-contract.mjs";
 import {
+  checkLinuxManifests,
   collectLinuxPackages,
   finishAppImage,
   finishBackendPayload,
   finishDeb,
+  signLinuxManifests,
   signLinuxPackages,
   stagedDureCli,
 } from "./linux-release-packages.mjs";
@@ -124,28 +127,43 @@ test("signs every Linux package and backend payload and checks each signature ag
   expect(fs.readFileSync(path.join(output, PACKAGES[0]), "utf8")).toBe(`package ${PACKAGES[0]}`);
 });
 
-async function backendArchives(root) {
-  const input = packages(root);
-  const launcher = "cli/lib/dure-cli-channel-launcher.mjs";
-  fs.copyFileSync(new URL(`../${launcher}`, import.meta.url), path.join(root, launcher));
-  const buildId = "0.2.63+0123456789abcdef";
-  const payload = path.join(root, "dure-cli");
-  const version = path.join(payload, "versions", buildId);
-  fs.mkdirSync(path.join(version, "bin"), { recursive: true });
-  fs.symlinkSync(`versions/${buildId}`, path.join(payload, "current"));
-  for (const name of PACKAGES.filter((file) => file.endsWith(".tar.gz"))) {
-    const program = path.join(version, "bin/dure-control-plane");
-    fs.writeFileSync(program, name, { mode: 0o755 });
+const buildId = "0.2.63+0123456789abcdef";
+const targets = [["aarch64", 183], ["x86_64", 62]];
+
+function stagedBackends(root) {
+  for (const [arch, machine] of targets) {
+    const folder = path.join(root, arch);
+    const payload = path.join(folder, "dure-cli");
+    const version = path.join(payload, "versions", buildId);
+    fs.mkdirSync(path.join(version, "bin"), { recursive: true });
+    fs.symlinkSync(`versions/${buildId}`, path.join(payload, "current"));
+    const program = executable(machine, `Dure_backend_0.2.63_linux_${arch}.tar.gz`);
+    fs.writeFileSync(path.join(version, "bin/dure-control-plane"), program, { mode: 0o755 });
     fs.writeFileSync(path.join(version, "install.json"), JSON.stringify({
-      schemaVersion: 3, buildId, controlPlaneCommand: "dure-control-plane",
+      schemaVersion: 3, buildId, packageVersion: "0.2.63", controlPlaneCommand: "dure-control-plane",
       bundle: { artifactDigest: artifactDigest(version), controlPlane: {
-        digest: createHash("sha256").update(name).digest("hex"),
+        digest: createHash("sha256").update(program).digest("hex"),
       } },
     }));
     fs.utimesSync(path.join(version, "install.json"), 1700000000, 1700000000);
+    fs.copyFileSync(path.join(version, "install.json"), path.join(folder, "install.json"));
+    fs.copyFileSync(path.join(version, "bin/dure-control-plane"), path.join(folder, "dure-control-plane"));
+  }
+  return root;
+}
+
+async function backendArchives(root, sign) {
+  const input = packages(root);
+  const output = path.join(root, "signatures");
+  signLinuxManifests({ root, input: stagedBackends(root), output, sign });
+  expect(fs.readdirSync(output).sort()).toEqual(["aarch64.sig", "x86_64.sig"]);
+  for (const [arch] of targets) {
+    const name = `Dure_backend_0.2.63_linux_${arch}.tar.gz`;
+    const directory = path.join(root, arch);
+    stageSignature(path.join(output, `${arch}.sig`), path.join(directory, "dure-cli/current"));
     fs.unlinkSync(path.join(input, name));
     await writeGzipTar({
-      directory: root, name: "dure-cli", output: path.join(input, name),
+      directory, name: "dure-cli", output: path.join(input, name),
       mode: (stat) => stat.mode & 0o777,
     });
   }
@@ -155,7 +173,9 @@ async function backendArchives(root) {
 test("both Linux backend archives carry signed install manifests without changing the immutable CLI digest", async () => {
   const key = updaterKey();
   const root = checkout(key.pubkey);
-  const input = await backendArchives(root);
+  const signer = vi.fn(key.signFile);
+  const input = await backendArchives(root, signer);
+  expect(signer).toHaveBeenCalledTimes(2);
   const output = signLinuxPackages({ root, input, output: path.join(root, "signed"), sign: key.signFile });
   const repeated = signLinuxPackages({ root, input, output: path.join(root, "again"), sign: key.signFile });
   for (const name of PACKAGES.filter((file) => file.endsWith(".tar.gz"))) {
@@ -173,20 +193,21 @@ test("both Linux backend archives carry signed install manifests without changin
     expect(owners).toHaveLength(2);
     for (const line of owners) expect(line).toMatch(/^\S+\s+(?:\d+\s+)?0[/ ]\s*0\s/);
     const { bundle } = JSON.parse(fs.readFileSync(file));
-    expect(bundle.controlPlane.digest).toBe(createHash("sha256").update(name).digest("hex"));
+    const machine = name.includes("x86_64") ? 62 : 183;
+    expect(bundle.controlPlane.digest).toBe(createHash("sha256").update(executable(machine, name)).digest("hex"));
     expect(artifactDigest(version)).toBe(bundle.artifactDigest);
     fs.chmodSync(`${file}.sig`, 0o755);
     expect(artifactDigest(version)).not.toBe(bundle.artifactDigest);
   }
 });
 
-test("refuses a backend manifest signed by a different key before signing the archive", async () => {
+test("refuses a backend manifest signed by a different key before signing the archive", () => {
   const key = updaterKey();
   const root = checkout(key.pubkey);
-  const input = await backendArchives(root);
+  const input = stagedBackends(root);
   const other = updaterKey();
   const signed = [];
-  expect(() => signLinuxPackages({
+  expect(() => signLinuxManifests({
     root, input, output: path.join(root, "signed"),
     sign(repository, file) {
       signed.push(path.basename(file));
@@ -195,6 +216,70 @@ test("refuses a backend manifest signed by a different key before signing the ar
   })).toThrow("release_updater_signature_invalid");
   expect(signed.at(-1)).toBe("install.json");
   expect(signed.some((name) => name.endsWith(".tar.gz"))).toBe(false);
+});
+
+test.each(["program", "architecture", "version"])("refuses a mismatched %s before signing the manifest", (what) => {
+  const root = stagedBackends(checkout());
+  const program = path.join(root, "aarch64/dure-control-plane");
+  if (what === "program") fs.appendFileSync(program, "changed");
+  if (what === "architecture") {
+    for (const file of ["install.json", "dure-control-plane"]) {
+      fs.copyFileSync(path.join(root, "x86_64", file), path.join(root, "aarch64", file));
+    }
+  }
+  if (what === "version") {
+    const file = path.join(root, "aarch64/install.json");
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replaceAll("0.2.63", "0.2.64"));
+  }
+  const sign = vi.fn();
+  expect(() => signLinuxManifests({ root, input: root, output: path.join(root, "out"), sign })).toThrow("does not match");
+  expect(sign).not.toHaveBeenCalled();
+});
+
+const squashfs = spawnSync("mksquashfs", ["-version"]).error === undefined;
+
+test.skipIf(!squashfs || process.platform !== "linux")("checks the same signed program in all six downloads before release", async () => {
+  const key = updaterKey();
+  const root = checkout(key.pubkey);
+  const input = await backendArchives(root, key.signFile);
+  const pack = (arch, label) => {
+    const tree = path.join(root, arch, "desktop");
+    const cli = path.join(tree, "usr/lib/Dure/resources/dure-cli");
+    fs.cpSync(path.join(root, arch, "dure-cli"), cli, { recursive: true, verbatimSymlinks: true });
+    const image = path.join(root, `${arch}.sqfs`);
+    execFileSync("mksquashfs", [tree, image, "-noappend", "-processors", "1"]);
+    const header = Buffer.alloc(64);
+    elf("").copy(header);
+    header.writeBigUInt64LE(64n, 0x28);
+    fs.writeFileSync(path.join(input, `Dure_0.2.63_${label}.AppImage`), Buffer.concat([header, fs.readFileSync(image)]));
+    const deb = path.join(input, `Dure_0.2.63_${arch === "aarch64" ? "arm64" : "amd64"}.deb`);
+    const write = () => {
+      execFileSync("tar", ["-czf", "../data.tar.gz", "."], { cwd: tree });
+      fs.unlinkSync(deb);
+      execFileSync("ar", ["rc", deb, "data.tar.gz"], { cwd: path.dirname(tree) });
+    };
+    write();
+    return { cli, write };
+  };
+  pack("aarch64", "aarch64");
+  const { cli, write } = pack("x86_64", "amd64");
+  const check = () => checkLinuxManifests({ root, input });
+  expect(check).not.toThrow();
+  const file = path.join(cli, "current/install.json");
+  const program = path.join(cli, "current/bin/dure-control-plane");
+  fs.appendFileSync(program, "changed");
+  write();
+  expect(check).toThrow("does not match");
+  fs.copyFileSync(path.join(root, "x86_64/dure-control-plane"), program);
+  fs.copyFileSync(path.join(root, "signatures/aarch64.sig"), `${file}.sig`);
+  write();
+  expect(check).toThrow("release_updater_signature_invalid");
+  fs.unlinkSync(`${file}.sig`);
+  write();
+  expect(check).toThrow();
+  fs.unlinkSync(file);
+  write();
+  expect(check).toThrow();
 });
 
 test("refuses a signature from another key and an incomplete package set", () => {
