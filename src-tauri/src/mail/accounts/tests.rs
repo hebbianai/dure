@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 struct Fixture {
-    tokens: RefCell<BTreeMap<ConnectionId, Zeroizing<Vec<u8>>>>,
+    tokens: RefCell<BTreeMap<ConnectionIdV1, Zeroizing<Vec<u8>>>>,
     slots: [RefCell<Option<Vec<u8>>>; 2],
     unavailable: bool,
     locked: bool,
@@ -13,7 +13,7 @@ struct Fixture {
 
 impl SignInStore for Fixture {
     type Token = Zeroizing<Vec<u8>>;
-    fn save(&self, id: &ConnectionId, token: &[u8]) -> std::result::Result<(), StoreError> {
+    fn save(&self, id: &ConnectionIdV1, token: &[u8]) -> std::result::Result<(), StoreError> {
         assert!(!self.unavailable);
         assert!(self
             .tokens
@@ -22,14 +22,14 @@ impl SignInStore for Fixture {
             .is_none());
         Ok(())
     }
-    fn load(&self, id: &ConnectionId) -> std::result::Result<Self::Token, StoreError> {
+    fn load(&self, id: &ConnectionIdV1) -> std::result::Result<Self::Token, StoreError> {
         self.tokens
             .borrow()
             .get(id)
             .cloned()
             .ok_or(StoreError::Missing)
     }
-    fn remove(&self, id: &ConnectionId) -> std::result::Result<(), StoreError> {
+    fn remove(&self, id: &ConnectionIdV1) -> std::result::Result<(), StoreError> {
         if self.refuse_remove.get() {
             return Err(StoreError::Unavailable);
         }
@@ -83,7 +83,7 @@ fn project(id: &str) -> Project {
     }
 }
 
-fn granted() -> (Accounts<Fixture>, ConnectionId) {
+fn granted() -> (Accounts<Fixture>, ConnectionIdV1) {
     let mut book = Accounts::open(Fixture::default()).unwrap();
     book.connect(None, Some("Work".into()), auth("work@example.invalid"))
         .unwrap();

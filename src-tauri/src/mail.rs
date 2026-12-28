@@ -7,7 +7,7 @@ mod relay;
 
 use crate::app_sign_in::SystemSignIns;
 use accounts::{Accounts, Result, STORAGE};
-use dure_app::app_sign_in::ConnectionId;
+use dure_app::app_sign_in::ConnectionIdV1;
 use relay::Answer;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -77,7 +77,7 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 // during the call discards even a successful result.
 fn read(
     app: &AppHandle,
-    id: &ConnectionId,
+    id: &ConnectionIdV1,
     project: &relay::Project,
     call: impl FnOnce(&[u8]) -> std::result::Result<Answer, oauth::Error>,
 ) -> Answer {
@@ -113,7 +113,7 @@ fn read(
 
 fn get_thread(
     app: &AppHandle,
-    id: &ConnectionId,
+    id: &ConnectionIdV1,
     project: &relay::Project,
     thread: &str,
 ) -> Answer {
@@ -124,7 +124,7 @@ fn get_thread(
 
 fn search_threads(
     app: &AppHandle,
-    id: &ConnectionId,
+    id: &ConnectionIdV1,
     project: &relay::Project,
     query: &str,
 ) -> Answer {
@@ -221,7 +221,7 @@ pub(crate) async fn mail_projects(webview: Webview) -> Result<Value> {
 pub(crate) async fn mail_project(
     app: AppHandle,
     webview: Webview,
-    id: ConnectionId,
+    id: ConnectionIdV1,
     project: relay::Project,
     allow: bool,
 ) -> Result<Value> {
@@ -264,7 +264,7 @@ pub(crate) async fn mail_project(
 pub(crate) async fn mail_reconnect(
     app: AppHandle,
     webview: Webview,
-    id: ConnectionId,
+    id: ConnectionIdV1,
 ) -> Result<Value> {
     settings(app, webview, move |app| {
         let token = with_accounts(app, |book| {
@@ -283,7 +283,7 @@ pub(crate) async fn mail_reconnect(
 pub(crate) async fn mail_disconnect(
     app: AppHandle,
     webview: Webview,
-    id: ConnectionId,
+    id: ConnectionIdV1,
 ) -> Result<Value> {
     settings(app, webview, move |app| {
         with_accounts(app, |book| book.begin_removal(&id))?;
@@ -296,14 +296,14 @@ pub(crate) async fn mail_disconnect(
 pub(crate) async fn mail_retry(
     app: AppHandle,
     webview: Webview,
-    id: ConnectionId,
+    id: ConnectionIdV1,
 ) -> Result<Value> {
     settings(app, webview, move |app| persist_restriction(app, &id)).await
 }
 
 // Keep a retry row on an inconclusive service or storage failure. The
 // account is already disabled, so a slow service never blocks other reads.
-fn persist_restriction(app: &AppHandle, id: &ConnectionId) -> Result<()> {
+fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
     let ready = with_accounts(app, |book| {
         book.save_restrictions(id)?;
         let row = book.find(id)?;

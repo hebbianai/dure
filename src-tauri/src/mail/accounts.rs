@@ -1,7 +1,7 @@
 //! Only the system store holds the index. A writable preferences file must
 //! never be enough to grant a project access, even by restoring an old copy.
 
-use super::{oauth, relay::Project, ConnectionId};
+use super::{oauth, relay::Project, ConnectionIdV1};
 use crate::app_sign_in::SystemSignIns;
 use crate::keystore::Item;
 use dure_app::app_sign_in::{Retention, SignIn, SignInStore, StoreError};
@@ -18,12 +18,12 @@ pub(super) type Result<T> = std::result::Result<T, &'static str>;
 // credential bytes, which only this signed app can read without a prompt.
 #[derive(Clone, Serialize, Deserialize)]
 struct Credential {
-    id: ConnectionId,
+    id: ConnectionIdV1,
     binding: [u8; 32],
 }
 
 impl Credential {
-    fn new(id: ConnectionId, bytes: &[u8]) -> Self {
+    fn new(id: ConnectionIdV1, bytes: &[u8]) -> Self {
         let binding = Sha256::new()
             .chain_update(b"dure-mail-credential-v1")
             .chain_update(id.as_str())
@@ -56,7 +56,7 @@ impl Credential {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
-    pub id: ConnectionId,
+    pub id: ConnectionIdV1,
     credential: Credential,
     pub name: String,
     pub address: String,
@@ -134,15 +134,15 @@ impl Vault for SystemSignIns {
 pub(super) struct Accounts<S: Vault> {
     store: S,
     current: Index,
-    temporary: BTreeMap<ConnectionId, SignIn<S>>,
+    temporary: BTreeMap<ConnectionIdV1, SignIn<S>>,
     available: bool,
     pub revision: u64,
 }
 
-fn random_id() -> Result<ConnectionId> {
+fn random_id() -> Result<ConnectionIdV1> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| STORAGE)?;
-    ConnectionId::parse(&format!("{:032x}", u128::from_le_bytes(bytes))).ok_or(STORAGE)
+    ConnectionIdV1::parse(&format!("{:032x}", u128::from_le_bytes(bytes))).ok_or(STORAGE)
 }
 
 impl<S: Vault> Accounts<S> {
@@ -192,7 +192,7 @@ impl<S: Vault> Accounts<S> {
         &self.current.accounts
     }
 
-    pub fn find(&self, id: &ConnectionId) -> Result<&Account> {
+    pub fn find(&self, id: &ConnectionIdV1) -> Result<&Account> {
         self.rows().iter().find(|a| &a.id == id).ok_or(STORAGE)
     }
 
@@ -207,7 +207,7 @@ impl<S: Vault> Accounts<S> {
             .map_err(|_| STORAGE)
     }
 
-    pub fn token(&mut self, id: &ConnectionId) -> Result<Zeroizing<Vec<u8>>> {
+    pub fn token(&mut self, id: &ConnectionIdV1) -> Result<Zeroizing<Vec<u8>>> {
         if let Some(token) = self.loaded(self.find(id)?)? {
             return Ok(token);
         }
@@ -252,7 +252,7 @@ impl<S: Vault> Accounts<S> {
 
     pub fn connect(
         &mut self,
-        previous: Option<&ConnectionId>,
+        previous: Option<&ConnectionIdV1>,
         name: Option<String>,
         auth: oauth::Authorized,
     ) -> Result<()> {
@@ -330,7 +330,7 @@ impl<S: Vault> Accounts<S> {
         Ok(())
     }
 
-    pub fn edit(&mut self, id: &ConnectionId, edit: impl FnOnce(&mut Account)) -> Result<()> {
+    pub fn edit(&mut self, id: &ConnectionIdV1, edit: impl FnOnce(&mut Account)) -> Result<()> {
         let mut rows = self.rows().to_vec();
         let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
         let saved = !row.temporary;
@@ -340,7 +340,11 @@ impl<S: Vault> Accounts<S> {
 
     // Revocations apply immediately, including when the index cannot be
     // written. The caller publishes this revision before retrying storage.
-    pub fn restrict(&mut self, id: &ConnectionId, change: impl FnOnce(&mut Account)) -> Result<()> {
+    pub fn restrict(
+        &mut self,
+        id: &ConnectionIdV1,
+        change: impl FnOnce(&mut Account),
+    ) -> Result<()> {
         let row = self
             .current
             .accounts
@@ -353,21 +357,21 @@ impl<S: Vault> Accounts<S> {
         Ok(())
     }
 
-    pub fn save_restrictions(&mut self, id: &ConnectionId) -> Result<()> {
+    pub fn save_restrictions(&mut self, id: &ConnectionIdV1) -> Result<()> {
         if self.find(id)?.unsaved {
             self.edit(id, |row| row.unsaved = false)?;
         }
         Ok(())
     }
 
-    pub fn begin_removal(&mut self, id: &ConnectionId) -> Result<()> {
+    pub fn begin_removal(&mut self, id: &ConnectionIdV1) -> Result<()> {
         self.restrict(id, |row| {
             row.projects.clear();
             row.removing = true;
         })
     }
 
-    pub fn revocation(&self, id: &ConnectionId) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    pub fn revocation(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let row = self.find(id)?;
         if !row.removing || row.unsaved {
             return Err(STORAGE);
@@ -380,7 +384,7 @@ impl<S: Vault> Accounts<S> {
 
     // Only called after the provider has confirmed revocation or there
     // is no credential left to revoke. No network call holds the lock.
-    pub fn finish_removal(&mut self, id: &ConnectionId) -> Result<()> {
+    pub fn finish_removal(&mut self, id: &ConnectionIdV1) -> Result<()> {
         let row = self.find(id)?.clone();
         if !row.removing || row.unsaved {
             return Err(STORAGE);

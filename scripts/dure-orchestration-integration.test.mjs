@@ -461,9 +461,9 @@ describe("connected apps over the MCP bridge", () => {
       await expect(read()).rejects.toThrow("unavailable");
       for (const [code, guidance] of [
         ["access_denied", /^Mail is unavailable\. Try again\.$/u],
-        ["apps_retry", /^Mail is unavailable\. Try again\.$/u],
-        ["apps_read_unavailable", /^Mail is unavailable.*Apps.*reconnect.*project.*\.$/u],
-        ["apps_thread_too_long", /^This mail thread is too long to read\.$/u],
+        ["backend_busy", /^Mail is unavailable\. Try again\.$/u],
+        ["backend_operation_unavailable", /^Mail is unavailable.*Apps.*reconnect.*project.*\.$/u],
+        ["message_too_large", /^This mail thread is too long to read\.$/u],
       ]) {
         reply = backendReply(profile.expected, { code, message: "private service diagnostic" });
         await expect(read()).rejects.toThrow(guidance);

@@ -2,8 +2,12 @@
 //! snapshot. A change drops that stream, including any answer still in flight.
 
 use crate::dure_backend_transport::{alone::backend_program, app_root};
-use dure_app::app_sign_in::relay::{Action, Query, Snapshot, CAPABILITY, REGISTER};
-pub(super) use dure_app::app_sign_in::relay::{Answer, Grant, Project};
+use dure_app::app_sign_in::relay::{
+    ActionV1 as Action, QueryV1 as Query, SnapshotV1 as Snapshot, CAPABILITY, REGISTER,
+};
+pub(super) use dure_app::app_sign_in::relay::{
+    AnswerV1 as Answer, GrantV1 as Grant, ProjectV1 as Project,
+};
 use dure_backend_client::{
     exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
     selected_profile, serialize_request_alone_in_scope, verify_local_backend_peer, RuntimeConfig,
@@ -258,7 +262,7 @@ fn answer(app: &AppHandle, query: Query) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_app::app_sign_in::ConnectionId;
+    use dure_app::app_sign_in::ConnectionIdV1;
 
     fn chosen() -> Project {
         Project {
@@ -272,7 +276,7 @@ mod tests {
     fn grants() -> Vec<Grant> {
         vec![Grant {
             account: "Private".into(),
-            connection_id: ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+            connection_id: ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap(),
             projects: [chosen()].into(),
         }]
     }

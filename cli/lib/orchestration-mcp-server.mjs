@@ -376,8 +376,8 @@ async function callApps(endpoint, input, environment) {
   } catch (error) {
     // Only translate known refusals. Upstream diagnostics can contain private data.
     switch (backendRefusalCode(error)) {
-      case "apps_read_unavailable": throw new Error(`Mail is unavailable. ${mailGuidance}`);
-      case "apps_thread_too_long": throw new Error("This mail thread is too long to read.");
+      case "backend_operation_unavailable": throw new Error(`Mail is unavailable. ${mailGuidance}`);
+      case "message_too_large": throw new Error("This mail thread is too long to read.");
     }
   }
   throw new Error("Mail is unavailable. Try again.");

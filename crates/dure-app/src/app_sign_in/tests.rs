@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 struct Store {
-    tokens: RefCell<BTreeMap<ConnectionId, Vec<u8>>>,
+    tokens: RefCell<BTreeMap<ConnectionIdV1, Vec<u8>>>,
     failure: Cell<Option<StoreError>>,
 }
 
 impl SignInStore for Store {
     type Token = Vec<u8>;
 
-    fn save(&self, id: &ConnectionId, token: &[u8]) -> Result<(), StoreError> {
+    fn save(&self, id: &ConnectionIdV1, token: &[u8]) -> Result<(), StoreError> {
         if let Some(error) = self.failure.get() {
             return Err(error);
         }
@@ -23,7 +23,7 @@ impl SignInStore for Store {
         Ok(())
     }
 
-    fn load(&self, id: &ConnectionId) -> Result<Self::Token, StoreError> {
+    fn load(&self, id: &ConnectionIdV1) -> Result<Self::Token, StoreError> {
         if let Some(error) = self.failure.get() {
             return Err(error);
         }
@@ -34,7 +34,7 @@ impl SignInStore for Store {
             .ok_or(StoreError::Missing)
     }
 
-    fn remove(&self, id: &ConnectionId) -> Result<(), StoreError> {
+    fn remove(&self, id: &ConnectionIdV1) -> Result<(), StoreError> {
         if let Some(error) = self.failure.get() {
             return Err(error);
         }
@@ -43,8 +43,8 @@ impl SignInStore for Store {
     }
 }
 
-fn first() -> ConnectionId {
-    ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap()
+fn first() -> ConnectionIdV1 {
+    ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap()
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn only_a_connection_id_can_be_restored() {
     let valid = first();
     let encoded = serde_json::to_string(&valid).unwrap();
     assert_eq!(
-        serde_json::from_str::<ConnectionId>(&encoded).unwrap(),
+        serde_json::from_str::<ConnectionIdV1>(&encoded).unwrap(),
         valid
     );
     for invalid in [
@@ -62,7 +62,7 @@ fn only_a_connection_id_can_be_restored() {
         &format!("{}0", valid.as_str()),
         &format!("/{}", &valid.as_str()[1..]),
     ] {
-        assert!(serde_json::from_value::<ConnectionId>(invalid.into()).is_err());
+        assert!(serde_json::from_value::<ConnectionIdV1>(invalid.into()).is_err());
     }
 }
 
@@ -70,7 +70,7 @@ fn only_a_connection_id_can_be_restored() {
 fn restart_and_disconnect_never_mix_two_sign_ins() {
     let store = Store::default();
     let one = SignIn::connect(&store, first(), b"one".to_vec()).unwrap();
-    let other_id = ConnectionId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    let other_id = ConnectionIdV1::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
     let two = SignIn::connect(&store, other_id, b"two".to_vec()).unwrap();
     assert_eq!(one.retention(), Retention::Saved);
     assert_eq!(one.id(), &first());

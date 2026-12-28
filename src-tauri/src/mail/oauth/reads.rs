@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use dure_app::app_sign_in::relay::{messages_fit, MAX_HEADER_BYTES, MAX_THREADS};
-use dure_app::app_sign_in::relay::{Message, Thread};
+use dure_app::app_sign_in::relay::{MessageV1 as Message, ThreadV1 as Thread};
 
 pub(in crate::mail) fn get_thread(saved: &[u8], thread_id: &str) -> Result<Vec<Message>, Error> {
     Service::open()?.get_thread(saved, thread_id)

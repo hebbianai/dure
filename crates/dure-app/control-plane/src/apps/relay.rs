@@ -5,7 +5,7 @@
 use super::{Connection, Connections, Job, registered};
 use crate::project_catalog::ProjectCatalog;
 use crate::{BackendRequest, ServiceState, backend_request_response};
-use dure_app::app_sign_in::relay::{Answer, CAPABILITY, Snapshot};
+use dure_app::app_sign_in::relay::{AnswerV1 as Answer, CAPABILITY, SnapshotV1 as Snapshot};
 use dure_backend_client::{WipedBytes, local_stream::LocalStream, peer, read_bounded_line};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
@@ -138,12 +138,12 @@ mod tests {
     use super::*;
     use dure_app::ProjectIdV1;
     use dure_app::app_sign_in::{
-        ConnectionId,
-        relay::{Action, Grant, Project, Query},
+        ConnectionIdV1,
+        relay::{ActionV1 as Action, GrantV1 as Grant, ProjectV1 as Project, QueryV1 as Query},
     };
 
-    fn id() -> ConnectionId {
-        ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap()
+    fn id() -> ConnectionIdV1 {
+        ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap()
     }
 
     fn grant(project: Project) -> Grant {

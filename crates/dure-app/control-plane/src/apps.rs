@@ -6,8 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use dure_app::app_sign_in::{
-    ConnectionId,
-    relay::{Action, Answer, MAX_HEADER_BYTES, MAX_THREADS, Project, Query, messages_fit},
+    ConnectionIdV1,
+    relay::{
+        ActionV1 as Action, AnswerV1 as Answer, MAX_HEADER_BYTES, MAX_THREADS,
+        ProjectV1 as Project, QueryV1 as Query, messages_fit,
+    },
 };
 use dure_app::{
     AgentIdV1, AgentSpawnJournalStore as _, AgentSpawnParentV1, DomainStore as _, ProjectIdV1,
@@ -34,7 +37,7 @@ pub(super) const CAPABILITY: &str = "apps.read.v1";
 
 /// A grant change replaces the whole entry. A read still in flight must
 /// find that same entry before returning anything, even after reconnect.
-pub(super) type Connections = RwLock<BTreeMap<ConnectionId, Arc<Connection>>>;
+pub(super) type Connections = RwLock<BTreeMap<ConnectionIdV1, Arc<Connection>>>;
 
 pub(super) type Job = (Query, oneshot::Sender<Answer>);
 
@@ -59,7 +62,7 @@ pub(super) fn operation(name: &str) -> bool {
 struct Request {
     schema_version: u16,
     session: AgentSpawnParentV1,
-    connection_id: Option<ConnectionId>,
+    connection_id: Option<ConnectionIdV1>,
     thread_id: Option<String>,
     query: Option<String>,
 }
@@ -179,15 +182,16 @@ pub(super) async fn project_of(
 }
 
 fn unavailable() -> BackendDispatchError {
-    BackendDispatchError::terminal("apps_read_unavailable")
+    // Refusal harm (access): distinguishing a missing mailbox from an ungranted one reveals private accounts to other projects.
+    BackendDispatchError::terminal("backend_operation_unavailable")
 }
 
 fn retry() -> BackendDispatchError {
-    BackendDispatchError::retry_same("apps_retry", "mail is busy or temporarily unavailable")
+    BackendDispatchError::retry_same("backend_busy", "mail is busy or temporarily unavailable")
 }
 
 fn too_long() -> BackendDispatchError {
-    BackendDispatchError::terminal("apps_thread_too_long")
+    BackendDispatchError::terminal("message_too_large")
 }
 
 pub(super) async fn read(

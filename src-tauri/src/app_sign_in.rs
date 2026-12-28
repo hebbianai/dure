@@ -1,6 +1,6 @@
 //! The desktop's credential store for connected apps.
 
-use dure_app::app_sign_in::{ConnectionId, SignInStore, StoreError};
+use dure_app::app_sign_in::{ConnectionIdV1, SignInStore, StoreError};
 use zeroize::Zeroizing;
 
 use crate::keystore::{Class, Item, Keystore, KeystoreError};
@@ -38,15 +38,15 @@ impl From<KeystoreError> for StoreError {
 impl SignInStore for SystemSignIns {
     type Token = Zeroizing<Vec<u8>>;
 
-    fn save(&self, id: &ConnectionId, token: &[u8]) -> Result<(), StoreError> {
+    fn save(&self, id: &ConnectionIdV1, token: &[u8]) -> Result<(), StoreError> {
         Ok(self.store()?.add(Item::Connection(id), token)?)
     }
 
-    fn load(&self, id: &ConnectionId) -> Result<Self::Token, StoreError> {
+    fn load(&self, id: &ConnectionIdV1) -> Result<Self::Token, StoreError> {
         Ok(self.store()?.read(Item::Connection(id))?)
     }
 
-    fn remove(&self, id: &ConnectionId) -> Result<(), StoreError> {
+    fn remove(&self, id: &ConnectionIdV1) -> Result<(), StoreError> {
         Ok(self.store()?.remove(Item::Connection(id))?)
     }
 }
@@ -60,7 +60,7 @@ mod tests {
     fn even_in_a_disposable_home_a_sign_in_never_goes_to_a_file() {
         let (_root, file) = crate::keystore::test_file_store();
         let store = SystemSignIns(Some(file.clone()));
-        let id = ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let id = ConnectionIdV1::parse("0123456789abcdef0123456789abcdef").unwrap();
         let token = Zeroizing::new(b"sample".to_vec());
         let sign_in = SignIn::connect(&store, id.clone(), token).unwrap();
         assert_eq!(sign_in.retention(), Retention::UntilQuit);
