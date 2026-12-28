@@ -7049,6 +7049,34 @@ describe("dure runs follow-checks", () => {
     return f;
   }
 
+  it.each(["follow-pr", "follow-checks"])("%s reports what each backend follows in words and JSON", async action => {
+    for (const reviewsSupported of [true, false]) {
+      const f = following();
+      if (reviewsSupported) f.backend.profile.expected.capabilities.push("agent_runtime.follow_reviews.v1");
+      for (const [args, enabled] of [[[], false], [["on"], true], [[], true], [["off"], false]]) {
+        const result = await collectRunsCommand({ ...f, opts: parseRunsOptions([action, f.entry.name, ...args, "--json"]) });
+        expect(JSON.parse(JSON.stringify(result))).toMatchObject({ action, ok: true, followChecks: enabled, reviewsSupported });
+        expect(formatRunsCommand(result)).toContain(reviewsSupported ? "checks and reviews" : "checks only");
+        expect(f.requestBackend.mock.calls.at(-1)[1].requiredCapabilities).toEqual([capability]);
+      }
+      expect((await collectRunsCommand({ ...f, opts: parseRunsOptions([action, f.entry.name, "sometimes"]) })).ok).toBe(false);
+    }
+  });
+
+  it("shows outside feedback only for a person and the last review delivery separately", async () => {
+    const f = following();
+    f.backend.profile.expected.capabilities.push("agent_runtime.follow_reviews.v1");
+    const link = pr.url + "#pullrequestreview-123";
+    const botLink = pr.url + "#pullrequestreview-124";
+    f.entry.followChecks = { enabled: true, outsideReviews: [link], botReviews: [botLink], lastReview: { number: 12, state: "queued" } };
+    const shown = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(shown.run.followChecks).toEqual(f.entry.followChecks);
+    expect(formatRunsCommand(shown)).toContain("Review without confirmed push access, for a person to check: " + link);
+    expect(formatRunsCommand(shown)).toContain("Bot review, for a person to check: " + botLink);
+    expect(formatRunsCommand(shown)).toContain("Review on #12, waiting for the agent");
+    expect(formatRunsCommand(shown)).toContain("Follow checks and reviews on");
+  });
+
   it("shows the branch before a PR, then its link, and confirms both choices", async () => {
     const f = following();
     const { name, agentId } = f.entry;

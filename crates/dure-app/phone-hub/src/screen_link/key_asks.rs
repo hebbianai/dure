@@ -51,7 +51,7 @@ impl KeyAnswers for ScreenKeyAnswers {
         );
         match asked {
             Ok((result, _stream)) => result,
-            Err(Unanswered::NotAsked) => {
+            Err(Unanswered::NotAsked | Unanswered::Unsupported | Unanswered::MissingCapability) => {
                 HubSshKeyAnswerResult::with_advice(SshKeyAnswerOutcome::Refused, NO_SCREEN)
             }
             // The app had it and may have acted: the phone reads the asks

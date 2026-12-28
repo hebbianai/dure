@@ -75,6 +75,8 @@ export interface ChatFrameOptions {
   readonly composerLeading?: readonly HTMLElement[];
   /** Controls inside the field, before the send button. */
   readonly composerControls?: readonly HTMLElement[];
+  /** What sits at the very top of the field, above attachments and text (e.g. a reply quote). */
+  readonly composerHeader?: HTMLElement;
   /** What is attached, inside the field on a row above the text. */
   readonly composerTray?: HTMLElement;
   /**
@@ -168,6 +170,7 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   send.type = "button";
   send.append(glyph(iconArrowUp, 16));
   field.append(
+    ...(options.composerHeader ? [options.composerHeader] : []),
     ...(options.composerTray ? [options.composerTray] : []),
     ...(options.composerLeading ?? []),
     input,

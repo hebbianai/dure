@@ -226,6 +226,26 @@ export async function readCloudChoice(place: unknown): Promise<CloudChoice | und
 	}
 }
 
+export interface CloudOffer {
+	/** `owner/name` on GitHub. */
+	repository: string;
+	/** Another cloud has the person's yes for it already. */
+	also: boolean;
+}
+
+/** Whether to ask the person to let the repository's tasks use the cloud. A
+ * backend that can't say is no reason to ask. */
+export async function askCloudOffer(body: Record<string, unknown>): Promise<CloudOffer | undefined> {
+	try {
+		const offer = asRecord((await localRequester()("agent_spawn.cloud_offer", body)).result.offer);
+		return typeof offer?.repository === "string" && typeof offer.also === "boolean"
+			? { repository: offer.repository, also: offer.also }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Ends a Run whose agent never got a session; false when it has one, or when
  * an older backend can't tell. */
 export async function discardStart(operationId: string): Promise<boolean> {
