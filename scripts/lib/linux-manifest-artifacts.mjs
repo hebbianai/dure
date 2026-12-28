@@ -5,16 +5,18 @@ import { fileURLToPath } from "node:url";
 import { takeRunArtifact } from "./run-artifact.mjs";
 
 export async function takeBackends(directory, version, targets) {
-  await Promise.all(targets.map(async ({ arch }) => {
+  // Only the current attempt can supply signing inputs. A retry starts
+  // before the builders have replaced any earlier downloads.
+  for (const { arch } of targets) {
     const files = await takeRunArtifact({
-      name: `linux-packages-v${version}-backend-${arch}`,
+      name: `linux-packages-v${version}-backend-${arch}-${process.env.GITHUB_RUN_ATTEMPT}`,
       directory: path.join(directory, arch),
       jobName: new RegExp(`/ Linux package \\(${arch}\\)$`),
       duringBuild: true,
       timeoutMs: 270 * 60_000,
     });
     fs.renameSync(files, path.join(directory, arch));
-  }));
+  }
 }
 
 export function stageSignature(source, version) {

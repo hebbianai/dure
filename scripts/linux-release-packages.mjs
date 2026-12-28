@@ -52,9 +52,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LINUX_UPDATER_PACKAGES } from "./lib/release-feed.mjs";
-import { extractAppImageFiles } from "./lib/host-tools.mjs";
+import { debDataBytes, extractAppImageFiles } from "./lib/linux-package-files.mjs";
 import { takeBackends } from "./lib/linux-manifest-artifacts.mjs";
-import { debDataArchive } from "../cli/lib/deb-archive.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import {
   LINUX_BACKEND_PAYLOAD_ROOT,
@@ -86,6 +85,8 @@ const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const isElf = (bytes) => bytes.subarray(0, 4).equals(ELF_MAGIC);
 // e_machine of the executables each package architecture runs.
 const ELF_MACHINE = { x86_64: 62, aarch64: 183 };
+const matchesArchitecture = (bytes, arch) =>
+  bytes.length >= 20 && isElf(bytes) && bytes.readUInt16LE(18) === ELF_MACHINE[arch];
 
 // stage-dure-cli.mjs writes the payload here; the package carries it at the
 // same path below the app's resource directory.
@@ -219,7 +220,7 @@ export function stagedDureCli(root, arch) {
   }
   for (const name of DURE_CLI_EXECUTABLES) {
     const bytes = fs.readFileSync(path.join(version, "bin", name));
-    if (!isElf(bytes) || bytes.readUInt16LE(18) !== ELF_MACHINE[arch]) {
+    if (!matchesArchitecture(bytes, arch)) {
       throw new Error(`the staged Dure CLI ${name} is not an ${arch} executable`);
     }
   }
@@ -574,12 +575,14 @@ function signAndCheck(root, file, sign, publicKey) {
 function backendManifest(file, program, version, arch) {
   requirePackageFile(file);
   requirePackageFile(program);
-  if (fs.statSync(file).size > 64 * 1024) throw new Error("oversized install.json");
+  if (fs.statSync(file).size > 64 * 1024 || fs.statSync(program).size > 256 * 1024 * 1024) {
+    throw new Error("oversized backend or install.json");
+  }
   const manifest = JSON.parse(fs.readFileSync(file));
   const bytes = fs.readFileSync(program);
   if (manifest.schemaVersion !== 3 || manifest.packageVersion !== version ||
       !manifest.buildId?.startsWith(`${version}+`) || !/^[0-9.]+\+[a-f0-9]{16}$/.test(manifest.buildId) ||
-      manifest.controlPlaneCommand !== "dure-control-plane" || !isElf(bytes) || bytes.readUInt16LE(18) !== ELF_MACHINE[arch] ||
+      manifest.controlPlaneCommand !== "dure-control-plane" || !matchesArchitecture(bytes, arch) ||
       manifest.bundle?.controlPlane?.digest !== createHash("sha256").update(bytes).digest("hex")) {
     throw new Error(`the ${arch} backend payload does not match its install.json`);
   }
@@ -612,9 +615,9 @@ function extractBackend(file, format, product, directory) {
     extractAppImageFiles(file, directory, ...files);
   } else {
     const deb = format === "deb";
-    const args = ["-xzf", deb ? "-" : file, "-C", directory, "--wildcards", "--no-wildcards-match-slash"];
-    const { offset, size } = deb ? debDataArchive(file) : {};
-    const input = deb ? fs.readFileSync(file).subarray(offset, offset + size) : undefined;
+    // Reject repeated members instead of accepting whichever copy came last.
+    const args = ["-xzf", deb ? "-" : file, "-C", directory, "--keep-old-files", "--wildcards", "--no-wildcards-match-slash"];
+    const input = deb ? debDataBytes(file) : undefined;
     execFileSync("tar", [...args, ...files.map((name) => deb ? `./${name}` : name)], { input });
   }
   return path.join(directory, folder);

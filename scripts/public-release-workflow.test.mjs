@@ -861,7 +861,7 @@ test("only the protected manifest signer takes the key while the desktop compile
     name: "linux-packages-${{ needs.version.outputs.tag }}-signatures", path: "${{ runner.temp }}/signatures",
   });
   const steps = linuxWorkflow.jobs.package.steps;
-  const upload = steps.findIndex((step) => step.with?.name === "${{ env.ARTIFACT_PREFIX }}-backend-${{ matrix.arch }}");
+  const upload = steps.findIndex((step) => step.with?.name === "${{ env.ARTIFACT_PREFIX }}-backend-${{ matrix.arch }}-${{ github.run_attempt }}");
   const build = steps.findIndex((step) => step.name === "Build the AppImage and Debian packages");
   const finish = steps.findIndex((step) => step.name === "Finish the AppImage and Debian packages");
   expect(steps[upload].if).toBe("inputs.signed-manifests");

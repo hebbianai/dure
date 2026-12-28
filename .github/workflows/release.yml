@@ -305,8 +305,12 @@ jobs:
         run: node ../scripts/release-public.mjs version "$RUNNER_TEMP/release-candidate"
       - name: Check whether the tagged launcher accepts a detached signature
         id: launcher
+        if: vars.DURE_RELEASE_LINUX == 'true'
         run: |
-          node -e 'console.log("manifests=" + require("fs").readFileSync("cli/lib/dure-cli-channel-launcher.mjs", "utf8").includes("\"install.json.sig\""))' >> "$GITHUB_OUTPUT"
+          launcher=cli/lib/dure-cli-channel-launcher.mjs
+          if [ -f "$launcher" ] && grep -Fq '"install.json.sig"' "$launcher"; then
+            echo 'manifests=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Request exact-tag public CI
         env:
           GH_TOKEN: ${{ github.token }}
