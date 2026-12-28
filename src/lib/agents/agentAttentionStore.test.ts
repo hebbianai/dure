@@ -275,4 +275,32 @@ describe("listedDisplayStates", () => {
 		expect(states).toEqual({ resting: "waiting", failed: "error", ended: "exited", woken: "working", unseen: "waiting", unheard: "unknown", busy: "working", asks: "waiting" });
 		expect(listedDisplayStates(useAgentAttention.getState())).toBe(states);
 	});
+
+	it("counts a waiting agent queued on a heavy command as working unless resting or recovering (#4860)", () => {
+		const wait = { program: "cargo", ahead: 1, sinceMs: 1_700_000_000_000 };
+		useAgentAttention.setState({
+			displayStates: {
+				queued: "waiting",
+				recovering: "waiting",
+				resting: "exited",
+				blocked: "blocked",
+			},
+			heavyTurnWaits: {
+				queued: wait,
+				recovering: wait,
+				resting: wait,
+				blocked: wait,
+			},
+			recoveryWaits: { recovering: 1_800_000_000_000 },
+			restingSince: { resting: 5 },
+		});
+		const states = listedDisplayStates(useAgentAttention.getState());
+		expect(states).toEqual({
+			queued: "working",
+			recovering: "waiting",
+			resting: "waiting",
+			blocked: "blocked",
+		});
+		expect(listedDisplayStates(useAgentAttention.getState())).toBe(states);
+	});
 });

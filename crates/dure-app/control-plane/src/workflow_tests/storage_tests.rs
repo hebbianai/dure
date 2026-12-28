@@ -693,6 +693,50 @@ async fn storage_reclaim_binds_ignored_digest_per_worktree_in_one_request() {
 }
 
 #[test]
+fn a_dropped_request_cancels_its_walk() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cancel = Arc::new(AtomicBool::new(false));
+    drop(crate::storage_api::CancelOnDrop(Arc::clone(&cancel)));
+    assert!(cancel.load(Ordering::Relaxed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_backend_inspects_one_at_a_time_and_waits_for_no_other_backend() {
+    let walks = crate::storage_api::InspectionWalk::default();
+    let walking = walks.turn().await.expect("nothing walks yet");
+    assert!(walks.turn().await.is_none(), "the walk before it goes on");
+    assert!(
+        crate::storage_api::InspectionWalk::default()
+            .turn()
+            .await
+            .is_some()
+    );
+    drop(walking);
+    assert!(walks.turn().await.is_some());
+}
+
+#[test]
+fn a_repository_registered_twice_is_measured_once_in_catalog_order() {
+    let projects = ["app", "tools", "app-docs", "plain", "loose"]
+        .map(|id| (id, PathBuf::from(format!("/projects/{id}"))));
+    let grouped = crate::storage_api::by_repository(projects.into(), |root| match root.to_str() {
+        Some("/projects/app" | "/projects/app-docs") => Some("/repos/a.git".into()),
+        Some("/projects/tools") => Some("/repos/b.git".into()),
+        _ => None,
+    });
+    assert_eq!(
+        grouped,
+        vec![
+            (vec!["app", "app-docs"], PathBuf::from("/projects/app")),
+            (vec!["tools"], PathBuf::from("/projects/tools")),
+            (vec!["plain"], PathBuf::from("/projects/plain")),
+            (vec!["loose"], PathBuf::from("/projects/loose")),
+        ],
+        "a folder outside any repository is never merged with another"
+    );
+}
+
+#[test]
 fn stopped_phase_two_walk_adapts_shape_for_legacy_and_opt_in_callers() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
