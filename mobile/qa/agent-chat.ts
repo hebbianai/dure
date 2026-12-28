@@ -12,7 +12,8 @@
  * - `withheld`: words the computer keeps, as they could carry a credential
  *   or a path, so only Dure's sentence and the status cross;
  * - `older`: a computer that does not say why, as today;
- * - `none`: a turn that went well;
+ * - `none`: a turn that went well. Add `&load=offer|waiting|writing|starting|
+ *   failed|uncertain|compacting|held` for the handover row;
  * - `history`: several failures, only the latest offering what to do;
  * - `notices`: a Chat lead told what became of its two children, one of
  *   which failed, and a message from an agent on another backend (#2012,
@@ -73,6 +74,7 @@
 import "../src/styles.css";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
+import { readAgentLoad } from "../src/agentLoadWire";
 import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
@@ -472,7 +474,18 @@ const limited = query.has("limit")
   ? { displayState: "error" as const, limitResetsAtMs: Date.now() + Number(query.get("limit")) * 60_000 }
   : undefined;
 let refuse = shown === "unconfirmed" && query.has("pair");
+const load = query.get("load");
+if (load === "held") timeline.queued.push({ preview: "Then run the whole suite and write the changelog." });
 const chat = createAgentChatView({
+  load: { hubId: "laptop", target: { boxId: "local", agentId: "qa" } },
+  watch: load ? async (_, report) => {
+    report({ agent_load_v1: true, agent_load: readAgentLoad({ agent_load: {
+      can_handover: true, can_compact: true,
+      line: { episode: "long", held_up_seconds: 5400 },
+      handover: { episode: "job", state: load === "held" ? "writing" : load, reason: "interleaved" },
+    } }) });
+    return () => {};
+  } : undefined,
   refusals: allowRefusals({ hubId: "laptop", agentId: "qa", terminalEpoch: "qa" }),
   fetch: async (before) => ({
     outcome: "timeline",

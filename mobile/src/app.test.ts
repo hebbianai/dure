@@ -5447,6 +5447,85 @@ describe("페어링한 컴퓨터", () => {
     return root;
   }
 
+  it.each(["Chat", "terminal"])("follows a %s handover past an empty listing with the draft intact", async (kind) => {
+    const { ipc } = await import("./ipc");
+    const owned = kind === "Chat";
+    const row = {
+      ...serverAgentSession(), box_id: "this-laptop", box_label: "Laptop", session_name: "River",
+      session_id: owned ? "river" : "old", agent_chat: owned, conversation: !owned, chat_watch: true,
+      prompt_images: true, presentation: { kind: "agent", agentId: "river", displayState: "waiting" },
+    } as HubProbeSession;
+    hubRows = [hubRow()];
+    let restarting = false;
+    let reads = 0;
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, boxes: [], sessions: !restarting ? [row] : ++reads === 1 ? [] :
+        [{ ...row, session_id: owned ? "river" : "new", terminal_epoch: "new-epoch" }],
+    }) as never);
+    const timeline = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => ({
+      outcome: "timeline", timeline: { provider_id: "claude", history_complete: true, latest: 1, pending: [], queued: [],
+        items: [{ kind: "message", sequence: 1, role: "agent", text: reads >= 2 ? "New chat" : "Old chat" }] },
+    }));
+    const transcript = vi.spyOn(ipc, "hubConversationTranscript").mockImplementation(async (_, target) => ({
+      outcome: "transcript", conversation_id: target.sessionId, history_complete: true,
+      entries: [{ role: "agent", text: target.sessionId === "new" ? "New chat" : "Old chat" }],
+    }));
+    let report: Parameters<typeof ipc.hubAgentChatWatch>[3];
+    const watch = owned
+      ? vi.spyOn(ipc, "hubAgentChatWatch").mockImplementation(async (_, _target, _notice, onLoad) => {
+          report = onLoad;
+          return () => {};
+        })
+      : vi.spyOn(ipc, "hubConversationWatch").mockImplementation(async (_, _target, _notice, onLoad) => {
+          report = onLoad;
+          return () => {};
+        });
+    try {
+      if (!owned) {
+        const { queueKey, saveReturnedDraft } = await import("./chatQueue");
+        saveReturnedDraft(localStorage, queueKey(HUB_ID, row.box_id, row.workspace_id, row.session_id),
+          "Review", "identity_changed", [{ id: "shot", mediaType: "image/png", dataB64: "iVBORw0K" }]);
+      }
+      const root = await launch();
+      pick(root, ".work-row__open").click();
+      await vi.waitFor(() => expect(root.querySelector(".chat__messages")?.textContent).toContain("Old chat"));
+      const input = () => pick<HTMLTextAreaElement>(root, ".chat__input");
+      input().value = "Still typing";
+      input().dispatchEvent(new Event("input"));
+      expect(report).toBeTypeOf("function");
+      const status = { can_handover: false, can_compact: false };
+      report?.({ agent_load_v1: true, agent_load: { ...status, handover: { episode: "h", state: "writing" } } });
+      restarting = true;
+      report?.({ agent_load_v1: true, agent_load: null });
+      await settle();
+      expect(input().value).toBe("Still typing");
+      if (!owned) {
+        expect(root.querySelectorAll(".chat__pictures img")).toHaveLength(1);
+        expect(pick<HTMLButtonElement>(root, ".chat__send").disabled).toBe(true);
+      }
+      expect(root.textContent).not.toContain(t("chat.ended"));
+      expect(root.textContent).not.toContain(t("agentChat.wait.agentNotFound"));
+      expect(root.textContent).not.toContain(t("chat.status.exited"));
+      await vi.waitFor(() => expect(root.querySelector(".chat__messages")?.textContent).toContain("New chat"), { timeout: 4_000 });
+      expect(reads).toBeGreaterThanOrEqual(2);
+      expect(input().value).toBe("Still typing");
+      if (!owned) expect(root.querySelectorAll(".chat__pictures img")).toHaveLength(1);
+      expect(root.querySelector(".chat__messages")?.textContent).not.toContain("Old chat");
+      expect(root.querySelector(".chat__send:disabled")).toBeNull();
+      if (!owned) {
+        // The replacement watch may still see the same handover starting.
+        const arrived = reads;
+        report?.({ agent_load_v1: true, agent_load: { ...status, handover: { episode: "h", state: "starting" } } });
+        report?.({ agent_load_v1: true, agent_load: null });
+        await settle();
+        expect(reads).toBe(arrived);
+      }
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [watch, probe, timeline, transcript]) mock.mockRestore();
+    }
+  });
+
   it("opens a session that reports a conversation on Chat, with the terminal one tap away", async () => {
     const root = await openConversation();
 

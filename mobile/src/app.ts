@@ -117,12 +117,11 @@ import {
   yieldTrayDrawer,
 } from "./sessionScreen";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, opensChatOnly, type SessionView } from "./chat";
-import { serverChatChannel } from "./serverChatChannel";
+import { defaultSessionView, offersServerChat, opensChatOnly, type SessionView } from "./chat";
+import { chatKeyOf, sessionChatChannel } from "./sessionChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { chatContextCommands } from "./chatContextCommands";
-import { queueKey, serverQueueKey } from "./chatQueue";
-import { type ChatController, type ChatViewOptions, chatSession, createChatView } from "./chatView";
+import { type ChatController, chatSession, createChatView } from "./chatView";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import { publishTranscriptLift } from "./transcriptLift";
 import {
@@ -136,7 +135,6 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
-import { hubChatAnswers } from "./chatAnswers";
 import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
@@ -695,7 +693,7 @@ export function startApp(root: HTMLElement): () => void {
   const reconnectLostTerminal = (signal?: Event) => {
     const screen = state.screen;
     const lost = state.terminalUnavailable;
-    if (disposed || slide.from(screen) || screen.kind !== "terminal" || !lost?.connectionLost ||
+    if (disposed || slide.from(screen) || screen.kind !== "terminal" || chat?.moving() || !lost?.connectionLost ||
       lost.attachmentId !== screen.attached.terminal.attachment_id ||
       state.opening === screen.session.session_id ||
       document.visibilityState !== "visible" || !navigator.onLine) return;
@@ -2411,6 +2409,7 @@ export function startApp(root: HTMLElement): () => void {
     generation: number,
     isCurrent: () => boolean,
     watchReason?: string,
+    handover = false,
   ): Promise<string | undefined> {
     if (!isCurrent()) return undefined;
     try {
@@ -2430,6 +2429,8 @@ export function startApp(root: HTMLElement): () => void {
         return undefined;
       }
       const previous = selectedTerminal(state.screen);
+      const draft = handover ? chat?.draft() : undefined;
+      if (draft) chatKey = undefined; // Even a reused session ID has a new terminal epoch.
       const offersChat = source.kind === "hub"
         ? (session as Partial<HubProbeSession>).conversation === true
         : offersServerChat(session);
@@ -2454,9 +2455,10 @@ export function startApp(root: HTMLElement): () => void {
           ...(view === undefined ? {} : { view }),
         },
       });
+      if (draft) chat?.restore(draft);
       return undefined;
     } catch (error) {
-      if (!isCurrent() || (isCommandError(error) && error.code === "terminal_attach_superseded")) {
+      if (handover || !isCurrent() || (isCommandError(error) && error.code === "terminal_attach_superseded")) {
         return undefined;
       }
       const reason = source.kind === "hub" ? hubTerminalFailure(error) : undefined;
@@ -3788,50 +3790,6 @@ export function startApp(root: HTMLElement): () => void {
     if (landed && !disposed) void readHubs({ fresh: true });
   }
 
-  /** Whose chat a session screen shows, or none for a terminal-only session. */
-  function chatKeyOf(screen: Pick<Extract<Screen, { kind: "terminal" }>, "source" | "session"> | undefined): string | undefined {
-    if (!screen) return undefined;
-    const { source, session } = screen;
-    return source.kind === "hub"
-      ? queueKey(source.id, source.boxId, session.workspace_id, session.session_id)
-      : serverQueueKey(source.id, session.workspace_id, session.session_id);
-  }
-
-  /** How this session's chat reads and writes: through the computer, or the server itself. */
-  function chatChannel(
-    screenState: Extract<Screen, { kind: "terminal" }>,
-    key: string,
-  ): Pick<
-    ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "answerQuestion" | "readImage" | "watch" | "follow"
-  > {
-    const { source, session } = screenState;
-    if (source.kind === "hub") {
-      const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
-      return {
-        fetch: after => ipc.hubConversationTranscript(source.id, target, after, CHAT_TRANSCRIPT_LIMIT, state.screen.kind === "terminal" && state.screen.view === "chat" && chatKeyOf(state.screen) === key && inFront()),
-        readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
-        // Only a computer that follows this session's transcript is watched.
-        ...((session as Partial<HubProbeSession>).chat_watch === true
-          ? { watch: (onNotice) => ipc.hubConversationWatch(source.id, target, onNotice) }
-          : {}),
-        // Only a computer that lists background work for this session is asked.
-        ...((session as Partial<HubProbeSession>).background_work === true
-          ? { backgroundWork: () => ipc.hubAgentBackgroundWork(source.id, target) }
-          : {}),
-        ...hubChatAnswers(session, source.id, target, () => approvalGate, homeGate),
-        send: (text, prompt, pictures) =>
-          ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId, pictures),
-        // A prompt during a turn, and pictures, only where the computer takes them.
-        ...hubChatOffers(session as Partial<HubProbeSession>),
-      };
-    }
-    // The server is asked by the exact fence, read from the screen each time.
-    return serverChatChannel(source.id, () =>
-      state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session,
-    );
-  }
-
   /** The chat of this session screen, created on first use and kept across renders. */
   function chatFor(screenState: Extract<Screen, { kind: "terminal" }>): ChatController | undefined {
     const key = chatKeyOf(screenState);
@@ -3841,7 +3799,25 @@ export function startApp(root: HTMLElement): () => void {
     const created = createChatView({
       queueKey: key,
       ...chatSession(screenState.session),
-      ...chatChannel(screenState, key),
+      ...sessionChatChannel(screenState, {
+        current: () => state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : undefined,
+        viewed: () => state.screen.kind === "terminal" && state.screen.view === "chat" && chatKeyOf(state.screen) === key && inFront(),
+        attached: () => approvalGate, home: homeGate,
+        fresh: async (id) => {
+          await readHubs({ fresh: true });
+          const hub = state.hubSessions[id];
+          return hub?.reachable ? hub.sessions : [];
+        },
+        move: async (next) => {
+          const from = state.screen;
+          if (from.kind !== "terminal" || from.view !== "chat" || chat !== created || state.opening) return false;
+          const generation = ++sessionOpenGeneration;
+          const current = () => !disposed && generation === sessionOpenGeneration && state.screen === from &&
+            chat === created && created.moving();
+          await attach(from.source, next, from.attached.role === "controller", from.returnTo, generation, current, from.watchReason, true);
+          return chat !== created;
+        },
+      }),
       copyText,
       openTerminal: () => switchSessionView("terminal"),
       holdBack: nativeBack.hold,
@@ -3897,7 +3873,7 @@ export function startApp(root: HTMLElement): () => void {
         limitResetsAtMs: sessionLimitResetMs(routes),
         runtime: state.terminalRuntime?.attachmentId === attachmentId
           ? state.terminalRuntime.runtime : undefined,
-        unavailable: state.terminalUnavailable?.attachmentId === attachmentId
+        unavailable: state.terminalUnavailable?.attachmentId === attachmentId && !chat?.moving()
           ? state.terminalUnavailable.detail : undefined,
         panel: state.panel,
         tray: keyTray.groupKeys(state.tray),

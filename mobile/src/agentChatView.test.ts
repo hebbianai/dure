@@ -4,6 +4,7 @@ import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createAgentChatPage } from "./agentChatScreen";
+import type { AgentLoadNotice } from "./agentLoadWire";
 import { turnClock } from "./computerClock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -108,6 +109,73 @@ afterEach(() => {
   controller?.dispose();
   controller = undefined;
   vi.useRealTimers();
+});
+
+describe("handover in the agent's own Chat", () => {
+  const load = { hubId: "hub", target: { agentId: "a", boxId: "box" } };
+  const offer = { can_handover: true, can_compact: true, line: { episode: "long", held_up_seconds: 5400 } };
+  const writing = { ...offer, handover: { episode: "job", state: "writing" } } as const;
+
+  it("shows the offer last, yields to a question and keeps progress beside it", async () => {
+    let read: ((notice: AgentLoadNotice) => void) | undefined;
+    let changed = () => {};
+    let page = timeline();
+    const { container } = open({
+      load, fetch: async () => answer(page),
+      watch: async (notice, onLoad) => {
+        read = onLoad;
+        changed = () => notice("changed");
+        return () => {};
+      },
+    });
+    await flush();
+    const row = () => container.querySelector(".agent-load:not([hidden])");
+    read?.({ agent_load_v1: false, agent_load: offer });
+    expect(row()).toBeNull();
+    read?.({ agent_load_v1: true, agent_load: offer });
+    expect(row()?.textContent?.replaceAll("\u00a0", " ")).toContain("1 h 30 min");
+    expect(row()?.nextElementSibling).toBe(container.querySelector(".chat__note"));
+    page = timeline({ pending: [{ kind: "question", request_id: "which", questions: [] }] });
+    changed();
+    await flush();
+    expect(row()).toBeNull();
+    read?.({ agent_load_v1: true, agent_load: writing });
+    expect(row()?.textContent).toBe("Writing a handover…");
+    controller?.setVisible(false);
+    read?.({ agent_load_v1: true, agent_load: offer });
+    expect(row()).toBeNull();
+  });
+
+  it("shows a held send once before and after it reaches the Chat queue", async () => {
+    let page = timeline();
+    let changed = () => {};
+    const { container } = open({
+      load, fetch: async () => answer(page),
+      watch: async (notice, onLoad) => {
+        onLoad?.({ agent_load_v1: true, agent_load: writing });
+        changed = () => notice("changed");
+        return () => {};
+      },
+      act: async () => ({ state: "done", delivery: "queued" }),
+    });
+    await flush();
+    send(container, "Check this later");
+    await flush();
+    for (const queued of [[], [{ preview: "Check this later" }]]) {
+      page = timeline({ queued });
+      changed();
+      await flush();
+      expect(container.textContent?.match(/Check this later/g)).toHaveLength(1);
+      expect(container.textContent?.match(/1 message is waiting for this agent\./g)).toHaveLength(1);
+      expect(container.textContent).not.toContain(t("agentChat.sent.queued"));
+      expect(container.querySelector(".chat__outgoing button")).toBeNull();
+    }
+    page = timeline({ items: [{ kind: "message", sequence: 5, role: "user", held: true, text: "Check this later" }] });
+    changed();
+    await flush();
+    expect(container.textContent?.match(/Check this later/g)).toHaveLength(1);
+    expect(container.textContent?.match(/1 message is waiting for this agent\./g)).toHaveLength(1);
+  });
 });
 
 describe("the chat of an agent that ended, for reading only (#4607)", () => {

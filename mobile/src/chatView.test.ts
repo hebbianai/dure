@@ -1725,24 +1725,71 @@ describe("following a working agent's transcript", () => {
     }
   });
 
-  it("holds no watch for an idle agent or a hidden chat", async () => {
+  it("keeps the computer watch at rest until the chat is hidden", async () => {
     const { watch, stops } = watchable();
     open({ watch });
     controller?.observe(runtime({ activity: "waiting" }));
     controller?.setVisible(true);
     await flush();
-    expect(watch).not.toHaveBeenCalled();
+    expect(watch).toHaveBeenCalledTimes(1);
 
     controller?.observe(working());
     await flush();
     expect(watch).toHaveBeenCalledTimes(1);
     controller?.observe(runtime({ activity: "waiting", turnCompletedCount: "2" }));
-    expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(stops[0]).not.toHaveBeenCalled();
 
     controller?.observe(working());
     await flush();
     controller?.setVisible(false);
-    expect(stops[1]).toHaveBeenCalledTimes(1);
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it("receives an idle offer before the first transcript and hides it while the agent asks", async () => {
+    const { controller, container } = open({
+      fetch: () => new Promise(() => {}),
+      load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, onLoad) => {
+        onLoad({ agent_load_v1: true, agent_load: {
+          can_handover: true, can_compact: false, line: { episode: "long", held_up_seconds: 3600 },
+        } });
+        return () => {};
+      },
+    });
+    controller.observe(runtime());
+    controller.setVisible(true);
+    await flush();
+    const row = container.querySelector<HTMLElement>(".agent-load");
+    expect(row?.textContent).toContain("Start fresh with a handover");
+    controller.observe(runtime({ attention: "approval_required" }));
+    expect(row?.hidden).toBe(true);
+  });
+
+  it("lets the hub hold text while writing and never draws it as sent or editable", async () => {
+    const send = vi.fn<ChatViewOptions["send"]>(async () => ({ state: "waiting" }));
+    const { controller, container } = open({
+      send, load: { hubId: "hub", target: { agentId: "agent", boxId: "box" } },
+      watch: async (_, onLoad) => {
+        onLoad?.({ agent_load_v1: true, agent_load: {
+          can_handover: false, can_compact: false, handover: { episode: "job", state: "writing" },
+        } });
+        return () => {};
+      },
+    });
+    controller.observe(working());
+    controller.setVisible(true);
+    await flush();
+    type(container, "After the restart");
+    await flush();
+    controller.observe(runtime());
+    await flush();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][3]).toBe(true);
+    expect(container.textContent?.match(/After the restart/g)).toHaveLength(1);
+    expect(container.querySelector(".chat__outgoing .chat__meta")?.textContent).toBe("1 message is waiting for this agent.");
+    expect(container.querySelector(".chat__row--sent, .chat__outgoing button")).toBeNull();
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
   });
 
   it("watches the new conversation once the transcript shows it", async () => {

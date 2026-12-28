@@ -19,6 +19,29 @@
  */
 
 
+import type { AgentLoadNotice } from "./agentLoadWire";
+import type { WatchNotice } from "./ipc";
+
+export type ChatWatch = (
+  onNotice: (notice: WatchNotice) => void,
+  onLoad: (notice: AgentLoadNotice) => void,
+) => Promise<() => void>;
+
+export interface ChatWatchLoad {
+  read(notice: AgentLoadNotice): void;
+  ended(): void;
+}
+
+/** Both callbacks must pass the same generation check, including on a rewatch. */
+export function createChatWatch(open: ChatWatch, load: ChatWatchLoad, options: Omit<HubWatchOptions, "open">) {
+  return createHubWatch<"changed" | AgentLoadNotice>({
+    ...options,
+    open: (notify) => open(notify, notify),
+    changed: (event) => event === "changed" ? options.changed(event) : load.read(event),
+    ended: () => { load.ended(); options.ended?.(); },
+  });
+}
+
 /** How long a chat waits to watch again after a watch ended. */
 const REWATCH_MS = 2_000;
 

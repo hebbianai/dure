@@ -1,0 +1,173 @@
+/** One view for both of the agent's own chats. */
+import "./agentLoadRow.css";
+import { workedDurationIn } from "@/lib/ui/compactDuration";
+import { type AgentLoadNotice, newContextPress, sendContextRequest } from "./agentLoadWire";
+import { type LoadChoice, type LoadState, chooseLoad, finishLoad, handingOver, loadDisplay, receiveLoad } from "./agentLoadState";
+import iconX from "./assets/icon-x.svg";
+import { element, glyph, sheetShell } from "./dom";
+import { type AgentLoadPort, createHandoverFollow } from "./handoverFollow";
+import { currentLanguage, t } from "./i18n";
+
+export interface LoadOptions {
+  readonly load?: AgentLoadPort;
+  readonly holdBack?: (close: () => void) => () => void;
+}
+
+const reasons = new Map([
+  ["too_long", "agents.handover.tooLong"],
+  ["empty", "agents.handover.empty"],
+  ["question", "agents.handover.question"],
+  ["interrupted", "agents.handover.interrupted"],
+  ["interleaved", "agents.handover.interleaved"],
+  ["changed", "agents.handover.changed"],
+]);
+
+function sentence(row: NonNullable<ReturnType<typeof loadDisplay>>, terminal: boolean) {
+  switch (row.kind) {
+    case "offer": {
+      const lang = currentLanguage();
+      const time = workedDurationIn(lang, row.held_up_seconds * 1000);
+      const duration = (lang === "en" ? time.replace(/ hrs?\b/, " h") : time).replaceAll(" ", "\u00a0");
+      return t("agents.compaction.line", { duration });
+    }
+    case "starting": return t(terminal ? "agents.handover.starting" : "agents.handover.startingChat");
+    case "compacting": return t("common.compactingConversation");
+    case "waiting": return t(row.compact ? "agents.compaction.waiting" : "agents.handover.waiting");
+    case "writing": return t("agents.handover.writing");
+    case "uncertain": return t("agents.handover.uncertain");
+    case "failed": {
+      if (row.reason === "busy") return t("agents.handover.busy");
+      const reason = t(reasons.get(row.reason ?? "") ?? "agents.handover.unconfirmed");
+      return t(row.compact ? "agents.compaction.failed" : "agents.handover.failed", { reason });
+    }
+  }
+}
+
+export function createAgentLoadRow(
+  { load: port, holdBack }: LoadOptions, terminal: boolean, changed: () => void, refresh = changed,
+) {
+  const node = element("section", "agent-load");
+  node.hidden = true;
+  let state: LoadState = {};
+  let pending = false;
+  let sheet: HTMLElement | undefined;
+  let release: (() => void) | undefined;
+  const follow = createHandoverFollow(port, refresh);
+  const keyboard = new MutationObserver(() => draw());
+
+  async function choose(choice: LoadChoice) {
+    if (!port || state.sending) return;
+    state = chooseLoad(state, choice, newContextPress);
+    draw();
+    const press = state.sending;
+    if (!press) return;
+    const answer = await sendContextRequest(!!state.offered, port.hubId, port.target, press.request)
+      ?.catch(() => undefined);
+    if (state.sending !== press) return;
+    state = finishLoad(state, press, answer?.outcome ?? "lost");
+    draw();
+  }
+
+  function draw() {
+    keyboard.disconnect();
+    sheet?.remove();
+    sheet = undefined;
+    release?.();
+    release = undefined;
+    if (state.load?.line && !state.load.handover) {
+      keyboard.observe(document.documentElement, { attributes: true, attributeFilter: ["data-keyboard"] });
+    }
+    const row = loadDisplay(state, pending, document.documentElement.dataset.keyboard === "on");
+    node.replaceChildren();
+    node.hidden = !row;
+    node.inert = !!row && !!state.question;
+    if (!row) {
+      if (state.question) state = { ...state, question: undefined };
+      return;
+    }
+
+    const button = (choice: LoadChoice, label: string) => {
+      const close = choice === "dismiss";
+      const control = element("button", close ? "icon-tap" : "pair-button pair-button--outline");
+      control.type = "button";
+      control.disabled = !!state.sending;
+      if (close) {
+        control.setAttribute("aria-label", label);
+        control.append(glyph(iconX, 18));
+      } else control.textContent = label;
+      control.addEventListener("click", () => {
+        // A detached control belonged to a different question or episode.
+        if (node.contains(control) || sheet?.contains(control)) void choose(choice);
+      });
+      return control;
+    };
+    const line = element("p", undefined, sentence(row, terminal));
+    line.setAttribute("role", "status");
+    if (state.problem) line.append(" ", t(`agents.context.${state.problem}`));
+    node.append(line);
+    if (row.kind === "offer") node.append(button("ask", t(row.fresh ? "agents.handover.action" : "agents.compaction.action")));
+    if (row.kind === "waiting") node.append(button("cancel", t("agents.handover.withdraw")));
+    if (row.kind === "failed") node.append(button(row.compact ? "summary" : "retry", t("chat.retry")));
+    if (row.kind === "uncertain") node.append(button("resend", t("agents.handover.resend")));
+    if (row.kind === "offer" || row.kind === "failed" || row.kind === "uncertain") {
+      node.append(button("dismiss", t("agents.compaction.hide")));
+    }
+    if (!state.question) return;
+    const fresh = state.question === "handover";
+    const title = t(fresh ? "agents.handover.title" : "agents.compaction.title");
+    const close = () => void choose("close");
+    const { host, panel } = sheetShell(title, close, "sheet--tray agent-load-sheet");
+    host.setAttribute("role", "dialog");
+    host.setAttribute("aria-modal", "true");
+    host.setAttribute("aria-label", title);
+    host.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+    panel.append(element("p", "sheet__note", t(fresh ? "agents.handover.body" : "agents.compaction.body")));
+    panel.append(button("confirm", t(fresh ? "agents.handover.confirm" : "agents.compaction.confirm")));
+    if (fresh && state.load?.can_compact) panel.append(button("summary", t("agents.compaction.action")));
+    panel.append(button("close", t(fresh ? "agents.handover.cancel" : "agents.compaction.cancel")));
+    sheet = host;
+    document.body.append(host);
+    panel.tabIndex = -1;
+    panel.focus({ preventScroll: true });
+    release = holdBack?.(close);
+  }
+
+  const active = () => handingOver(state.load);
+  return {
+    node, active,
+    offered: () => !!state.offered,
+    moving: () => active() || !!follow.episode(),
+    following: follow.episode,
+    arrive: follow.arrive,
+    ended() {
+      const job = state.load?.handover;
+      if (job && active()) follow.start(job.episode);
+    },
+    read(notice: AgentLoadNotice) {
+      if (!port) return;
+      const before = state.load?.handover;
+      state = receiveLoad(state, notice);
+      const job = state.load?.handover;
+      if (!state.offered || job?.state === "failed" || job?.compact || (!job && before?.state === "waiting")) follow.stop();
+      else if (job?.state === "starting" || (job?.state === "uncertain" && before)) {
+        follow.start(job.episode);
+      } else if (!job && before && !before.compact && (before.state === "writing" || before.state === "starting")) {
+        follow.start(before.episode);
+      }
+      draw();
+      changed();
+    },
+    blocked(next: boolean) {
+      if (pending === next) return;
+      pending = next;
+      draw();
+    },
+    hide() {
+      follow.stop();
+      state = {};
+      draw();
+    },
+  };
+}

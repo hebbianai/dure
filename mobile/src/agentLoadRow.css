@@ -1,0 +1,44 @@
+.agent-load[hidden] {
+  display: none;
+}
+
+.agent-load {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 6px 4px;
+  padding: 6px 12px 4px 16px;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.agent-load p {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.agent-load .pair-button {
+  justify-self: start;
+  padding-inline: 12px;
+  font-size: calc(13 * var(--type));
+}
+
+.agent-load .icon-tap {
+  width: 44px;
+  min-height: 44px;
+}
+
+.agent-load .pair-button,
+.agent-load-sheet .pair-button {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.agent-load-sheet .sheet__note {
+  margin: 0 4px 4px;
+}

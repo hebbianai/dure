@@ -17,7 +17,7 @@
  * on a slow interval while the chat is visible. Each ask echoes the previous
  * cursor, so the computer answers `unchanged` cheaply when nothing moved.
  *
- * While the agent works and the chat is shown, a computer's watch tells it
+ * While the chat is shown, a computer's watch tells it
  * each time the transcript grows, or a server hands it each answer on one
  * stream (`chatSchedule.ts`): what was appended shows as the agent writes.
  *
@@ -36,6 +36,8 @@
  */
 
 import "./chatView.css";
+import { createAgentLoadRow, type LoadOptions } from "./agentLoadRow";
+import { type TerminalDraft, terminalReceipts, waitingRow } from "./handoverMessages";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
@@ -90,7 +92,7 @@ import {
 } from "./chatQueue";
 import { createTranscriptLog } from "./chatLogRow";
 import { type ChatWatchSources, createChatSchedule } from "./chatSchedule";
-import { messageRow } from "./chatMessageRow";
+import { messageRow, sentRow } from "./chatMessageRow";
 import { attentionNoticeText, type ComposerNote, FALLBACK_TEXT, noteText, WAIT_TEXT } from "./chatCopy";
 import { createComposerPictures, pictureStrip } from "./composerPictures";
 import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
@@ -106,7 +108,7 @@ export function chatSession(session: RemoteSession): Pick<ChatViewOptions, "agen
   return { agentName: session.session_name?.trim(), terminalEpoch: session.terminal_epoch };
 }
 
-export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions {
+export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions, LoadOptions {
   readonly agentName?: string;
   /** `chatQueue.queueKey` of this session. */
   readonly queueKey: string;
@@ -117,6 +119,7 @@ export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions {
     text: string,
     target: PromptTarget,
     pictures: readonly PromptPicture[],
+    keepDuringHandover?: boolean,
   ) => Promise<AgentPromptAnswer>;
   /**
    * Pictures with a prompt (#1749): `offered` where the computer takes them
@@ -150,11 +153,12 @@ export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions {
    * only where it answers this, so one that predates it is never asked.
    */
   readonly readImage?: AskImage;
-  /** How an image's viewer takes the platform's Back while it is open. */
-  readonly holdBack?: (close: () => void) => () => void;
 }
 
 export interface ChatController {
+  moving(): boolean;
+  draft(): TerminalDraft | undefined;
+  restore(draft: TerminalDraft): void;
   /** Put the chat into `container`. Its draft, messages and place are kept. */
   mount(container: HTMLElement): void;
   /** The attached session's runtime state, each time it changes. */
@@ -187,6 +191,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const pollMs = options.pollIntervalMs ?? CHAT_POLL_INTERVAL_MS;
   const key = options.queueKey;
   const self = {};
+  const held = terminalReceipts();
+  const load = createAgentLoadRow(options, true, () => { paint(); deliver(); });
 
   let transcript: ChatTranscript | undefined;
   let wait: ChatWait | undefined;
@@ -279,7 +285,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     : undefined;
   const frame = createChatFrame({
     top: older,
-    aboveComposer: [approval, question.node, attention, background],
+    aboveComposer: [approval, question.node, attention, background, load.node],
     ...(pictures ? { composerTray: pictures.tray } : {}),
     ...(pictures?.attach ? { composerLeading: [pictures.attach] } : {}),
     refresh: () => void refresh(true),
@@ -288,19 +294,22 @@ export function createChatView(options: ChatViewOptions): ChatController {
   pictures?.listen(input);
   /** What the composer holds besides its text. */
   const attached = (): readonly PromptPicture[] => pictures?.pictures ?? [];
-  /** Something to send, and no picture still being made ready. */
-  const composerReady = () => (input.value.trim() !== "" || attached().length > 0) && !pictures?.preparing;
+  // The hub holds text only. Keep pictures in the composer for the new session.
+  const composerReady = () => (input.value.trim() !== "" || attached().length > 0) && !pictures?.preparing &&
+    (!load.moving() || (load.active() && !attached().length));
   // Opening the rows takes room from the conversation; one that follows its
   // end keeps its latest line in view.
   background.addEventListener("toggle", () => followEnd());
   input.placeholder = t("chat.composer.placeholder");
 
   const readiness = () => agentReadiness(runtime);
-  const admission = () =>
-    promptAdmission(runtime, {
+  const admission = () => {
+    if (load.moving()) return load.active() && !queued?.pictures?.length ? "while_working" : "later";
+    return promptAdmission(runtime, {
       whileWorking: options.promptWhileWorking === true && !whileWorkingWithdrawn,
       unseen: sent !== undefined,
     });
+  };
 
   const target = (): PromptTarget => {
     const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
@@ -344,18 +353,6 @@ export function createChatView(options: ChatViewOptions): ChatController {
   // the finger.
   let outgoingDrawn: string | undefined;
   let statusDrawn: string | undefined;
-
-  /** The prompt the computer wrote, until a read shows it. */
-  const sentRow = (prompt: SentPrompt): HTMLElement => {
-    const row = messageRow("user", prompt.text, false, options.copyText, pictureStrip(prompt.pictures));
-    row.classList.add("chat__row--sent");
-    let caption = t(prompt.whileWorking ? "chat.sentWhileWorking" : "chat.sent");
-    if (prompt.whileWorking && runtime?.compactingSinceMs !== undefined) {
-      caption = compactionCaption(options.agentName);
-    }
-    row.append(element("div", "chat__meta", caption));
-    return row;
-  };
 
   /** The prompt held on the phone, with its state and a way to change it. */
   const queuedRow = (prompt: QueuedPrompt): HTMLElement => {
@@ -406,12 +403,15 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const paintOutgoing = () => {
     const ids = (shown?: readonly PromptPicture[]) => shown?.map((picture) => picture.id);
     const drawn = JSON.stringify([
-      queued?.text, ids(queued?.pictures), queued?.wait, delivering, sent?.text, ids(sent?.pictures), sent?.whileWorking, runtime?.compactingSinceMs,
+      held.texts(), queued?.text, ids(queued?.pictures), queued?.wait, delivering,
+      sent?.text, ids(sent?.pictures), sent?.whileWorking, runtime?.compactingSinceMs,
     ]);
     if (drawn === outgoingDrawn) return;
     outgoingDrawn = drawn;
+    const compacting = runtime?.compactingSinceMs !== undefined ? compactionCaption(options.agentName) : undefined;
     outgoing.replaceChildren(
-      ...(sent ? [sentRow(sent)] : []),
+      ...(sent ? [sentRow(sent, options.copyText, compacting)] : []),
+      ...held.texts().map((text) => waitingRow(text, options.copyText)),
       ...(queued ? [queuedRow(queued)] : []),
     );
   };
@@ -419,8 +419,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const followStatus = chatStatusClock(status);
   const paintStatus = () => {
     const state = readiness();
-    const empty = list.childElementCount === 0 && !queued && !sent;
-    const drawn = JSON.stringify([fallback, wait, transcript === undefined, state, empty, runtime?.compactingSinceMs]);
+    const empty = list.childElementCount === 0 && !queued && !sent && !held.texts().length;
+    const drawn = JSON.stringify([fallback, wait, transcript === undefined, state, empty, runtime?.compactingSinceMs, load.moving()]);
     if (drawn === statusDrawn) return;
     statusDrawn = drawn;
     const parts: Node[] = [];
@@ -436,7 +436,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
         if (visible) startPolling();
       });
       parts.push(retry);
-    } else if (wait) {
+    } else if (wait && !load.moving()) {
       say(WAIT_TEXT[wait]);
     } else if (!transcript) {
       parts.push(loader(12));
@@ -446,7 +446,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     } else if (state === "working") {
       parts.push(loader(12));
       say("chat.status.working");
-    } else if (state === "exited") {
+    } else if (state === "exited" && !load.moving()) {
       say("chat.status.exited");
     } else if (empty) {
       say("chat.empty");
@@ -525,6 +525,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     const notice = attentionNotice(runtime);
     attention.hidden = notice === undefined || !approval.hidden || !question.node.hidden || answered;
     attentionText.textContent = notice ? attentionNoticeText(notice) : "";
+    load.blocked(!approval.hidden || !question.node.hidden || notice?.kind === "asking");
   };
 
   const paintComposer = () => {
@@ -551,11 +552,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const agentWorking = () => runtime?.lifecycle === "running" && runtime.activity === "working";
 
   const schedule = createChatSchedule(
-    { pollMs, watch: options.watch, follow: options.follow },
+    { pollMs, watch: options.watch, follow: options.follow, load },
     { shown: () => transcript, refresh: () => void refresh(), tick: () => void refreshBackground(), offer },
   );
-  /** Watch the conversation shown while the agent works and the chat is shown. */
-  const holdWatch = () => schedule.hold(visible && !disposed && !fallback && agentWorking());
+  /** Only the SSH stream is tied to a working turn. */
+  const holdWatch = () => schedule.hold(visible && !disposed && (!!options.watch || (!fallback && agentWorking())));
 
   /** A streamed answer, read on from `from`; one during the chat's own read is read again after it. */
   function offer(answer: ConversationTranscriptAnswer, from: ConversationCursor | undefined): void {
@@ -634,6 +635,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
   }
 
   const applyStep = (step: TranscriptStep) => {
+    if (load.moving() && (step.kind === "fallback" || step.kind === "wait")) {
+      load.ended();
+      return;
+    }
     if (step.kind === "fallback") {
       wait = undefined;
       if (fallback !== step.fallback) {
@@ -652,6 +657,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     }
     wait = undefined;
     transcript = step.transcript;
+    held.read(transcript);
     const settled = sent !== undefined && sentPromptSettled(sent, step.transcript);
     if (sent && settled) holdSentPictures(sentPicturePaths(sent, step.transcript), sent.pictures);
     if (settled) sent = undefined;
@@ -723,7 +729,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
       }, pollMs);
     }
     if (after.sent !== undefined) {
-      sent = flight.sent;
+      if (delivery.kind === "sent" && delivery.waiting) held.add(after.sent, transcript);
+      else sent = flight.sent;
       if (note?.kind === "problem") note = undefined;
     }
     paint();
@@ -754,7 +761,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       // From the session's own turn count at this moment, not the last read.
       sent: sentPrompt(prompt.text, transcript, completedTurns(runtime), admitted, prompt.pictures),
       owner: self,
-      result: options.send(prompt.text, prompt.target, prompt.pictures ?? []).then(
+      result: options.send(prompt.text, prompt.target, prompt.pictures ?? [], ...(load.offered() ? [true] : [])).then(
         (answer): DeliveryResult => ({ kind: "answer", answer }),
         (error): DeliveryResult => ({ kind: "error", error }),
       ),
@@ -822,12 +829,25 @@ export function createChatView(options: ChatViewOptions): ChatController {
   paint(true);
 
   return {
+    moving: load.moving,
+    draft() {
+      const episode = load.following();
+      return episode ? { episode, text: input.value, pictures: attached(), held: held.texts() } : undefined;
+    },
+    restore(draft) {
+      load.arrive(draft.episode);
+      if (input.value !== draft.text) input.value = returnToComposer(draft.text, input.value);
+      pictures?.putBack(draft.pictures.filter((p) => !attached().some((item) => item.id === p.id)));
+      for (const text of draft.held) held.add(text);
+      paint();
+    },
     mount(container) {
       frame.mount(container);
       question.moved();
     },
     observe(next) {
       runtime = next;
+      if (!next || next.lifecycle === "exited") load.ended();
       const mark = refreshMark(next);
       if (mark !== lastMark) {
         const first = lastMark === undefined;
@@ -854,12 +874,14 @@ export function createChatView(options: ChatViewOptions): ChatController {
       } else {
         // Hidden by a tab switch or a covering screen: the person left the field.
         frame.release();
+        load.hide();
         stopPolling();
       }
       holdWatch();
     },
     dispose() {
       disposed = true;
+      load.hide();
       followStatus(false);
       answers.dispose();
       stopPolling();

@@ -23,6 +23,9 @@
  */
 
 import "./agentChatView.css";
+import { createAgentLoadRow, type LoadOptions } from "./agentLoadRow";
+import { waitsForHandover } from "./agentLoadWire";
+import { missingReceipts, waitingRow } from "./handoverMessages";
 import { contextCaption } from "./agentChatContextView";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
@@ -76,18 +79,18 @@ import { type AgentChatHeader, type AgentChatHeaderActions, createAgentChatPage 
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
 import { element, loader, withMessageLang } from "./dom";
-import { createHubWatch } from "./hubWatch";
+import { type ChatWatch, createChatWatch } from "./hubWatch";
 import { t } from "./i18n";
 import { chatItemNotice } from "./agentChatItemNotice";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AllowRefusals } from "./allowRefusals";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
-import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
+import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer } from "./ipc";
 import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
 
-export interface AgentChatViewOptions {
+export interface AgentChatViewOptions extends LoadOptions {
   readonly agentName?: string;
   readonly works?: () => true | LiveTurn | undefined;
   /** Read the newest rows, or those before `before`. */
@@ -119,7 +122,7 @@ export interface AgentChatViewOptions {
    * with the function that stops the watch. Absent where the computer cannot
    * tell; the chat then only asks on its interval.
    */
-  readonly watch?: (onNotice: (notice: WatchNotice) => void) => Promise<() => void>;
+  readonly watch?: ChatWatch;
   readonly activePollMs?: number;
   readonly idlePollMs?: number;
   /** The first wait before watching again (`rewatchDelay`). */
@@ -180,9 +183,18 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let visible = false;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let held: string[] = [];
+  let generation = 0;
+  const load = createAgentLoadRow(options.closed ? {} : options, false, paint, () => {
+    // A restarted Chat keeps the agent ID, but its sequence numbers start over.
+    ++generation;
+    timeline = undefined;
+    fallback = undefined;
+    wait = undefined;
+    void refresh();
+  });
   const watcher = options.watch
-    ? createHubWatch({
-        open: options.watch,
+    ? createChatWatch(options.watch, load, {
         changed: () => void refresh(),
         // Back to the active pace until a watch is taken again.
         ended: () => schedule(),
@@ -190,7 +202,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       })
     : undefined;
   /** Hold the watch while the chat is shown and usable. */
-  const holdWatch = () => watcher?.hold(visible && !disposed && !fallback ? "conversation" : undefined);
+  const holdWatch = () => watcher?.hold(visible && !disposed ? "conversation" : undefined);
   /** Per pending question card: chosen options and own words, by question. */
   const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
   /** The connectors whose page was opened from here, by request. */
@@ -205,7 +217,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const frame = createChatFrame({
     className: "agent-chat",
     top: older,
-    aboveComposer: [cards],
+    aboveComposer: [cards, load.node],
     composerControls: [stop],
     closed: options.closed,
     refresh: () => void refresh(),
@@ -248,6 +260,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const repairs = standing === undefined || options.closed ? undefined : options.repairs?.();
     const waiting = timeline && !options.closed && sending === undefined ? waitingChanges(timeline) : undefined;
     const asks = waiting && !options.cloudAnswers.has(waiting) ? waiting : undefined;
+    load.blocked(!!timeline?.pending.length || !!asks);
+    const moving = load.moving();
     const drawn = JSON.stringify([
       timeline?.items,
       timeline?.live_text,
@@ -257,7 +271,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.history_complete,
       resending,
       [...problems],
-      queuedHint,
+      queuedHint, held, moving,
       compacting,
       sending,
       retried,
@@ -270,24 +284,25 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     rowsDrawn = drawn;
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
     const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
-    const offers = timeline && !options.closed && !fallback && (sending === undefined || resending !== undefined)
+    const offers = timeline && !moving && !options.closed && !fallback && (sending === undefined || resending !== undefined)
       ? phoneResends(timeline, refusals) : undefined;
     frame.keepPlace(() =>
       frame.showRows(
         gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
           if (isToolRun(item)) return [toolRunRow(item, openedRows)];
+          if (moving && item.kind === "status" && item.state === "session_exited") return [];
           const sequence = item.kind === "status" ? item.sequence : undefined;
           const failed = sequence === undefined ? undefined : failures.get(sequence);
           // Nothing to offer while a message is on its way, or once it was
           // sent again from this failure.
-          const quiet = sending !== undefined || sequence === retried;
+          const quiet = moving || sending !== undefined || sequence === retried;
           // A start's delivery line belongs to its failed turn. A steer's
           // stands directly under the message.
           const id = item.kind === "message" || (item.kind === "status" && failed?.unconfirmed)
             ? item.client_message_id : undefined;
           const line = item.kind === "message" && id ? unconfirmed.get(id) : undefined;
           const row = itemRow(item, {
-            compacting,
+            compacting: moving ? t("agents.kept.waitingOne") : compacting,
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && failureLook(failed, {
@@ -331,11 +346,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
             : personRow(queued.preview, false, options.copyText),
-          compacting ?? t(queuedHint),
+          moving ? t("agents.kept.waitingOne") : compacting ?? t(queuedHint),
         ),
       );
     }
-    if (sending !== undefined && !resending) {
+    for (const text of missingReceipts(held, timeline)) outgoing.append(waitingRow(text, options.copyText));
+    if (sending !== undefined && !resending && (!moving || missingReceipts([sending], timeline).length)) {
       outgoing.append(
         queuedLook(
           messageRow("user", sending, false, options.copyText),
@@ -361,7 +377,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         holdWatch();
       });
       parts.push(retry);
-    } else if (wait) {
+    } else if (wait && !load.moving()) {
       parts.push(element("span", undefined, t(WAIT_TEXT[wait])));
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
@@ -372,7 +388,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
-    } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
+    } else if (!held.length && timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
       // Hooks that don't run are no conversation yet.
       parts.push(element("span", undefined, t("chat.empty")));
     }
@@ -626,6 +642,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   const applyStep = (step: AgentChatStep) => {
+    if (load.moving() && step.kind !== "show") return;
     if (step.kind !== "wait") context.show(visible && step.kind === "show" ? step.timeline : undefined);
     if (step.kind === "fallback") {
       wait = undefined;
@@ -636,6 +653,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else {
       wait = undefined;
       timeline = step.timeline;
+      if (!load.moving()) held = [];
       updateQueueWait();
       if (timeline.turn || timeline.latest_failure?.sequence !== retried) retried = undefined;
     }
@@ -664,11 +682,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       return;
     }
     fetching = true;
+    const current = generation;
     try {
       const answer = await options.fetch();
+      if (generation !== current) return;
       silentCloses = 0;
       if (!disposed) applyStep(applyTimelineAnswer(timeline, answer));
     } catch (error) {
+      if (generation !== current) return;
       const failed = timelineFailure(error, silentCloses);
       silentCloses = failed.silentCloses;
       if (!disposed) applyStep(failed.step);
@@ -687,10 +708,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const before = timeline?.older;
     if (before == null || loadingOlder) return;
     loadingOlder = true;
+    const current = generation;
     paint();
     try {
       const answer = await options.fetch(before);
-      if (!disposed && timeline && answer.outcome === "timeline" && answer.timeline) {
+      if (!disposed && current === generation && timeline && answer.outcome === "timeline" && answer.timeline) {
         timeline = mergeOlder(timeline, answer.timeline);
       }
     } catch {
@@ -715,6 +737,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     let result: AgentChatActionAnswer | undefined;
     let said: AgentChatNotice | undefined;
     sending = text;
+    const handingOver = load.active();
     resending = original;
     if (original) problems.delete(original);
     else {
@@ -724,7 +747,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     paint();
     try {
       result = await options.act({ kind: "send", actionId: id, text });
-      said = result && actionNotice("send", result);
+      if (result && waitsForHandover(result) && (handingOver || load.active())) held.push(text);
+      else said = result && actionNotice("send", result);
     } catch (error) {
       const { step } = timelineFailure(error, 0);
       said = step.kind === "fallback"
@@ -746,7 +770,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     return result;
   };
   async function sendAgain(original: string): Promise<void> {
-    if (!timeline || disposed || options.closed) return;
+    if (!timeline || disposed || options.closed || load.moving()) return;
     const message = phoneResends(timeline, refusals).get(original);
     if (!message || !canSend(message.message)) return;
     await sendMessage(message.message, message.actionId, original);
@@ -833,6 +857,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (visible) {
         void refresh();
       } else {
+        load.hide();
         context.show();
         frame.release();
         resetQueueWait();
@@ -842,6 +867,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       holdWatch();
     },
     dispose() {
+      load.hide();
       context.show();
       disposed = true;
       followStatus(false);
