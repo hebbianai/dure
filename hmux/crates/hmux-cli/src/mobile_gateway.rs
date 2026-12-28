@@ -2944,6 +2944,7 @@ where
             // Older Hosts omit it and authenticate the fallback manifest
             // token through their existing path.
             .with_optional_capabilities(&optional_capabilities)
+            .with_input_actor(hello.input_actor)
             // The peer's cursor, verbatim. See `relayed_reconnect_cursor`
             // for why it is neither clamped nor repaired on the way past.
             .with_reconnect_cursor(relayed_cursor.clone());
@@ -5338,6 +5339,7 @@ mod tests {
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 2,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -5529,6 +5531,7 @@ mod tests {
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -5769,6 +5772,7 @@ mod tests {
             capability_token: "relayed-placeholder".into(),
             authorization_proof_reference: None,
             initial_snapshot_profile: None,
+            input_actor: None,
         }
     }
 
