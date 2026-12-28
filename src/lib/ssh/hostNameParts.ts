@@ -3,7 +3,8 @@
  *  together ("example.com"), and a sentence's words and spaces. Joined, they
  *  are `text` again. */
 export function hostNameParts(text: string): string[] {
-	return text.split(/(?<=\.)(?=[^\s.]+\.[^\s.])|(?<= )|(?= )/);
+	// Take one space, through the first dot with two labels ahead, or the rest of the word.
+	return text.match(/ |[^ ]*?\.(?=[^\s.]+\.[^\s.])|[^ ]+/g) ?? [""];
 }
 
 /** A part as three pieces, for where it is wider than a line and has to break

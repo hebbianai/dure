@@ -6,8 +6,8 @@
 //! (`scheduled_prompts_notice`). It also says how that
 //! reaches the new session. A move automatic recovery made is not told to
 //! continue here: recovery's own prompt does that once the target is ready
-//! ([`crate::agent_recovery`]). A move to another provider is told its
-//! handover instead ([`super::provider_handover`]).
+//! ([`crate::agent_recovery`]). A move to another provider, recovery's too,
+//! is told its handover instead ([`super::provider_handover`]).
 //!
 //! A Claude terminal conversation that starts without its earlier messages,
 //! since Claude keeps no record of them any more, is told that instead
@@ -528,14 +528,20 @@ fn restore_notice_id(
 /// (#2857), also after a message the person sent meanwhile: that provider
 /// knows nothing of the conversation otherwise. Where the turn stopped is
 /// part of the handover.
-async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransitionRecordV1) {
+///
+/// Its input is known by the move, so telling it again adds nothing.
+pub(crate) async fn tell_moved_target(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
+) {
     let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
         committed.target_authority.as_ref()
     else {
         return;
     };
     let rows = provider_handover::read(state, binding).await;
-    let mut notice = moved_target_notice(&committed.intent, rows.as_deref());
+    let by_itself = recovery_continues(state, &committed.intent).await;
+    let mut notice = moved_target_notice(&committed.intent, by_itself, rows.as_deref());
     notice.text += &left_work::look_again(state, committed).await.text();
     tell_conversation(
         state,
@@ -548,9 +554,11 @@ async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransit
 
 /// The handover `intent` gives the provider it moved the Agent to, which the
 /// person sees as one line naming that provider: a move's notice, with why
-/// the turn it continues stopped when it continues one.
+/// the turn it continues stopped when it continues one. `by_itself` is a move
+/// recovery made.
 fn moved_target_notice(
     intent: &AgentRuntimeTransitionIntentV1,
+    by_itself: bool,
     rows: Option<&[dure_app::AgentTimelineRowV1]>,
 ) -> SuccessorNotice {
     SuccessorNotice {
@@ -559,9 +567,11 @@ fn moved_target_notice(
             intent.source.provider_id.as_str(),
             intent.target_provider_id().as_str(),
             intent.source.agent_id.as_str(),
+            by_itself,
             rows,
         ),
         chat_notice: Some(dure_app::AgentNoticeV1::provider_move(
+            intent.source.provider_id.clone(),
             intent.target_provider_id().clone(),
             intent.continues_turn_stopped_by,
         )),

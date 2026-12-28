@@ -54,6 +54,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
         .collect(),
         continue_after_reset: false,
         groups: Vec::new(),
+        go_on_with: None,
     }
 }
 
@@ -4582,6 +4583,7 @@ async fn a_limit_without_a_reported_reset_or_the_switch_off_stops_as_exhausted()
             ProviderRecoveryPolicyPutV1 {
                 continue_after_reset: false,
                 groups: Vec::new(),
+                go_on_with: None,
                 enabled: true,
                 accounts: Vec::new(),
                 ..policy()
@@ -4829,6 +4831,7 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
                         profiles[2].profile.reference_id.clone(),
                     ],
                 }],
+                go_on_with: None,
             },
             250,
         )
@@ -4887,6 +4890,7 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
                 profiles[2].profile.reference_id.clone(),
             ],
         }],
+        go_on_with: None,
     };
     native_store
         .put_provider_recovery_policy(&grouped_policy, 100)
@@ -5161,6 +5165,198 @@ async fn an_unlisted_source_is_not_held_when_switching_is_off() {
     assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
 }
 
+fn other_provider() -> dure_app::ProviderIdV1 {
+    let own = interaction_binding().provider_id;
+    let other = if own.as_str() == "claude" {
+        "codex"
+    } else {
+        "claude"
+    };
+    dure_app::ProviderIdV1::new(other).unwrap()
+}
+
+/// `policy`, whose Chats may also go on with another provider's login.
+fn going_on(policy: ProviderRecoveryPolicyPutV1) -> ProviderRecoveryPolicyPutV1 {
+    ProviderRecoveryPolicyPutV1 {
+        go_on_with: Some(vec![ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: other_provider(),
+                reference_id: "credential.elsewhere".into(),
+                credential_generation: "credential-generation-elsewhere".into(),
+            },
+            name: "Elsewhere".into(),
+        }]),
+        ..policy
+    }
+}
+
+/// An agent goes on with another provider only once no account of its own is
+/// left, and a target elsewhere that turns out unusable leaves it where it
+/// would have been without one (#2857).
+#[tokio::test]
+async fn another_providers_login_comes_after_every_account_of_its_own() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("store.sqlite"),
+        going_on(policy()),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let record = prepare(&store).await;
+    let own = record.target.clone().unwrap().profile;
+    assert_eq!(own.provider_id, interaction_binding().provider_id);
+    let others: Vec<_> = policy()
+        .accounts
+        .into_iter()
+        .map(|account| account.profile)
+        .filter(|profile| profile.reference_id != "credential.account-a")
+        .collect();
+    let reselect = async |unusable: Vec<ProviderCredentialProfileV1>| {
+        store
+            .reselect_agent_recovery_target(
+                &record.attempt_id,
+                &AgentRecoverySetAsideV1 {
+                    unusable,
+                    ..AgentRecoverySetAsideV1::default()
+                },
+                &[],
+                None,
+                301,
+                None,
+            )
+            .await
+            .unwrap()
+            .into_conversation()
+            .unwrap()
+    };
+    let moved = reselect(others).await;
+    let elsewhere = moved.target.clone().unwrap().profile;
+    assert_eq!(elsewhere.provider_id, other_provider());
+    assert_eq!(moved.stopped, None);
+    let none = reselect(vec![elsewhere]).await;
+    assert_eq!(none.target, None);
+    assert_eq!(none.stopped, Some(AgentRecoveryStopV1::Exhausted));
+}
+
+/// Settings keep the ticked accounts while switching between them is off, and
+/// the check before a move picks none of them either.
+#[tokio::test]
+async fn with_switching_off_no_check_moves_an_agent_to_an_account_of_its_own() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("store.sqlite"),
+        going_on(ProviderRecoveryPolicyPutV1 {
+            enabled: false,
+            ..policy()
+        }),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let record = store
+        .prepare_agent_recovery(&interaction_binding().agent_id, 300, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.other_provider(), Some(&other_provider()));
+    let checked = store
+        .reselect_agent_recovery_target(
+            record.attempt_id(),
+            &AgentRecoverySetAsideV1::default(),
+            &[],
+            None,
+            301,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(checked.other_provider(), Some(&other_provider()));
+}
+
+/// A login elsewhere that failed is recorded even if its provider was taken off
+/// meanwhile, so the next account starts under an operation of its own.
+#[tokio::test]
+async fn a_failed_login_elsewhere_counts_after_its_provider_was_taken_off() {
+    let root = TempDir::new().unwrap();
+    let off = || ProviderRecoveryPolicyPutV1 {
+        enabled: false,
+        ..policy()
+    };
+    let store = initialized_with(
+        &root.path().join("store.sqlite"),
+        going_on(off()),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let record = store
+        .prepare_agent_recovery(&interaction_binding().agent_id, 300, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let elsewhere = record.target().unwrap().profile.clone();
+    let saved = store
+        .provider_recovery_policy(record.provider_id())
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                expected_revision: saved.revision,
+                idempotency_key: "no-longer-elsewhere".into(),
+                go_on_with: Some(Vec::new()),
+                ..off()
+            },
+            301,
+        )
+        .await
+        .unwrap();
+    let failed = store
+        .reselect_agent_recovery_target(
+            record.attempt_id(),
+            &AgentRecoverySetAsideV1 {
+                unusable: vec![elsewhere.clone()],
+                ..AgentRecoverySetAsideV1::default()
+            },
+            &[],
+            Some("agent_runtime_repair_required"),
+            302,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed.unusable_targets(), [elsewhere]);
+}
+
+/// Switching between its own accounts can be off: the agent still goes on
+/// elsewhere at a limit, never because its login signed out, and never for a
+/// limit from before its person allowed it.
+#[tokio::test]
+async fn going_on_elsewhere_stands_alone_and_covers_limits_only() {
+    let alone = || {
+        going_on(ProviderRecoveryPolicyPutV1 {
+            enabled: false,
+            accounts: Vec::new(),
+            ..policy()
+        })
+    };
+    for (reason, moves) in [("usage_limit", true), ("authentication_failed", false)] {
+        let root = TempDir::new().unwrap();
+        let store = initialized_with(
+            &root.path().join("store.sqlite"),
+            alone(),
+            vec![super::failure::failure_row(1, Some(reason))],
+        )
+        .await;
+        let target = store
+            .prepare_agent_recovery(&interaction_binding().agent_id, 300, None)
+            .await
+            .unwrap()
+            .and_then(|attempt| attempt.other_provider().cloned());
+        assert_eq!(target, moves.then(other_provider), "{reason}");
+    }
+}
+
 /// Reading held reasons for 50 waiting Agents on one provider reads that
 /// provider's recovery policy, registered accounts, and account names once
 /// rather than once per waiting Agent (#4643).
@@ -5187,6 +5383,7 @@ async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
                         profiles[2].profile.reference_id.clone(),
                     ],
                 }],
+                go_on_with: None,
             },
             100,
         )
