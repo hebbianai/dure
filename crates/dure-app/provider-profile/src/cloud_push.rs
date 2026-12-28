@@ -1,17 +1,17 @@
 //! The repositories whose cloud agents the person lets push without being
-//! asked each time (#4429). Only the app's main window writes one here; the
-//! backend only reads them, and no command of the CLI gives one.
+//! asked each time (#4429).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use dure_app::AgentCloudRepositoryV1;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
-use crate::read_settings_file;
-use crate::trust_file::{LOCK_WAIT, TrustFile, is_json};
+use crate::repository_grants::{Grant, Grants, same};
 
-const REPOSITORIES: &str = "repositories";
+const GRANTS: Grants = Grants {
+    path: "cloud-push/allowed.json",
+    name: "the repositories cloud agents may push to",
+};
 
 /// The person's yes for one GitHub repository.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -24,50 +24,14 @@ pub struct CloudPushGrant {
     pub at_ms: u64,
 }
 
-fn path(dure_home: &Path) -> PathBuf {
-    dure_home.join("cloud-push/allowed.json")
-}
-
-fn file(path: &Path) -> TrustFile<'_> {
-    TrustFile {
-        path,
-        name: "the repositories cloud agents may push to",
-        max_bytes: 1024 * 1024,
-        takes_entries: is_json,
+impl Grant for CloudPushGrant {
+    fn repository(&self) -> &str {
+        &self.repository
     }
 }
 
-fn parse(document: &Value) -> Result<Vec<CloudPushGrant>, String> {
-    Vec::deserialize(&document[REPOSITORIES]).map_err(|error| {
-        format!("the repositories cloud agents may push to are unreadable: {error}")
-    })
-}
-
-/// Whether `name` is a GitHub repository's `owner/name`.
-fn valid(name: &str) -> bool {
-    let part = |part: &str| {
-        !part.is_empty()
-            && part.len() <= 100
-            && !matches!(part, "." | "..")
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    };
-    name.split_once('/')
-        .is_some_and(|(owner, name)| part(owner) && part(name))
-}
-
-fn require_valid(name: &str) -> Result<(), String> {
-    valid(name)
-        .then_some(())
-        .ok_or_else(|| "that is no GitHub repository".into())
-}
-
 pub fn cloud_push_grants(dure_home: &Path) -> Result<Vec<CloudPushGrant>, String> {
-    let Some((source, _)) = read_settings_file(&path(dure_home))? else {
-        return Ok(Vec::new());
-    };
-    parse(&serde_json::from_slice(&source).map_err(|error| error.to_string())?)
+    GRANTS.read(dure_home)
 }
 
 /// Whether the person said yes for `repository`, which `seen_by` can see now. A
@@ -81,9 +45,8 @@ pub fn cloud_push_allowed(
 ) -> bool {
     use AgentCloudRepositoryV1::{Internal, Private};
     cloud_push_grants(dure_home).is_ok_and(|grants| {
-        // GitHub's names don't tell upper from lower case.
         grants.iter().any(|grant| {
-            grant.repository.eq_ignore_ascii_case(repository)
+            same(&grant.repository, repository)
                 && (!matches!(grant.seen_by, Private | Internal) || seen_by == grant.seen_by)
         })
     })
@@ -91,41 +54,11 @@ pub fn cloud_push_allowed(
 
 /// Records the person's yes.
 pub fn allow_cloud_push(dure_home: &Path, grant: CloudPushGrant) -> Result<(), String> {
-    require_valid(&grant.repository)?;
-    let path = path(dure_home);
-    let _lock = file(&path).lock_or_make(LOCK_WAIT, b"{\"repositories\": []}\n")?;
-    change(&path, |grants| {
-        grants.retain(|other| !other.repository.eq_ignore_ascii_case(&grant.repository));
-        grants.push(grant);
-    })
+    GRANTS.give(dure_home, grant)
 }
 
 pub fn take_back_cloud_push(dure_home: &Path, repository: &str) -> Result<(), String> {
-    require_valid(repository)?;
-    let path = path(dure_home);
-    if !path.try_exists().map_err(|error| error.to_string())? {
-        return Ok(());
-    }
-    let _lock = file(&path).lock(LOCK_WAIT)?;
-    change(&path, |grants| {
-        grants.retain(|grant| !grant.repository.eq_ignore_ascii_case(repository));
-    })
-}
-
-/// For a caller that holds the lock.
-fn change(path: &Path, change: impl FnOnce(&mut Vec<CloudPushGrant>)) -> Result<(), String> {
-    let written = file(path).edit_locked(
-        || {},
-        |document| {
-            let mut grants = parse(document)?;
-            change(&mut grants);
-            document[REPOSITORIES] = json!(grants);
-            Ok(true)
-        },
-    )?;
-    written
-        .then_some(())
-        .ok_or_else(|| "the list of repositories is gone".into())
+    GRANTS.take_back::<CloudPushGrant>(dure_home, repository)
 }
 
 #[cfg(test)]
@@ -172,10 +105,10 @@ mod tests {
             assert!(allow_cloud_push(&home, grant(name, 4)).is_err(), "{name}");
         }
         // Damaged is no yes, and is left as it is.
-        std::fs::write(path(&home), "{").unwrap();
+        std::fs::write(GRANTS.path(&home), "{").unwrap();
         assert!(!cloud_push_allowed(&home, "sample/other"));
         assert!(allow_cloud_push(&home, grant("sample/repo", 5)).is_err());
-        assert_eq!(std::fs::read(path(&home)).unwrap(), b"{");
+        assert_eq!(std::fs::read(GRANTS.path(&home)).unwrap(), b"{");
     }
 
     #[test]

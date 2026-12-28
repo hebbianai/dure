@@ -39,6 +39,7 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { useStore } from "@/store";
+import type { BackgroundProcessesV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 function runtimeProfileId(agentId: string): string | undefined {
 	const { agents, projects } = useStore.getState();
@@ -109,6 +110,7 @@ async function update({
 	sessionId,
 	scheduledWorkHolds = false,
 	stopBackgroundWork = false,
+	stopProcesses,
 	restart,
 }: AgentUpdateCandidate): Promise<AgentUpdateRowState> {
 	// Moved to a new session since it was counted, as by Resume in its pane:
@@ -141,10 +143,18 @@ async function update({
 			wakeAfterStop: true,
 			scheduledWorkHolds,
 			...(stopBackgroundWork ? { stopBackgroundWork: true } : {}),
+			// Only a backend that named some takes a list.
+			...(stopBackgroundWork && stopProcesses?.length
+				? { stopProcesses }
+				: {}),
 		});
 		if (result.state === "stable") {
-			followCommittedRuntime(agentId, result);
-			return { kind: "updated" };
+			const { agreedProcesses, ...runtime } = result;
+			followCommittedRuntime(agentId, runtime);
+			return {
+				kind: "updated",
+				...(agreedProcesses ? { agreed: agreedProcesses } : {}),
+			};
 		}
 		return check(agentId, source.selectionRevision, "");
 	} catch (error) {
@@ -164,6 +174,31 @@ async function update({
 			source.selectionRevision,
 			agentUpdateRefusal(agentId, error),
 		);
+	}
+}
+
+/** How long the person waits for the names before Dure asks without them. */
+const PROCESSES_READ_MS = 10_000;
+
+/** The processes "Restart anyway" stops, read before the person is asked.
+ * None when there are none to name; `null` when they couldn't be read in time.
+ * Either way the restart stops none, and the question says that a script may
+ * still run. */
+export async function agentBackgroundProcesses(
+	agentId: string,
+): Promise<BackgroundProcessesV1 | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			runtimeClient(agentId)?.backgroundProcesses(agentId) ?? null,
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), PROCESSES_READ_MS);
+			}),
+		]);
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 

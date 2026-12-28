@@ -159,16 +159,8 @@ pub fn write_local_from(
     ));
 
     let replaced = std::fs::metadata(p).ok();
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    // Takes the permissions of the file it replaces once it is written.
-    #[cfg(unix)]
-    if replaced.is_some() {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
     let write_result = (|| -> Result<u64, String> {
-        let mut f = options.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let mut f = create_replacement(&tmp, p).map_err(|e| format!("{}: {e}", tmp.display()))?;
         let written = std::io::copy(&mut source, &mut f).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         Ok(written)
@@ -186,11 +178,98 @@ pub fn write_local_from(
     if let Some(meta) = replaced {
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
-    if let Err(e) = std::fs::rename(&tmp, p) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{path}: {e}"));
-    }
+    replace_keeping_access(&tmp, p).map_err(|e| format!("{path}: {e}"))?;
     Ok(written)
+}
+
+/// Makes the new file `source` that is to replace `target`: closed to other
+/// accounts from the start where `target` is. On macOS and Linux that is every
+/// file that is there, whose mode it takes once it is written.
+pub(crate) fn create_replacement(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    let closed = if cfg!(unix) {
+        target.exists()
+    } else {
+        dure_private_files::Entry::at(target).is_ok_and(|entry| entry.owner_only())
+    };
+    if closed {
+        dure_private_files::create_private_file(source)
+    } else {
+        std::fs::File::create_new(source)
+    }
+}
+
+/// Moves `source` to `target` in the same folder. On Windows a file that is
+/// there gives it its access list; elsewhere `source` has its mode already.
+/// `source` is gone afterwards, unless nothing else is left of the file.
+pub(crate) fn replace_keeping_access(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let replace = replace_file_with_access;
+    #[cfg(unix)]
+    let replace = |from: &std::path::Path, to: &std::path::Path| std::fs::rename(from, to);
+    replace_keeping_access_by(replace, source, target)
+}
+
+/// `replace` may fail after it took the old file away, and some drives don't
+/// have it: the plain rename follows any failure of it.
+fn replace_keeping_access_by(
+    replace: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    let was_there = target.exists();
+    if was_there && replace(source, target).is_ok() {
+        return Ok(());
+    }
+    let Err(error) = std::fs::rename(source, target) else {
+        return Ok(());
+    };
+    if was_there && !target.exists() && source.exists() {
+        return Err(std::io::Error::new(
+            error.kind(),
+            format!("{error}. The new text is in {}", source.display()),
+        ));
+    }
+    let _ = std::fs::remove_file(source);
+    Err(error)
+}
+
+#[cfg(windows)]
+fn replace_file_with_access(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS};
+
+    // The full name, as `rename` makes it: a path may be longer than 260.
+    let wide = |path: &std::path::Path| -> Vec<u16> {
+        let full = path
+            .parent()
+            .and_then(|folder| std::fs::canonicalize(folder).ok())
+            .zip(path.file_name())
+            .map_or_else(|| path.to_path_buf(), |(folder, name)| folder.join(name));
+        full.as_os_str().encode_wide().chain([0]).collect()
+    };
+    let (from, to) = (wide(source), wide(target));
+    // SAFETY: both names end in a zero and outlive the call.
+    unsafe {
+        ReplaceFileW(
+            PCWSTR(to.as_ptr()),
+            PCWSTR(from.as_ptr()),
+            PCWSTR::null(),
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+    }
+    .map_err(std::io::Error::other)
 }
 
 const REMOTE_DELETE_OK: &str = "__DURE_REMOTE_DELETE_OK_V1__";
@@ -664,6 +743,86 @@ mod tests {
         assert_eq!(mode(&file), mode(&other));
         std::fs::remove_file(&other).unwrap();
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    /// A file with keys in it, in a project folder that others may read.
+    #[cfg(windows)]
+    #[test]
+    fn a_local_save_keeps_a_file_closed_to_other_accounts() {
+        use crate::managed_hooks::windows_tests::{
+            folder_open_to_all, opens_for_this_account_only,
+        };
+
+        let (folder, _) = folder_open_to_all("other");
+        let path = folder.path().join(".env");
+        drop(dure_private_files::create_private_file(&path).unwrap());
+        write_local_from(path.to_str().unwrap(), "after".as_bytes(), |waiting| {
+            assert!(opens_for_this_account_only(waiting));
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
+        assert!(opens_for_this_account_only(&path));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    /// `ReplaceFileW` can fail with the old file gone (error 1176).
+    #[test]
+    fn a_replacement_that_fails_halfway_still_puts_the_new_text_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let [source, target] = ["new", "file"].map(|name| root.path().join(name));
+        let refused = || std::io::Error::from_raw_os_error(1176);
+        for takes_the_old_file in [true, false] {
+            std::fs::write(&source, "after").unwrap();
+            std::fs::write(&target, "before").unwrap();
+            replace_keeping_access_by(
+                |_, target| {
+                    if takes_the_old_file {
+                        std::fs::remove_file(target)?;
+                    }
+                    Err(refused())
+                },
+                &source,
+                &target,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "after");
+            assert!(!source.exists());
+        }
+    }
+
+    /// Neither way works: what is left of the file is never removed.
+    #[test]
+    fn a_replacement_that_fails_leaves_the_old_text_or_the_new_one() {
+        let root = tempfile::tempdir().unwrap();
+        let [source, target] = ["new", "file"].map(|name| root.path().join(name));
+        std::fs::write(&source, "after").unwrap();
+        // A file can't take the place of a folder with something in it.
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("kept"), "before").unwrap();
+        let refuse = |_: &std::path::Path, _: &std::path::Path| Err(std::io::Error::other("no"));
+        replace_keeping_access_by(refuse, &source, &target).unwrap_err();
+        assert!(target.join("kept").exists());
+        assert!(!source.exists());
+
+        let away = root.path().join("folder");
+        std::fs::create_dir(&away).unwrap();
+        let target = away.join("file");
+        std::fs::write(&source, "after").unwrap();
+        std::fs::write(&target, "before").unwrap();
+        let error = replace_keeping_access_by(
+            |_, _| {
+                std::fs::remove_dir_all(&away)?;
+                Err(std::io::Error::other("no"))
+            },
+            &source,
+            &target,
+        )
+        .unwrap_err();
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "after");
+        assert!(
+            error.to_string().contains(source.to_str().unwrap()),
+            "{error}"
+        );
     }
 
     #[test]

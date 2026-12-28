@@ -183,6 +183,10 @@ impl HostReader for ChildHostReader {
         between == Between::Quick && self.hosts.kept.holds_any()
     }
 
+    fn reads_host_changes(&self) -> bool {
+        self.hosts.holds_any()
+    }
+
     fn reads_working(&self) -> bool {
         self.hosts.kept.holds_any()
     }

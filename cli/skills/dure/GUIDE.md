@@ -664,6 +664,12 @@ If the command reports `uncertain`, the new conversation started but the
 handover may not have arrived. Check the conversation before choosing
 **Send it again** in Dure. The × discards the saved copy.
 
+Messages sent from Dure meanwhile wait and follow in their order, also when
+the agent's terminal is replaced. `dure runs show AGENT` says how many wait. A
+message that may not have arrived, or that was for another conversation, is
+never sent again by itself: the person reads it above the message box and
+chooses.
+
 ### How to hand work over
 
 Hand over one part at a time, and see whether it helped before you hand over
@@ -829,8 +835,10 @@ ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch bac
 so nothing switches later; only a command killed outright leaves it waiting until
 its timeout. Background work that still holds it after ten minutes comes with the
 command that goes on without it (`--without-background-work` and its IDs). The session
-loses that work, though a script it started may run on by itself, so run it only when
-the person, or the agent whose work it is, agrees.
+loses that work, so run it only when the person, or the agent whose work it is, agrees.
+The notice names the processes the session started, and the command lists them
+(`--stop-processes` with their IDs and start times): Dure stops those once the old
+session has ended, and nothing else. Any other script may run on by itself.
 It waits only for work the session reports; run inside the Agent's own session,
 `--when-idle` schedules the switch for when the current turn ends and returns at
 once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account
