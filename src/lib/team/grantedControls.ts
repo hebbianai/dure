@@ -2,7 +2,7 @@
 // grants the reader in the conversation (`Query::Granted`), and among them
 // only those that fit the message. Action names are the core's
 // (`crates/dure-app/team/src/names.rs`).
-import { isSecretAsk, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
+import { isSecretAsk, isSentSecret, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
 
 const ACTION = {
 	post: "message.post",
@@ -58,6 +58,17 @@ export interface MessagePlace {
 	answers?: boolean;
 }
 
+/** Whether a message offers whole-message Copy on desktop and phone (#4837). */
+export function canCopyMessage(message: TeamMessage): boolean {
+	return (
+		message.deletedAtMs === undefined &&
+		message.shownAs !== "removed" &&
+		!isSecretAsk(message) &&
+		!(isSentSecret(message) && message.editedAtMs === undefined) &&
+		message.body.trim() !== ""
+	);
+}
+
 export function messageControls(
 	granted: readonly string[],
 	message: TeamMessage,
@@ -87,8 +98,8 @@ export function messageControls(
 			!inThread &&
 			message.threadRoot === undefined &&
 			granted.includes(ACTION.reply),
-		// A message of files alone has no words to copy.
-		copy: live && message.body.trim() !== "",
+		// A message of files alone, a secret card, or an unedited sent secret has no words to copy.
+		copy: canCopyMessage(message),
 		// The host keeps a question and a chosen answer as they were sent.
 		edit: own && !message.ask && message.answers?.value === undefined && !place.closed,
 		remove: own && !(place.closed && place.keptEdit),

@@ -54,7 +54,7 @@ for that.
 dispatch.deadline.set: exact target, writeCapability, expectedDispatchRevision,
   idempotencyKey, dueAtMs (Unix ms or null to clear), changedAtMs, schemaVersion: 1.
 dispatch.deadline.get: exact target, readCapability, schemaVersion: 1.
-Copy capabilities/revision from dispatch context; see 'dure skills get dure'.
+Copy capabilities/revision from dispatch context; see 'dure skills get dure orchestration'.
 Overdue deadlines queue coordinator attention; they never interrupt a worker.`,
     },
     {
@@ -73,7 +73,7 @@ integration.`,
       text: `Context lookup failures include reasonCode and disposition. retry_same keeps
 the current Dispatch; it does not authorize a reset or a new Run. If the reason
 is hmux_runtime_identity_changed, restart the Dure app that owns the backend
-and reconnect the tools before retrying. See 'dure skills get dure'.`,
+and reconnect the tools before retrying. See 'dure skills get dure orchestration'.`,
     },
     { text: "dure orch runs the same commands." },
   ],

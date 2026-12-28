@@ -197,6 +197,7 @@ export const en: Record<string, string> = {
   "agents.status.limitReached": "Limit reached",
   "agents.status.unknown": "Status unavailable",
   "common.close": "Close",
+  "common.copy": "Copy",
   "common.connecting": "Connecting",
   "common.exited": "Exited",
   "common.space": "Space",
