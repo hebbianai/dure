@@ -4,7 +4,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { hostSignInCommand } from "./accounts-by-hand.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
-export const TASK_LIMIT = "Codex Cloud can't take more tasks on this login right now.";
+const TASK_LIMIT = "Codex Cloud can't take more tasks on this login right now.";
 
 export function taskLimit(alternative) {
   return TASK_LIMIT + (isDureDomainIdV1(alternative) ? ` Login “${alternative}” has room.` : "");
