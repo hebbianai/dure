@@ -56,6 +56,9 @@ pub(crate) async fn invoke(
                 )
                 .await
                 .map_err(store_error)?;
+            if receipt.recorded {
+                state.pull_requests.run_changed();
+            }
             serde_json::to_value(receipt).map_err(|_| "work_claim_receipt_invalid".into())
         }
         "work_claim.list" => {
@@ -80,6 +83,9 @@ pub(crate) async fn invoke(
                 .release_work_claim(&request.repository, &request.holder)
                 .await
                 .map_err(store_error)?;
+            if released.is_some() {
+                state.pull_requests.run_changed();
+            }
             Ok(json!({ "schemaVersion": 1, "released": released }))
         }
         _ => Err("backend_operation_unsupported".into()),
