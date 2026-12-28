@@ -2137,11 +2137,18 @@ where
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
         terminal: bool,
-    ) -> RecoveryPoolObservationV1 {
+    ) -> Result<RecoveryPoolObservationV1, &'static str> {
         let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
+        let mut pool = RecoveryPoolObservationV1::default();
+        // Without the registered accounts, aliases of grouped logins cannot be
+        // recognized; fail the look rather than poisoning the attempt or
+        // risking a cross-group move.
+        if !read_registered && !policy.groups.is_empty() {
+            return Err("agent_recovery_store_failed");
+        }
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -2151,9 +2158,8 @@ where
                 .await
                 .unwrap_or_default(),
         };
-        let mut pool = RecoveryPoolObservationV1::default();
         if matching.is_some() && !source_login.allows_alternative(source) {
-            return pool;
+            return Ok(pool);
         }
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
@@ -2174,7 +2180,8 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.may_move(
+            if !policy.may_move_with(
+                &registered,
                 ProviderRecoveryLoginV1 {
                     login: source,
                     organization: source_login.organization.as_ref(),
@@ -2224,7 +2231,7 @@ where
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }
-        pool
+        Ok(pool)
     }
 
     /// When one login's limit resets, as its provider last reported the

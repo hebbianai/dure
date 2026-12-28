@@ -19,7 +19,7 @@ impl AgentRuntimeCloseStore for crate::SqliteDomainStore {
         &'a self,
         intent: &'a AgentRuntimeCloseIntentV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeCloseRecordV1> {
-        Box::pin(admit(&self.pool, intent))
+        Box::pin(admit(&self.pool, intent, None))
     }
 
     fn advance_agent_runtime_close<'a>(
@@ -132,30 +132,34 @@ pub(crate) async fn transition_follows_close_on(
 pub(crate) async fn admit(
     pool: &SqlitePool,
     intent: &AgentRuntimeCloseIntentV1,
+    stopped_by: Option<&StopRequester>,
 ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
         .await
         .map_err(|error| map_sqlx("admit_agent_runtime_close", error))?;
     begin_immediate(&mut connection, "admit_agent_runtime_close").await?;
-    let result = admit_on(&mut connection, intent).await;
+    let result = admit_on(&mut connection, intent, stopped_by).await;
     finish_transaction(&mut connection, "admit_agent_runtime_close", result).await
 }
 
 /// Admits or exactly replays one close inside the caller's transaction.
 /// The caller owns commit or rollback; this function owns every close-specific
-/// identity and runtime-authority check.
+/// identity and runtime-authority check. A replay keeps the requester first
+/// recorded.
 pub(crate) async fn admit_on(
     connection: &mut SqliteConnection,
     intent: &AgentRuntimeCloseIntentV1,
+    stopped_by: Option<&StopRequester>,
 ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
     let admitted = AgentRuntimeCloseRecordV1::admitted(intent.clone())?;
-    admit_validated_on(connection, admitted).await
+    admit_validated_on(connection, admitted, stopped_by).await
 }
 
 async fn admit_validated_on(
     connection: &mut SqliteConnection,
     admitted: AgentRuntimeCloseRecordV1,
+    stopped_by: Option<&StopRequester>,
 ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
     let intent = &admitted.intent;
     let by_operation = close_on(connection, &intent.operation_id).await?;
@@ -206,7 +210,7 @@ async fn admit_validated_on(
             ));
         }
     }
-    insert(connection, &admitted).await?;
+    insert(connection, &admitted, stopped_by).await?;
     Ok(admitted)
 }
 
@@ -219,7 +223,58 @@ pub struct RestingTurn {
     pub heard_turn: Option<String>,
 }
 
+/// Who ordered an explicit runtime close, recorded locally beside
+/// `resting_turn_json` so child-result delivery does not wake the parent
+/// that ordered a stop of a resting child (#4626). Not part of the wire
+/// close record.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum StopRequester {
+    #[serde(rename_all = "camelCase")]
+    Agent { agent_id: AgentIdV1 },
+    #[serde(rename_all = "camelCase")]
+    Session {
+        session_id: String,
+        workspace_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Client {
+        client_id: String,
+        agent_id: AgentIdV1,
+    },
+}
+
 impl crate::SqliteDomainStore {
+    /// Admits one close while recording who ordered it, outside the wire
+    /// close record. A replay keeps the requester first recorded.
+    pub async fn admit_agent_runtime_close_by(
+        &self,
+        intent: &AgentRuntimeCloseIntentV1,
+        stopped_by: Option<&StopRequester>,
+    ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
+        admit(&self.pool, intent, stopped_by).await
+    }
+
+    /// Who ordered this close, if an agent claimed it at admission. This fact
+    /// stays local to the backend, outside the close's wire record.
+    pub async fn stopped_by_at_close(
+        &self,
+        operation_id: &OperationIdV1,
+    ) -> Result<Option<StopRequester>, DomainStoreErrorV1> {
+        let json: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT CAST(stopped_by_json AS BLOB) FROM agent_runtime_closes WHERE operation_id = ?1",
+        )
+        .bind(operation_id.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_runtime_close", error))?;
+        // A damaged optional observation cannot silence an otherwise
+        // readable stop or keep the parent waiting for a retry.
+        Ok(json
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice(bytes).ok()))
+    }
+
     /// The turn this close found at rest, if the runtime proved one. This
     /// fact stays local to the backend, outside the close's wire record.
     pub async fn resting_turn_at_close(
@@ -481,15 +536,21 @@ fn replay_admission(
 async fn insert(
     connection: &mut SqliteConnection,
     record: &AgentRuntimeCloseRecordV1,
+    stopped_by: Option<&StopRequester>,
 ) -> Result<(), DomainStoreErrorV1> {
     let record_json = serde_json::to_string(record)
         .map_err(|error| serialization("agent runtime close", error))?;
+    let stopped_by_json = stopped_by
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| serialization("stop requester", error))?;
     sqlx::query(
         r#"
         INSERT INTO agent_runtime_closes (
             operation_id, idempotency_key, agent_id, state,
-            journal_revision, record_json, created_at_ms, updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            journal_revision, record_json, created_at_ms, updated_at_ms,
+            stopped_by_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         "#,
     )
     .bind(record.intent.operation_id.as_str())
@@ -500,6 +561,7 @@ async fn insert(
     .bind(record_json)
     .bind(record.created_at_ms)
     .bind(record.updated_at_ms)
+    .bind(stopped_by_json)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("admit_agent_runtime_close", error))?;
