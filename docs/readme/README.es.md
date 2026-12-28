@@ -6,14 +6,12 @@
 
 # Dure
 
-### Tú diriges.<br>Tus agentes te informan.
+### Todos tus agentes de IA.<br>Una sola app.
 
-Claude Code, Codex, Gemini CLI y más, con todas tus cuentas, en un solo lugar.<br>
-Dale trabajo a un agente como le escribirías a una persona, en un chat.<br>
-Los agentes gestionan agentes, y tú hablas con el líder.<br>
-Desde tu teléfono o tu escritorio, a agentes en este ordenador y en tus servidores.
+Claude Code, Codex, Antigravity, Gemini, Cursor, Grok Build y todas tus cuentas en un solo lugar.<br>
+Escribe a los agentes en un chat, delega en un líder y mantente conectado desde escritorio, servidores y iPhone.
 
-**[Descargar para macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Sitio web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentación (inglés)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[Descargar para macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Sitio web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentación (inglés)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [Guía para agentes](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux beta · App para iPhone · Usa tus CLI de agentes de programación y tus cuentas habituales</sub>
 
@@ -175,7 +173,7 @@ Consulta la [guía de contribución](../../CONTRIBUTING.md) y el [código de con
 
 <div align="center">
 
-**Tú diriges. Tus agentes te informan.**
+**Todos tus agentes de IA. Una sola app.**
 
 [Descargar Dure](https://www.dureai.dev/download/mac/) · [Leer la documentación](https://docs.dureai.dev/en/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

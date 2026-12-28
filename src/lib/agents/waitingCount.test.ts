@@ -5,6 +5,9 @@ import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs } from "@/lib/settings/notifyPre
 interface AppFacts {
 	agents: { id: string }[];
 	notifyPrefs: Partial<NotifyPrefs>;
+	/** What Work's list reads besides, where a test reads its rows. */
+	sessionActivity?: Record<string, never>;
+	pinnedPanes?: Record<string, never>;
 }
 
 const mocks = vi.hoisted(() => ({
@@ -44,7 +47,8 @@ import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
-import { noChoices } from "@/lib/work/workSections";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { changeRow, noChoices, rowChoices } from "@/lib/work/workSections";
 
 beforeEach(() => {
 	direct.rows = [];
@@ -91,6 +95,12 @@ describe("waitingCount", () => {
 		// The app runs "a"; "server" is an agent only its conversation names.
 		direct.rows = [lost("a"), lost("server")];
 		expect(waitingCount()).toBe(2);
+		// A stopped agent takes nothing until someone resumes it: its row says so
+		// and the number leaves it out. Resumed, it counts like the others.
+		useAgentAttention.setState({ displayStates: { a: "exited" } });
+		expect(waitingCount()).toBe(1);
+		useAgentAttention.setState({ displayStates: { a: "waiting" } });
+		expect(waitingCount()).toBe(2);
 		// One that needs the person too, or whose words wait unread, counts once.
 		useAgentAttention.setState({ displayStates: { a: "blocked" } });
 		expect(waitingCount()).toBe(2);
@@ -112,6 +122,15 @@ describe("waitingCount", () => {
 			lost("b", { messagesUnconfirmed: undefined, messagesReceived: true }),
 		];
 		expect(waitingCount()).toBe(1);
+		// The list pairs the stopped agent with its conversation through its own
+		// entry alone. Through the second one nobody knows that it stopped: that
+		// row waits as before, and the number counts it.
+		useAgentAttention.setState({ displayStates: { a: "exited" } });
+		expect(waitingCount()).toBe(1);
+		direct.rows = [lost("a")];
+		expect(waitingCount()).toBe(0);
+		direct.rows = [lost("a"), lost("a", { key: "other\na", source: { profile: "other" } })];
+		useAgentAttention.setState({ displayStates: {} });
 		// Words of the agent's that the number doesn't count, in a muted conversation
 		// or a list that is behind, leave it counted once: its row waits on top.
 		direct.rows = [lost("a", { unread: 1 }), lost("a", { key: "other\na", source: { profile: "other" }, unread: 1 })];
@@ -132,6 +151,47 @@ describe("waitingCount", () => {
 		direct.rows = [on("s1", { unread: 1 })];
 		expect(waitingCount()).toBe(1);
 		direct.rows = [];
+		expect(waitingCount()).toBe(0);
+	});
+
+	it("brings a row that was hidden while its agent was stopped back on Resume, and counts it (#4301)", ({ onTestFinished }) => {
+		onTestFinished(() => {
+			useWorkListChoices.setState(noChoices);
+		});
+		mocks.store.setState({ sessionActivity: {}, pinnedPanes: {} });
+		direct.rows = [
+			{
+				key: "local\na",
+				source: { profile: "local" },
+				conversation: "cnv-a",
+				kind: "dm",
+				with: [{ principal: "prn-a", kind: "agent", agentId: "a", name: "a" }],
+				newest: { seq: 2, atMs: 1, author: "prn-reader", text: "Run lint.", files: 0 },
+				unread: 0,
+				asking: 0,
+				lastReadSeq: 2,
+				messagesUnconfirmed: true,
+			},
+		];
+		const row = () => {
+			const found = readWorkConversationList().rows.find((each) => each.key === "local\na");
+			if (!found) throw new Error("the conversation has no row");
+			return found;
+		};
+		// Stopped, its row calls nobody and can be hidden.
+		useAgentAttention.setState({ displayStates: { a: "exited" } });
+		useWorkListChoices.setState(changeRow(noChoices, row(), { operation: "hide" }));
+		expect(rowChoices(row(), useWorkListChoices.getState())).toMatchObject({ hidden: true });
+		expect(waitingCount()).toBe(0);
+		// Resumed with the message still unconfirmed, the row is back, on top and
+		// counted: a counted row can't stay hidden.
+		useAgentAttention.setState({ displayStates: { a: "waiting" } });
+		expect(row().waits).toBe(true);
+		expect(rowChoices(row(), useWorkListChoices.getState())).toMatchObject({ hidden: false, canHide: false });
+		expect(waitingCount()).toBe(1);
+		// Once the agent has it, the row is hidden again as the person left it.
+		direct.rows = [{ ...(direct.rows[0] as object), messagesUnconfirmed: undefined, messagesReceived: true }];
+		expect(rowChoices(row(), useWorkListChoices.getState())).toMatchObject({ hidden: true });
 		expect(waitingCount()).toBe(0);
 	});
 
@@ -159,6 +219,16 @@ describe("followWaitingCount", () => {
 		stop();
 		useWorkListChoices.setState(noChoices);
 		expect(changed).toHaveBeenCalledTimes(2);
+	});
+
+	it("tells when an agent that isn't running turns out to be at rest, or nobody knows any more whether it ended", () => {
+		const changed = vi.fn();
+		const stop = followWaitingCount(changed);
+		useAgentAttention.setState({ restingSince: { a: 1 } });
+		expect(changed).toHaveBeenCalledTimes(1);
+		useAgentAttention.setState({ recoveryUnknown: { a: true } });
+		expect(changed).toHaveBeenCalledTimes(2);
+		stop();
 	});
 
 	it("tells of each fact the number reads until stopped, and not of the badge's switch", () => {

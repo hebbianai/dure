@@ -4347,6 +4347,7 @@ mod tests {
                     agent_ran: None,
                     unnamed: false,
                     signed_out: None,
+                    login_expires_at_ms: None,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -4367,6 +4368,7 @@ mod tests {
                     agent_ran: Some(false),
                     unnamed: false,
                     signed_out: None,
+                    login_expires_at_ms: None,
                 },
             ],
         )

@@ -15,12 +15,14 @@ export function AccountMenuLabel({
 	limit,
 	detail,
 	detailTone = "muted",
+	expiry,
 }: {
 	label: string;
 	secondary?: string;
 	limit?: AccountMenuLimit | null;
 	detail?: string;
 	detailTone?: "muted" | "warn";
+	expiry?: string;
 }) {
 	const lines: AccountMenuLimit["lines"] = detail
 		? [{ id: "general", label: detail, pct: null, whole: [] }]
@@ -86,6 +88,14 @@ export function AccountMenuLabel({
 					{limit.credits.map((credit) => (
 						<span key={credit}>{credit}</span>
 					))}
+				</span>
+			)}
+			{expiry && (
+				<span
+					data-slot="account-menu-expiry"
+					className="whitespace-normal text-meta leading-snug text-status-warn"
+				>
+					{expiry}
 				</span>
 			)}
 			{!detail && limit?.note && (

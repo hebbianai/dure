@@ -259,6 +259,10 @@ export function sessionAccountChoices(
 			choice.reading?.signedIn === false
 				? wireSignedOut(choice.reading.signedOut ?? localLoginUsage?.signedOut)
 				: undefined;
+		const loginExpiresAtMs =
+			!signedOut && choice.reading?.loginExpiresAtMs != null
+				? choice.reading.loginExpiresAtMs
+				: undefined;
 		return {
 			accountId: choice.id,
 			...(choice.id !== null && choice.name !== undefined
@@ -277,6 +281,7 @@ export function sessionAccountChoices(
 			...wireUsage(meter),
 			...(ran && choice.id !== null ? { agentRan: ran.has(choice.id) } : {}),
 			...(signedOut ? { signedOut } : {}),
+			...(loginExpiresAtMs !== undefined ? { loginExpiresAtMs } : {}),
 		};
 	});
 }

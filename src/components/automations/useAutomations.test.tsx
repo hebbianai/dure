@@ -179,3 +179,73 @@ it("does not start a graph request after the view is retired", async () => {
 	);
 	expect(invoke).toHaveBeenCalledOnce();
 });
+
+it("drops an old automatic pause while the new manual pause's runs load", async () => {
+	const route = authority("first");
+	const pending = pendingResponse();
+	const schedule = {
+		schemaVersion: 1,
+		scheduleId: "daily",
+		name: "Review",
+		enabled: false,
+		expression: "0 9 * * *",
+		timezone: "UTC",
+		createdAtMs: 1,
+		runTemplate: { projectId: "atlas", providerId: "claude", prompt: "Review" },
+	};
+	let manual = false;
+	invoke.mockImplementation(async (_command, args) => {
+		if (args.operation === "schedule.occurrences")
+			return manual ? pending.promise : envelope(route, { occurrences: [] });
+		if (args.operation !== "schedule.list") return graphs(route);
+		const saved = manual
+			? { ...schedule, revision: 4, updatedAtMs: 4 }
+			: { ...schedule, revision: 2, updatedAtMs: 2, autoPause: { reason: "sign_in", atMs: 2 } };
+		return envelope(route, { schedules: [saved], complete: true });
+	});
+	const { result } = renderHook(() => useAutomations());
+	await waitFor(() => expect(result.current.notes.get("daily")?.kind).toBe("automatic"));
+	manual = true;
+	act(() => result.current.refresh());
+	await waitFor(() => expect(result.current.snapshot?.schedules[0].revision).toBe(4));
+	expect(result.current.notes.has("daily")).toBe(false);
+	await act(async () => pending.resolve(envelope(route, { occurrences: [] })));
+});
+
+it("keeps an unchanged schedule's folder question while the other runs refresh", async () => {
+	const route = authority("local");
+	const pending = pendingResponse();
+	const waiting = {
+		schemaVersion: 1, scheduleId: "daily", name: "Review", revision: 2, enabled: true,
+		expression: "0 9 * * *", timezone: "UTC", createdAtMs: 1, updatedAtMs: 2,
+		runTemplate: { projectId: "atlas", providerId: "claude", prompt: "Review" },
+	};
+	const question = {
+		operationId: "op-1", folder: "/work/atlas", providerId: "claude", account: null,
+		agentName: "Atlas", askedAtMs: 2, schedule: { scheduleId: "daily", name: "Review" },
+	};
+	let refreshing = false;
+	invoke.mockImplementation(async (_command, args) => {
+		switch (args.operation) {
+			case "schedule.list":
+				return envelope(route, {
+					schedules: [waiting, { ...waiting, scheduleId: "weekly", enabled: false }], complete: true,
+				});
+			case "agent_spawn.folder_questions":
+				return envelope(route, { questions: refreshing ? [] : [question] });
+			case "schedule.occurrences":
+				return refreshing ? pending.promise : envelope(route, { occurrences: [] });
+			default:
+				return graphs(route);
+		}
+	});
+	const { result } = renderHook(() => useAutomations());
+	await waitFor(() => expect(result.current.notes.get("daily")?.kind).toBe("waits"));
+	const before = result.current.snapshot;
+	refreshing = true;
+	act(() => result.current.refresh());
+	await waitFor(() => expect(result.current.snapshot).not.toBe(before));
+	expect(result.current.notes.get("daily")).toEqual({ kind: "waits", folder: question.folder });
+	await act(async () => pending.resolve(envelope(route, { occurrences: [] })));
+	expect(result.current.notes.has("daily")).toBe(false);
+});

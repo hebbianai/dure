@@ -30,7 +30,6 @@ pub(crate) fn local_create_time_recipe(
 
 /// `recipe` on the model and effort `conversation_id` last ran on, which the
 /// app's own launch command never names (#4180).
-#[cfg(unix)]
 pub(crate) fn with_session_settings(
     recipe: ManagedRehostRecipe,
     provider_id: &str,

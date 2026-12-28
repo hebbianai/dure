@@ -11,6 +11,10 @@
 ;
 ; Installing and uninstalling close the app first, as Tauri does right after these
 ; hooks, so nothing opens another terminal meanwhile.
+;
+; A terminal runs the copy of the program that the app published for its version,
+; one folder a version, or, from an earlier app, the one in the install folder.
+!define DURE_PUBLISHED "$PROFILE\.local\share\hmux\versions"
 
 Var DureProcesses
 
@@ -65,7 +69,8 @@ Var DureProcesses
   System::Store L
 !macroend
 
-; The same for every file in the install folder that PATTERN names.
+; The same for every file in the install folder that PATTERN names, and for the
+; published programs.
 !macro DureProcessesOfEach ACTION PATTERN
   StrCpy $DureProcesses 0
   Push $R8
@@ -73,6 +78,14 @@ Var DureProcesses
   FindFirst $R8 $R9 "$INSTDIR\${PATTERN}"
   ${DoWhile} $R9 != ""
     !insertmacro DureProcessesOf ${ACTION} "$INSTDIR\$R9"
+    FindNext $R8 $R9
+  ${Loop}
+  FindClose $R8
+  FindFirst $R8 $R9 "${DURE_PUBLISHED}\*"
+  ${DoWhile} $R9 != ""
+    ${If} ${FileExists} "${DURE_PUBLISHED}\$R9\bin\hmux-runtime.exe"
+      !insertmacro DureProcessesOf ${ACTION} "${DURE_PUBLISHED}\$R9\bin\hmux-runtime.exe"
+    ${EndIf}
     FindNext $R8 $R9
   ${Loop}
   FindClose $R8
@@ -89,6 +102,9 @@ Var DureProcesses
   Pop $0
   ; Those that no terminal runs, earlier updates' too. Windows keeps the rest.
   Delete "$INSTDIR\hmux*.old-*.exe"
+  ; The command line of the version before. The app takes the only one that is
+  ; there, and nothing runs from here: the app installs a copy.
+  RMDir /r "$INSTDIR\resources\dure-cli"
   ClearErrors
 !macroend
 

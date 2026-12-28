@@ -90,8 +90,6 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.outdated": "バックエンドが旧バージョン",
 	"workspace.backendSkew.replaced": "バックエンドが置き換え済み",
 	"workspace.backendSkew.incompatible": "バックエンド非互換",
-	"workspace.windowsPreview.label": "Windows プレビュー",
-	"workspace.windowsPreview.detail": "ローカルファイル、Git、SSH ツールを利用できます。ローカルエージェント端末には Windows ネイティブのターミナルランタイムが必要なため、このプレビューでは無効です。",
 	"workspace.health.recovering": "復旧中",
 	"workspace.popout.detachedPane": "分離された pane",
 	"workspace.popout.noDetachedDesktop": "分離されたデスクトップがありません",

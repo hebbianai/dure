@@ -29,10 +29,58 @@ const chosenProfile = {
 	kind: "credential_reference" as const,
 	reference_id: "demo-work",
 };
-const captureOffer = {
-	...newOffer,
-	defaults: { permissionOverride: "require_approvals" as const },
-};
+const dayMs = 24 * 60 * 60 * 1000;
+const nowMs = Date.now();
+const captureOffer =
+	scene === "accounts-expiring"
+		? {
+				...newOffer,
+				accounts: [
+					{
+						label: "work",
+						executionProfile: {
+							kind: "credential_reference" as const,
+							reference_id: "demo-work",
+						},
+						availability: "limit_reached",
+						usage: "100%",
+						loginExpiresAtMs: nowMs + dayMs,
+					},
+					{
+						label: "research",
+						executionProfile: {
+							kind: "credential_reference" as const,
+							reference_id: "demo-research",
+						},
+						availability: "unknown",
+						usage: "40%",
+						loginExpiresAtMs: nowMs + 5 * dayMs,
+					},
+					{
+						label: "fresh",
+						executionProfile: {
+							kind: "credential_reference" as const,
+							reference_id: "demo-fresh",
+						},
+						availability: "unknown",
+						usage: "12%",
+						loginExpiresAtMs: nowMs + 14 * dayMs,
+					},
+					{
+						label: "spare",
+						executionProfile: {
+							kind: "credential_reference" as const,
+							reference_id: "demo-spare",
+						},
+						availability: "signed_out",
+					},
+				],
+				defaults: { permissionOverride: "require_approvals" as const },
+			}
+		: {
+				...newOffer,
+				defaults: { permissionOverride: "require_approvals" as const },
+			};
 // A fresh New, with nothing chosen yet, on a computer that names every
 // default (fresh), names no provider (no-default) or offers none (no-provider).
 const freshOffers: Record<string, typeof newOffer> = {
@@ -187,8 +235,15 @@ view.open();
 // The fixture takes the same visible actions as a person. Screenshots exercise
 // the production view; no duplicated screen markup is used here.
 setTimeout(() => {
-	if (scene === "run")
+	if (scene === "run" || scene === "accounts-expiring")
 		host.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
+	if (scene === "accounts-expiring")
+		setTimeout(() => {
+			const rows = [
+				...host.querySelectorAll<HTMLButtonElement>(".new-agent__choice"),
+			];
+			rows[1]?.click();
+		}, 150);
 	if (scene === "place")
 		host.querySelector<HTMLButtonElement>(".new-agent__to")?.click();
 	if (["after", "failed", "failed-branch", "removed"].includes(scene))

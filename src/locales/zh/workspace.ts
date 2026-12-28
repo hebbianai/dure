@@ -90,8 +90,6 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.outdated": "后端版本过旧",
 	"workspace.backendSkew.replaced": "后端已被替换",
 	"workspace.backendSkew.incompatible": "后端不兼容",
-	"workspace.windowsPreview.label": "Windows 预览版",
-	"workspace.windowsPreview.detail": "本地文件以及 Git 和 SSH 工具可用。本地代理终端需要 Windows 原生终端运行时，因此在此预览版中尚未启用。",
 	"workspace.health.recovering": "恢复中",
 	"workspace.popout.detachedPane": "已分离的窗格",
 	"workspace.popout.noDetachedDesktop": "没有已分离的桌面",
