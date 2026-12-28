@@ -53,13 +53,14 @@ recorded. The runners do the same for theirs.
 
 ## Reclaim native QA WebKit stores on macOS
 
-WebKit can keep a named store in the caller's Library even when the app has a
-temporary `HOME`. Before launch the app runner records each identifier in
+On macOS, WebKit uses the account's Library even when the runner or app has
+a temporary `HOME`. Before launch the app runner records each identifier in
 `~/Library/Application Support/Dure QA/WebKit/`. This private directory
 (mode 700) holds the latest 1,024 identifier files (mode 600), including the
 extra identifiers used by the storage restart smoke. The runner waits for
 verified process exit before removing its own store and matching caches on
-success, failure or interruption.
+success, failure or interruption. It allows up to three seconds for WebKit's
+networking process to release open files.
 
 To review leftovers after a crash or an inconclusive check, run the first
 command. Run the second to recheck and remove eligible directories.
@@ -81,8 +82,14 @@ LocalStorage and IndexedDB names and WebKit `origin` records, including both
 origins in a binary record, must resolve to `127.0.0.1`, `localhost` or `[::1]`.
 An unrecorded cache alone is insufficient. Symlinks, ambiguous origins, an
 open file in either directory or an inconclusive `lsof` check preserve the
-pair. Applying a plan also needs Python 3 for the shared directory removal
-helper.
+pair. The command scans the live open-file table once for planning and
+rechecks isolated directories in small batches before deletion. Applying a
+plan also needs Python 3 for the shared directory removal helper.
+
+If removal is interrupted, the next preview includes recoverable directories
+from `~/Library/.dure-reclaim`. Run `pnpm qa:webkit:gc --apply` to recheck
+and finish them. A failed removal leaves other groups eligible and sets a
+nonzero exit status. Run `pnpm qa:webkit:gc --help` for the command options.
 
 For fixtures, supply absolute physical directories outside the checkout with
 `--library DIR --registry DIR` or set `DURE_QA_WEBKIT_LIBRARY` and

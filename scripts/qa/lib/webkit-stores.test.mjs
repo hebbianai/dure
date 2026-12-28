@@ -3,7 +3,15 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  directoryGeneration, directoryGenerationAuthority, directoryIdentity,
+} from "../../lib/atomic-directory-move.mjs";
+import { installLsofFixture } from "./webkit-lsof-fixture.mjs";
+import * as registryTools from "./webkit-store-registry.mjs";
+import { binaryLoopbackPair } from "./webkit-origins.mjs";
+import { parseOpenFiles } from "./webkit-open-files.mjs";
+import { cleanupStores } from "./webkit-stores.mjs";
 
 const runner = join(import.meta.dirname, "webkit-stores.mjs");
 const cli = join(import.meta.dirname, "../cleanup-webkit-stores.mjs");
@@ -53,15 +61,19 @@ beforeEach(() => {
     DURE_QA_WEBKIT_REGISTRY: registry,
     DURE_QA_WEBKIT_LIBRARY: library,
   };
-  fs.writeFileSync(join(root, "lsof"), `#!/bin/sh
-case "$4" in
-  *"$BUSY"*) if [ -n "$BUSY" ]; then printf 'p123\\nn%s/database\\n' "$4"; fi ;;
-esac
-printf 'p%s\\nn%s\\n' "$PPID" "$4"
-`, { mode: 0o700 });
+  env.NODE_OPTIONS = installLsofFixture(root, `
+if [ "$BUSY" = ".dure-reclaim" ]; then
+  printf '%s\\n' "$FIXTURE_FDS" | awk '/^n.*[.]dure-reclaim/ { print "p456\\nf13\\n" $0 "/database" }'
+elif [ -n "$BUSY" ]; then
+  printf 'p456\\nf13\\nn%s/database\\nf14\\nn%s/database\\n' "$FIRST" "$SECOND"
+fi
+`);
 });
 
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 // WebCore persists the top and client origins, each with two length-prefixed
 // 8-bit strings and an optional little-endian uint16 port.
@@ -71,6 +83,152 @@ function binaryOrigin(...hosts) {
 }
 
 describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
+  test("matches only exact pid, fd and physical path probes across process and file records", () => {
+    const path = join(stores, uuid);
+    const probe = `p${process.pid}\nfcwd\nn/elsewhere\nf12\nn${path}\n`;
+    const closed = (output) => parseOpenFiles(output, new Map([[12, path]]))?.(path);
+    expect(closed(probe + `p456\nf4\nn${path}-backup/db\n`)).toBe(true);
+    // Linux lsof can repeat the identical pid/fd/path for every Node thread.
+    expect(closed(probe.repeat(7))).toBe(true);
+    expect(closed(probe + `f13\nn${path}\n`)).toBe(false);
+    expect(closed(probe + `p456\nf4\nn/elsewhere\nf12\nn${path}/NetworkCache/file\n`)).toBe(false);
+    for (const invalid of [
+      probe.replace("f12", "f11"), probe.replace("f12\n", ""), probe.replace(path, path + "2"),
+      probe.replace("p" + process.pid, "p" + (process.pid + 1)), probe.trimEnd(), probe + "invalid\n",
+    ]) expect(closed(invalid)).not.toBe(true);
+  });
+
+  test("shares one live file table during planning and bounds post-claim probes", () => {
+    for (let index = 0; index < 12; index++) {
+      origin(join(stores, index.toString(16).padStart(32, "0")), "http://localhost");
+    }
+    const log = () => fs.readFileSync(join(root, "lsof.log"), "utf8").trim().split("\n");
+    expect(clean().match(/would remove/gu)).toHaveLength(12);
+    expect(log()).toHaveLength(1);
+    expect(clean("--apply").match(/removed/gu)).toHaveLength(12);
+    expect(log()).toHaveLength(3);
+    expect(log().join(" ")).not.toContain("+D");
+  });
+
+  test("uses the macOS account home even with a disposable HOME", () => {
+    const account = join(root, "account");
+    const disposable = join(root, "temporary");
+    expect(registryTools.defaultLibrary("darwin", {
+      userInfo: () => ({ homedir: account }), homedir: () => disposable,
+    })).toBe(join(account, "Library"));
+  });
+
+  test("rejects every truncated binary origin pair without reading out of bounds", () => {
+    const complete = binaryOrigin("[::1]", "localhost");
+    expect(binaryLoopbackPair(complete)).toBe(true);
+    for (let end = 0; end < complete.length; end++) {
+      expect(binaryLoopbackPair(complete.subarray(0, end))).toBe(false);
+    }
+  });
+
+  test("publishes complete private markers exclusively and cleans up failed publications", () => {
+    const link = fs.linkSync;
+    const marker = join(registry, identifier + ".store");
+    const publish = vi.spyOn(fs, "linkSync").mockImplementation((temp, destination) => {
+      expect(fs.readFileSync(temp, "utf8")).toMatch(/^dure-qa-webkit\/v1 app \d+\n$/u);
+      expect(fs.statSync(temp).mode & 0o777).toBe(0o600);
+      link(temp, destination);
+    });
+    const entries = registryTools.runStores(identifier, {});
+    registryTools.recordStores(registry, entries);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(() => registryTools.recordStores(registry, entries)).toThrow();
+    expect(fs.statSync(marker).nlink).toBe(1);
+    expect(fs.readdirSync(registry)).toEqual([identifier + ".store"]);
+  });
+
+  test.each(["lstatSync", "readFileSync"])("skips a marker pruned before %s", (operation) => {
+    record();
+    const original = fs[operation];
+    vi.spyOn(fs, operation).mockImplementation((path, ...args) => {
+      if (path === join(registry, identifier + ".store")) fs.unlinkSync(path);
+      return original(path, ...args);
+    });
+    expect(registryTools.registeredStores(registry).has(identifier)).toBe(false);
+  });
+
+  test("prints help and distinguishes invalid flags from unsafe roots", () => {
+    const help = command([cli, "--help"]);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("--apply");
+    const unknown = command([cli, "--bogus"]);
+    expect(unknown.status).not.toBe(0);
+    expect(unknown.stderr).toContain("--bogus");
+    const alias = join(root, "alias");
+    fs.symlinkSync(library, alias);
+    const unsafe = command([cli, "--library", alias]);
+    expect(unsafe.status).not.toBe(0);
+    expect(unsafe.stderr).toMatch(/boundary|symlink/iu);
+    expect(unsafe.stderr).not.toContain(root);
+  });
+
+  test.each(["prepared", "isolated", "removing"])(
+    "rechecks the store and cache before recovering a %s transaction", (state) => {
+      const data = origin(join(stores, uuid), "http://localhost");
+      const cache = directory(caches, uuid);
+      const claim = directoryGenerationAuthority.claim({
+        root: library, rootGeneration: directoryIdentity(library), path: data, generation: directoryGeneration(data),
+      });
+      const manifest = join(claim.transaction, "claim.json");
+      const value = JSON.parse(fs.readFileSync(manifest, "utf8"));
+      fs.writeFileSync(manifest, JSON.stringify({ ...value, state }));
+      if (state === "removing") fs.writeFileSync(join(claim.quarantine, "partial"), "");
+      const before = fs.readFileSync(manifest);
+      expect(clean()).toContain("would remove");
+      expect(fs.readFileSync(manifest)).toEqual(before);
+      expect(fs.existsSync(claim.quarantine)).toBe(true);
+      env.BUSY = "cache";
+      env.FIRST = cache;
+      env.SECOND = cache;
+      clean("--apply");
+      expect(fs.existsSync(claim.quarantine)).toBe(true);
+      expect(fs.existsSync(cache)).toBe(true);
+      delete env.BUSY;
+      expect(clean("--apply")).toContain("removed");
+      expect(fs.existsSync(claim.transaction)).toBe(false);
+      expect(fs.existsSync(cache)).toBe(false);
+    },
+  );
+
+  test("never uses a recovery claim to bypass ownership or origin checks", () => {
+    const claims = [join(stores, "Default"), join(stores, uuid),
+      join(library, "WebKit/io.hebbian.ade/WebsiteDataStore", other)].map((path) => {
+      origin(path, path.endsWith(uuid) ? "https://example.org" : "http://localhost");
+      return directoryGenerationAuthority.claim({
+        root: library, rootGeneration: directoryIdentity(library), path, generation: directoryGeneration(path),
+      });
+    });
+    clean("--apply");
+    for (const claim of claims) expect(fs.existsSync(claim.quarantine)).toBe(true);
+  });
+
+  test("attempts every rollback and finishes healthy groups after a failed restore", () => {
+    record();
+    const data = directory(stores, uuid);
+    const cache = directory(caches, uuid);
+    const healthy = origin(join(stores, other), "http://localhost");
+    const restore = vi.fn((claim) => {
+      if (claim.path === cache) throw new Error("injected failure");
+      return directoryGenerationAuthority.restore(claim);
+    });
+    const contents = cleanupStores({ library, registry }, {
+      apply: true, authority: { ...directoryGenerationAuthority, restore },
+      isClosed: (path) => !path.includes(".dure-reclaim") || fs.existsSync(join(path, "origin")),
+    });
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(contents).toContainEqual(expect.objectContaining({ action: "failed", reason: expect.stringMatching(/restore/iu) }));
+    expect(contents).toContainEqual(expect.objectContaining({ action: "removed" }));
+    expect(fs.existsSync(data)).toBe(true);
+    expect(fs.existsSync(healthy)).toBe(false);
+    clean("--apply");
+    expect(fs.existsSync(join(library, ".dure-reclaim"))).toBe(false);
+  });
+
   test("plans without writing, then removes only proven stores and paired caches", () => {
     record();
     const recorded = directory(stores, uuid.toUpperCase());
@@ -141,6 +299,9 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
   test.each(["WebKit/dure", "Caches/dure"])("one open handle in %s protects the whole pair", (busy) => {
     record();
     env.BUSY = busy;
+    const parent = busy === "WebKit/dure" ? stores : caches;
+    env.FIRST = join(parent, uuid);
+    env.SECOND = join(parent, other);
     for (const name of [uuid, other]) {
       origin(join(stores, name), "http://127.0.0.1:1234");
       directory(caches, name);
@@ -152,7 +313,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     }
   });
 
-  test.each(["exit 1", "exit 0", "exit 2", 'echo warning >&2; printf "p%s\\nn%s\\n" "$PPID" "$4"'])(
+  test.each(["exit 1", "exit 0", "exit 2", 'echo warning >&2; printf "p%s\\n%s\\n" "$PPID" "$FIXTURE_FDS"'])(
     "refuses incomplete open-file probes (%s)", (probe) => {
       record();
       fs.writeFileSync(join(root, "lsof"), `#!/bin/sh\n${probe}\n`);
@@ -204,22 +365,25 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     const data = directory(stores, uuid);
     const cache = directory(caches, uuid);
     env.BUSY = ".dure-reclaim";
-    expect(command([cli, "--apply"]).status).not.toBe(0);
+    const result = command([cli, "--apply"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toContain("failed");
+    expect(result.stdout).toContain(uuid);
     for (const path of [data, cache]) expect(fs.existsSync(path)).toBe(true);
   });
 
-  test("refuses a replacement directory after planning", async () => {
-    const { cleanupStores } = await import("./webkit-stores.mjs");
+  test("refuses a replacement directory after planning", () => {
     const data = origin(join(stores, uuid), "http://localhost");
     const saved = join(root, "saved");
-    expect(() => cleanupStores({ library, registry }, {
+    const report = cleanupStores({ library, registry }, {
       apply: true,
       isClosed() {
         fs.renameSync(data, saved);
         origin(data, "https://example.org");
         return true;
       },
-    })).toThrow();
+    });
+    expect(report).toMatchObject([{ action: "failed", paths: ["WebKit/dure/WebsiteDataStore/" + uuid] }]);
     expect(fs.readFileSync(join(data, "origin"), "utf8")).toBe("https://example.org");
     expect(fs.existsSync(saved)).toBe(true);
   });
@@ -235,7 +399,8 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
   });
 
   test("uses the caller's Library and private registry unless the flags override them", () => {
-    delete env.DURE_QA_WEBKIT_LIBRARY;
+    // On macOS, HOME alone cannot redirect WebKit away from the real account.
+    if (process.platform !== "darwin") delete env.DURE_QA_WEBKIT_LIBRARY;
     delete env.DURE_QA_WEBKIT_REGISTRY;
     record();
     const marker = join(library, "Application Support/Dure QA/WebKit", identifier + ".store");

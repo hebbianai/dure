@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { homedir } from "node:os";
+import os from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 const repository = resolve(import.meta.dirname, "../../..");
@@ -8,8 +8,14 @@ const limit = 1024;
 const marker = /^([0-9a-f]{32})\.store$/u;
 const recordFormat = /^dure-qa-webkit\/v1 (app|fixture) ([1-9]\d{0,9})\n$/u;
 
+// Foundation uses the account home even when a launcher overrides HOME.
+export function defaultLibrary(platform = process.platform, system = os) {
+  const home = platform === "darwin" ? system.userInfo().homedir : system.homedir();
+  return join(home, "Library");
+}
+
 export function webKitRoots({
-  library = process.env.DURE_QA_WEBKIT_LIBRARY ?? join(homedir(), "Library"),
+  library = process.env.DURE_QA_WEBKIT_LIBRARY ?? defaultLibrary(),
   registry = process.env.DURE_QA_WEBKIT_REGISTRY ?? join(library, "Application Support", "Dure QA", "WebKit"),
 } = {}) {
   for (const path of [library, registry]) {
@@ -58,16 +64,25 @@ export function registeredStores(root) {
     if (!match) continue;
     const path = join(root, name);
     const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) continue;
     // A malformed marker is never a reason to fall back to legacy inference.
-    stores.set(match[1], null);
-    if (!stat?.isFile() || !privateEntry(stat) || stat.nlink !== 1 || stat.size > 64) continue;
-    const contents = fs.readFileSync(path, {
-      encoding: "utf8", flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-    });
-    const record = recordFormat.exec(contents);
-    if (record) {
-      stores.set(match[1], { kind: record[1], pid: Number(record[2]), path, time: stat.mtimeMs });
+    if (!stat.isFile() || !privateEntry(stat) || stat.nlink !== 1 || stat.size > 64) {
+      stores.set(match[1], null);
+      continue;
     }
+    let contents;
+    try {
+      contents = fs.readFileSync(path, {
+        encoding: "utf8", flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
+      });
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    const record = recordFormat.exec(contents);
+    stores.set(match[1], record && {
+      kind: record[1], pid: Number(record[2]), path, time: stat.mtimeMs,
+    });
   }
   return stores;
 }
@@ -99,9 +114,15 @@ export function recordStores(root, stores) {
   registryExists(root, true);
   for (const [id, kind] of stores) {
     if (!marker.test(id + ".store")) throw new Error("Invalid WebKit identifier");
-    fs.writeFileSync(join(root, id + ".store"), `dure-qa-webkit/v1 ${kind} ${process.ppid}\n`, {
-      mode: 0o600, flag: "wx",
-    });
+    const temporary = join(root, `.${randomUUID()}.tmp`);
+    const fd = fs.openSync(temporary, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, `dure-qa-webkit/v1 ${kind} ${process.ppid}\n`);
+      fs.linkSync(temporary, join(root, id + ".store"));
+    } finally {
+      fs.closeSync(fd);
+      fs.unlinkSync(temporary);
+    }
   }
   if (fs.readdirSync(root).length <= limit) return;
   const older = [...registeredStores(root)]

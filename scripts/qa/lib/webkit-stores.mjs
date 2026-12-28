@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   directoryGeneration, directoryGenerationAuthority, directoryIdentity,
 } from "../../lib/atomic-directory-move.mjs";
-import { resolveLsofExecutable } from "../../lib/unix-process-tools.mjs";
+import { openFileSnapshot } from "./webkit-open-files.mjs";
 import { inspectWebKitTree } from "./webkit-origins.mjs";
 import {
   directDirectory, recordStores, registeredStores, runStores, webKitRoots,
@@ -19,7 +19,7 @@ const apps = new Map([
 ]);
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/iu;
 
-function discover(library, scope) {
+function discover(library, scope, recovered = []) {
   const groups = new Map();
   for (const [app, kind] of apps) {
     if (scope && ![...scope.values()].includes(kind)) continue;
@@ -37,13 +37,19 @@ function discover(library, scope) {
       join(cache, "WebKit/WebKitCache"),
     ]) {
       if (!directDirectory(parent)) continue;
-      for (const name of fs.readdirSync(parent)) {
-        if (!uuid.test(name)) continue;
+      // A claim proves an isolated generation, never QA ownership. Require
+      // the same original parent, UUID and evidence as an ordinary store.
+      function add(name, claim) {
+        if (!uuid.test(name)) return;
         const id = name.replaceAll("-", "").toLowerCase();
-        if (scope && scope.get(id) !== kind) continue;
+        if (scope && scope.get(id) !== kind) return;
         const key = app + "/" + id;
         if (!groups.has(key)) groups.set(key, { id, kind, targets: [] });
-        groups.get(key).targets.push({ path: join(parent, name), data: parent === data });
+        groups.get(key).targets.push({ path: join(parent, name), data: parent === data, claim });
+      }
+      for (const name of fs.readdirSync(parent)) add(name);
+      for (const claim of recovered) {
+        if (dirname(claim.path) === parent) add(basename(claim.path), claim);
       }
     }
   }
@@ -59,90 +65,172 @@ function ownerGone(pid) {
   }
 }
 
-export function confirmedClosed(path, executable = resolveLsofExecutable()) {
-  if (!executable) return false;
-  // +D can return 1 for unmatched children. Require a positive control:
-  // exactly our directory handle, no other files, processes or diagnostics.
-  const fd = fs.openSync(path, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
-  try {
-    const result = spawnSync(executable, ["-nP", "-Fpn", "+D", path], {
-      encoding: "utf8", timeout: 10_000,
-    });
-    return !result.error && !result.signal && [0, 1].includes(result.status) &&
-      result.stderr === "" && result.stdout === `p${process.pid}\nn${path}\n`;
-  } finally {
-    fs.closeSync(fd);
-  }
+function storagePath(target) {
+  return target.claim?.quarantine ?? target.path;
 }
 
-function check(targets, legacy, isClosed) {
-  for (const { path, data } of targets) {
+function checkTrees(group) {
+  for (const target of group.targets) {
+    const path = storagePath(target);
     if (!directDirectory(path)) throw new Error("missing directory");
-    const origins = inspectWebKitTree(path, legacy);
-    if (legacy && data && !origins) throw new Error("no proven origins");
-    if (isClosed(path) !== true) throw new Error("open or unverified");
+    const origins = inspectWebKitTree(path, group.legacy);
+    if (group.legacy && target.data && !origins) throw new Error("no proven origins");
   }
 }
 
-function removeGroup(library, targets, legacy, isClosed) {
-  const rootGeneration = directoryIdentity(library);
-  const claims = [];
+function plan(group, record, scope) {
+  const { targets, kind, outcome } = group;
+  group.legacy = record === undefined;
+  if (scope && (record?.pid !== process.ppid || record.kind !== kind)) {
+    return outcome("failed", "missing runner ownership");
+  }
+  const stores = targets.filter(({ data }) => data);
+  const duplicate = new Set(targets.map(({ path }) => path)).size !== targets.length;
+  if (duplicate || stores.length > 1 || (group.legacy ? !stores.length : record?.kind !== kind)) {
+    return outcome("kept", "unproven ownership or conflicting directory");
+  }
+  if (!scope && record && !ownerGone(record.pid)) {
+    return outcome("kept", "runner may still be active");
+  }
   try {
-    for (const target of targets) {
-      claims.push(directoryGenerationAuthority.claim({
-        root: library, rootGeneration, path: target.path, generation: target.generation,
-      }));
-    }
-    // Recheck after the generation-checked move closes the original names.
-    // An open cache protects the data as well, and vice versa.
-    check(claims.map(({ quarantine }, i) => ({ path: quarantine, data: targets[i].data })), legacy, isClosed);
-  } catch (error) {
-    for (const claim of claims.reverse()) directoryGenerationAuthority.restore(claim);
-    throw error;
+    for (const target of targets) target.generation = directoryGeneration(storagePath(target));
+    checkTrees(group);
+  } catch {
+    return outcome("kept", "unsafe directory or unverified origins");
   }
-  for (const claim of claims) directoryGenerationAuthority.remove(claim);
+  return true;
 }
 
-export function cleanupStores(roots, {
-  apply = false, scope, isClosed = confirmedClosed,
-} = {}) {
-  const { library, registry } = webKitRoots(roots);
-  const groups = discover(library, scope);
-  const recorded = registeredStores(registry);
-  const report = [];
-  for (const { id, kind, targets } of groups) {
-    const record = recorded.get(id);
-    const legacy = !recorded.has(id);
-    const paths = targets.map(({ path }) => relative(library, path));
-    const stores = targets.filter(({ data }) => data);
-    if (scope && (record?.pid !== process.ppid || record.kind !== kind)) {
-      throw new Error("Missing runner ownership");
+function rollback(group, authority, reason) {
+  let restored = true;
+  for (const claim of group.newClaims.reverse()) {
+    try {
+      if (!authority.restore(claim)) restored = false;
+    } catch {
+      restored = false;
     }
-    const ambiguous = stores.length > 1 || (legacy && !stores.length);
-    if (ambiguous || (!legacy && record?.kind !== kind)) {
-      report.push({ action: "kept", paths, reason: "unproven ownership" });
-      continue;
+  }
+  group.outcome("failed", restored ? reason : "restore incomplete, retry qa:webkit:gc --apply");
+}
+
+function applyBatch(batch, { library, rootGeneration, authority, isClosed }) {
+  const claimed = [];
+  for (const group of batch) {
+    group.newClaims = [];
+    try {
+      for (const target of group.targets) {
+        if (target.claim) continue;
+        target.claim = authority.claim({
+          root: library, rootGeneration, path: target.path, generation: target.generation,
+        });
+        group.newClaims.push(target.claim);
+      }
+      checkTrees(group);
+      claimed.push(group);
+    } catch {
+      rollback(group, authority, "directory changed or claim failed");
     }
-    if (!scope && record && !ownerGone(record.pid)) {
-      report.push({ action: "kept", paths, reason: "runner may still be active" });
+  }
+  if (!claimed.length) return;
+  const closed = isClosed ?? openFileSnapshot(claimed.flatMap(({ targets }) => targets.map(storagePath)));
+  for (const group of claimed) {
+    try {
+      if (!closed || group.targets.some((target) => closed(storagePath(target)) !== true)) {
+        rollback(group, authority, "open or unverified after isolation");
+        continue;
+      }
+    } catch {
+      rollback(group, authority, "final open-file probe failed");
       continue;
     }
     try {
-      for (const target of targets) target.generation = directoryGeneration(target.path);
-      check(targets, legacy, isClosed);
+      // Keep legacy origin evidence until all associated caches are gone.
+      for (const target of group.targets.reverse()) authority.remove(target.claim);
+      group.outcome("removed");
     } catch {
-      report.push({ action: "kept", paths, reason: "unsafe, open or unverified" });
+      group.outcome("failed", "removal incomplete, retry qa:webkit:gc --apply");
+    }
+  }
+}
+
+export function cleanupStores(roots, {
+  apply = false, scope, isClosed, authority = directoryGenerationAuthority, timeout,
+} = {}) {
+  const { library, registry } = webKitRoots(roots);
+  if (!directDirectory(library)) return [];
+  const rootGeneration = directoryIdentity(library);
+  const report = [];
+  let recovered = [];
+  if (!scope && directDirectory(join(library, ".dure-reclaim"))) {
+    const residues = apply ? authority.recover(library, rootGeneration) : authority.inspect(library, rootGeneration);
+    recovered = residues.claims;
+    if (residues.conflicts.length) {
+      report.push({ action: "failed", paths: [".dure-reclaim"], reason: "unverified recovery transactions" });
+    }
+  }
+  const groups = discover(library, scope, recovered);
+  const recorded = registeredStores(registry);
+  const candidates = [];
+  for (const group of groups) {
+    const paths = group.targets.map(({ path }) => relative(library, path));
+    group.outcome = (action, reason) => { report.push({ action, paths, reason }); };
+    if (plan(group, recorded.get(group.id), scope)) candidates.push(group);
+  }
+  if (!candidates.length) return report;
+  const probes = scope ? candidates.flatMap(({ targets }) => targets.map(storagePath)) : [library];
+  const closed = isClosed ?? openFileSnapshot(probes, timeout);
+  const batch = [];
+  let descriptors = 0;
+  for (const group of candidates) {
+    try {
+      if (!closed) {
+        group.outcome("kept", "lsof could not verify open files");
+        continue;
+      }
+      if (group.targets.some((target) => closed(storagePath(target)) !== true)) {
+        group.outcome("kept", "open files");
+        continue;
+      }
+    } catch {
+      group.outcome("kept", "open-file probe failed");
       continue;
     }
-    if (apply) removeGroup(library, targets, legacy, isClosed);
-    report.push({ action: apply ? "removed" : "would remove", paths });
+    if (!apply) {
+      group.outcome("would remove");
+      continue;
+    }
+    // Share the final live table without holding an unbounded number of
+    // descriptors or moving every candidate into quarantine at once.
+    batch.push(group);
+    descriptors += group.targets.length;
+    if (descriptors >= 32) {
+      applyBatch(batch, { library, rootGeneration, authority, isClosed });
+      batch.length = 0;
+      descriptors = 0;
+    }
   }
+  if (batch.length) applyBatch(batch, { library, rootGeneration, authority, isClosed });
   return report;
+}
+
+async function retire(roots, scope, waitForWebKit) {
+  const deadline = performance.now() + (waitForWebKit ? 3000 : 0);
+  for (;;) {
+    const timeout = waitForWebKit ? Math.max(1, Math.ceil(deadline - performance.now())) : undefined;
+    const report = cleanupStores(roots, { scope, apply: true, timeout });
+    if (report.some(({ action }) => action === "failed")) throw new Error("WebKit retirement failed");
+    if (!report.some(({ action }) => action === "kept")) return;
+    if (!report.some(({ reason }) => reason === "open files") || performance.now() + 150 >= deadline) {
+      console.error("QA WebKit store preserved. Review with pnpm qa:webkit:gc.");
+      return;
+    }
+    await delay(150);
+  }
 }
 
 if (import.meta.main) {
   try {
-    const [command, identifier] = process.argv.slice(2);
+    const [command, identifier, option] = process.argv.slice(2);
     const scope = runStores(identifier);
     const roots = webKitRoots();
     if (command === "record") {
@@ -151,10 +239,7 @@ if (import.meta.main) {
       }
       recordStores(roots.registry, scope);
     } else if (command === "retire") {
-      const report = cleanupStores(roots, { scope, apply: true });
-      if (report.some(({ action }) => action === "kept")) {
-        console.error("QA WebKit store preserved. Review with pnpm qa:webkit:gc.");
-      }
+      await retire(roots, scope, option === "--wait-for-webkit");
     } else {
       throw new Error("Unknown WebKit runner operation");
     }

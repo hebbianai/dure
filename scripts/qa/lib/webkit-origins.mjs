@@ -13,21 +13,25 @@ function loopbackDatabase(name) {
 // WebCorePersistentCoders writes a ClientOrigin as two SecurityOriginData
 // values. Accept only the known ASCII encoding, including both optional ports.
 // A string search could miss a different client embedded by a local top frame.
-function binaryLoopbackPair(bytes) {
+export function binaryLoopbackPair(bytes) {
   let offset = 0;
   function string() {
+    if (offset + 5 > bytes.length) return null;
     const length = bytes.readUInt32LE(offset);
     offset += 4;
-    if (bytes[offset++] !== 1 || length > 9) return null;
+    if (bytes[offset++] !== 1 || length > 9 || offset + length > bytes.length) return null;
     const value = bytes.toString("latin1", offset, offset + length);
     offset += length;
     return value;
   }
   for (let index = 0; index < 2; index++) {
     if (!["http", "https"].includes(string()) || !host.test(string())) return false;
+    if (offset >= bytes.length) return false;
     const hasPort = bytes[offset++];
-    if (hasPort === 1) offset += 2;
-    else if (hasPort !== 0) return false;
+    if (hasPort === 1) {
+      if (offset + 2 > bytes.length) return false;
+      offset += 2;
+    } else if (hasPort !== 0) return false;
   }
   return offset === bytes.length;
 }

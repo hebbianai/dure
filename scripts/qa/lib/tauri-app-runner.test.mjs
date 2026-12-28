@@ -16,6 +16,7 @@ import {
   processMemberSnapshots,
 } from "../../lib/process-identity.mjs";
 import { createBoundedConcurrentTests } from "./bounded-concurrent-tests.mjs";
+import { installLsofFixture } from "./webkit-lsof-fixture.mjs";
 import {
   exactOwnedProcessIdentity,
   readOwnedProcessGroup,
@@ -2131,9 +2132,12 @@ describe("Tauri QA runner pipe ownership", () => {
     const cache = path.join(library, "Caches/dure/WebKit/WebsiteDataStore", uuid.toLowerCase());
     const neighbor = "01234567-89AB-CDEF-0123-456789ABCDE0";
     fs.mkdirSync(path.join(stores, neighbor), { recursive: true });
-    writeExecutable(path.join(root, "lsof"), `#!/bin/sh
+    const probe = installLsofFixture(root, `
 test -f "$marker" || exit 2
-printf 'p%s\\nn%s\\n' "$PPID" "$4"
+if [ ! -e "$marker.busy" ]; then
+  touch "$marker.busy"
+  printf 'p456\\nf12\\nn%s/NetworkCache/blob\\n' "$store"
+fi
 `);
     // Exercise the actual exit traps with controlled process-group receipts.
     const cleanup = runnerSource.slice(
@@ -2175,6 +2179,7 @@ ${end}
         DURE_QA_WEBKIT_LIBRARY: library,
         DURE_QA_WEBKIT_REGISTRY: path.join(root, "registry"),
         webkit_store_runner: path.join(directory, "webkit-stores.mjs"),
+        NODE_OPTIONS: probe,
         marker: path.join(root, "verified"),
         store, cache,
       },
@@ -2182,6 +2187,7 @@ ${end}
     expect(result.status, result.stderr).toBe(status);
     expect(fs.readdirSync(path.join(root, "registry"))).toEqual([uuid.toLowerCase().replaceAll("-", "") + ".store"]);
     expect(fs.existsSync(path.join(root, "verified"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "verified.busy"))).toBe(verified);
     expect(fs.existsSync(store)).toBe(!verified);
     expect(fs.existsSync(cache)).toBe(!verified);
     expect(fs.readdirSync(stores)).toContain(neighbor);

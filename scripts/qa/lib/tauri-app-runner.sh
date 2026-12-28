@@ -586,7 +586,8 @@ cleanup() {
   # macOS can verify both exits even when root retirement is unsupported.
   if [ "$dev_cleanup_observed" -eq 1 ] && [ -n "$dev_exit_receipt" ] &&
     [ "$client_cleanup_observed" -eq 1 ]; then
-    if ! node "$webkit_store_runner" retire "$qa_webview_data_store_identifier"; then
+    # Give WebKit's separate networking process up to three seconds to release files.
+    if ! node "$webkit_store_runner" retire "$qa_webview_data_store_identifier" --wait-for-webkit; then
       cleanup_failed=1
     fi
   fi
