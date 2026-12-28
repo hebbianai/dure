@@ -112,6 +112,13 @@ pub(crate) struct InboxMessage {
     pub(crate) chat_notice: Option<dure_app::AgentNoticeV1>,
 }
 
+impl InboxMessage {
+    /// The Message as it is typed into a terminal without an inbox.
+    pub(crate) fn typed(&self) -> String {
+        typed_text(&format!("{}\n\n{}", self.title, self.markdown))
+    }
+}
+
 /// When a conversation's agent hears a Message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Hearing {
@@ -584,7 +591,10 @@ async fn session_inbox(
 
 /// A live Session's inbox, or its terminal when no Dispatch binds it. Any
 /// other answer of the lookup is the inbox's to give when the Message opens.
-async fn terminal_inbox(state: &ServiceState, session: WorkflowSessionGenerationV1) -> AgentInbox {
+pub(crate) async fn terminal_inbox(
+    state: &ServiceState,
+    session: WorkflowSessionGenerationV1,
+) -> AgentInbox {
     match dispatch_of_session(state, &session).await {
         Ok(SessionDispatch::Unassigned) => AgentInbox::Terminal(session),
         _ => AgentInbox::Session(session),
@@ -690,6 +700,10 @@ async fn open_message(
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
     PullRequest(&'a Delivery),
+    Context {
+        before: &'a dure_app_sqlite::ContextAction,
+        after: &'a dure_app_sqlite::ContextAction,
+    },
 }
 
 impl Typing<'_> {
@@ -701,6 +715,13 @@ impl Typing<'_> {
         match self {
             Self::Work(work) => work.record(sending).await,
             Self::PullRequest(f) => f.typing(state, sending).await,
+            // As with Work, commit the claim immediately before typing and
+            // restore it only on a definite refusal.
+            Self::Context { before, after } => state
+                .store
+                .keep_context_action(if sending { after } else { before }, None)
+                .await
+                .map_err(|_| "agent_queue_store_failed".into()),
         }
     }
 }
@@ -729,7 +750,7 @@ async fn type_message(
         Claim::Typing => return Err(RECIPIENT_SILENT.into()),
         Claim::Held(claim) => claim,
     };
-    let text = typed_text(&format!("{}\n\n{}", message.title, message.markdown));
+    let text = message.typed();
     let typed_key = format!("typed:{key}");
     let request = if at_start {
         WorkflowPromptDeliveryRequestV1 {
@@ -742,7 +763,7 @@ async fn type_message(
             start_wait: None,
         }
     } else {
-        interaction_wake::prepare_wake_request(state, &session, typed_key, text, None, false)
+        interaction_wake::prepare_wake_request(state, &session, typed_key, text, None, false, None)
             .await
             .map_err(BackendDispatchError::from)?
     };
@@ -782,14 +803,17 @@ async fn type_message(
                     // answer changes.
                     claim.keep(TypingOutcome::Held);
                     let sender = match typing {
-                        Some(typing) => HeldFor::Note(HeldNote {
+                        Some(Typing::Work(work)) => HeldFor::Note(HeldNote {
                             key,
-                            attempt: match typing {
-                                Typing::Work(work) => HeldAttempt::Work(work.attempt()),
-                                Typing::PullRequest(f) => HeldAttempt::PullRequest(f.clone()),
-                            },
+                            attempt: HeldAttempt::Work(work.attempt()),
                         }),
-                        None => HeldFor::Message(Box::new(HeldMessage(message))),
+                        Some(Typing::PullRequest(f)) => HeldFor::Note(HeldNote {
+                            key,
+                            attempt: HeldAttempt::PullRequest(f.clone()),
+                        }),
+                        Some(Typing::Context { .. }) | None => {
+                            HeldFor::Message(Box::new(HeldMessage(message)))
+                        }
                     };
                     state.first_prompts.follow(session, sender);
                     return Ok(());

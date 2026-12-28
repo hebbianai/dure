@@ -62,6 +62,7 @@
       "agent_runtime.native_session.list.v1",
       "agent_runtime.native_session.resolve.v1",
       "agent_runtime.load.v1",
+      "agent_runtime.reduce_context.v1",
       "agent_runtime.conversation.resolve.v1",
       "agent_runtime.final_response.read.v1",
       "agent_runtime.native.read",

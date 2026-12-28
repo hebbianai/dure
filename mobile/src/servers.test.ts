@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { renderHostDetailScreen } from "./hostSettingsView";
 import {
   CONFINEMENT_ACCOUNT_WIDE,
   CONFINEMENT_FORCED_COMMAND,
@@ -8,6 +9,7 @@ import {
   draftToEntry,
   entryToDraft,
   formatEndpoint,
+  serverLabelEdit,
   sortServers,
 } from "./servers";
 
@@ -236,5 +238,52 @@ describe("confinementNote — 관측이 의도를 이긴다", () => {
 
   it("페어링되지 않은 서버는 아무 말도 하지 않는다", () => {
     expect(confinementNote({ ...entry(), paired: false }, true)).toBeUndefined();
+  });
+});
+
+describe("serverLabelEdit and host detail form label intent (#2690)", () => {
+  it("distinguishes untouched, edited, and emptied name fields", () => {
+    expect(serverLabelEdit(draft({ label: "Renamed", labelTouched: false }))).toBe("keep");
+    expect(serverLabelEdit(draft({ label: "Renamed" }))).toBe("keep");
+    expect(serverLabelEdit(draft({ label: "Phone Name", labelTouched: true }))).toBe("given");
+    expect(serverLabelEdit(draft({ label: "   ", labelTouched: true }))).toBe("clear");
+  });
+
+  it("marks labelTouched on form submit only when the name field changed", () => {
+    const submitWith = (change: (form: HTMLElement) => void): ServerDraft => {
+      const save = vi.fn();
+      const screen = renderHostDetailScreen(
+        { draft: { ...draft({ id: "s1", paired: true }) }, status: "connected" },
+        { back: () => {}, save, remove: () => {}, retry: () => {}, startSession: () => {}, openKeys: () => {} },
+      );
+      change(screen);
+      screen.querySelector<HTMLFormElement>("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(save).toHaveBeenCalledTimes(1);
+      return save.mock.calls[0][0] as ServerDraft;
+    };
+
+    const portOnly = submitWith((screen) => {
+      const port = screen.querySelector<HTMLInputElement>('[name="port"]')!;
+      port.value = "2222";
+      port.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(portOnly.labelTouched).toBe(false);
+    expect(serverLabelEdit(portOnly)).toBe("keep");
+
+    const renamed = submitWith((screen) => {
+      const label = screen.querySelector<HTMLInputElement>('[name="label"]')!;
+      label.value = "My Custom Phone Name";
+      label.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(renamed.labelTouched).toBe(true);
+    expect(serverLabelEdit(renamed)).toBe("given");
+
+    const cleared = submitWith((screen) => {
+      const label = screen.querySelector<HTMLInputElement>('[name="label"]')!;
+      label.value = "";
+      label.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(cleared.labelTouched).toBe(true);
+    expect(serverLabelEdit(cleared)).toBe("clear");
   });
 });

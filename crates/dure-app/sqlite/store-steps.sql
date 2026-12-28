@@ -2536,6 +2536,17 @@ ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN goes_on_from TEXT;
 ALTER TABLE agent_runtime_closes ADD COLUMN stopped_by_json TEXT;
 
 -- step 110 -> 111 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_context_actions (
+    agent_id TEXT PRIMARY KEY NOT NULL,
+    chat TEXT UNIQUE,
+    terminal TEXT UNIQUE,
+    input_id TEXT NOT NULL,
+    asked_at_ms INTEGER NOT NULL,
+    active INTEGER NOT NULL,
+    record_json TEXT NOT NULL
+);
+
+-- step 111 -> 112 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS pull_request_review_starts (
     agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents_following_checks(agent_id) ON DELETE CASCADE,
     since_ms INTEGER NOT NULL
