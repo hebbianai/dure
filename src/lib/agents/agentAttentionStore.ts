@@ -509,7 +509,14 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
 
 type ListedFacts = Pick<
 	ReturnType<typeof useAgentAttention.getState>,
-	"displayStates" | "restingSince" | "restingAfterFailure" | "recoveryUnknown" | "waitsForLead"
+	| "displayStates"
+	| "restingSince"
+	| "restingAfterFailure"
+	| "recoveryUnknown"
+	| "waitsForLead"
+	| "heavyTurnWaits"
+	| "recoveryWaits"
+	| "recoveryFaults"
 >;
 let listed: (ListedFacts & { readonly states: ListedFacts["displayStates"] }) | undefined;
 
@@ -517,15 +524,29 @@ let listed: (ListedFacts & { readonly states: ListedFacts["displayStates"] }) | 
  * backend put to rest (#3928) counts as idle there, since a message wakes it,
  * or as failed when its last turn did, and an exit counts as one only once its backend said whether it rests.
  * One whose request is still its lead's to answer waits, for nobody here.
+ * One at its prompt waiting in line for a heavy command (#4860) counts as working
+ * unless it is resting or waiting on automatic recovery.
  * Same facts, same map, so a store selector can return it. */
 export function listedDisplayStates(facts: ListedFacts): ListedFacts["displayStates"] {
-	const { displayStates, restingSince, restingAfterFailure, recoveryUnknown, waitsForLead } = facts;
+	const {
+		displayStates,
+		restingSince,
+		restingAfterFailure,
+		recoveryUnknown,
+		waitsForLead,
+		heavyTurnWaits,
+		recoveryWaits,
+		recoveryFaults,
+	} = facts;
 	if (
 		listed?.displayStates !== displayStates ||
 		listed.restingSince !== restingSince ||
 		listed.restingAfterFailure !== restingAfterFailure ||
 		listed.recoveryUnknown !== recoveryUnknown ||
-		listed.waitsForLead !== waitsForLead
+		listed.waitsForLead !== waitsForLead ||
+		listed.heavyTurnWaits !== heavyTurnWaits ||
+		listed.recoveryWaits !== recoveryWaits ||
+		listed.recoveryFaults !== recoveryFaults
 	) {
 		const states = { ...displayStates };
 		for (const agentId of Object.keys(recoveryUnknown))
@@ -533,7 +554,28 @@ export function listedDisplayStates(facts: ListedFacts): ListedFacts["displaySta
 		for (const [agentId, since] of Object.entries(restingSince))
 			states[agentId] = restingMarkState(shownAgentState(states[agentId] ?? "unknown", restingAfterFailure[agentId]), since);
 		for (const agentId of Object.keys(waitsForLead)) states[agentId] = "waiting";
-		listed = { displayStates, restingSince, restingAfterFailure, recoveryUnknown, waitsForLead, states };
+		for (const agentId of Object.keys(heavyTurnWaits)) {
+			if (
+				states[agentId] === "waiting" &&
+				restingSince[agentId] === undefined &&
+				recoveryWaits[agentId] === undefined &&
+				recoveryFaults[agentId] === undefined &&
+				waitsForLead[agentId] !== true
+			) {
+				states[agentId] = "working";
+			}
+		}
+		listed = {
+			displayStates,
+			restingSince,
+			restingAfterFailure,
+			recoveryUnknown,
+			waitsForLead,
+			heavyTurnWaits,
+			recoveryWaits,
+			recoveryFaults,
+			states,
+		};
 	}
 	return listed.states;
 }
