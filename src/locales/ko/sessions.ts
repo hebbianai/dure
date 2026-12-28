@@ -81,7 +81,7 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.projectMoveUnsupported": "이 대화는 이미 다른 작업 폴더에 연결되어 있습니다. Dure는 아직 대화를 다른 프로젝트로 이동할 수 없습니다. 기존 에이전트를 열어 계속하거나 대상 프로젝트에서 새 대화를 시작하세요.",
 	"sessions.launch.ownershipUnavailable": "지금 어느 세션이 이 대화를 이어가고 있는지 확인하지 못해 열지 않았습니다. 모두 그대로입니다. 다시 시도하세요. 사유: {reason}",
 	"sessions.launch.presentedInBackground":
-		"대화는 시작됐지만 pane을 열지 못했습니다. 에이전트는 열리지 않은 에이전트에서 계속 사용할 수 있습니다.",
+		"대화는 시작됐지만 pane을 열지 못했습니다. 에이전트는 작업에서 계속 사용할 수 있습니다.",
 	"sessions.launch.recoveryRefused": "안전한 복구가 거절되어 새로 열지 않았습니다. 원본 세션은 그대로 유지됩니다. 다시 시도하거나 세션 복구에서 진단 정보를 확인하세요. 사유: {reason}",
 	"sessions.list.searchEmpty": "작업 세션 검색 결과가 없습니다",
 	"sessions.list.searchPlaceholder": "세션 이름·ID·폴더 검색",

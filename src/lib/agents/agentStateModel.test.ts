@@ -435,3 +435,22 @@ describe("presentedAgentDisplayState", () => {
     expect(shownAgentState("working", "limit")).toBe("working");
   });
 });
+
+describe("resolveAgentState", () => {
+  it("prefers hmux semantic state over heuristic", () => {
+    expect(
+      resolveAgentState({
+        heuristic: "waiting",
+        hmux: { lifecycle: "running", activity: "waiting", attention: "approval_required" },
+      }),
+    ).toBe("blocked");
+  });
+
+  it("uses presentation lifecycle while no Host projection exists", () => {
+    expect(
+      resolveAgentState({
+        heuristic: "working",
+      }),
+    ).toBe("working");
+  });
+});
