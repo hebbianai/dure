@@ -330,7 +330,14 @@ impl HmuxSessionInspection {
     /// asked: idle, or with only prompts it scheduled to run later, which the
     /// Host publishes as background work of a working provider.
     pub(crate) fn is_agent_at_rest(&self) -> bool {
-        self.is_agent_quiescent() || self.only_scheduled_work() == Some(true)
+        !self.program_prevents_stop()
+            && (self.is_agent_quiescent() || self.only_scheduled_work() == Some(true))
+    }
+
+    pub(crate) fn program_prevents_stop(&self) -> bool {
+        self.agent_runtime_state
+            .as_ref()
+            .is_some_and(|state| state.program_prevents_stop(Some(&self.provider_id)))
     }
 
     fn supports(&self, capability: &str) -> bool {
@@ -347,7 +354,7 @@ impl HmuxSessionInspection {
     /// background work, and no typed input is pending. Nothing runs and
     /// nothing more is coming until someone sends input.
     fn settled_error_state(&self) -> Option<&AgentRuntimeState> {
-        if self.controller_input_pending != Some(false) {
+        if self.controller_input_pending != Some(false) || self.program_prevents_stop() {
             return None;
         }
         self.agent_runtime_state.as_ref().filter(|state| {
@@ -417,7 +424,8 @@ impl HmuxSessionInspection {
     /// work (`stop_background_work`) admits a stop here, while still refusing
     /// an active foreground turn, open attention, or unsent typed text.
     pub(crate) fn is_settled_with_background_work(&self) -> bool {
-        self.lifecycle == "ready"
+        !self.program_prevents_stop()
+            && self.lifecycle == "ready"
             && self.health == "healthy"
             && self.controller_input_pending != Some(true)
             && self.agent_runtime_state.as_ref().is_some_and(|state| {
@@ -450,6 +458,9 @@ impl HmuxSessionInspection {
     /// about: the stop fence names that input itself, after this, so its
     /// refusals keep their order.
     fn is_stop_boundary_state(&self) -> bool {
+        if self.program_prevents_stop() {
+            return false;
+        }
         self.is_agent_quiescent()
             || self.settled_turn_failure().is_some()
             || (self
@@ -693,6 +704,8 @@ pub(crate) struct AgentRuntimeState {
     /// `turn_failure`, so a source this backend does not know reads as none.
     #[serde(default)]
     source: Option<String>,
+    #[serde(default, deserialize_with = "readable_projection")]
+    program_status: Option<Box<hmux_session_protocol::ProgramStatusProjection>>,
     pub(crate) lifecycle: AgentRuntimeLifecycle,
     pub(crate) activity: AgentRuntimeActivity,
     pub(crate) attention: AgentRuntimeAttention,
@@ -730,17 +743,44 @@ pub(crate) struct AgentRuntimeState {
     /// What became of the first prompt the Host was given to hold, for this
     /// terminal. Anything this backend can't read is left out, never an
     /// unreadable descriptor. Older Hosts never say it.
-    #[serde(default, deserialize_with = "readable_fresh_prompt")]
+    #[serde(default, deserialize_with = "readable_projection")]
     fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
 }
 
-fn readable_fresh_prompt<'de, D: serde::Deserializer<'de>>(
+fn readable_projection<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     value: D,
-) -> Result<Option<hmux_session_protocol::FreshPromptProjection>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     serde_json::Value::deserialize(value).map(|value| serde_json::from_value(value).ok())
 }
 
 impl AgentRuntimeState {
+    /// A program can finish an answer while its commands still run. Keep
+    /// that answer visible to its parent, but out of stop and recovery
+    /// admission. A cleared record does not upgrade an earlier completion.
+    /// Standalone observations lack the provider ID and can only defer
+    /// an action. Admission checks the same app against the exact provider.
+    fn program_prevents_stop(&self, provider_id: Option<&str>) -> bool {
+        let without_hooks = matches!(
+            self.source.as_deref(),
+            Some("controller_input" | "process_lifecycle")
+        );
+        if without_hooks
+            && (self.turn_completed_count != "0" || self.attention == AgentRuntimeAttention::Error)
+        {
+            return true;
+        }
+        let Some(status) = self.program_status.as_ref() else {
+            return false;
+        };
+        let Some((provider, _)) = status.app.as_deref().and_then(|app| {
+            dure_provider_hooks::program_status::controller_turn(app, status.state)
+        }) else {
+            return false;
+        };
+        provider_id.is_none_or(|id| id == provider.as_str())
+            && (without_hooks || status.state == hmux_session_protocol::ProgramStatusState::Working)
+    }
+
     /// Whether this state is one the Host of `terminal_epoch` may publish:
     /// its own generation, canonical counts, and an attention ID exactly
     /// while attention is open.
@@ -805,6 +845,7 @@ impl AgentRuntimeState {
             AgentRuntimeAttention::None | AgentRuntimeAttention::Error
         );
         self.is_well_formed(terminal_epoch)
+            && !self.program_prevents_stop(None)
             && self.lifecycle == AgentRuntimeLifecycle::Running
             && self.compacting_since_unix_ms.is_none()
             && ((self.activity == AgentRuntimeActivity::Waiting
@@ -898,7 +939,7 @@ impl AgentRuntimeState {
     }
 
     fn is_untyped_error(&self) -> bool {
-        self.turn_failure().is_none()
+        !self.program_prevents_stop(None) && self.turn_failure().is_none()
     }
 
     /// Why the provider's last turn failed, when its reporter named a reason

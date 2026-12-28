@@ -60,6 +60,8 @@ terminal-core-ghostty = { path = "../terminal-core-ghostty", optional = true, de
 terminal-state-protocol = { path = "../terminal-state-protocol", optional = true }
 
 [dev-dependencies]
+# Exercise the same status policy the runtime installs.
+dure-provider-hooks = { path = "../../../crates/dure-app/provider-hooks" }
 # Test runs build the session host, so `cargo test -p hmux-host` exercises it
 # while every consumer's build stays core-free.
 hmux-host = { path = ".", features = ["session-host"] }

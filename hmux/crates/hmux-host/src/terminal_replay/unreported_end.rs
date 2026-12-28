@@ -12,12 +12,13 @@
 //! (`REPORT_DELAY`), and the agent waits. It counts as no completed turn: the
 //! provider reported none. The time a turn may work for is not shortened.
 //!
-//! In a controller turn there is no hook to count the end. A matching
-//! program that reported work after submission can confirm it directly.
+//! Without hooks a matching program can report a turn, even on launch or
+//! when it takes a queued message. Its answer can finish while commands
+//! still run, so it cannot attest to a safe stop or change the source.
 //! Its error may still be a retry, so allow a fresh retry interval even
 //! after a long command. Neither failure nor cancellation counts as done.
 //!
-//! The end of a turn does not say that nothing runs: agy says `idle` after a
+//! For hook turns, agy says `idle` after a
 //! cancel though a command an earlier turn left still does. Only `done` says
 //! that all of it finished. So a cancelled turn's rest is no idle time
 //! (`semantic_idle_ms_at`) until the provider reports a completed turn, and
@@ -38,19 +39,56 @@ use super::{
 };
 
 impl TerminalReplay {
-    /// The rest required for a controller turn its own program confirmed.
-    /// Clear, reset, a different app or a day without a fresh working report
-    /// leaves only the original deadline. Exit supersedes it immediately.
-    pub(super) fn controller_rest(&self, now: Instant) -> Option<Duration> {
-        let state = self.running_agent()?;
-        if state.source != AgentRuntimeStateSource::ControllerInput
-            || state.activity != AgentRuntimeActivity::Working
-            || self.working_deadline?.state_revision != state.revision
+    /// Work reported by the running program itself, never a substitute
+    /// for a provider or orchestration event. The matching root record
+    /// carries the work through a dialog, a retry or a whole turn read at once.
+    pub(super) fn program_work_rest(&self, now: Instant) -> Option<Duration> {
+        if !matches!(
+            self.running_agent()?.source,
+            AgentRuntimeStateSource::ControllerInput | AgentRuntimeStateSource::ProcessLifecycle
+        ) || self.pending_turn_completion.is_some()
         {
             return None;
         }
         self.program_status
             .controller_rest(self.current_agent_provider()?, now)
+    }
+
+    /// The program took a message without another Host submit. Fold only
+    /// activity, leaving the origin and any pending input alone.
+    pub(super) fn follow_program_work(
+        &mut self,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let Some(state) = self.running_agent() else {
+            return Ok(None);
+        };
+        if state.activity != AgentRuntimeActivity::Waiting
+            || (state.attention != AgentRuntimeAttention::None
+                && !(state.attention == AgentRuntimeAttention::Error
+                    && self.program_state() != Some(ProgramStatusState::Error)))
+            || self.program_work_rest(now).is_none()
+        {
+            return Ok(None);
+        }
+        let work = AgentRuntimeObservation::working(state.source);
+        let published = self.fold_agent_runtime_observation(work, false, false, now)?;
+        self.working_deadline = self.default_working_deadline(now);
+        self.rest_beside_turn = None;
+        self.may_have_left_work = true;
+        Ok(published)
+    }
+
+    /// Clear, reset, a different app or a day without a fresh working report
+    /// leaves only the original deadline. Exit supersedes it immediately.
+    pub(super) fn controller_rest(&self, now: Instant) -> Option<Duration> {
+        let state = self.running_agent()?;
+        if state.activity != AgentRuntimeActivity::Working
+            || self.working_deadline?.state_revision != state.revision
+        {
+            return None;
+        }
+        self.program_work_rest(now)
     }
 
     /// Wake the Host at a short rest's deadline between periodic ticks.
@@ -92,7 +130,11 @@ impl TerminalReplay {
             return Ok(None);
         }
         let published = if controller_rest.is_some() {
-            let mut end = AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent);
+            let source = self
+                .running_agent()
+                .expect("a confirmed turn is running")
+                .source;
+            let mut end = AgentRuntimeObservation::waiting(source);
             if failed {
                 end.attention = AgentRuntimeAttention::Error;
             }
@@ -103,7 +145,11 @@ impl TerminalReplay {
                 self.turn_origin.clear_current();
             }
             self.working_deadline = None;
-            self.program_reported_end = true;
+            // A retry can go straight from error to done. Any other
+            // settled outcome consumes this work exactly once.
+            if !failed {
+                self.program_status.forget_root_work();
+            }
             published
         } else {
             if done {
@@ -115,7 +161,7 @@ impl TerminalReplay {
         self.rest_beside_turn = None;
         // The Escape that may have cancelled the turn has done so.
         self.interrupt_requested = false;
-        self.may_have_left_work = !done;
+        self.may_have_left_work = controller_rest.is_some() || !done;
         Ok(published)
     }
 }

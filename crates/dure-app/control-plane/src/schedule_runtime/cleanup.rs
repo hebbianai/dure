@@ -150,7 +150,8 @@ async fn check(
             if runtime.last_turn_by_person || host.turn_completed_count().ok_or("unreadable")? > 1 {
                 return Err("input");
             }
-            if host.is_agent_working()
+            if host.program_prevents_stop()
+                || host.is_agent_working()
                 || host.has_background_work()
                 || host.controller_input_pending == Some(true)
             {

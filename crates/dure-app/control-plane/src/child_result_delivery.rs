@@ -2752,6 +2752,49 @@ mod tests {
     }
 
     #[test]
+    fn current_program_work_vetoes_a_stop_beside_a_provider_report() {
+        let mut state = runtime("waiting", "none", "1");
+        state["source"] = json!("provider_event");
+        state["program_status"] = json!({"app": "goose", "state": "working"});
+        let mut host = inspection("ready", state);
+        assert!(host.is_stop_boundary());
+        host.provider_id = "goose".into();
+        assert!(!host.is_stop_boundary());
+    }
+
+    #[test]
+    fn program_turns_can_reach_a_parent_without_authorizing_a_stop() {
+        for source in ["controller_input", "process_lifecycle"] {
+            for (status, count, attention, outcome) in [
+                ("idle", "0", "none", None),
+                ("done", "1", "none", Some(ChildOutcomeV1::TurnCompleted)),
+                ("error", "0", "error", Some(ChildOutcomeV1::Error)),
+            ] {
+                let mut state = runtime("waiting", attention, count);
+                state["source"] = json!(source);
+                state["program_status"] = json!({"app": "goose", "state": status});
+                let mut host = inspection("ready", state);
+                host.provider_id = "goose".into();
+                assert_eq!(classify(&host), outcome);
+                assert!(!host.provider_reported());
+                assert!(host.fresh_start_refusal().is_some());
+                assert!(!host.is_stop_boundary(), "{source} {status}");
+                assert!(!host.is_agent_at_rest());
+                assert!(
+                    !host
+                        .agent_runtime_state
+                        .as_ref()
+                        .unwrap()
+                        .may_be_at_rest("terminal")
+                );
+                assert!(host.managed_stop_quiescence_fence().is_err());
+                assert!(stops::idle_stop(&host).is_none());
+                assert!(!host.settled_untyped_error());
+            }
+        }
+    }
+
+    #[test]
     fn host_states_classify_into_the_outcomes_a_parent_is_told() {
         let cases = [
             (

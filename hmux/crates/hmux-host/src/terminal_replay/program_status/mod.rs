@@ -4,8 +4,8 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws. They never change the
-//! provider's lifecycle or begin a turn. Only a known program's own
-//! working and done after a controller submit can count a completion.
+//! provider's lifecycle or the source of its observations. Without hooks,
+//! only a known program's own working and done can count a completion.
 //! They are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
 //! as the last four items below say; nothing else lets them. The one key
@@ -315,8 +315,18 @@ impl ProgramStatus {
     /// turn must see its own work, even when startup or resume said done.
     pub(super) fn controller_submitted(&mut self, continuing: bool) {
         if !continuing || self.state().is_none_or(at_rest) {
-            self.records.forget_root_work();
+            self.forget_root_work();
         }
+    }
+
+    pub(super) fn forget_root_work(&mut self) {
+        self.records.forget_root_work();
+    }
+
+    fn controller_work(&self, provider: AgentProvider) -> Option<(Instant, Duration)> {
+        let (app, working_at) = self.records.root_work()?;
+        let (expected, rest) = (self.controller_turn)(app, self.state()?)?;
+        (provider == expected).then_some((working_at, rest))
     }
 
     pub(super) fn controller_rest(
@@ -324,10 +334,9 @@ impl ProgramStatus {
         provider: AgentProvider,
         now: Instant,
     ) -> Option<Duration> {
-        let (app, working_at) = self.records.root_work()?;
-        let (expected, rest) = (self.controller_turn)(app, self.state()?)?;
+        let (working_at, rest) = self.controller_work(provider)?;
         let bound = Duration::from_millis(super::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
-        (provider == expected && now.saturating_duration_since(working_at) < bound).then_some(rest)
+        (now.saturating_duration_since(working_at) < bound).then_some(rest)
     }
 
     /// Whether the program says that its turn is over
@@ -523,6 +532,16 @@ impl TerminalReplay {
         self.program_status.state()
     }
 
+    /// A matching working report can veto a stop even beside an older
+    /// provider event. The lease bound never gives permission to stop.
+    pub(super) fn program_reports_work(&self) -> bool {
+        self.program_state() == Some(ProgramStatusState::Working)
+            && self
+                .current_agent_provider()
+                .and_then(|provider| self.program_status.controller_work(provider))
+                .is_some()
+    }
+
     /// Whether the program last reported itself at rest (see `at_rest`).
     pub(super) fn program_rests(&self) -> bool {
         self.program_state().is_some_and(at_rest)
@@ -555,9 +574,11 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
+        let started = self.follow_program_work(now)?;
         // Date a controller turn's rest at the PTY read, not the next
         // periodic tick. A change of outcome starts its own grace.
         if self.controller_rest(now).is_some() {
+            self.may_have_left_work = true;
             let previous = self
                 .running_agent()
                 .and_then(|state| state.program_status.as_ref());
@@ -593,7 +614,7 @@ impl TerminalReplay {
             self.answered_dialog_left(now);
         }
         self.follow_brief_submit(now);
-        Ok(projection)
+        Ok(projection.or(started))
     }
 
     /// Whether the program reports itself blocked on its person (OSC 7501
