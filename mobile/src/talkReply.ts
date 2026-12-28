@@ -61,16 +61,51 @@ export function talkQuoteLine(
 	return quote.is === "words" ? withMessageLang(block, quote.words) : block;
 }
 
+/** Notices tied to a reply target, cleared when the target changes or is dropped. */
+export const REPLY_PROBLEMS: ReadonlySet<string> = new Set([
+	"talk.refused.replyUpdate",
+	"team.message.notHere",
+	"talk.refused.replyNotAllowed",
+]);
+
 /** Quiet Reply icon button under a message, with the word kept as its accessible name. */
-export function replyButton(seq: number, active: boolean, onClick: () => void): HTMLButtonElement {
+export function replyButton(
+	seq: number,
+	active: boolean,
+	onClick: () => void,
+	disabled = false,
+): HTMLButtonElement {
 	const button = element("button", "talk__reply");
 	button.type = "button";
 	button.dataset.replySeq = String(seq);
+	button.disabled = disabled;
 	button.setAttribute("aria-label", t("team.message.answer"));
 	button.setAttribute("aria-pressed", String(active));
 	button.append(glyph(iconReply, 16));
 	button.addEventListener("click", onClick);
 	return button;
+}
+
+/** Arranges caption and Reply action in the message meta row (agent: time then arrow; user: arrow then time). */
+export function talkMetaNodes(
+	role: "agent" | "user",
+	captionEl: HTMLElement | undefined,
+	replyEl: HTMLButtonElement | undefined,
+): Node[] {
+	const ordered = role === "agent" ? [captionEl, replyEl] : [replyEl, captionEl];
+	return ordered.filter((node): node is HTMLElement => node !== undefined);
+}
+
+/** Syncs every rendered Reply button's pressed and disabled state in place. */
+export function syncReplyButtons(
+	container: HTMLElement,
+	replyTo: number | undefined,
+	disabled: boolean,
+): void {
+	for (const button of container.querySelectorAll<HTMLButtonElement>(".talk__reply")) {
+		button.disabled = disabled;
+		button.setAttribute("aria-pressed", String(button.dataset.replySeq === String(replyTo)));
+	}
 }
 
 export interface ReplyBarTarget {

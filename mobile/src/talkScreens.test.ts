@@ -219,7 +219,7 @@ describe("a conversation with an agent, from home to the answer", () => {
 
 	describe("the live listing in a conversation (#4125)", () => {
 		const reads = () => native.invoke.mock.calls.filter(([command]) => command === "hub_open").length;
-		const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+		const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta .talk__terminal");
 		const waiting = [{ agent: AGENT, limit: "delivery.waiting" }];
 		const resting = { ...session, ready: false, presentation: { ...session.presentation, restingSinceMs: Date.now() } };
 
@@ -333,7 +333,7 @@ describe("a conversation with an agent, from home to the answer", () => {
 			kept.notify?.("changed");
 			await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Please check"));
 			root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
-			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta .talk__terminal");
 			await vi.waitFor(() => expect(button()?.textContent).toBe(t("chat.openTerminal")));
 			const before = button()!;
 			if (change === "Chat") kept.session = { ...session, agent_chat: true };

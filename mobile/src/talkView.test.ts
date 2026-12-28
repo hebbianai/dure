@@ -2022,7 +2022,7 @@ describe("talkView", () => {
 			expect(left).toBeUndefined();
 		});
 
-		it("restores A's reply target and clientId when B is picked while A is pending and A loses confirmation", async () => {
+		it("blocks picking another reply target while a send is pending, and preserves B's text, files, and quote if unconfirmed A later arrives", async () => {
 			const messages = [message(1, "Update A."), message(2, "Update B.")];
 			query.mockResolvedValue(page(messages));
 			let finishA: (outcome: PersonalOutcome) => void = () => {};
@@ -2039,25 +2039,60 @@ describe("talkView", () => {
 			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
 			await settle();
 
-			// While A is pending, pick B (seq 2).
+			// While A is pending, Reply buttons are disabled so B cannot be picked until A settles.
+			expect(replyButtons().every((each) => each.disabled)).toBe(true);
 			replyButtons()[1].click();
-			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
+			expect(replyBar().hidden).toBe(true);
 
-			// A loses confirmation: giveBack restores A's words under A (not B), keeping A's clientId for retry.
+			// A loses confirmation: giveBack restores A's words, quote, and clientId, and re-enables Reply.
 			finishA({ failed: "unavailable" });
 			await settle();
+			expect(replyButtons().every((each) => !each.disabled)).toBe(true);
 			expect(input().value).toBe("Ship A");
 			expect(replyBarQuote().textContent).toBe("login-fix: Update A.");
 			expect(left?.replyTo).toBe(1);
 			expect(left?.answer).toEqual({ text: "Ship A", clientId: "answer-1", replyTo: 1 });
 
-			// Unchanged retry reuses A's exact clientId and target seq 1.
-			command.mockResolvedValue(DONE);
+			// Now the person switches to B, replaces the text with a reply to B, and attaches a file for B.
+			replyButtons()[1].click();
+			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
+			input().value = "For B";
+			input().dispatchEvent(new Event("input"));
+			const fileInput = host.querySelector<HTMLInputElement>('.chat__field input[type="file"]')!;
+			const bFile = new File(["notes"], "b.txt", { type: "text/plain" });
+			Object.defineProperty(fileInput, "files", { configurable: true, value: [bFile] });
+			fileInput.dispatchEvent(new Event("change"));
+			await vi.waitFor(() => expect(host.querySelectorAll(".chat__file")).toHaveLength(1));
+
+			// A arrives on refresh: settle() clears A's unconfirmed state while keeping B's text, file, and quote.
 			query.mockResolvedValue(
 				page([...messages, mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } })]),
 			);
-			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			view!.told();
 			await settle();
+			expect(input().value).toBe("For B");
+			expect(host.querySelectorAll(".chat__file")).toHaveLength(1);
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
+			expect(left?.replyTo).toBe(2);
+			expect(left?.answer).toBeUndefined();
+
+			// Sending now uploads B's file and posts "For B" under B (seq 2) with a fresh clientId.
+			command.mockImplementation(async (asked) => {
+				if (asked.do === "upload_begin") return { result: { upload: "u-b" } };
+				if (asked.do === "upload_part") return { result: { received: asked.offset + atob(asked.data).length } };
+				if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: "att-b" } } };
+				return DONE;
+			});
+			query.mockResolvedValue(
+				page([
+					...messages,
+					mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } }),
+					mine(4, "For B", { clientId: "answer-2", answers: { seq: 2 } }),
+				]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(2));
 
 			expect(sent("post")).toEqual([
 				{
@@ -2071,10 +2106,11 @@ describe("talkView", () => {
 				{
 					do: "post",
 					conversation: "cnv-1",
-					body: "Ship A",
-					clientId: "answer-1",
+					body: "For B",
+					clientId: "answer-2",
 					readThrough: 2,
-					answers: { seq: 1 },
+					attachments: ["att-b"],
+					answers: { seq: 2 },
 				},
 			]);
 		});
