@@ -2557,3 +2557,8 @@ CREATE TABLE IF NOT EXISTS pull_request_review_starts (
     agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents_following_checks(agent_id) ON DELETE CASCADE,
     since_ms INTEGER NOT NULL
 );
+
+-- step 113 -> 114 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_turn_effects ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_turn_effects ADD COLUMN cut_notice_id TEXT;
+CREATE INDEX IF NOT EXISTS agent_turn_effects_cut_notice ON agent_turn_effects (interaction_session_id, cut_notice_id, timeline_sequence) WHERE cut_notice_id IS NOT NULL;

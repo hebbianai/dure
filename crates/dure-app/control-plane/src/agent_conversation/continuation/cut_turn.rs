@@ -32,11 +32,11 @@
 //! person's messages, and nothing shows that the agent began on them. The
 //! notice of the cut then holds each, whole and in the order sent
 //! ([`dure_app::cut_notice_with_messages`]), and is given under the second
-//! ID of the message that began the turn: the conversation shows messages
+//! ID of the first remaining message: the conversation shows messages
 //! queued again, once ([`dure_app::input_shown_once`]), and the notice's own
 //! words are the agent's ([`dure_app::without_cut_notice`]).
 //!
-//! The notice is one input, so it holds every message of the turn or none.
+//! The notice leaves out messages withdrawn while the turn held them.
 //! Only messages their provider acknowledged are given so: the sender of any
 //! other was not told that it was delivered, and the store never sends such
 //! a message again by itself. A turn that held a notice of Dure's own, or a
@@ -52,7 +52,7 @@ use dure_app::{
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
     AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
-    AgentTurnEffectStateV1, AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
@@ -93,7 +93,7 @@ pub(crate) struct Cut {
 
 /// The messages of a cut turn which held nothing else, oldest first and each
 /// with its ID, and the second ID they are given again under: that of the
-/// first, which began the turn.
+/// first remaining message.
 #[derive(Debug, Eq, PartialEq)]
 struct GivenAgain {
     again: String,
@@ -105,9 +105,9 @@ impl Cut {
     /// turn that held nothing but messages is told with them, under the
     /// second ID of the first. Messages that do not fit beside the notice's
     /// words are never cut: the agent is pointed at the conversation.
-    fn input(self) -> (String, String) {
-        let Some(given) = self.given_again else {
-            return (self.input_id, text(self.step.as_ref()));
+    fn input(&self) -> (String, String) {
+        let Some(given) = &self.given_again else {
+            return (self.input_id.clone(), text(self.step.as_ref()));
         };
         let messages: Vec<&str> = given
             .messages
@@ -115,9 +115,9 @@ impl Cut {
             .map(|(_, text)| text.as_str())
             .collect();
         match (text_with_messages(&messages), messages.len()) {
-            (Some(text), _) => (given.again, text),
-            (None, 1) => (self.input_id, MESSAGE_TOO_LONG.into()),
-            (None, _) => (self.input_id, MESSAGES_TOO_LONG.into()),
+            (Some(text), _) => (given.again.clone(), text),
+            (None, 1) => (self.input_id.clone(), MESSAGE_TOO_LONG.into()),
+            (None, _) => (self.input_id.clone(), MESSAGES_TOO_LONG.into()),
         }
     }
 }
@@ -137,9 +137,21 @@ pub(super) async fn tell(
         return Ok(false);
     };
     // Given with the messages of the turn, it shows as those.
-    let plain = cut.input_id.clone();
     let (input_id, markdown) = cut.input();
-    let chat_notice = (input_id == plain).then(AgentNoticeV1::cut_turn);
+    if input_id != cut.input_id
+        && let Some(given) = cut.given_again
+    {
+        // Queue directly so the store checks every source in the same
+        // write. A new turn could otherwise take a stale notice as a steer.
+        let failed = || Stalled::owed("agent_cut_turn_tell_failed");
+        let intent = input_intent(binding, input_id, markdown).map_err(|_| failed())?;
+        state
+            .agent_conversations
+            .queue_input(&intent, AgentQueuedInputRouteV1::Cut(&given.messages), None)
+            .await
+            .map_err(|_| failed())?;
+        return Ok(true);
+    }
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -152,7 +164,7 @@ pub(super) async fn tell(
                 markdown,
                 from: None,
                 hearing: Hearing::NextStep,
-                chat_notice,
+                chat_notice: Some(AgentNoticeV1::cut_turn()),
             },
         )
         .await
@@ -270,17 +282,27 @@ pub(crate) async fn cut_to_tell(
     // sender, who decides whether to send it again: the notice leaves the
     // turn's messages out, as the store never queues such a message again by
     // itself.
-    let mut acknowledged = true;
-    for (id, _) in cut.given_again.iter().flat_map(|given| &given.messages) {
-        let effect = store
-            .agent_input_effect(&binding.interaction_session_id, id)
-            .await
-            .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
-        acknowledged &=
-            effect.is_some_and(|effect| effect.state == AgentTurnEffectStateV1::Accepted);
-    }
-    if !acknowledged {
-        cut.given_again = None;
+    if let Some(given) = &mut cut.given_again {
+        let session = &binding.interaction_session_id;
+        let failed = |_| Stalled::owed("agent_conversation_store_failed");
+        let mut acknowledged = true;
+        for (id, words) in std::mem::take(&mut given.messages) {
+            if let Some(accepted) = store
+                .cut_input_acknowledged(session, &id)
+                .await
+                .map_err(failed)?
+            {
+                acknowledged &= accepted;
+                given.messages.push((id, words));
+            }
+        }
+        if given.messages.is_empty() {
+            return Ok(None);
+        }
+        given.again = dure_app::refused_steer_queue_id(given.messages[0].0.as_str());
+        if !acknowledged {
+            cut.given_again = None;
+        }
     }
     // A runtime transition replaced the runtime, as a Resume after the
     // person's Stop, or a move to another account or project, does: what the
@@ -445,17 +467,25 @@ fn untold_cut(
     if message.starts_with(INPUT_PREFIX) {
         return None;
     }
-    // Its replacement gave the message that began it again, under its second
-    // ID (#3633): the agent hears that message, or nothing once its sender
-    // withdrew it, and not that the turn was cut.
-    let again = dure_app::refused_steer_queue_id(message);
+    // If the opener was withdrawn, the first surviving message can own
+    // the return. Taking it back must not tell the cut a second time.
+    let given_again = given_again(rows, live_text, end);
     if rows[end + 1..].iter().any(|row| {
         matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
             && row
                 .item
                 .client_message_id
                 .as_ref()
-                .is_some_and(|id| id.as_str() == again)
+                .and_then(|id| dure_app::refused_steer_original_id(id.as_str()))
+                .is_some_and(|id| {
+                    id == message
+                        || given_again.as_ref().is_some_and(|given| {
+                            given
+                                .messages
+                                .iter()
+                                .any(|(source, _)| source.as_str() == id)
+                        })
+                })
     }) {
         return None;
     }
@@ -489,7 +519,7 @@ fn untold_cut(
         input_id: format!("{INPUT_PREFIX}{digest}"),
         step,
         since_ms,
-        given_again: given_again(rows, live_text, end),
+        given_again,
     })
 }
 

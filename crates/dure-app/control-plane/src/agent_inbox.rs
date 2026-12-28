@@ -516,10 +516,8 @@ pub(crate) async fn withdraw(
 /// input itself, its copy under a second ID (a steer was refused, or its
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
-/// input, and leaves such a copy. What a turn took, typed text and a
-/// Session's inbox are past taking back. So is the notice of a cut turn
-/// that gives several messages again: it is one input, under the second ID
-/// of the first, and the others' words stay with it.
+/// input, and leaves such a copy. A turn keeps what it took, but cannot
+/// return it unread. Typed text and a Session's inbox are past taking back.
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -533,7 +531,19 @@ pub(crate) async fn withdraw_all(
         return Ok(());
     };
     let (store, session) = (&state.store, binding.interaction_session_id);
-    let (original, mut after, mut done) = (ids.input_id.as_str(), Some(0), Ok(()));
+    let original = AgentClientMessageIdV1::new(&ids.input_id)
+        .map_err(|_| BackendDispatchError::from("agent_inbox_input_invalid"))?;
+    let at_ms = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    // Mark held inputs before looking for copies. A return that won the
+    // write lock first is already visible, including a shared cut notice.
+    let notices = store
+        .withdraw_input_returns(&session, &original, at_ms)
+        .await
+        .map_err(|_| "agent_queue_store_failed")?;
+    if !notices.is_empty() {
+        conversations.announce_queue_change(&session).await;
+    }
+    let (original, mut after, mut done) = (original.as_str(), Some(0), Ok(()));
     while let Some(sequence) = after {
         let page = store.read_queued_agent_turns(&session, sequence);
         let page = page.await.map_err(|_| "agent_queue_store_failed")?;
@@ -544,6 +554,10 @@ pub(crate) async fn withdraw_all(
             if again.unwrap_or(id) != original && !dure_app::is_edited_input_of(id, original) {
                 continue;
             }
+            if notices.contains(id) {
+                continue;
+            }
+            // Older notices have no record of their sources.
             if again.is_some() {
                 let kept = store.inspect_agent_input(&session, &input.client_message_id);
                 let kept = kept.await.map_err(|_| "agent_queue_store_failed")?;

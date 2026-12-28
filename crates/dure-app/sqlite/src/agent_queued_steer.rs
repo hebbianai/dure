@@ -14,7 +14,7 @@ use dure_app::{
 };
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::agent_queue::{queue_at_on, receipt_on, record_state_on};
+use crate::agent_queue::{queue_at_on, receipt_on, record_state_on, returns};
 use crate::agent_runtime_transition::active_transition_on;
 use crate::agent_timeline::{
     CutTurn, active_turn_for_session, record_steer_intent_on, timeline_row_from_row,
@@ -332,6 +332,7 @@ pub(crate) async fn release_reservation_on(
 ) -> Result<(), DomainStoreErrorV1> {
     let session = &intent.interaction_session_id;
     let id = &intent.client_message_id;
+    let withdrawn = returns::withdrawn_on(connection, session, id.as_str()).await?;
     sqlx::query(
         "DELETE FROM agent_turn_effects WHERE interaction_session_id = ?1 \
              AND client_message_id = ?2 AND state = 'prepared'",
@@ -341,6 +342,21 @@ pub(crate) async fn release_reservation_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("release_busy_input", error))?;
+    // A pending cloud handoff could not be canceled while the provider
+    // held it. A refusal releases that claim and makes it wait again.
+    if withdrawn {
+        let binding = crate::agent_timeline::required_binding(connection, session).await?;
+        record_state_on(
+            connection,
+            &binding,
+            intent,
+            AgentQueuedTurnStateV1::Canceled,
+            intent.requested_at_ms,
+        )
+        .await?;
+    } else if dure_app::refused_steer_original_id(id.as_str()).is_some() {
+        returns::refresh_on(connection, session, id, intent.requested_at_ms).await?;
+    }
     Ok(())
 }
 
@@ -366,6 +382,9 @@ pub(crate) async fn requeue_busy_on(
         .await?
         .unwrap_or(effect.timeline_cursor.sequence.max(1));
     let body = crate::agent_queue::confirm_dispatch_on(connection, binding, intent, at_ms).await?;
+    if returns::withdrawn_on(connection, session, id.as_str()).await? {
+        return Ok(false);
+    }
     queue_at_on(connection, binding, &queued, place, at_ms).await?;
     copy_origin_on(connection, intent, &queued).await?;
     if let AgentTimelineItemBodyV1::Notice { notice, .. } = body {
@@ -456,6 +475,15 @@ pub(crate) async fn requeue_refused_on(
         None if background => intent.requested_at_ms,
         None => return Ok(()),
     };
+    if returns::withdrawn_on(
+        connection,
+        &intent.interaction_session_id,
+        intent.client_message_id.as_str(),
+    )
+    .await?
+    {
+        return Ok(());
+    }
     // It has waited since it was first queued.
     let queued = AgentStartTurnIntentV1 {
         requested_at_ms,
@@ -644,7 +672,7 @@ struct Unread {
 /// transition replaces the runtime, as a Resume after the person's Stop or a
 /// move to another account does: what the person or the agent chose, which
 /// this never undoes. None either where the message that began the turn is
-/// not given again: what followed a message is not given without it.
+/// not given again, unless its sender withdrew it.
 async fn unread_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -678,6 +706,9 @@ async fn unread_on(
     }
     let mut unread = Vec::new();
     for message in dure_app::cut_turn_unread_messages(&rows, &cut.failure) {
+        if returns::withdrawn_on(connection, session, message.as_str()).await? {
+            continue;
+        }
         match again_on(connection, session, message).await? {
             Some((queued, place)) => unread.push(Unread {
                 first: message.clone(),
@@ -692,8 +723,8 @@ async fn unread_on(
                     _ => None,
                 }),
             }),
-            // What followed a message is not given without it.
-            None if unread.is_empty() => break,
+            // Only an ineligible opener holds back the turn.
+            None if message == &cut.message => break,
             None => {}
         }
     }

@@ -4,6 +4,9 @@ use super::*;
 use crate::phone_hub::personal_route::{Route, Runtimes, pass};
 use crate::workflow_tests::team_personal_tests as personal;
 
+#[path = "withdrawn_input_tests.rs"]
+mod withdrawn_input;
+
 #[tokio::test]
 async fn a_lost_acknowledgement_drain_never_queues_or_replays_the_input() {
     let chat = Chat::working().await;
@@ -237,7 +240,11 @@ impl Listed {
 
     /// The person writes, and the message goes on to the agent.
     async fn write(&self, id: &str) {
-        let post = personal::post(&self.dm, TEXT, id);
+        self.write_words(id, TEXT).await;
+    }
+
+    async fn write_words(&self, id: &str, words: &str) {
+        let post = personal::post(&self.dm, words, id);
         personal::command(&self.chat.state, None, &post)
             .await
             .unwrap();

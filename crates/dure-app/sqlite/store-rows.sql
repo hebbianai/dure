@@ -464,3 +464,6 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 
 -- step 112 -> 113
 INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
+
+-- step 113 -> 114
+UPDATE agent_turn_effects SET withdrawn = 1, cut_notice_id = 'input-busy-queued';

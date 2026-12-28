@@ -7,6 +7,57 @@ use dure_app::{AgentQueuedTurnStateV1, AgentQueuedTurnStore};
 #[path = "agent_unread_notice_tests.rs"]
 mod notices;
 
+#[tokio::test]
+async fn a_withdrawal_between_reading_and_queuing_a_cut_keeps_the_other_words() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cut-notice.sqlite")).await;
+    let first = start_turn();
+    let second = AgentStartTurnIntentV1 {
+        client_message_id: id("second"),
+        input: "Keep this.\n\nThe message sent after it:\n\nAnd this.".into(),
+        ..start_turn()
+    };
+    store.record_agent_turn_intent(&first, None).await.unwrap();
+    acknowledge(&store, 1, first.client_message_id.as_str()).await;
+    store
+        .record_agent_steer_intent(&second, None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "second").await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    let sources = [
+        (first.client_message_id.clone(), first.input.clone()),
+        (second.client_message_id.clone(), second.input.clone()),
+    ];
+    let notice = AgentStartTurnIntentV1 {
+        runtime: runtime(2),
+        client_message_id: id("client-message-1-queued"),
+        turn_id: AgentTurnIdV1::new("client-message-1-queued").unwrap(),
+        input: dure_app::cut_notice_with_messages(&[&first.input, &second.input]),
+        requested_at_ms: 165,
+        ..start_turn()
+    };
+    store
+        .withdraw_input_returns(&session(), &first.client_message_id, 166)
+        .await
+        .unwrap();
+    let route = dure_app::AgentQueuedInputRouteV1::Cut(&sources);
+    let kept = store.queue_agent_input(&notice, None, route).await.unwrap();
+    assert_eq!(waiting(&store).await, ["second-queued"]);
+    assert_eq!(
+        kept.intent.input,
+        dure_app::cut_notice_with_messages(&[second.input])
+    );
+    store
+        .withdraw_input_returns(&session(), &second.client_message_id, 167)
+        .await
+        .unwrap();
+    assert!(waiting(&store).await.is_empty());
+}
+
 fn session() -> AgentInteractionSessionIdV1 {
     interaction_binding().interaction_session_id
 }

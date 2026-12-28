@@ -1,4 +1,5 @@
 pub(crate) mod context;
+pub(crate) mod returns;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dure_app::{
@@ -124,6 +125,12 @@ impl SqliteDomainStore {
                         AND effect.client_message_id GLOB ?4
                         AND (effect.state != 'failed' OR json_extract(effect.provider_receipt_json, '$.errorCode') = ?5)
                   )
+            ) OR EXISTS (
+                SELECT 1 FROM agent_interaction_sessions AS session
+                JOIN agent_turn_effects AS effect USING (interaction_session_id)
+                WHERE session.agent_id = ?1 AND effect.withdrawn
+                  AND (effect.client_message_id IN (?2, ?3) OR effect.client_message_id GLOB ?4)
+                  AND (effect.state = 'failed' OR effect.cut_notice_id IS NOT NULL)
             )
             "#,
         )
@@ -973,6 +980,13 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("enqueue_agent_turn", error))?;
+            let notice;
+            let intent = if let AgentQueuedInputRouteV1::Cut(sources) = route {
+                notice = returns::link_on(&mut tx, intent, sources).await?;
+                &notice
+            } else {
+                intent
+            };
             if let Some(receipt) = receipt_on(
                 &mut tx,
                 &intent.interaction_session_id,
@@ -1000,6 +1014,25 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     &intent.client_message_id,
                     "this input already has a turn effect",
                 ));
+            }
+            // A direct steer can be refused before the caller gets here.
+            // Do not let the caller's earlier inspection undo a withdrawal.
+            if let Some(original) =
+                dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+                && returns::withdrawn_on(&mut tx, &intent.interaction_session_id, original).await?
+            {
+                let receipt = record_state_on(
+                    &mut tx,
+                    &binding,
+                    intent,
+                    AgentQueuedTurnStateV1::Canceled,
+                    intent.requested_at_ms,
+                )
+                .await?;
+                tx.commit()
+                    .await
+                    .map_err(|error| map_sqlx("enqueue_agent_turn", error))?;
+                return Ok(receipt);
             }
             let place = if matches!(route, AgentQueuedInputRouteV1::First(_)) {
                 place_before_all_on(&mut tx, &intent.interaction_session_id).await?
@@ -1033,7 +1066,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     )
                     .await?;
                 }
-                AgentQueuedInputRouteV1::Backend(None) => {}
+                AgentQueuedInputRouteV1::Cut(_) | AgentQueuedInputRouteV1::Backend(None) => {}
             }
             tx.commit()
                 .await

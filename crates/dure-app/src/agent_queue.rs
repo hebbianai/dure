@@ -236,6 +236,8 @@ pub enum AgentQueuedInputRouteV1<'a> {
     /// The backend's question for the answer of a cloud turn it lost: ahead
     /// of all that waits, which was sent behind that turn (#4436).
     First(&'a crate::AgentNoticeV1),
+    /// The messages given together after a cut, in their original order.
+    Cut(&'a [(AgentClientMessageIdV1, String)]),
 }
 
 /// What has to happen before one input can run. No conversation content

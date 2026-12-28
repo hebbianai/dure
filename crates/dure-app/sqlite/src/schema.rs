@@ -249,6 +249,11 @@ CREATE TABLE IF NOT EXISTS agent_turn_effects (
 )
 "#;
 
+const ADD_WITHDRAWN: &str =
+    "ALTER TABLE agent_turn_effects ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0";
+const ADD_CUT_NOTICE_ID: &str = "ALTER TABLE agent_turn_effects ADD COLUMN cut_notice_id TEXT";
+const CREATE_CUT_NOTICE_INDEX: &str = "CREATE INDEX IF NOT EXISTS agent_turn_effects_cut_notice ON agent_turn_effects (interaction_session_id, cut_notice_id, timeline_sequence) WHERE cut_notice_id IS NOT NULL";
+
 const CREATE_AGENT_PENDING_ANSWER_EFFECTS_V23_TO_V27: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_pending_answer_effects (
     idempotency_key TEXT PRIMARY KEY,
@@ -2160,6 +2165,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_PENDING_REQUESTS,
     CREATE_AGENT_PENDING_REQUESTS_CURRENT_INDEX,
     CREATE_AGENT_TURN_EFFECTS,
+    ADD_WITHDRAWN,
+    ADD_CUT_NOTICE_ID,
+    CREATE_CUT_NOTICE_INDEX,
     CREATE_AGENT_PENDING_ANSWER_EFFECTS,
     CREATE_AGENT_RUNTIME_SELECTIONS,
     CREATE_AGENT_RUNTIME_NATIVE_REHOST_RECEIPTS,
@@ -4306,6 +4314,28 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     113,
                     &[crate::pull_request_events::CREATE_REVIEW_STARTS],
                     "migrate_v112_to_v113",
+                )
+                .await?;
+            }
+            113 => {
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("withdrawn", ADD_WITHDRAWN),
+                    ("cut_notice_id", ADD_CUT_NOTICE_ID),
+                ] {
+                    if !table_column_exists(pool, "agent_turn_effects", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                statements.push(CREATE_CUT_NOTICE_INDEX);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    113,
+                    114,
+                    &statements,
+                    "migrate_v113_to_v114",
                 )
                 .await?;
             }
