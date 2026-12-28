@@ -78,7 +78,6 @@ fn valid_receipt_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-#[cfg(not(windows))]
 fn journal_path(id: &str) -> Result<PathBuf, String> {
     journal_path_in(&spawn_dir()?, id)
 }
@@ -618,12 +617,10 @@ fn read_keyed_receipt_in(dir: &Path, id: &str, key: &str) -> Result<Value, Strin
 }
 
 /// 로컬 CLI 서버가 쓰는 디스크 직독 경로 (webview 불필요).
-#[cfg(not(windows))]
 pub fn receipt_for_server(id: &str) -> Result<Value, String> {
     read_receipt_from_disk(id)
 }
 
-#[cfg(not(windows))]
 pub fn journal_for_server(id: &str) -> Result<String, String> {
     std::fs::read_to_string(journal_path(id)?)
         .map_err(|_| format!("spawn receipt {id} not found"))

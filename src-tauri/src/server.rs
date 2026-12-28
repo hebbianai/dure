@@ -842,9 +842,7 @@ pub fn start(
         eprintln!("could not publish Dure CLI server descriptor: {error}");
         return;
     }
-    let claude_publication = app
-        .path()
-        .resource_dir()
+    let claude_publication = crate::app_resources::resource_dir(&app)
         .map_err(std::io::Error::other)
         .and_then(|resources| {
             let hmux_runtime =

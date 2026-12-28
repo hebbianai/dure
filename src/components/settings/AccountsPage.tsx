@@ -56,6 +56,7 @@ import {
 	supportsStructuredChat,
 	codexSignInHome,
 } from "@/lib/agents/providers";
+import { cannotRunHere, keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
@@ -393,7 +394,9 @@ export function AccountsPage({
 	}
 	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
 	function renderProvider(provider: Provider) {
-		const manageable = supportsAccounts(provider);
+		const systemLoginOnly = local && keepsToSystemLogin(provider);
+		const notHere = local ? cannotRunHere(provider, { hostId: null }) : undefined;
+		const manageable = supportsAccounts(provider) && (!notHere || accounts.some((a) => a.provider === provider));
 		const activeId = activeAccounts[provider];
 		const pool = local && manageable ? accounts.filter((a) => a.provider === provider) : [];
 		const entry = observed.get(provider);
@@ -467,7 +470,7 @@ export function AccountsPage({
 						use: agentAccountUsage(provider, choice.id, nowSec, null, choice.reading),
 					}))
 				: rows;
-		const systemOut = local && !active && signedOut.has(`system:${provider}`);
+		const systemOut = local && manageable && !active && signedOut.has(`system:${provider}`);
 		const attention = accountAttention(logins, systemOut);
 		const shown = !embedded || opened === provider;
 		const selected = rule.supportedProviders.includes(provider) && opened === provider;
@@ -665,7 +668,8 @@ export function AccountsPage({
 							))}
 						</div>
 					)}
-					{local && !manageable && (
+					{notHere && <span>{notHere}</span>}
+					{local && !manageable && !notHere && (
 						<span>
 							<span>{system}</span> ·{" "}
 							{PROVIDERS[provider].accountsThroughDure
@@ -676,7 +680,10 @@ export function AccountsPage({
 					{embedded && selected && (
 						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
 					)}
-					{local && manageable && (
+					{manageable && systemLoginOnly && (
+						<span>{t("settings.accounts.separationNeedsPosix", { label: PROVIDERS[provider].label })}</span>
+					)}
+					{local && manageable && !systemLoginOnly && (
 						<>
 							<Button
 								data-part="add"

@@ -162,7 +162,7 @@ fn git_output(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     crate::gitx::scrub_git_environment(&mut command);
-    let output = command
+    let output = crate::gitx::unseen(&mut command)
         .output()
         .map_err(|error| format!("Could not start the Git query: {error}"))?;
     if !output.status.success() {

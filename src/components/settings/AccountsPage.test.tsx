@@ -708,6 +708,22 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
+	it("keeps to this computer's own login on Windows and says so (#1954)", async () => {
+		setDesktopPlatform("windows");
+		render(<AccountsPage />);
+		expect(await screen.findByText(new RegExp(t("settings.accounts.separationNeedsPosix", { label: "Claude Code" })))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("settings.accounts.add") })).toBeNull();
+	});
+
+	it("asks for no Codex sign-in on Windows, where Codex can't run yet (#1954)", async () => {
+		setDesktopPlatform("windows");
+		const { container } = render(<AccountsPage />);
+		expect(await screen.findByText(t("agents.startFailure.notOnWindows", { label: "Codex" }))).toBeTruthy();
+		const codex = container.querySelector('[data-provider="codex"]');
+		expect(codex?.querySelector('[role="radiogroup"]')).toBeNull();
+		expect(codex?.textContent).not.toContain(t("agents.account.defaultCli"));
+	});
+
 	it.each(["keyring", "auto"] as const)("reserves space only for a home that last reported %s", async (mode) => {
 		const dir = `/accounts/codex-reserve-${mode}`;
 		setDesktopPlatform("linux");

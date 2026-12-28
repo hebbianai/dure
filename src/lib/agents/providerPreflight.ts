@@ -1,3 +1,4 @@
+import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { type ProviderPreflight, providerPreflight } from "@/lib/ipc";
 import {
 	PROVIDERS,
@@ -28,6 +29,8 @@ export async function requireProjectProvider(
 	options: { terminalEnv?: TerminalEnvironment; includeVersion?: boolean } = {},
 ): Promise<ProviderPreflight | undefined> {
 	if (project.kind !== "local") return undefined;
+	const notHere = cannotRunHere(provider, { hostId: null });
+	if (notHere) throw new Error(notHere);
 	const result = await providerPreflight({
 		provider,
 		command: providerExecutable(provider),

@@ -772,6 +772,7 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultDiffView.split": "并排",
 	"settings.shortcuts.cmd.pinpointBrowser": "打开我的应用并定位（输入地址）",
 	"settings.hubRelay.defaultDeviceName": "我的手机",
+	"settings.hubRelay.notOnWindows": "Dure 在 Windows 上暂时还不能连接手机。",
 	"settings.macosPerms.localNetwork.desc": "发现并访问网络及开发服务器",
 	"settings.macosPerms.automation.desc": "用于控制其他本地应用的脚本所需的 Apple Event",
 	"settings.appearance.theme.dark": "深色",

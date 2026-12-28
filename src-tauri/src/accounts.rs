@@ -30,7 +30,7 @@ pub fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
         None,
         false,
         std::env::var_os("CODEX_HOME").map(Into::into),
-        std::env::var_os("HOME").map(Into::into),
+        crate::app_home::person_home(),
     )
     .ok()?;
     sign_in_warning(&account, system)
@@ -99,7 +99,7 @@ fn read_profile_credential_using(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod sign_in_tests {
     use super::codex_sign_in_warning_at;
     use std::fs;
