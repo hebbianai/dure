@@ -92,6 +92,10 @@ pub struct HubHello {
     /// the answer so both choose the same presentation independently.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_chat_diffs: bool,
+    /// This app answers a Chat's request from its alert, so a timeline tells
+    /// it which conversation the request is in. Absent on older phones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_chat_alerts: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -963,6 +967,7 @@ impl std::fmt::Debug for HubHello {
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
+            .field("answers_chat_alerts", &self.answers_chat_alerts)
             .finish()
     }
 }
@@ -1025,7 +1030,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// The phone app's greeting: [`encode_hello_for`] that also asks for the
 /// removal notice ([`HubHello::removal_notice`]) and says that the app tells
 /// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
-/// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`]).
+/// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`])
+/// and answers alerts ([`HubHello::answers_chat_alerts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true)
 }
@@ -1045,6 +1051,8 @@ fn encode_greeting(
                         | HubRequest::AgentChatAnswerV1 { .. }
                         | HubRequest::AgentChatAlertAnswerV1 { .. }
                 ),
+            answers_chat_alerts: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             token: token.to_string(),
             request,
             removal_notice: from_the_phone_app,
@@ -1150,6 +1158,21 @@ mod tests {
                         .and_then(serde_json::Value::as_bool),
                     enabled.then_some(true)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_phones_timeline_greeting_says_it_answers_chat_alerts() {
+        for request in agent_chat_requests() {
+            let reads = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
+            let phone = encode_phone_hello_for("token", request.clone()).unwrap();
+            let old = encode_hello_for("token", request).unwrap();
+            for (frame, enabled) in [(old, false), (phone, reads)] {
+                let hello = read_hello(&mut frame.as_slice()).unwrap();
+                assert_eq!(hello.answers_chat_alerts, enabled);
+                let wire = serde_json::to_value(hello).unwrap();
+                assert_eq!(wire.get("answers_chat_alerts").is_some(), enabled);
             }
         }
     }
@@ -2152,6 +2175,7 @@ mod tests {
                 removal_notice: false,
                 tells_held_hosts: false,
                 shows_chat_diffs: false,
+                answers_chat_alerts: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -2197,6 +2221,7 @@ mod tests {
             removal_notice: true,
             tells_held_hosts: true,
             shows_chat_diffs: false,
+            answers_chat_alerts: false,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");

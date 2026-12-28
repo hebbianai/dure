@@ -45,7 +45,7 @@ pub(super) fn serve(
     let AuthenticatedHello {
         device,
         request,
-        shows_chat_diffs,
+        takes,
     } = hello;
     let may_answer = device.answers_allowed_at_ms.is_some();
     if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
@@ -723,7 +723,7 @@ pub(super) fn serve(
                 route,
                 &request,
                 &hub.permission,
-                shows_chat_diffs,
+                takes,
                 &device.device_id,
                 hub.notices.map(|notices| notices.as_ref()),
             ) {
