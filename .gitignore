@@ -56,6 +56,7 @@ src-tauri/resources/remote-git-checkout-helper/*/
 src-tauri/resources/host-tools/
 src-tauri/resources/.host-tools-stage-*/
 src-tauri/resources/dure-cli/
+src-tauri/resources/dictation/
 src-tauri/resources/mobile-runtime/
 src-tauri/resources/.dure-cli-stage-*/
 

@@ -10,6 +10,9 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { ChatCloudStepCheck, ChatCloudStepOwner } from "@/components/agents/chat/ChatTurnFooter";
+import { useCloudStepCheck } from "@/components/agents/chat/useCloudStepCheck";
+import { ChatCloudQuestionContext } from "@/components/agents/chat/ChatCloudBranch";
 import {
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
@@ -24,6 +27,8 @@ import {
 	type ProviderHistoryPagesState,
 	useProviderHistoryPages,
 } from "@/components/agents/chat/useOlderProviderHistory";
+import { useToldToGoOn } from "@/components/agents/chat/useGoOn";
+import { useCloudQuestion } from "@/components/agents/chat/useCloudQuestion";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
@@ -42,9 +47,14 @@ import {
 	type ProviderHistoryPages,
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
-import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import { useCloudStepOwner } from "@/lib/agents/chat/cloudStep";
+import {
+	canGoOnFromFailedTurn,
+	canResendFailedTurn,
+	unconfirmedToSendAgain,
+} from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
-import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { backendWaitWords } from "@/lib/work/conversationWait";
 
 /** A Chat Agent's committed conversation, with the provider history older
@@ -62,6 +72,7 @@ export function AgentChatTranscript({
 	recovery,
 	offersModelPicker = false,
 	composerClosed = false,
+	boxesFailedTurn = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	children,
 }: {
@@ -83,6 +94,9 @@ export function AgentChatTranscript({
 	/** Whether the surface closes the composer below, so a failed turn does
 	 * not offer to send its message again either. */
 	composerClosed?: boolean;
+	/** Whether the latest failed turn stands in a box here, with its ways on.
+	 * Work has that box over its message box instead. */
+	boxesFailedTurn?: boolean;
 	/** Where the conversation's attached files went, so a message sent to a
 	 * Host says so instead of reading them here. */
 	attachmentTarget?: ChatAttachmentTarget;
@@ -152,18 +166,50 @@ export function AgentChatTranscript({
 		() => void resendRef.current().catch(() => {}),
 		[],
 	);
+	const toldInWork = useToldToGoOn(
+		session.draftIdentity.backendProfileId,
+		session.draftIdentity.agentId,
+		storePage?.latestFailure?.itemId,
+	);
+	const canGoOn = boxesFailedTurn && !toldInWork && canGoOnFromFailedTurn(session, composerClosed);
+	const goOn = useMemo(
+		() =>
+			canGoOn
+				? {
+						run: () => void resendRef.current(t("agents.chat.recovery.goOnMessage")).catch(() => {}),
+						told: false,
+					}
+				: undefined,
+		[canGoOn],
+	);
+	const { sendUnconfirmedAgain } = session;
+	const sendAgainRef = useRef(sendUnconfirmedAgain);
+	sendAgainRef.current = sendUnconfirmedAgain;
+	const sendAgain = useCallback(
+		(clientMessageId: string) =>
+			void sendAgainRef.current(clientMessageId).catch(() => {}),
+		[],
+	);
+	const cloudQuestion = useCloudQuestion(
+		session,
+		composerClosed || session.liveText.read().length > 0,
+	);
+	const cloudStepOwner = useCloudStepOwner(session.draftIdentity);
+	const canResend = canResendFailedTurn(
+		session,
+		composerClosed || session.liveText.read().length > 0,
+	);
+	const cloudStepCheck = useCloudStepCheck(session, canResend ? resend : undefined);
 	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocalBackend && shown.updatingData,
 	);
-	const wasUpdatingData = useRef(updatingData);
-	useEffect(() => {
-		const finishedUpgrade = wasUpdatingData.current && !updatingData;
-		wasUpdatingData.current = updatingData;
-		if (finishedUpgrade && !page && session.phase === "error") {
-			session.retryConnection();
-		}
-	}, [page, session, updatingData]);
+	const starting = useReadAtBackendStart(
+		session.draftIdentity.backendProfileId,
+		!page && session.phase === "error",
+		session.retryConnection,
+	);
+	const startFailed = useBackendStart(session.draftIdentity.backendProfileId) === "failed";
 	useEffect(() => {
 		if (session.phase !== "ready" || !page || readyReported.current) return;
 		readyReported.current = true;
@@ -181,8 +227,8 @@ export function AgentChatTranscript({
 	}
 	const wait = session.backendWait;
 	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
-	if (!page && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
-	if (!page && (wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
+	if (!page && !starting && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
+	if (!page && (starting || wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
 		return (
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);
@@ -191,11 +237,16 @@ export function AgentChatTranscript({
 		return (
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
-					<span>{words ?? session.error ?? t("agents.chat.loadFailed")}</span>
+					<span>
+						{startFailed
+							? t("agents.chat.backendNotStarted")
+							: (words ?? session.error ?? t("agents.chat.loadFailed"))}
+					</span>
 					<div className="flex flex-wrap items-center justify-center gap-2">
 						<Button
 							size="sm"
 							variant="outline"
+							className="text-foreground"
 							onClick={session.retryConnection}
 						>
 							{t("common.retry")}
@@ -241,35 +292,40 @@ export function AgentChatTranscript({
 			<ChatTurnFailureSurfaceProvider
 				recovery={recovery}
 				offersModelPicker={offersModelPicker}
-				resend={
-					canResendFailedTurn(
-						session,
-						composerClosed || session.liveText.read().length > 0,
-					)
-						? resend
-						: undefined
+				resend={canResend ? resend : undefined}
+				goOn={goOn}
+				boxed={boxesFailedTurn}
+				sendAgainFor={
+					unconfirmedToSendAgain(session, composerClosed)?.clientMessageId
 				}
+				sendAgain={sendAgain}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
-						<LiveTranscript
-							visible={visible}
-							page={page}
-							liveText={session.liveText}
-							active={Boolean(session.activeTurn)}
-							shimmerTurn={shimmerTurn}
-							loadingOlder={session.loadingOlder || (older?.loading ?? false)}
-							olderHistoryError={
-								session.olderHistoryError ??
-								(older?.failed ? t("agents.chat.historyBoundary") : undefined)
-							}
-							// The store's own older rows come first; past them, the
-							// provider transcript's.
-							onLoadOlder={
-								storePage?.hasMore ? session.loadOlder : loadOlderHistory
-							}
-							renderPending={renderPending}
-						/>
+						<ChatCloudStepOwner.Provider value={conversationRef ? null : cloudStepOwner}>
+						<ChatCloudStepCheck.Provider value={conversationRef ? undefined : cloudStepCheck}>
+						<ChatCloudQuestionContext.Provider value={cloudQuestion}>
+							<LiveTranscript
+								visible={visible}
+								page={page}
+								liveText={session.liveText}
+								active={Boolean(session.activeTurn)}
+								shimmerTurn={shimmerTurn}
+								loadingOlder={session.loadingOlder || (older?.loading ?? false)}
+								olderHistoryError={
+									session.olderHistoryError ??
+									(older?.failed ? t("agents.chat.historyBoundary") : undefined)
+								}
+								// The store's own older rows come first; past them, the
+								// provider transcript's.
+								onLoadOlder={
+									storePage?.hasMore ? session.loadOlder : loadOlderHistory
+								}
+								renderPending={renderPending}
+							/>
+						</ChatCloudQuestionContext.Provider>
+						</ChatCloudStepCheck.Provider>
+						</ChatCloudStepOwner.Provider>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
 				<KeptClear className="flex flex-col">{children}</KeptClear>

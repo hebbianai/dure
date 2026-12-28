@@ -2,13 +2,17 @@
 // provider's settings (lock_profile in crates/dure-app/provider-profile): one
 // for each account folder, and one for the Claude state every account shares.
 // Whoever rewrites such a file takes the same lock, so that neither writer
-// puts back a copy it read before the other one wrote.
+// puts back a copy it read before the other one wrote. For a `.claude.json`
+// that is Claude too, which has a lock of its own.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 
 const CLAUDE_SHARED_STATE = "claude-shared-state-v1";
 const LOCK_TIMEOUT_MS = 15_000;
+/** Claude touches a lock it holds every 5 s and clears one untouched for 10 s.
+ * After a little longer nobody will give it back. */
+const CLAUDE_LOCK_LEFT_BEHIND_MS = 12_000;
 const DARWIN_O_EXLOCK = 0x20;
 const LOCK_POLL = new Int32Array(new SharedArrayBuffer(4));
 
@@ -67,11 +71,52 @@ export function holdFileLock(lockPath, { label, timeoutMs, busy }) {
   throw new Error(`could not lock ${label}: ${locked.error?.message ?? locked.stderr.trim()}`);
 }
 
+/** Runs `work` while Claude can't write `file`, a `.claude.json`: it holds
+ * Claude's own lock, the folder `<file>.lock`, until `work` has written or put
+ * back what it wrote. A lock another process made is never removed, however old
+ * it is. This one isn't touched again, so `work` must not wait for anything. The
+ * Rust side is `claude_file_lock.rs` in crates/dure-app/provider-profile, held
+ * to the same rule by its testdata/claude-file-lock.json. */
+export function holdingClaudeFile({ file, timeoutMs = LOCK_TIMEOUT_MS }, work) {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    const touched = fs.lstatSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+    if (touched !== undefined && Date.now() - touched >= CLAUDE_LOCK_LEFT_BEHIND_MS) {
+      throw new Error(`a program that ended left Claude's lock behind. If no Claude is running, delete the folder ${lock}, then try again`);
+    }
+    if (Date.now() >= deadline) throw new Error(`Claude's settings file is busy; try again: ${file}`);
+    Atomics.wait(LOCK_POLL, 0, 0, 25);
+  }
+  const identity = () => {
+    const folder = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+    return folder && `${folder.dev} ${folder.ino} ${folder.mtimeNs}`;
+  };
+  const made = identity();
+  try {
+    return work();
+  } finally {
+    try {
+      // Another process can have put its own there while this one was stopped.
+      if (made !== undefined && identity() === made) fs.rmdirSync(lock);
+    } catch {
+      // It goes stale, and Claude clears it.
+    }
+  }
+}
+
 /** Runs `work` while the desktop app's Claude shared-state sync can't. The sync
  * keeps the same servers in every account and in the person's own
  * `~/.claude.json`, and replace-writes those files under this lock. A reading, a
  * writing and any rollback of them belong in one `work`: what a sync wrote
- * before it is kept, and no sync reads a change that is half done. */
+ * before it is kept, and no sync reads a change that is half done. Around each
+ * file it writes, `work` also takes Claude's lock: `holdingClaudeFile`. */
 export function holdingClaudeSharedState({ dureHome, timeoutMs }, work) {
   const release = acquireAccountOverlayLock({ dureHome, name: CLAUDE_SHARED_STATE, label: "Claude shared state", timeoutMs });
   try {

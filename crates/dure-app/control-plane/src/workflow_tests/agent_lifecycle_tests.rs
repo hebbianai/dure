@@ -166,6 +166,52 @@ async fn get_and_put_manage_agent_lifecycle_and_attach_to_run_listings() {
         })
     );
     assert!(per_entry.get("lifecycle").is_none());
+    state
+        .store
+        .follow_checks(&ephemeral_id, true)
+        .await
+        .unwrap();
+    super::terminal_inbox_tests::failed_checks(
+        &state,
+        &ephemeral_id,
+        eph_entry["operationId"].as_str().unwrap(),
+    )
+    .await;
+    state
+        .store
+        .record_check_delivery(
+            &ephemeral_id,
+            "https://github.com/example/app/pull/12",
+            &"a".repeat(40),
+            "told",
+        )
+        .await
+        .unwrap();
+    let old = dispatch(&state, &list_req).await.unwrap();
+    assert!(
+        old["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|run| run.get("followChecks").is_none())
+    );
+    list_req
+        .expected
+        .required_capabilities
+        .push("agent_runtime.follow_checks.v1".into());
+    let new = dispatch(&state, &list_req).await.unwrap();
+    for run in new["runs"].as_array().unwrap() {
+        if run["agentId"] == ephemeral_id.as_str() {
+            assert_eq!(
+                run["followChecks"]["lastFailure"],
+                json!({"number":12,"headCommit":"a".repeat(40),"state":"told"})
+            );
+        }
+        assert_eq!(
+            run["followChecks"]["enabled"],
+            run["agentId"] == ephemeral_id.as_str()
+        );
+    }
 }
 
 #[tokio::test]
@@ -238,6 +284,18 @@ async fn sweep_removes_only_eligible_merged_stopped_ephemeral_agents() {
     // - persistent: PR #11 opened + merged at merge_at (should NOT be removed)
     // - mixed_open: PR #12 merged + PR #13 still open (should NOT be removed)
     // - within_grace: PR #14 merged only 10 minutes before after_grace (should NOT be removed)
+    let checked = |agent, run, number| {
+        let pr = pr_event(PullRequestEventKindV1::Opened, agent, run, number, merge_at);
+        PullRequestEventV1::observed_checks(
+            pr.pull_request,
+            pr.subject,
+            dure_app::PullRequestChecksV1 {
+                state: dure_app::PullRequestCheckStateV1::Passed,
+                head_commit: "a".repeat(40),
+            },
+            after_grace - 1,
+        )
+    };
     state
         .store
         .record_pull_request_events(&[
@@ -255,6 +313,31 @@ async fn sweep_removes_only_eligible_merged_stopped_ephemeral_agents() {
                 10,
                 merge_at,
             ),
+            // Closing and reopening another Run's PR does not give it to eligible.
+            pr_event(
+                PullRequestEventKindV1::Opened,
+                persistent,
+                "run-persistent",
+                15,
+                merge_at - 60_000,
+            ),
+            pr_event(
+                PullRequestEventKindV1::Closed,
+                eligible,
+                "run-eligible",
+                15,
+                merge_at - 50_000,
+            ),
+            pr_event(
+                PullRequestEventKindV1::Reopened,
+                eligible,
+                "run-eligible",
+                15,
+                merge_at - 40_000,
+            ),
+            // Passing checks neither grant ownership nor count as a merge.
+            checked(eligible, "run-eligible", 15),
+            checked(mixed_open, "run-mixed", 13),
             pr_event(
                 PullRequestEventKindV1::Opened,
                 persistent,
@@ -517,6 +600,87 @@ async fn sweep_blocks_on_active_goal_managed_children_and_working_runtime() {
     assert_eq!(removed_after, vec![has_goal.clone()]);
 }
 
+/// The agent that opened a pull request is done with it when it merges, also
+/// when the merge falls into another agent's later Run on the branch.
+#[tokio::test]
+async fn sweep_removes_the_opener_after_a_merge_under_another_agents_run() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let (opener_chat, _) = chat_agent(
+        &state,
+        "worker-opener",
+        "Opening worker",
+        "conv-opener",
+        "int-opener",
+    )
+    .await;
+    let (later_chat, _) = chat_agent(
+        &state,
+        "worker-later",
+        "Later worker",
+        "conv-later",
+        "int-later",
+    )
+    .await;
+    let opener = &opener_chat.binding.agent_id;
+    let later = &later_chat.binding.agent_id;
+    let merge_at = 1_700_000_000_000_i64;
+    let after_grace = merge_at + DEFAULT_AUTO_REMOVE_AFTER_MERGE_MS as i64;
+
+    lifecycle_request(
+        &state,
+        agent_lifecycle::PUT_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "agentId": opener.as_str(),
+            "mode": "ephemeral",
+        }),
+    )
+    .await
+    .unwrap();
+    for agent_id in [opener, later] {
+        stop_and_keep_agent(&state, agent_id).await;
+    }
+    state
+        .store
+        .record_pull_request_events(&[pr_event(
+            PullRequestEventKindV1::Opened,
+            opener,
+            "run-opener",
+            20,
+            merge_at - 60_000,
+        )])
+        .await
+        .unwrap();
+    assert_eq!(
+        agent_lifecycle::sweep_candidate_for_test(&state, opener, after_grace).await,
+        agent_lifecycle::SweepOutcome::Skipped("pr_missing_or_unmerged")
+    );
+
+    state
+        .store
+        .record_pull_request_events(&[pr_event(
+            PullRequestEventKindV1::Merged,
+            later,
+            "run-later",
+            20,
+            merge_at,
+        )])
+        .await
+        .unwrap();
+    assert_eq!(
+        agent_lifecycle::sweep_candidate_for_test(&state, opener, after_grace - 1).await,
+        agent_lifecycle::SweepOutcome::Skipped("within_grace_window")
+    );
+    assert_eq!(
+        agent_lifecycle::sweep_once(&state, after_grace).await,
+        vec![opener.clone()]
+    );
+    assert!(read_from(&state.store, opener).await.unwrap().is_removed());
+    // The later agent keeps the default mode and stays.
+    assert!(!read_from(&state.store, later).await.unwrap().is_removed());
+}
+
 #[tokio::test]
 async fn sweep_does_nothing_without_mutation_authority() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -587,4 +751,43 @@ async fn sweep_does_nothing_without_mutation_authority() {
         vec![worker.clone()]
     );
     assert!(read_from(&state.store, worker).await.unwrap().is_removed());
+}
+
+#[tokio::test]
+async fn pull_request_attach_distinguishes_unknown_merged_expired_and_told() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["worker-ephemeral"]).await;
+    let agent = &lead.children[0].binding.agent_id;
+    let store = &state.store;
+    store.follow_checks(agent, true).await.unwrap();
+    let mut receipt = lead.runs[0].clone();
+    let url = "https://github.com/example/app/pull/12";
+    for delivery in ["waiting", "queued", "told"] {
+        store
+            .record_check_delivery(agent, url, &"a".repeat(40), delivery)
+            .await
+            .unwrap();
+        for (lifecycle, created, expected) in [
+            ("opened", now_ms().unwrap(), "unknown"),
+            ("merged", now_ms().unwrap(), "withdrawn"),
+            ("closed", now_ms().unwrap(), "withdrawn"),
+            ("opened", 1, "withdrawn"),
+        ] {
+            receipt.created_at_ms = created;
+            let mut runs = [json!({"pullRequests":[{"number":12,"url":url,"state":lifecycle}]})];
+            crate::pull_requests::follow::attach(
+                store,
+                state.pull_requests.observations(),
+                std::slice::from_ref(&receipt),
+                &mut runs,
+            )
+            .await;
+            assert_eq!(
+                runs[0]["followChecks"]["lastFailure"]["state"],
+                if delivery == "told" { "told" } else { expected },
+                "{delivery}, {lifecycle}, {created}"
+            );
+        }
+    }
 }

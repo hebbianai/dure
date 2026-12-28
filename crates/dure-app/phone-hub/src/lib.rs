@@ -18,6 +18,8 @@
 
 // What goes wrong is reported (`trouble`): the backend's error output is discarded.
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
+// A test writes a row with every field it can have in one `json!`.
+#![cfg_attr(test, recursion_limit = "256")]
 
 pub mod agent_chat;
 mod agent_chat_delivery;
@@ -41,6 +43,7 @@ pub mod conversation;
 pub mod conversation_watch;
 pub mod devices;
 mod dispatch;
+pub mod fault_choice;
 pub mod file_diff;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, unix))]
@@ -55,6 +58,10 @@ pub mod layout;
 pub mod listener;
 mod may_answer;
 pub mod notice;
+#[cfg(unix)]
+pub mod open_files;
+#[cfg(windows)]
+#[path = "open_files_windows.rs"]
 pub mod open_files;
 pub mod own_boxes;
 pub mod pairing;
@@ -76,6 +83,7 @@ pub mod secret;
 pub mod server;
 pub mod session_account;
 pub mod session_file;
+pub mod session_resume;
 mod session_route;
 mod shown_text;
 pub mod signed_answers;

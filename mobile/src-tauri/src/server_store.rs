@@ -11,6 +11,7 @@
 //! The module is pure — it takes a path — so it is testable without Tauri,
 //! per the "logic in modules, wiring in components" rule in AGENTS.md.
 
+use dure_hub_protocol::catalog::HubBox;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -22,8 +23,9 @@ use std::path::{Path, PathBuf};
 /// `attach_key_confinement`, both written by the pairing flow. Bumped only for
 /// a shape change this code cannot read; a *newer* version is refused rather
 /// than ignored (see `load`), while an older one is read forward — see
-/// `host_key_fingerprint`. `granted_by` came without a bump: an older build
-/// reads past it, and an entry without it has a meaning of its own.
+/// `host_key_fingerprint`. `granted_by` and `label_given` came without a bump:
+/// an older build reads past them, and an entry without them has a meaning of
+/// its own.
 pub const STORE_VERSION: u32 = 3;
 
 /// How confined the phone's attach key is on the server, as reported by the
@@ -127,6 +129,25 @@ pub struct ServerEntry {
     /// stored before this field existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub granted_by: Vec<String>,
+    /// True when the person explicitly gave this paired server a custom name on
+    /// this phone (#2690). Kept across edits that leave the name untouched and
+    /// across re-pairing for the same account; cleared when the person empties
+    /// the name field so the server follows the computer again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub label_given: bool,
+}
+
+/// How the phone's server-edit form changed the name field (#2690).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LabelEdit {
+    /// Name field was untouched: preserve the stored name and `label_given`.
+    Keep,
+    /// Person typed a non-empty name: save it and mark `label_given` on paired entries.
+    Given,
+    /// Person emptied the optional name field: clear `label_given` and adopt the
+    /// computer's stored name at once if known, else keep the fallback address.
+    Clear,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -210,6 +231,17 @@ impl ServerEntry {
             if !self.granted_by.contains(computer) {
                 self.granted_by.push(computer.clone());
             }
+        }
+    }
+
+    /// Keeps a phone-given custom name across re-pairing for the same account
+    /// (`username` and pinned host key), matching [`Self::join_grants`] (#2690).
+    fn keep_given_label(&mut self, held: &ServerEntry) {
+        let same_account = self.username == held.username
+            && self.host_key_fingerprint == held.host_key_fingerprint;
+        if same_account && held.label_given {
+            self.label.clone_from(&held.label);
+            self.label_given = true;
         }
     }
 
@@ -314,20 +346,69 @@ pub fn save(path: &Path, document: &ServerDocument) -> Result<(), ServerStoreErr
 
 /// Inserts or replaces `entry` by id and persists.
 ///
-/// Who granted the server stays as recorded: only a pairing changes that, and
-/// the screen that edits a server does not know it.
+/// Who granted the server and whether a custom name was given on this phone
+/// stay as recorded: the low-level form entry does not carry them.
 pub fn upsert(path: &Path, entry: ServerEntry) -> Result<ServerDocument, ServerStoreError> {
     entry.validate()?;
     let mut document = load(path)?;
     match document.servers.iter_mut().find(|held| held.id == entry.id) {
         Some(held) => {
             let granted_by = std::mem::take(&mut held.granted_by);
+            let label_given = held.label_given || entry.label_given;
+            *held = ServerEntry {
+                granted_by,
+                label_given,
+                ..entry
+            };
+        }
+        None => document.servers.push(entry),
+    }
+    document.version = STORE_VERSION;
+    save(path, &document)?;
+    Ok(document)
+}
+
+/// Persists an edit from the phone's server form with explicit name-field
+/// intent (`LabelEdit`), so a port-only save never overwrites a concurrent
+/// desktop rename and emptying the optional name field returns a paired server
+/// to following the desktop (#2690).
+pub fn save_edit(
+    path: &Path,
+    mut entry: ServerEntry,
+    label_edit: LabelEdit,
+    fallback_boxes: &[HubBox],
+) -> Result<ServerDocument, ServerStoreError> {
+    entry.validate()?;
+    let mut document = load(path)?;
+    match document.servers.iter_mut().find(|held| held.id == entry.id) {
+        Some(held) => {
+            let granted_by = std::mem::take(&mut held.granted_by);
+            match label_edit {
+                LabelEdit::Keep => {
+                    entry.label.clone_from(&held.label);
+                    entry.label_given = held.label_given;
+                }
+                LabelEdit::Given => {
+                    entry.label_given = entry.paired;
+                }
+                LabelEdit::Clear => {
+                    entry.label_given = false;
+                    if entry.paired {
+                        if let Some(label) = box_label_for(&entry, fallback_boxes) {
+                            entry.label = label.to_string();
+                        }
+                    }
+                }
+            }
             *held = ServerEntry {
                 granted_by,
                 ..entry
             };
         }
-        None => document.servers.push(entry),
+        None => {
+            entry.label_given = matches!(label_edit, LabelEdit::Given) && entry.paired;
+            document.servers.push(entry);
+        }
     }
     document.version = STORE_VERSION;
     save(path, &document)?;
@@ -355,6 +436,7 @@ pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, 
         match document.servers.iter_mut().find(|held| held.id == entry.id) {
             Some(held) => {
                 entry.join_grants(held);
+                entry.keep_given_label(held);
                 *held = entry;
             }
             None => document.servers.push(entry),
@@ -363,6 +445,55 @@ pub fn adopt(path: &Path, incoming: Vec<ServerEntry>) -> Result<ServerDocument, 
     document.version = STORE_VERSION;
     save(path, &document)?;
     Ok(document)
+}
+
+fn box_label_for<'a>(server: &ServerEntry, boxes: &'a [HubBox]) -> Option<&'a str> {
+    boxes.iter().find_map(|boxed| {
+        let matches = boxed
+            .account
+            .is_reached_as(&server.username, &server.host_key_fingerprint);
+        matches
+            .then_some(boxed.box_label.as_deref())
+            .flatten()
+            .filter(|label| !label.is_empty())
+    })
+}
+
+/// Updates stored SSH server labels from paired computers' `HubBox` display
+/// names (#2690). Hand-entered servers (`paired: false`) and paired servers
+/// renamed on this phone (`label_given: true`) keep their names. `true` when
+/// any server's label changed.
+pub fn apply_box_labels(document: &mut ServerDocument, boxes: &[HubBox]) -> bool {
+    if boxes.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for server in &mut document.servers {
+        if !server.paired || server.label_given {
+            continue;
+        }
+        if let Some(label) = box_label_for(server, boxes) {
+            if server.label != label {
+                server.label = label.to_string();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Persists any server label changes learned from paired computers' boxes.
+pub fn rename_from_boxes(path: &Path, boxes: &[HubBox]) -> Result<bool, ServerStoreError> {
+    if boxes.is_empty() {
+        return Ok(false);
+    }
+    let mut document = load(path)?;
+    if !apply_box_labels(&mut document, boxes) {
+        return Ok(false);
+    }
+    document.version = STORE_VERSION;
+    save(path, &document)?;
+    Ok(true)
 }
 
 /// Takes back what `computer` granted, and names the servers that go with it.
@@ -436,6 +567,7 @@ mod tests {
             paired: false,
             attach_key_confinement: KeyConfinement::default(),
             granted_by: Vec::new(),
+            label_given: false,
         }
     }
 
@@ -768,5 +900,113 @@ mod tests {
         let read: ServerEntry = serde_json::from_value(stored).expect("decode");
         assert_eq!(read, paired_entry("box"));
         assert_eq!(STORE_VERSION, 3);
+    }
+
+    #[test]
+    fn desktop_box_labels_rename_matching_servers_and_persist() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("servers.json");
+        let fp = format!("SHA256:{}", "A".repeat(43));
+        let box_named = |label: &str| {
+            HubBox::checked(
+                "host-1".into(),
+                dure_hub_protocol::offer::HostMachine {
+                    user: "kattpish".into(),
+                    host_key_fingerprints: vec![fp.clone()],
+                },
+            )
+            .unwrap()
+            .with_label(label)
+        };
+
+        // 1. Hand-entered server (paired: false) is never renamed by desktop catalogs.
+        let mut typed = entry("typed");
+        typed.label = "My Hand-Typed Name".to_string();
+        typed.host_key_fingerprint = fp.clone();
+        upsert(&path, typed).expect("save typed");
+
+        // 2. Paired server never renamed on the phone follows the desktop.
+        let mut paired = paired_entry("box");
+        paired.host_key_fingerprint = fp.clone();
+        adopt(&path, vec![paired.clone()]).expect("pair");
+
+        let renamed = box_named("Renamed Build Box");
+        assert!(rename_from_boxes(&path, std::slice::from_ref(&renamed)).unwrap());
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.servers[0].label, "My Hand-Typed Name");
+        assert_eq!(loaded.servers[1].label, "Renamed Build Box");
+        assert!(!loaded.servers[1].label_given);
+        // Second call with the same label does not rewrite.
+        assert!(!rename_from_boxes(&path, std::slice::from_ref(&renamed)).unwrap());
+
+        // 3. Port-only save after a desktop rename (form opened with stale name)
+        // keeps the desktop's new name and leaves label_given false.
+        let mut port_only = paired.clone();
+        port_only.label = "작업 서버".to_string(); // stale name from when form opened
+        port_only.port = 2222;
+        save_edit(&path, port_only, LabelEdit::Keep, &[]).expect("port-only save");
+        let after_port = load(&path).unwrap();
+        assert_eq!(after_port.servers[1].port, 2222);
+        assert_eq!(after_port.servers[1].label, "Renamed Build Box");
+        assert!(!after_port.servers[1].label_given);
+        let renamed_again = box_named("Second Desktop Name");
+        assert!(rename_from_boxes(&path, std::slice::from_ref(&renamed_again)).unwrap());
+        assert_eq!(load(&path).unwrap().servers[1].label, "Second Desktop Name");
+
+        // 4. Editing the name on the phone sets label_given; catalogs leave it alone.
+        let mut phone_named = after_port.servers[1].clone();
+        phone_named.label = "Phone Custom Name".to_string();
+        save_edit(&path, phone_named, LabelEdit::Given, &[]).expect("phone rename");
+        let after_phone = load(&path).unwrap();
+        assert_eq!(after_phone.servers[1].label, "Phone Custom Name");
+        assert!(after_phone.servers[1].label_given);
+        assert!(!rename_from_boxes(&path, &[box_named("Third Desktop Name")]).unwrap());
+        assert_eq!(load(&path).unwrap().servers[1].label, "Phone Custom Name");
+
+        // 5. Re-pairing (adopt) keeps phone-given name & flag for the same account,
+        // and drops them when the row now names a different account.
+        adopt(&path, vec![paired.clone()]).expect("re-pair same account");
+        let after_repair = load(&path).unwrap();
+        assert_eq!(after_repair.servers[1].label, "Phone Custom Name");
+        assert!(after_repair.servers[1].label_given);
+
+        // 6. Emptying the name field clears label_given and immediately adopts
+        // the desktop's stored name when present, or else falls back to address
+        // and follows the next catalog.
+        let mut cleared = after_repair.servers[1].clone();
+        cleared.label = cleared.host.clone();
+        save_edit(
+            &path,
+            cleared.clone(),
+            LabelEdit::Clear,
+            &[box_named("Desktop Stored Name")],
+        )
+        .expect("clear with stored box");
+        let after_clear = load(&path).unwrap();
+        assert_eq!(after_clear.servers[1].label, "Desktop Stored Name");
+        assert!(!after_clear.servers[1].label_given);
+
+        // Emptying when no desktop box is stored falls back to address until next catalog.
+        let mut phone_named_2 = after_clear.servers[1].clone();
+        phone_named_2.label = "Temp Phone Name".to_string();
+        save_edit(&path, phone_named_2, LabelEdit::Given, &[]).expect("phone rename 2");
+        save_edit(&path, cleared, LabelEdit::Clear, &[]).expect("clear without box");
+        let after_clear_no_box = load(&path).unwrap();
+        assert_eq!(after_clear_no_box.servers[1].label, "box.example");
+        assert!(!after_clear_no_box.servers[1].label_given);
+        assert!(rename_from_boxes(&path, &[box_named("Back To Desktop")]).unwrap());
+        assert_eq!(load(&path).unwrap().servers[1].label, "Back To Desktop");
+
+        // Re-pairing with a different account does NOT keep a previous phone-given name.
+        let mut phone_named_3 = load(&path).unwrap().servers[1].clone();
+        phone_named_3.label = "Account A Name".to_string();
+        save_edit(&path, phone_named_3, LabelEdit::Given, &[]).expect("phone rename 3");
+        let mut other_account = paired.clone();
+        other_account.username = "other".to_string();
+        other_account.label = "Other Account Box".to_string();
+        adopt(&path, vec![other_account]).expect("adopt other account");
+        let after_other = load(&path).unwrap();
+        assert_eq!(after_other.servers[1].label, "Other Account Box");
+        assert!(!after_other.servers[1].label_given);
     }
 }

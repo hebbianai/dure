@@ -36,7 +36,7 @@ async fn actual_clipboard_permissions_authority_isolation_and_receipt_recovery()
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let (stop_http, mut http_stopped) = oneshot::channel();
-    let http = tokio::spawn(async move {
+    let http = crate::spawn(async move {
         let mut requests = JoinSet::new();
         loop {
             tokio::select! {

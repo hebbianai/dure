@@ -48,8 +48,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
+use dure_backend_client::local_stream::LocalStream;
 use dure_hub_protocol::notice::{
-    HubNoticeAnswer, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
+    HubNoticeAnswer, LimitFacts, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
     check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
@@ -65,7 +66,6 @@ use dure_team::redact::redact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
@@ -313,6 +313,9 @@ struct NotifyRequest {
     /// (#2843): it goes only with a notice that is kept.
     #[serde(default)]
     ask: Option<Question>,
+    /// The agent's own message whose files these replace (#4573).
+    #[serde(default)]
+    replaces: Option<u64>,
     /// The newest decision of the project the agent read (#2846): a
     /// question goes out only once it read every decision the person kept
     /// for its project. 0 for none. An agent that does not say asks as
@@ -335,6 +338,7 @@ impl std::fmt::Debug for NotifyRequest {
             .field("origin", &self.origin)
             .field("attachments", &self.attachments.len())
             .field("asks", &self.ask.is_some())
+            .field("replaces", &self.replaces)
             .field("decisions_read", &self.decisions_read)
             .field("progress", &self.progress)
             .finish_non_exhaustive()
@@ -355,6 +359,13 @@ struct Origin {
     /// The source feed's limit count, when the notice covers a group.
     #[serde(default)]
     limit_count: Option<u16>,
+    /// What a limit notice's text says, for the phone's own words. Any this
+    /// build can't read leave the text alone.
+    #[serde(
+        default,
+        deserialize_with = "dure_hub_protocol::notice::readable_limit_facts"
+    )]
+    limit_facts: Option<LimitFacts>,
     /// This computer's phones that have the notice from that server's own
     /// phone hub, by device id (#2247). None is sent it again.
     #[serde(default)]
@@ -1205,6 +1216,12 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
         return Err(invalid("attachments"));
     }
     let mut ask = request.ask;
+    // Only an agent's files replace what it sent: without any, nothing does.
+    if request.replaces.is_some()
+        && (request.sender.is_none() || attachments.is_empty() || ask.is_some())
+    {
+        return Err(invalid("replaces"));
+    }
     match (request.sender, request.origin) {
         (Some(_), Some(_)) => Err(invalid("request")),
         // Only an agent's notice, which is kept, asks.
@@ -1272,6 +1289,7 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 text: request.text,
                 attachments,
                 ask,
+                replaces: request.replaces,
                 held: false,
             };
             from_agent(state, said, sender, started, resolve_ms).await
@@ -1372,7 +1390,20 @@ pub(super) async fn from_agent(
     let mut admit_ms = 0;
     let mut alert_ms = 0;
     let mut answer = match &keeping {
-        Keeping::Kept(at) => {
+        // A newer version of what the person has already, and they wrote
+        // nothing since: it takes its place in the conversation quietly, and
+        // costs none of this computer's alerts (#4573).
+        Keeping::Kept(at, versions) if versions.replaced.is_some() && !at.answers_the_person => {
+            notices.spend_sender(&key, now);
+            let quiet = DesktopReceipt::not_sent("replaces");
+            alerted(
+                &at.notice(),
+                sender.json(),
+                &quiet,
+                &PhonePart::NotSent("replaces"),
+            )
+        }
+        Keeping::Kept(at, _) => {
             notices.spend_sender(&key, now);
             let admit_started = Instant::now();
             let limit = kept_limit(state, &sender, at, left).await;
@@ -1559,8 +1590,14 @@ fn with_keeping(mut answer: Value, keeping: &Keeping) -> Value {
     let alerted = answer["status"] == "delivered";
     answer["alerted"] = json!(alerted);
     match keeping {
-        Keeping::Kept(at) => {
+        Keeping::Kept(at, versions) => {
             answer["kept"] = at.json();
+            if let Some(replaced) = versions.replaced {
+                answer["kept"]["replaced"] = json!(replaced);
+            }
+            if let Some(same) = &versions.same_name {
+                answer["kept"]["sameName"] = json!({ "seq": same.seq, "name": same.name });
+            }
             if !alerted {
                 answer["status"] = json!("kept");
             }
@@ -1684,7 +1721,7 @@ pub(crate) async fn resolve(state: &ServiceState, claim: &CallerAgentClaimV1) ->
 /// question's answer holds for ([`project_folder`]).
 ///
 /// [`project_folder`]: crate::project_catalog::project_folder
-async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
+pub(super) async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
     let workspace = state
         .store
         .workspace(sender.workspace_id.as_ref()?)
@@ -1704,7 +1741,7 @@ async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
 fn project_folder(root: &Path) -> Option<String> {
     match dure_git_checkout::locate_checkout(root) {
         Ok(checkout) => Some(checkout.git_common_dir),
-        Err(_) => std::fs::canonicalize(root)
+        Err(_) => dunce::canonicalize(root)
             .ok()?
             .into_os_string()
             .into_string()
@@ -1894,6 +1931,10 @@ async fn alert_within(
             || event.limit.as_ref().and_then(|limit| limit.group_count()),
             |origin| origin.limit_count,
         ),
+        limit_facts: relayed.map_or_else(
+            || event.limit.as_ref().and_then(|limit| limit.phone_facts()),
+            |origin| origin.limit_facts.clone(),
+        ),
         server: relayed.map(|origin| origin.server.as_str()),
         key: match relayed {
             Some(origin) => origin.key.as_deref(),
@@ -1954,6 +1995,7 @@ pub(crate) struct PhoneNotice<'a> {
     pub(crate) text: Option<&'a str>,
     pub(crate) summary_count: Option<u32>,
     pub(crate) limit_count: Option<u16>,
+    pub(crate) limit_facts: Option<LimitFacts>,
     pub(crate) server: Option<&'a str>,
     /// The key the phone lists the sender under. None for a command.
     pub(crate) key: Option<&'a str>,
@@ -2014,7 +2056,7 @@ impl PhoneHubService {
                 );
                 answer.summary_count = notice.summary_count;
                 answer.limit_count = notice.limit_count;
-                Some(answer)
+                Some(answer.with_limit_facts(notice.limit_facts))
             }
             // Its server took no secret out of a command's words.
             (None, Some(server), Some(text)) => Some(HubNoticeAnswer::from_server_command(
@@ -2165,7 +2207,7 @@ async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {
 /// Serve one app's subscription to the notices.
 pub(crate) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     serve_subscription(
@@ -2207,7 +2249,7 @@ impl Drop for Subscribed {
 
 async fn stream(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     (subscriber, mut events): (String, mpsc::Receiver<FeedEvent>),
     _subscription_permit: OwnedSemaphorePermit,

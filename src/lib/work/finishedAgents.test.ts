@@ -23,6 +23,8 @@ function makeRow(
 		asking?: number;
 		notSent?: boolean;
 		withDirect?: boolean;
+		received?: boolean;
+		unconfirmed?: boolean;
 	} = {},
 ): WorkConversationRow {
 	const hasDirect =
@@ -63,6 +65,8 @@ function makeRow(
 						},
 						unread: options.unread ?? 0,
 						lastReadSeq: 2,
+						...(options.received ? { messagesReceived: true as const } : {}),
+						...(options.unconfirmed ? { messagesUnconfirmed: true as const } : {}),
 						...(options.asking ? { asking: options.asking } : {}),
 						...(options.notSent ? { notSent: options.notSent } : {}),
 						source: { profile: "local" },
@@ -86,6 +90,8 @@ describe("finishedAgents", () => {
 		const states = { lead: test.state ?? "waiting", worker: test.worker } as Record<string, AgentDisplayState>;
 		const nowMs = 1_000 + (test.minutes ?? 1440) * 60_000;
 		if (test.maintenance) lead.agent!.activityAt = nowMs;
+		if (test.active !== undefined) lead.agent!.activityAt = nowMs - test.active * 60_000;
+		if (test.rested !== undefined) lead.agent!.restingSince = nowMs - test.rested * 60_000;
 		const facts = {
 			nowMs,
 			turns: new Map(rows.map((row) => [row.key, test.completed ?? true])),
@@ -117,6 +123,16 @@ describe("finishedAgents", () => {
 		const row = makeRow("removed", { newestAuthor: "person-me" });
 		const withdrawn = { ...row, direct: { ...row.direct!, messagesWithdrawn: true as const } };
 		expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
+	});
+
+	it("lets an ended agent finish once it had the person's last message, unless something is for the person (#4436)", () => {
+		const had = { newestAuthor: "person-me", received: true };
+		const finished = (options: Parameters<typeof makeRow>[1]) =>
+			isFinishedWorkRow(makeRow("ended", options), noChoices, {}, new Set());
+		expect(finished(had)).toBe(true);
+		expect(finished({ newestAuthor: "person-me" })).toBe(false);
+		for (const more of [{ unread: 1 }, { asking: 1 }, { notSent: true }, { needsPerson: true }])
+			expect(finished({ ...had, ...more }), JSON.stringify(more)).toBe(false);
 	});
 
 	describe("a conversation whose agent was removed (#3622)", () => {

@@ -1,7 +1,10 @@
 import {
 	type AgentRecoveryRead,
 	isRecoveryHold,
+	parseRecoveryFaults,
+	parseRecoveryFaultsOver,
 	parseRecoveryHeld,
+	parseRecoveryHeldDetail,
 	parseRecoveryLimitsReached,
 	parseRecoveryMoves,
 	parseRecoveryPin,
@@ -11,6 +14,7 @@ import {
 	parseRecoveryWaits,
 	parseSignedOutSwitches,
 	type RecoveryAccount,
+	type RecoveryFault,
 	type RecoveryGroup,
 	type RecoveryPin,
 	type RecoveryPolicy,
@@ -26,7 +30,7 @@ import {
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { displayName, type LimitNotice, validLimit } from "@/lib/ipc/dureAgentNotices";
-import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
+import { asRecord, nonEmptyString, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -84,6 +88,8 @@ export interface RecoverySettingsSnapshot {
 	/** What the backend observed of each login on its host, by credential
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
+	/** The default login has no credential generation. */
+	defaultFirstSetupOpen?: boolean;
 	/** What people call each login, by credential generation (#2659); null
 	 * from a backend that keeps no names. The backend owns them: the app, the
 	 * CLI and the phone show these. */
@@ -243,6 +249,9 @@ export function createAccountRecoveryClient(
 				agentRan,
 				ownConversations: own,
 				logins: registeredLoginReadings(response.result),
+				...(typeof response.result.defaultFirstSetupOpen === "boolean"
+					? { defaultFirstSetupOpen: response.result.defaultFirstSetupOpen }
+					: {}),
 				names,
 				routeAuthority: response.routeAuthority,
 			};
@@ -299,15 +308,23 @@ export function createAccountRecoveryClient(
 			const limitsReached = parseRecoveryLimitsReached(
 				response.result.limitsReached,
 			);
+			const faults = parseRecoveryFaults(response.result.faults);
+			const faultsOver = parseRecoveryFaultsOver(response.result.faultsOver);
+			const { faultProviders } = response.result;
 			if (
 				!waits ||
 				!signedOutSwitches ||
 				!held ||
 				pinned === undefined ||
 				kept === undefined ||
-				!limitsReached
+				!limitsReached ||
+				!faults ||
+				!faultsOver
 			)
 				invalid();
+			// It only says when a limit resets, so an odd list costs nothing else.
+			const chatLimitsReached = (parseRecoveryLimitsReached(response.result.chatLimitsReached) ?? [])
+				.filter(({ resetsAtMs }) => resetsAtMs > 0);
 			const offers = response.result.limitMoves;
 			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
 				const { id, target, name, limit } = asRecord(raw) ?? {};
@@ -325,7 +342,21 @@ export function createAccountRecoveryClient(
 				...(pinned ? { pinned } : {}),
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
+				...(chatLimitsReached.length ? { chatLimitsReached } : {}),
+				...(faults.length ? { faults } : {}),
+				...(faultsOver.length ? { faultsOver } : {}),
+				...(Array.isArray(faultProviders) ? { faultProviders: faultProviders.filter(nonEmptyString) } : {}),
 			};
+		},
+		/** What the person chose for an Agent that waits after a passing fault:
+		 * it goes on now, or stays stopped. False when it no longer waits. */
+		async settleFault({ agentId, attemptId }: Pick<RecoveryFault, "agentId" | "attemptId">, goOn: boolean): Promise<boolean> {
+			const { result } = await request(
+				"agent_recovery.fault.settle",
+				{ schemaVersion: 1, agentId, attemptId, goOn },
+				{ kind: "complete_selected_snapshot" },
+			);
+			return typeof result.settled === "boolean" ? result.settled : invalid();
 		},
 		async move(offer: LimitMove): Promise<LimitMoveOutcome> {
 			const { result } = await request("agent_runtime.transition",
@@ -348,12 +379,30 @@ export function createAccountRecoveryClient(
 				{ schemaVersion: 1, agentId },
 				{ kind: "complete_selected_snapshot" },
 			);
-			const { held } = response.result;
+			const { held, heldDetail } = response.result;
 			const moves = parseRecoveryMoves(response.result.moves);
 			if (!moves) invalid();
 			// A reason a newer backend adds reads as a plain wait, as in the
 			// waits list, so it never costs the moves beside it.
-			return { held: isRecoveryHold(held) ? held : null, moves };
+			const detail = parseRecoveryHeldDetail(heldDetail);
+			return {
+				held: isRecoveryHold(held) ? held : null,
+				...(detail ? { heldDetail: detail } : {}),
+				moves,
+			};
+		},
+		/** The account a move of the Agent at its limit takes first, by the
+		 * order every automatic choice has. Null where the backend may not
+		 * choose; a backend that predates it fails with its capability. */
+		async suggestion(agentId: string): Promise<RecoveryProfile | null> {
+			const { result } = await request(
+				"agent_recovery.read",
+				{ schemaVersion: 1, agentId, suggest: true },
+				{ kind: "complete_selected_snapshot" },
+			);
+			return result.suggestion === null
+				? null
+				: (parseRecoveryProfile(result.suggestion) ?? invalid());
 		},
 		/** Whether a person kept the Agent on its account. A backend without
 		 * pins fails with `RECOVERY_BOUNDARY_CAPABILITY`. */

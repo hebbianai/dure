@@ -23,9 +23,10 @@ pub(crate) use claude::{claude_settings_available, publish_claude_settings};
 use claude::{claude_settings_path, published_claude_settings, validate_published_claude_settings};
 #[cfg(test)]
 use claude::{
-    claude_hook_script_path, claude_settings, publish_claude_settings_from,
-    PublishedClaudeSettings,
+    claude_hook_script_path, claude_settings, PublishedClaudeSettings,
 };
+#[cfg(all(test, unix))]
+use claude::publish_claude_settings_from;
 
 #[cfg(all(test, unix))]
 use claude::native_hook_shim;
@@ -73,8 +74,10 @@ fn codex_notify_script_path(control_dir: &Path) -> PathBuf {
     control_dir.join(CODEX_NOTIFY_SCRIPT_FILE)
 }
 
-/// owner-only 원자 발행 — Claude settings 쓰기와 같은 계약(create_new 임시
-/// 파일, symlink 교체 거부, rename). `mode`는 unix 전용(스크립트는 0o700).
+/// Writes `path`, a file in `control_dir` that only this account may open, in
+/// one step: the new file is made private and then takes the old one's place,
+/// so an older file's wider access goes with it. A link in its place is refused
+/// on Unix. `mode` is for Unix: a script is `0o700`.
 pub(crate) fn write_owner_only_file(
     control_dir: &Path,
     path: &Path,
@@ -89,14 +92,7 @@ pub(crate) fn write_owner_only_file(
         crate::server::gen_token()?
     ));
     let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(mode);
-        }
-        let mut file = options.open(&temporary_path)?;
+        let mut file = dure_private_files::create_private_file(&temporary_path)?;
         file.write_all(contents)?;
         file.sync_all()?;
         #[cfg(unix)]
@@ -108,16 +104,12 @@ pub(crate) fn write_owner_only_file(
                 .is_ok_and(|metadata| metadata.file_type().is_symlink())
             {
                 return Err(std::io::Error::other(
-                    "refusing to replace a symlinked managed hook file",
+                    "refusing to replace a symlinked owner-only file",
                 ));
             }
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        std::fs::rename(&temporary_path, path)
+        dure_private_files::replace_file(&temporary_path, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(temporary_path);
@@ -236,7 +228,7 @@ fn effective_codex_config_root(
             .map(String::as_str),
         provider_state_environment.removals().contains("CODEX_HOME"),
         std::env::var_os("CODEX_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
+        crate::app_home::person_home(),
     )
 }
 
@@ -327,7 +319,7 @@ fn managed_hook_executable(provider_id: &str) -> Option<String> {
 }
 
 /// The Claude command with the launch's one `--settings`: the published
-/// managed settings, composed on Unix with the settings that depend on the
+/// managed settings, composed with the settings that depend on the
 /// account and project, those of a conversation moved to another account and
 /// those of the features the launch turns on.
 fn claude_command(
@@ -343,7 +335,6 @@ fn claude_command(
             "managed_hook_command_unsupported: Claude command must use the reviewed executable",
         )?;
     let settings = managed_settings.to_string_lossy().into_owned();
-    #[cfg(unix)]
     let settings = {
         use dure_provider_adapter::{
             merge_native_provider_launch_settings, native_provider_launch_feature_settings,
@@ -370,7 +361,6 @@ fn claude_command(
             })?
         }
     };
-    #[cfg(unix)]
     let settings = dure_provider_profile::claude_account_settings::prepare_arguments(
         home,
         context.provider_state_environment,
@@ -378,8 +368,6 @@ fn claude_command(
         &["--settings".into(), settings],
     )?
     .remove(1);
-    #[cfg(not(unix))]
-    let _ = (context, home);
     Ok(format!(
         "claude --settings {}{suffix}",
         shell_words::quote(&settings)
@@ -480,6 +468,7 @@ pub(crate) fn inject_provider_settings(
     )
 }
 
+#[cfg(unix)]
 fn inject_app_channel_from(command: &str, channel: &str) -> String {
     let prefix = shell_words::join(
         dure_provider_adapter::managed_environment::unix_managed_environment_prefix(channel),
@@ -487,6 +476,7 @@ fn inject_app_channel_from(command: &str, channel: &str) -> String {
     format!("{prefix} {command}")
 }
 
+#[cfg(unix)]
 fn inject_dure_command_path_from(
     command: &str,
     directory: &Path,
@@ -509,10 +499,68 @@ fn inject_dure_command_path_from(
 
 /// A complete shell command whose environment assignments precede `exec`.
 /// Consumers pass it to the shell unchanged so they cannot reorder the launch.
+#[cfg(unix)]
 #[derive(Clone)]
 #[must_use]
 pub(crate) struct PreparedManagedExec(String);
 
+/// The whole argument list of a launch, which no shell reads on Windows.
+#[cfg(windows)]
+#[derive(Clone)]
+#[must_use]
+pub(crate) struct PreparedManagedExec(Vec<String>);
+
+#[cfg(windows)]
+impl PreparedManagedExec {
+    pub(crate) fn with_shell_argument(mut self, argument: &str) -> Self {
+        self.0.push(argument.to_string());
+        self
+    }
+
+    pub(crate) fn into_command_template(self, _shell: &Path) -> Vec<String> {
+        self.0
+    }
+}
+
+/// `command` is what this module wrote: words for a shell, of which the first
+/// is the provider's program. `launcher` starts it with the channel's
+/// environment.
+#[cfg(windows)]
+fn render_managed_exec_from(
+    command: &str,
+    channel: &str,
+    dure_command_directory: &Path,
+    launcher: &Path,
+    program: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Result<PreparedManagedExec, String> {
+    use dure_provider_adapter::managed_environment::windows_managed_launch_prefix;
+    let text = |path: &Path| {
+        path.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| "managed launch path is not Unicode".to_string())
+    };
+    let mut words = shell_words::split(command)
+        .filter(|words| !words.is_empty())
+        .ok_or("managed_launch_command_unsupported: Dure starts only a program with its arguments on Windows")?;
+    let named = words.remove(0);
+    let program = if Path::new(&named).is_absolute() {
+        named
+    } else {
+        text(&program(&named).ok_or_else(|| {
+            format!("managed_provider_executable_unavailable: {named} was not found")
+        })?)?
+    };
+    let mut launch = windows_managed_launch_prefix(
+        &text(launcher)?,
+        channel,
+        Some(&text(dure_command_directory)?),
+    );
+    launch.push(program);
+    launch.append(&mut words);
+    Ok(PreparedManagedExec(launch))
+}
+
+#[cfg(unix)]
 impl PreparedManagedExec {
     pub(crate) fn with_shell_argument(mut self, argument: &str) -> Self {
         self.0.push(' ');
@@ -529,6 +577,7 @@ impl PreparedManagedExec {
     }
 }
 
+#[cfg(unix)]
 fn render_managed_exec_from(
     command: &str,
     channel: &str,
@@ -554,7 +603,9 @@ pub(crate) fn managed_launch_path_supplement(provider_id: &str, cwd: &Path) -> O
 pub(crate) struct ManagedExecContext<'a> {
     pub(crate) provider_state_environment: &'a ProviderStateEnvironment,
     pub(crate) cwd: &'a Path,
-    /// [`managed_launch_path_supplement`] of this launch.
+    /// [`managed_launch_path_supplement`] of this launch. None on Windows, where
+    /// no shell adds to the account's PATH.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) path_supplement: Option<&'a str>,
     /// Dure moved the resumed conversation to another account
     /// ([`crate::conversation_account`]).
@@ -596,12 +647,56 @@ pub(crate) fn prepare_managed_exec_with_prefix(
                 channel.name
             )
         })?;
-    render_managed_exec_from(
+    #[cfg(unix)]
+    return render_managed_exec_from(
         &command,
         &channel.name,
         &dure.directory,
         context.path_supplement,
+    );
+    #[cfg(windows)]
+    render_managed_exec_from(
+        &command,
+        &channel.name,
+        &dure.directory,
+        &crate::dure_cli_install::installed_companion(&channel.name, &home)?,
+        |name| crate::provider_preflight::launch_program(name, context.cwd),
     )
+}
+
+#[cfg(all(test, windows))]
+pub(crate) mod windows_tests {
+    use super::*;
+
+    /// A folder that every account may read, with an older `name` in it that
+    /// took that over. Everyone goes by the number that is the same in every
+    /// language.
+    pub(crate) fn folder_open_to_all(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let granted = std::process::Command::new("icacls")
+            .arg(folder.path())
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success(), "{granted:?}");
+        let path = folder.path().join(name);
+        std::fs::write(&path, "older").unwrap();
+        assert!(!opens_for_this_account_only(&path));
+        (folder, path)
+    }
+
+    pub(crate) fn opens_for_this_account_only(path: &Path) -> bool {
+        dure_private_files::Entry::at(path).unwrap().owner_only()
+    }
+
+    #[test]
+    fn an_owner_only_file_opens_for_this_account_only_also_where_a_wider_one_lay() {
+        let (folder, path) = folder_open_to_all("settings.json");
+        write_owner_only_file(folder.path(), &path, b"newer", 0o600).unwrap();
+        assert!(opens_for_this_account_only(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
 }
 
 #[cfg(test)]
@@ -658,7 +753,7 @@ mod tests {
         let account = ProviderStateEnvironment::from_mutations(
             BTreeMap::from([(
                 "DURE_ANTIGRAVITY_CONFIG_DIR".to_string(),
-                "/home/a/.dure/accounts/antigravity-work".to_string(),
+                crate::test_environment::absolute("/home/a/.dure/accounts/antigravity-work"),
             )]),
             std::collections::BTreeSet::new(),
         )
@@ -837,6 +932,7 @@ mod tests {
         std::fs::remove_dir_all(fixture).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn managed_exec_pins_the_channel_launcher_after_shell_startup() {
         let command = render_managed_exec_from(
@@ -946,6 +1042,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn managed_exec_runs_after_shell_environment_assignments() {
         let command = render_managed_exec_from(
@@ -969,6 +1066,7 @@ mod tests {
         assert_eq!(output.stdout, b"managed-launch-ready");
     }
 
+    #[cfg(unix)]
     #[test]
     fn managed_exec_appends_interactive_only_path_after_the_login_path() {
         let command = render_managed_exec_from(
@@ -1219,8 +1317,7 @@ mod tests {
         let published = PublishedClaudeSettings {
             path: path.clone(),
             contents: expected,
-            script_path,
-            script_contents: MANAGED_PROVIDER_HOOK_SCRIPT.to_vec(),
+            script: Some((script_path.clone(), MANAGED_PROVIDER_HOOK_SCRIPT.to_vec())),
         };
         validate_published_claude_settings(&path, &published).unwrap();
 
@@ -1230,7 +1327,7 @@ mod tests {
             .contains("changed after publication"));
 
         std::fs::write(&path, &published.contents).unwrap();
-        std::fs::write(&published.script_path, b"#!/usr/bin/env python3\n").unwrap();
+        std::fs::write(&script_path, b"#!/usr/bin/env python3\n").unwrap();
         assert!(validate_published_claude_settings(&path, &published)
             .unwrap_err()
             .contains("Claude channel handoff script changed after publication"));

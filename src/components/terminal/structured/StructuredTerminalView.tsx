@@ -1,4 +1,5 @@
 import { useMountedCount, useSurfaceCommit } from "@/components/common/usePageWork";
+import { useHmuxPaneHealthPresentation } from "@/lib/terminal/hmuxPaneHealthStore";
 import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import { terminalReconnectRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import {
@@ -81,6 +82,7 @@ export function StructuredTerminalView({
 	binding,
 	runtimeWorkingDirectory,
 	inputDisabled = false,
+	plainClickLinks = false,
 	paneApi,
 	presentationRole = "ungated",
 	onSplit,
@@ -219,6 +221,7 @@ export function StructuredTerminalView({
 		allowOsc52,
 		onRemoteManagedStarted,
 	});
+	const paneHealth = useHmuxPaneHealthPresentation(paneHealthId ?? surfaceId);
 	const publishPaneHealth = useStructuredTerminalPaneHealth(paneHealthId);
 	const recoveryAdmission = useWorkspaceTerminalRecoveryAdmission();
 	const {
@@ -453,6 +456,7 @@ export function StructuredTerminalView({
 		terminalSurfaceRef,
 		paintedPresentationRef,
 		paneId: paneApi?.id,
+		plainClickLinks,
 	});
 	const afterPresentationPainted = useCallback(
 		(...args: Parameters<typeof reportAfterPresentationPainted>) => {
@@ -876,6 +880,7 @@ export function StructuredTerminalView({
 			</div>
 			<StructuredTerminalRecoveryStatus
 				paneId={paneApi?.id}
+				ended={binding.runtime === "hmux_standalone_v1" && paneHealth?.state === "ended"}
 				connectionPending={!viewportTransport.presentationIsCurrent || viewportReplica.frame === null}
 				error={terminalError}
 				errorMessageId={terminalErrorMessageId}
@@ -887,7 +892,7 @@ export function StructuredTerminalView({
 				onPresentationChange={onAttachRecoveryPresentationChange}
 			/>
 			<StructuredTerminalFindBar find={terminalFind} />
-			<StructuredTerminalScrollToBottom frame={paintedAttachmentIsCurrent ? presentedFrame?.frame ?? null : null} sendViewportIntent={sendViewportIntent} />
+			<StructuredTerminalScrollToBottom frame={paintedAttachmentIsCurrent ? presentedFrame?.frame ?? null : null} scrollToBottom={viewportTransport.scrollToBottom} />
 		</TerminalViewChrome>
 	);
 }

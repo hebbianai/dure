@@ -8,7 +8,8 @@
 
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
-import { waitsForPerson } from "@/lib/team/recentConversations";
+import { readerMessageUnconfirmed, waitsForPerson } from "@/lib/team/recentConversations";
+import type { RowAgentAway } from "@/lib/work/rowAgentNow";
 import type { UnifiedRow } from "./allSessions";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconMessage from "./assets/icon-message-square.svg";
@@ -19,7 +20,6 @@ import iconX from "./assets/icon-x.svg";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
-import type { NeedsYouCard } from "./homeProjection";
 import { stateWords, workingWords } from "./workingTurn";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
@@ -37,9 +37,9 @@ import {
 	type WorkItemGroup,
 	workItemComputer,
 	workItemName,
-	type WorkItemAway,
 	workItemAway,
 	workItemOpens,
+	workItemStop,
 	workItemWords,
 	workItemWorks,
 	type WorkList,
@@ -104,10 +104,11 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 	mark.append(
 		item.failedStart ? providerGlyph(item.failedStart.providerId) : view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
-	const state = item.failedStart ? "error" : view && !item.waits ? workRowState(view) : undefined;
-	if (state && AGENT_STATUS_MARK[state].onGlyph) {
+	const state = item.failedStart && item.failedStart.stage !== "folder_not_trusted" ? "error" : view && !item.waits ? workRowState(view) : undefined;
+	const markState = state === "waiting" && view?.compactingSinceMs !== undefined ? "working" : state;
+	if (markState && AGENT_STATUS_MARK[markState].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
-		const badge = agentDot(state, { decorative: namesState });
+		const badge = agentDot(markState, { decorative: namesState });
 		badge.classList.add("session-row__badge");
 		mark.append(badge);
 	}
@@ -136,10 +137,19 @@ function time(item: WorkItem, now: number): HTMLElement | undefined {
 	return when;
 }
 
+/** Nobody knows whether the row's agent has a message of the person's
+ * (#4301): the row says so, as the desktop's does, and waits for them
+ * unless its agent is stopped (`unconfirmedWaits`). */
+function deliveryUnconfirmed(item: WorkItem): boolean {
+	const row = item.talk?.row;
+	return row !== undefined && readerMessageUnconfirmed(row);
+}
+
 /** What the orange mark says, for a screen reader. */
 function unreadText(item: WorkItem): string {
 	const row = item.talk?.row;
-	if (!row || !waitsForPerson(row)) return item.card ? t("work.waiting") : t("home.talks.asks");
+	// A row that waits for an unconfirmed message asks the person nothing.
+	if (!row || !waitsForPerson(row)) return item.card || deliveryUnconfirmed(item) ? t("work.waiting") : t("home.talks.asks");
 	if ((row.asking ?? 0) > 0) return t("home.talks.asks");
 	return row.unread === 1 ? t("home.talks.unread.one") : t("home.talks.unread.other", { n: row.unread });
 }
@@ -162,7 +172,7 @@ const AWAY_WORDS = {
 	unreached: ["work.row.unreachable", "work.row.unreachableMessageWaits"],
 } as const;
 
-const awayWords = (away: WorkItemAway): string =>
+const awayWords = (away: RowAgentAway): string =>
 	away.messageWaits && away.restingSinceMs !== undefined
 		? t("work.row.restingMessageWaits")
 		: t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
@@ -180,9 +190,9 @@ type Said =
 
 /** The row's state already says which error it is: the usage limit that
  * stopped the agent, and when that resets (`rowStateWords`, #2170). */
-function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
+function limitSaid(item: WorkItem, now: number): boolean {
 	const resets = item.view?.agent?.limitResetsAtMs;
-	return card.status.kind === "error" && resets !== undefined && resets > now;
+	return item.view?.need?.reason === "error" && resets !== undefined && resets > now;
 }
 
 /** What the row says: that its conversation's agent works now, in its
@@ -193,20 +203,29 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
  * its computer says the agent does. A computer that says none of them gets
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
- * can't be reached, where that changes what the person should expect. */
-function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
+ * can't be reached, where that changes what the person should expect; and
+ * that its turn failed (#4550) or was stopped (#4436). Where the row's state
+ * words say why it stopped or that it goes on by itself, they stand alone.
+ * Before those, that nobody knows whether it has the person's message (#4301). */
+function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
+	if (deliveryUnconfirmed(item)) return { text: t("work.conversations.deliveryUnconfirmed") };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
-	if (item.view && workItemWorks(item)) {
-		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
-			return { working: workingWords(item.view), namesState: true };
+	const stop = workItemStop(item, now);
+	if (stop === "limit" && !limitSaid(item, now)) return { text: t(AGENT_STATUS_MARK.limit.labelKey), namesState: true };
+	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
+	if (stop) return undefined;
+	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
+		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}
+	if (item.stopped) return { text: t("work.row.stopped"), namesState: true };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
 	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
-	if (item.card) return limitSaid(item, item.card, now) ? undefined : drawParts(waitParts(item.card));
+	if (item.card) return limitSaid(item, now) ? undefined : drawParts(waitParts(item.card));
 	if (item.view && workRowState(item.view) === "exited")
 		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
 	const detail = item.view?.detail;
@@ -278,6 +297,12 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
 	item$.dataset.work = item.key;
+	if (
+		workItemStop(item, model.now) ||
+		(!item.talk && (limitSaid(item, model.now) || item.view?.displayState === "limit"))
+	) {
+		item$.classList.add("work-row--stopped");
+	}
 	const current = holdsConversation(item, model.current);
 	if (current) item$.classList.add("work-row--current");
 	// It stands under its lead, the row before it.
@@ -290,18 +315,26 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const body = element("span", "work-row__body");
 	const head = element("span", "work-row__head");
 	head.append(element("span", "work-row__name", name(item)));
-	// Where its words stay, a screen reader hears its state beside its name,
-	// as the desktop's row says it.
+	// Where its words stay, or say that delivery was not confirmed, a screen
+	// reader hears its state beside its name, as the desktop's row says it.
 	const away = workItemAway(item);
-	if (away && !away.inPlace) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
+	const lost = !item.failedStart && deliveryUnconfirmed(item);
+	// Its words are read whole also where the row calls nobody, as a stopped
+	// agent's does.
+	if (lost) item$.classList.add("work-row--unconfirmed");
+	if (away && (!away.inPlace || lost)) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
+	// Nor do such words say that its turn failed.
+	else if (lost && workItemStop(item, model.now) === "stopped" && !limitSaid(item, model.now))
+		head.append(element("span", "work-row__spoken", `, ${t("agents.chat.lifecycle.turn_failed")}`));
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);
 	if (item.failedStart) {
 		item$.classList.add("work-row--failed-start");
+		if (item.failedStart.stage === "folder_not_trusted") item$.classList.add("work-row--folder-declined");
 		body.append(element("span", "work-row__facts", startPlace(item.failedStart)));
 	}
-	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits) : { fields: [], namesState: false };
+	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits || item.stopped) : { fields: [], namesState: false };
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;

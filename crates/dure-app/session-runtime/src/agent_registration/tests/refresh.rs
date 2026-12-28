@@ -1,6 +1,9 @@
 use super::*;
 use hmux_client::{CreatedManagedSession, ManagedCreateAdvanceResolution};
 use hmux_client::{LocalProcessGenerationStatus, probe_local_process_generation};
+#[cfg(unix)]
+mod claimed_folder;
+mod corrected;
 mod legacy;
 mod lookup;
 mod removal;

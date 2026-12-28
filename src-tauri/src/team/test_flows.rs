@@ -275,6 +275,7 @@ pub(super) fn reply(
         client_id: fresh_client_id().unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let root = thread.map(|root| Target {
@@ -359,6 +360,7 @@ pub(super) struct Chat {
     pub(super) organization: OrgId,
     pub(super) plans: ResourceId,
     /// Zoe's record of Harbor, as her app kept it on joining.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) zoe: Kept,
 }
 

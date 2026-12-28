@@ -14,7 +14,7 @@ async fn site() -> (
     let requests = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&requests);
     let (http_stop, mut http_stopped) = oneshot::channel();
-    let http = tokio::spawn(async move {
+    let http = crate::spawn(async move {
         loop {
             let accepted = tokio::select! {
                 accepted = listener.accept() => accepted,

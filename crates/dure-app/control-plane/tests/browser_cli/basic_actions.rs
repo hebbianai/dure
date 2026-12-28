@@ -181,7 +181,7 @@ pub(super) async fn exercise(
         "http://{}",
         listener.local_addr().map_err(|error| error.to_string())?
     );
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             let mut request = [0; 4096];
             let _ = socket.read(&mut request).await;

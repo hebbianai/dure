@@ -67,6 +67,8 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.removeFailed": "Falha ao remover projeto",
 	"spaces.locations.add": "Adicionar projeto",
 	"spaces.locations.removeKeepsDisk": "As pastas do projeto e as worktrees não serão excluídas do disco.",
+	"spaces.locations.removeForgetsKept": "Remover do Dure a última cópia local também esquece as senhas e chaves guardadas dele.",
+	"spaces.locations.removeKeptLeft": "O projeto foi removido, mas algumas senhas e chaves dele ainda podem estar guardadas neste computador.",
 	"spaces.locations.removeKillFailed": "Não foi possível encerrar algumas sessões, então o projeto foi mantido.\n{error}",
 	"spaces.locations.noMatches": "Nenhum projeto correspondente",
 	"spaces.empty.addFolder": "Adicionar uma pasta",
@@ -80,5 +82,6 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.searchingComputer": "Pesquisando neste computador…",
 	"spaces.locations.computerResults": "Projetos neste computador",
 	"spaces.locations.searchComputerHint": "Pesquise pastas indexadas pelo nome ou insira um caminho completo. Até 100 resultados.",
+	"spaces.locations.searchServerHint": "Pressione Enter para se conectar a “{server}” e procurar lá.",
 	"spaces.locations.searchComputerFailed": "Não foi possível pesquisar neste computador. Insira um caminho ou use Abrir pasta local.",
 };

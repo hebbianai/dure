@@ -48,6 +48,8 @@ pub(crate) fn pair<G>(
         hub_store::upsert(&mut document, entry)?;
         if let Some(probe) = read {
             probe.teach(&mut document);
+        } else if hub_store::apply_box_labels(&mut document) {
+            crate::bump_host_labels_revision();
         }
         Ok(hub_store::save(store, &document)?)
     };
@@ -115,9 +117,11 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         personal_answers: false,
         secret_v1: false,
         secret_until_v1: false,
+        messages_replace_v1: false,
         agent_spawn: None,
         boxes: Vec::new(),
         held_hosts: false,
+        host_labels_revision: crate::host_labels_revision(),
     }
 }
 

@@ -8,6 +8,10 @@
  * Work list's (`workList.ts`). The card goes once the computer's listing no
  * longer says the agent waits, or once the computer took this phone's answer,
  * as the row does: nothing here decides that a request was answered.
+ *
+ * In the same place it says that the agent goes on by itself after a fault
+ * that passes (#4529), and offers the desktop's two choices where the
+ * computer takes them from the phone (`goesOn.ts`).
  */
 
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
@@ -17,9 +21,12 @@ import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
-import type { NeedsYouCard } from "./homeProjection";
+import type { FaultChoices } from "./faultChoices";
+import { choiceButtons, goesOn } from "./goesOn";
+import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
@@ -27,6 +34,7 @@ import {
 	renderApprovalRow,
 	renderFailureRow,
 	renderQuestionRow,
+	stoppedAtLimit,
 	type WaitActions,
 	waitParts,
 	waitShown,
@@ -58,6 +66,12 @@ export interface TalkAskApp {
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => Promise<boolean>;
 	/** Sends a chat-owned agent's failed message once more (#4290). */
 	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
+	/** Opens the account switch of an agent a limit stopped (#4493). */
+	readonly switchAccount?: WaitActions["switchAccount"];
+	/** The model such an agent can go on with, and its press (#4621). */
+	readonly modelOffer?: WaitActions["modelOffer"];
+	/** The choice for an agent that goes on after a fault that passes (#4529). */
+	readonly faultChoices?: () => FaultChoices | undefined;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -80,10 +94,9 @@ function asked(item: WorkItem): NeedsYouCard | undefined {
 	return card && asksInTalk(card) ? card : undefined;
 }
 
-/** What the agent of the conversation `talkKey` (`recentKey`) asks there, or
- * that its last turn failed, or nothing. */
-export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
-	const item = workItems(list).find(({ talk, view }) => {
+/** The item of the conversation `talkKey` (`recentKey`). */
+function talkItem(list: WorkList, talkKey: string): WorkItem | undefined {
+	return workItems(list).find(({ talk, view }) => {
 		if (!talk) return false;
 		if (talk.key === talkKey) return true;
 		// Another pairing can supply the next inbox read while this talk stays open.
@@ -94,16 +107,26 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 		}
 		return false;
 	});
+}
+
+/** What the agent of the conversation `talkKey` asks there, or that its last
+ * turn failed, or nothing. */
+export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
+	const item = talkItem(list, talkKey);
 	if (!item) return undefined;
 	return asked(item) ?? (item.card && failedInTalk(item.card) ? item.card : undefined);
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent
- * asks the person something there, or nothing: an alert about the agent opens
- * its screen then. */
+ * asks the person something there, or is a terminal agent at its usage limit,
+ * whose account is switched there (#4708). Else nothing: an alert about the
+ * agent opens its screen then. */
 export function askingTalk(list: WorkList, rowKey: string): RecentListRow | undefined {
 	const item = workItems(list).find((each) => each.view?.row.key === rowKey);
-	return item?.talk && asked(item) ? item.talk : undefined;
+	if (!item?.talk) return undefined;
+	const { card } = item;
+	const limited = card && !card.failure && !opensChatOnly(card.view.row.source.session) && stoppedAtLimit(card);
+	return asked(item) || limited ? item.talk : undefined;
 }
 
 /** The way out of a conversation to the agent, normally to its terminal. */
@@ -162,25 +185,69 @@ export function renderTalkAsk(
 	return item;
 }
 
+/** The presses on a wait's two choices: a card that just came takes none yet. */
+const goesOnPresses = createRequestPresses();
+
+/** The line of an agent that goes on by itself after a fault that passes, with
+ * the two choices or why the last press did not go through. */
+function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | undefined): HTMLElement | undefined {
+	const wait = view && goesOnAfterFault(view, now);
+	if (!wait) return undefined;
+	const { source } = view.row;
+	// Another way to the same agent may lead the row.
+	const named = source.kind === "hub" && source.session.presentation?.recoveryFault?.attemptId === wait.attemptId;
+	const { words, choice } = goesOn(wait, now, named ? source.hubId : undefined, choices);
+	const line = element("p", undefined, words);
+	line.setAttribute("role", "status");
+	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
+	item.append(line);
+	if (!choice) return item;
+	item.dataset.request = choice.key;
+	if (choice.problem) {
+		const problem = element("p", "needs-you__problem", choice.problem);
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+	const buttons = element("div", "needs-you__actions");
+	buttons.append(...choiceButtons(choice, goesOnPresses, (goOn) => `needs-you__action${goOn ? " needs-you__action--primary" : ""}`));
+	item.append(buttons);
+	return item;
+}
+
+/** The line of an agent that changed its model after a limit and wasn't told to
+ * go on (#4621): the box below it is where the person tells it. */
+function renderUntold({ view }: WorkItem): HTMLElement | undefined {
+	if (!view?.goOnUntold) return undefined;
+	const line = element("p", undefined, t("talk.goOnUntold"));
+	line.setAttribute("role", "status");
+	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on talk-ask--untold");
+	item.append(line);
+	return item;
+}
+
 /** The card above the box of `talk`, as home lists its agent now, or none. */
 export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): HTMLElement | undefined {
-	const card = talkAsk(workNow(app.listing()), talk.key);
-	return (
-		card &&
-		renderTalkAsk(
-			card,
-			app.answers(),
-			{
-				open: (source) => app.open(source),
-				openTerminal: (source) => app.open(source, "terminal"),
-				answerApproval: (asked, choice) => void app.answer(asked, choice),
-				answerQuestion: (asked, option) => void app.answer(asked, { option }),
-				...(app.answerChat
-					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
-					: {}),
-				...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
-			},
-			app.chatAnswers?.() ?? {},
-		)
+	const list = workNow(app.listing());
+	const card = talkAsk(list, talk.key);
+	if (!card) {
+		const item = talkItem(list, talk.key);
+		return item && (renderGoesOn(item, Date.now(), app.faultChoices?.()) ?? renderUntold(item));
+	}
+	return renderTalkAsk(
+		card,
+		app.answers(),
+		{
+			open: (source) => app.open(source),
+			openTerminal: (source) => app.open(source, "terminal"),
+			answerApproval: (asked, choice) => void app.answer(asked, choice),
+			answerQuestion: (asked, option) => void app.answer(asked, { option }),
+			...(app.answerChat
+				? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
+				: {}),
+			...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
+			...(app.modelOffer ? { modelOffer: app.modelOffer } : {}),
+			...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
+		},
+		app.chatAnswers?.() ?? {},
 	);
 }

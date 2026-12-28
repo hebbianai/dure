@@ -13,7 +13,10 @@ import type {
 	HmuxPaneDepartureReceipt,
 } from "@/lib/ipc";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
-import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
+import {
+	PaneCommandError,
+	spaceWindowOpeningError,
+} from "@/lib/workspace/pane/paneCommandError";
 
 const created = {
 	sessionId: "standalone-created",
@@ -54,8 +57,8 @@ function harness() {
 	);
 	const activeSpaceId = vi.fn(() => "space-active");
 	const spaceExists = vi.fn(() => true);
-	const getDockview = vi.fn<CliHmuxCreateDependencies["getDockview"]>(
-		() => api,
+	const mountSpace = vi.fn<CliHmuxCreateDependencies["mountSpace"]>(
+		async () => api,
 	);
 	const homeDir = vi.fn(async () => "/home/test");
 	const readTerminalDefaultColors = vi.fn(() => terminalDefaultColors);
@@ -82,14 +85,13 @@ function harness() {
 		events.push("abandon");
 		return { state: "retirement_armed" };
 	});
-	const windowHidden = vi.fn(() => false);
 	const dependencies: CliHmuxCreateDependencies = {
 		claim,
 		routeToSpaceOwner,
 		spaceExists,
 		resolvePlacement,
 		activeSpaceId,
-		getDockview,
+		mountSpace,
 		homeDir,
 		terminalDefaultColors: readTerminalDefaultColors,
 		createStandalone,
@@ -98,7 +100,6 @@ function harness() {
 		waitForActivation,
 		preparePaneRemoval,
 		abandonUnpresentedCreation,
-		windowHidden,
 	};
 	return {
 		dependencies,
@@ -111,7 +112,7 @@ function harness() {
 		spaceExists,
 		resolvePlacement,
 		activeSpaceId,
-		getDockview,
+		mountSpace,
 		homeDir,
 		readTerminalDefaultColors,
 		createStandalone,
@@ -120,7 +121,6 @@ function harness() {
 		removePane,
 		preparePaneRemoval,
 		abandonUnpresentedCreation,
-		windowHidden,
 	};
 }
 
@@ -219,7 +219,7 @@ describe("handleCliHmuxCreate", () => {
 
 	it("leaves a routed request unclaimed for the mounted target window", async () => {
 		const run = harness();
-		run.getDockview.mockReturnValue(undefined);
+		run.mountSpace.mockResolvedValue(undefined);
 		const routeToSpaceOwner = vi.fn(async () => ({
 			kind: "elsewhere" as const,
 		}));
@@ -241,7 +241,28 @@ describe("handleCliHmuxCreate", () => {
 			params: { spaceId: "space-in-other-window" },
 		});
 		expect(run.claim).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
+		expect(run.createStandalone).not.toHaveBeenCalled();
+	});
+
+	it("answers with the reason the Space's own window was not reached", async () => {
+		const run = harness();
+		await expect(
+			handleCliHmuxCreate({ spaceId: "space-popout" }, "request-opening", {
+				...run.dependencies,
+				routeToSpaceOwner: vi.fn(async () => {
+					throw spaceWindowOpeningError("space-popout");
+				}),
+			}),
+		).resolves.toEqual({
+			ok: false,
+			error: {
+				code: "pane_not_found",
+				message:
+					"Space space-popout is still opening in its own window; run the command again",
+			},
+		});
+		expect(run.claim).toHaveBeenCalledOnce();
 		expect(run.createStandalone).not.toHaveBeenCalled();
 	});
 
@@ -256,6 +277,9 @@ describe("handleCliHmuxCreate", () => {
 				{
 					currentWindowLabel: () => "main",
 					activeSpaceId: () => "space-active",
+					ownWindowLabel: () => undefined,
+					openOwnWindow: async () => undefined,
+					shownHere: async () => {},
 					resolveOwner: async () => "win-100-2",
 					forward: async (_windowLabel, routed) => {
 						forwarded = routed;
@@ -263,7 +287,7 @@ describe("handleCliHmuxCreate", () => {
 				},
 			),
 		);
-		source.getDockview.mockReturnValue(undefined);
+		source.mountSpace.mockResolvedValue(undefined);
 		const target = harness();
 		const params = { spaceId: "space-in-other-window" };
 
@@ -320,7 +344,7 @@ describe("handleCliHmuxCreate", () => {
 		expect(run.claim).toHaveBeenCalledOnce();
 		expect(run.claim).toHaveBeenCalledWith("request-lost");
 		expect(run.activeSpaceId).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
 		expect(run.resolvePlacement).not.toHaveBeenCalled();
 		expect(run.homeDir).not.toHaveBeenCalled();
 		expect(run.createStandalone).not.toHaveBeenCalled();
@@ -348,7 +372,7 @@ describe("handleCliHmuxCreate", () => {
 		});
 		expect(run.claim).toHaveBeenCalledOnce();
 		expect(run.activeSpaceId).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
 		expect(run.resolvePlacement).not.toHaveBeenCalled();
 		expect(run.createStandalone).not.toHaveBeenCalled();
 		expect(run.removePane).not.toHaveBeenCalled();
@@ -369,7 +393,7 @@ describe("handleCliHmuxCreate", () => {
 		);
 
 		expect(run.claim).toHaveBeenCalledOnce();
-		expect(run.getDockview).toHaveBeenCalledWith("space-requested");
+		expect(run.mountSpace).toHaveBeenCalledWith("space-requested");
 		expect(run.homeDir).not.toHaveBeenCalled();
 		expect(run.createStandalone).toHaveBeenCalledOnce();
 		expect(run.createStandalone).toHaveBeenCalledWith({
@@ -492,7 +516,7 @@ describe("handleCliHmuxCreate", () => {
 
 	it("fails before placement or session creation when the requested Space is not mounted", async () => {
 		const run = harness();
-		run.getDockview.mockReturnValue(undefined);
+		run.mountSpace.mockResolvedValue(undefined);
 
 		await expect(
 			handleCliHmuxCreate(
@@ -801,63 +825,6 @@ describe("handleCliHmuxCreate", () => {
 				nextAction: expect.stringContaining(
 					"Cleanup was not confirmed (pane_cleanup_failed)",
 				),
-			},
-		});
-	});
-
-	it("names the hidden window when the active Space could not attach", async () => {
-		const run = harness();
-		run.windowHidden.mockReturnValue(true);
-		const timeout = new HmuxPaneAttachmentTimeoutError({
-			ownerId: attachment.ownerId,
-			sessionId: created.sessionId,
-			workspaceId: created.workspaceId,
-		});
-		run.waitForActivation.mockRejectedValue(timeout);
-
-		await expect(
-			handleCliHmuxCreate(
-				{ spaceId: "space-active" },
-				"request-hidden-window",
-				run.dependencies,
-			),
-		).resolves.toEqual({
-			ok: false,
-			error: {
-				code: "hmux_pane_attachment_timeout",
-				message: timeout.message,
-				retryable: true,
-				nextAction:
-					`${ROLLED_BACK} The Dure window is hidden, and the active Space ` +
-					"attaches a new terminal only while the window is visible. Show " +
-					"the Dure window, then create the terminal again.",
-			},
-		});
-	});
-
-	it("does not blame window visibility for a Space that attaches while hidden", async () => {
-		const run = harness();
-		arrangePlacement(run);
-		run.windowHidden.mockReturnValue(true);
-		run.waitForActivation.mockRejectedValue(
-			new HmuxPaneAttachmentTimeoutError({
-				ownerId: attachment.ownerId,
-				sessionId: created.sessionId,
-				workspaceId: created.workspaceId,
-			}),
-		);
-
-		const result = await handleCliHmuxCreate(
-			{ spaceId: "space-active" },
-			"request-hidden-other-space",
-			run.dependencies,
-		);
-
-		expect(result).toMatchObject({
-			ok: false,
-			error: {
-				retryable: true,
-				nextAction: `${ROLLED_BACK} Creating the terminal again is safe.`,
 			},
 		});
 	});

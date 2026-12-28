@@ -5,13 +5,13 @@
 
 mod autostart;
 mod backend_hub;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod handshake_tests;
 mod held_watches;
 pub(crate) use backend_hub::{ask, BackendHubError};
 /// The backend's phone hub and the team space's hosting over it, as the
 /// team space's end-to-end test reaches them over a transport of its own.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use backend_hub::{BackendHosting, BackendHub, PhoneHubRequests};
 pub(crate) use host_hub::HostHubFailure;
 pub mod commands;
@@ -23,6 +23,7 @@ mod host_hub;
 mod host_key;
 pub mod host_state;
 mod kept;
+pub mod kept_values;
 mod linked;
 mod open_codes;
 pub mod personal;

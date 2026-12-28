@@ -27,6 +27,7 @@ import {
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { t } from "@/lib/i18n";
 import { fileTargetFromPane } from "@/lib/files/fileTarget";
+import { useAgentCompactingSince } from "@/components/team/useAgentNow";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { HeldPromptsBadge } from "@/components/agents/HeldPromptsBadge";
 import { ProgramStatusBadge } from "@/components/agents/ProgramStatusBadge";
@@ -56,7 +57,7 @@ import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { paneHealthChip } from "@/lib/workspace/pane/paneHealthChip";
 import {
   hmuxPaneSessionLabel,
-  paneHealthChipTitle,
+  paneHealthDetail,
 } from "@/lib/workspace/pane/paneHealthDetail";
 import { PROVIDERS, type Agent } from "@/types";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
@@ -123,12 +124,13 @@ import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntim
  * 2026-09-03: it spent room on what the slot already says). */
 function PaneAgentIcon({ agent }: { agent: Agent }) {
   const { state, unread } = useAgentDisplayState(agent);
+  const compacting = useAgentCompactingSince(state === "waiting" ? agent : undefined);
   const restingSinceMs = useAgentAttention((attention) => attention.restingSince[agent.id]);
   const restsAfterFailure = useAgentAttention((attention) => attention.restingAfterFailure[agent.id]);
   return (
     <AgentActivityGlyph
       provider={agent.provider}
-      activity={restingMarkState(shownAgentState(state, restsAfterFailure), restingSinceMs)}
+      activity={compacting !== undefined ? "working" : restingMarkState(shownAgentState(state, restsAfterFailure), restingSinceMs)}
       unread={unread}
       className="text-inherit"
     />
@@ -440,6 +442,9 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         agentExited && !hmuxHealth?.recovery,
       )
     : null;
+  // An agent's pane says it in its content; a plain terminal only stops.
+  const terminalEnded =
+    component === "terminal" && hmuxHealth?.state === "ended";
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,
     component,
@@ -624,6 +629,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
             description={t("agents.progress.unconfirmedDescription")} />
         )}
       <ProgramStatusBadge runtime={sessionAgentRuntimeState} />
+      {terminalEnded && <SessionStatusBadge status={t("common.exited")} />}
       <HeldPromptsBadge
         runtime={sessionAgentRuntimeState}
         paneId={paneRuntimeId}
@@ -641,10 +647,10 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
       {!rehostActions.rehostBusy && healthChip ? (
         <PaneHealthBadge
           chip={healthChip}
-          detail={paneHealthChipTitle({
+          detail={paneHealthDetail({
+            chip: healthChip,
             sessionLabel: displayedHmuxLabel,
             metadata: displayedHmuxMetadata,
-            healthState: hmuxHealthState,
             health: hmuxHealth,
           })}
         />

@@ -509,6 +509,8 @@ fn off_screen<R: Runtime>(quick: &WebviewWindow<R>) -> Result<(), String> {
         on_main(quick.app_handle(), move || panel::close_files(&shown))??;
     }
     quick.hide().map_err(unavailable)?;
+    // Nobody sees its microphone button any more.
+    crate::dictation::end_recording_of(quick.app_handle(), quick.label());
     #[cfg(all(target_os = "macos", not(test)))]
     if let Err(error) = quick
         .app_handle()
@@ -566,7 +568,12 @@ pub(crate) fn quick_message_resize<R: Runtime>(
 /// default height once, when it builds the window. So the box could never be
 /// shorter than 200, nor, once taller, shorter than its first height. The
 /// box's content asks for the size the page asks for, and the default size
-/// follows it. Main thread only.
+/// follows it.
+///
+/// The window itself asks for that size too: without its own size request, a
+/// late `ConfigureNotify` of the old height from the window manager as the box
+/// shows again (seen under KWin on X11) makes GTK write the old height back
+/// into `WM_NORMAL_HINTS` and grow the window back to it. Main thread only.
 #[cfg(all(target_os = "linux", not(test)))]
 fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> Result<(), String> {
     use gtk::prelude::{GtkWindowExt, WidgetExt};
@@ -576,6 +583,7 @@ fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> R
         .map_err(unavailable)?
         .set_size_request(width, height);
     let gtk = window.gtk_window().map_err(unavailable)?;
+    gtk.set_size_request(width, height);
     gtk.set_default_size(width, height);
     gtk.resize(width, height);
     Ok(())
@@ -1016,11 +1024,7 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 /// on the main thread, where that handler runs.
 fn bring_main_back<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let handle = app.clone();
-    on_main(app, move || {
-        crate::full_window::main_rebuilt_by(&handle, || {
-            crate::durable_window_exit::reopen_main(&handle);
-        });
-    })
+    on_main(app, move || crate::full_window::reopen_main(&handle))
 }
 
 #[derive(Clone, Serialize)]
@@ -1046,12 +1050,15 @@ fn show<R: Runtime>(
     realized(app, &quick)?;
     #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     capture::note_front(&quick);
-    if place {
+    let target = if place {
         let width = lock(&state.form).width();
-        if let Some(spot) = spot(app, width) {
-            if let Err(error) = quick.set_position(spot) {
-                eprintln!("[quick-message] the box shows where it was: {error}");
-            }
+        spot(app, width)
+    } else {
+        None
+    };
+    if let Some(spot) = target {
+        if let Err(error) = quick.set_position(spot) {
+            eprintln!("[quick-message] the box shows where it was: {error}");
         }
     }
     // Linux: the window manager forgets the workspaces of a window that
@@ -1071,6 +1078,10 @@ fn show<R: Runtime>(
     #[cfg(all(target_os = "linux", not(test)))]
     state.comes_up.store(true, Ordering::SeqCst);
     quick.show().map_err(unavailable)?;
+    #[cfg(windows)]
+    if let Some(tauri::Position::Physical(expected)) = target {
+        settle_position(app, &quick, expected);
+    }
     // macOS: a panel takes the keys as it shows, and the app stays where it
     // is. Bringing the app to the front would take the person off another
     // app's full screen.
@@ -1091,6 +1102,30 @@ fn show<R: Runtime>(
     {
         tell_shown(app);
         Ok(())
+    }
+}
+
+/// Windows: after a display disconnects and comes back, showing the hidden
+/// box can leave it where Windows moved it while its display was gone
+/// instead of at the target spot set before `show`. Once shown, check its
+/// outer position and move it again if it drifted.
+#[cfg(windows)]
+fn settle_position<R: Runtime>(
+    app: &AppHandle<R>,
+    quick: &WebviewWindow<R>,
+    expected: tauri::PhysicalPosition<i32>,
+) {
+    let read = || -> Result<tauri::PhysicalPosition<i32>, String> {
+        // Wait for the prior Show or SetPosition on the main thread so any
+        // messages it posted to the queue run before `outer_position` reads.
+        on_main(app, || ())?;
+        quick.outer_position().map_err(unavailable)
+    };
+    let place = |spot: tauri::PhysicalPosition<i32>| -> Result<(), String> {
+        quick.set_position(spot).map_err(unavailable)
+    };
+    if let Err(error) = placement::settle(expected, read, place) {
+        eprintln!("[quick-message] the box shows where it was: {error}");
     }
 }
 

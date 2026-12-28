@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { sessionPresentation } from "./sessionPresentation";
+import { publishedWait, sessionPresentation } from "./sessionPresentation";
 
 it("keeps unobserved activity absent, sends no Git marks, and carries known location", () => {
 	const value = sessionPresentation({
@@ -27,6 +27,14 @@ it("carries Work's observations only while working, never dating a turn from the
 	expect(row).toMatchObject({ workingSinceMs: 42, progressUnconfirmed: true, programReport: "Reading" });
 	expect(sessionPresentation({ displayState: "working", activityAt: 900 })).not.toHaveProperty("workingSinceMs");
 	expect(sessionPresentation({ displayState: "waiting", now })).toEqual(sessionPresentation({ displayState: "waiting" }));
+});
+
+it("sends both clocks during compaction", () => {
+	const now = { kind: "responding", display: "working", sinceMs: 42, compactingSinceMs: 84 } as const;
+	expect(sessionPresentation({ displayState: "working", now })).toMatchObject({ workingSinceMs: 42, compactingSinceMs: 84 });
+	const idle = sessionPresentation({ displayState: "waiting", now });
+	expect(idle).toMatchObject({ displayState: "waiting", compactingSinceMs: 84 });
+	expect(idle).not.toHaveProperty("workingSinceMs");
 });
 
 it("says where a detail came from, and nothing without one", () => {
@@ -131,6 +139,29 @@ it("carries the backend's recovery wait only while one is known", () => {
 	expect(JSON.stringify(sessionPresentation({ kind: "agent", displayState: "error" }))).not.toContain(
 		"continuesAtMs",
 	);
+});
+
+it("carries a wait after a passing fault with its cause", () => {
+	const row = { kind: "agent", displayState: "waiting", continuesAtMs: 1_700_000_600_000 } as const;
+	const fault = { agentId: "agent-1", attemptId: "attempt-1" };
+	expect(sessionPresentation({ ...row, fault: { ...fault, cause: "overloaded" } })).toMatchObject({
+		continuesAtMs: 1_700_000_600_000,
+		recoveryFault: { cause: "overloaded" },
+	});
+	expect(sessionPresentation({ ...row, fault }).recoveryFault).toEqual({});
+	expect(sessionPresentation(row)).not.toHaveProperty("recoveryFault");
+});
+
+it("says a wait after a passing fault only while the agent shows the error, and no time that has passed", () => {
+	const [now, at] = [1_700_000_000_000, 1_700_000_600_000];
+	const fault = { agentId: "agent-1", attemptId: "attempt-1" };
+	expect(publishedWait(at, fault, true, now)).toEqual({ fault, continuesAtMs: at });
+	expect(publishedWait(at, fault, true, at)).toEqual({ fault });
+	const unreached = { ...fault, unreached: true } as const;
+	expect(publishedWait(at, unreached, true, now)).toEqual({ fault: unreached });
+	// It finished a turn since: the wait listed for it is over.
+	expect(publishedWait(at, fault, false, now)).toEqual({});
+	expect(publishedWait(at, undefined, false, now)).toEqual({ continuesAtMs: at });
 });
 
 it("carries a reached usage limit only while one is known", () => {

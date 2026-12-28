@@ -117,12 +117,17 @@ pub(super) struct ServedHub<'a> {
     pub accounts: Option<&'a session_account::SessionAccountSink>,
     /// The side that changes a setting of the desktop's Agent.
     pub agent_settings: Option<&'a agent_setting::AgentSettingSink>,
+    /// The backend that resumes this box's ended terminal sessions.
+    pub resumes: Option<&'a dyn super::session_resume::SessionResumes>,
     /// The side that keeps this box's agents' read marks: its backend. None:
     /// the hub offers no row a mark.
     pub agent_reads: Option<&'a dyn super::agent_read::AgentReads>,
     /// The side that holds this box's agents' mutes. Without it only the
     /// screen changes one.
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
+    /// The side that holds this box's waits after passing faults. None: no row
+    /// offers the phone a choice.
+    pub fault_choices: Option<&'a dyn super::fault_choice::FaultChoices>,
     /// The side that stops and removes this box's own agents on the backend.
     pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
     /// The screen that closes the row and panes of an agent it removed.
@@ -234,9 +239,12 @@ pub struct HubServices {
     pub(crate) accounts: Option<Arc<session_account::SessionAccountSink>>,
     /// The side that changes a setting of the desktop's Agent.
     pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
+    /// The backend that resumes this box's ended terminal sessions.
+    pub(crate) resumes: Option<Arc<dyn super::session_resume::SessionResumes>>,
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
+    pub(crate) fault_choices: Option<Arc<dyn super::fault_choice::FaultChoices>>,
     pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
     pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
@@ -298,8 +306,10 @@ impl HubServices {
             pastes: None,
             accounts: None,
             agent_settings: None,
+            resumes: None,
             agent_reads: None,
             agent_mutes: None,
+            fault_choices: None,
             agent_removals: None,
             agent_remove_sink: None,
             conversations: None,
@@ -350,8 +360,10 @@ impl HubServices {
             pastes: self.pastes.as_ref(),
             accounts: self.accounts.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
+            resumes: self.resumes.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
+            fault_choices: self.fault_choices.as_deref(),
             agent_removals: self.agent_removals.as_deref(),
             agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
@@ -478,6 +490,16 @@ impl HubServices {
         self
     }
 
+    /// Offer a restart on the ended terminal conversations this backend owns.
+    #[must_use]
+    pub fn resuming_sessions(
+        mut self,
+        resumes: Arc<dyn super::session_resume::SessionResumes>,
+    ) -> Self {
+        self.resumes = Some(resumes);
+        self
+    }
+
     /// Raise this box's agents' read marks with `reads`, its backend, and
     /// offer it on their rows (`mark_read`, #2056).
     #[must_use]
@@ -491,6 +513,14 @@ impl HubServices {
     #[must_use]
     pub fn holding_mutes(mut self, mutes: Arc<dyn super::agent_mute::AgentMutes>) -> Self {
         self.agent_mutes = Some(mutes);
+        self
+    }
+
+    /// Take a phone's choice for this box's agents that go on after a passing
+    /// fault with `choices`, its backend, and offer it on their rows (#4529).
+    #[must_use]
+    pub fn settling_faults(mut self, choices: Arc<dyn super::fault_choice::FaultChoices>) -> Self {
+        self.fault_choices = Some(choices);
         self
     }
 
@@ -1219,8 +1249,8 @@ pub trait CatalogSource: Send + Sync + 'static {
         _host: &super::layout::RemoteHost,
         _writable: bool,
         _asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        Err("this hub reaches no remote box".to_string())
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+        Err("this hub reaches no remote box".to_string().into())
     }
 
     /// Paste `picture` into the session `target` names on a remote box this
@@ -1422,6 +1452,7 @@ impl CatalogSource for LocalSessions {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
                 folder_questions: Vec::new(),
+                server_folder_questions: Vec::new(),
                 folder_answer: false,
                 personal: None,
                 agent_spawn: None,
@@ -1485,10 +1516,14 @@ impl CatalogSource for LocalSessions {
                             row.paste_images = takes_pastes;
                         });
                         catalog.sessions.extend(rows);
-                        // The account the rows were read as: a phone that holds
-                        // that account's own hub takes them as its (#2247).
+                        // The account the rows were read as, with the desktop's
+                        // display name for this SSH host (#2247, #2690).
                         if let Some(account) = account {
-                            catalog.name_box(host.id.clone(), account);
+                            catalog.name_box_labeled(
+                                host.id.clone(),
+                                account,
+                                Some(host.name.as_str()),
+                            );
                         }
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
@@ -1506,9 +1541,14 @@ impl CatalogSource for LocalSessions {
             // A server whose rows weren't read, by the account its backend proved
             // to the app: it may run chat agents alone, or none from here, and a
             // phone that holds its hub says by this which server that is (#2247).
-            for HubBox { box_id, account } in &layout.box_accounts {
+            for HubBox {
+                box_id,
+                box_label,
+                account,
+            } in &layout.box_accounts
+            {
                 if !read.contains(&box_id) {
-                    catalog.name_box(box_id.clone(), account.clone());
+                    catalog.name_box_labeled(box_id.clone(), account.clone(), box_label.as_deref());
                 }
             }
             self.questions.budget(&mut catalog.sessions);
@@ -1525,7 +1565,7 @@ impl CatalogSource for LocalSessions {
         host: &super::layout::RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         self.remotes.gateway(host, writable, asked)
     }
 
@@ -1556,6 +1596,16 @@ fn takes_a_phones_place(
     }
     let list = registry.snapshot();
     list.is_ok_and(|list| identity::authenticate(&device.token, &list.devices).is_some())
+}
+
+/// Withdrawal can win the writer lock after the last token check. A missing
+/// device ends the connection before its acknowledgement. As before, a failed
+/// write can be retried on the next connection.
+fn can_acknowledge(registry: &DeviceRegistry, device: &DeviceToken) -> bool {
+    device.has_connected()
+        || registry
+            .record_connection(&device.device_id)
+            .unwrap_or(true)
 }
 
 /// Serve one phone, on a connection the relay paired with this hub.
@@ -1645,16 +1695,21 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if !hello.device.has_connected() {
-        // Once per pairing. A failure keeps no phone out: its next connection
-        // records it.
-        let _ = registry.record_connection(&hello.device.device_id);
+    if !can_acknowledge(registry, hello.device) {
+        return;
     }
-    if listener::write_ack(&mut tls, hello.device).is_err() {
+    let outcome = matches!(
+        hello.request,
+        HubRequest::Attach {
+            attach_outcome: true,
+            ..
+        }
+    );
+    if listener::write_ack_for(&mut tls, hello.device, outcome).is_err() {
         return;
     }
 
-    super::dispatch::serve(tls, registry, hello.device, hello.request, &hub);
+    super::dispatch::serve(tls, registry, hello, &hub);
 }
 
 #[cfg(test)]
@@ -1706,7 +1761,7 @@ mod tests {
             _: &RemoteHost,
             _: bool,
             _: &PhonePermission,
-        ) -> Result<RemoteGateway, String> {
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
             unreachable!("no phone attaches")
         }
     }
@@ -1719,6 +1774,7 @@ mod tests {
             provider_id: "claude".into(),
             name: name.map(str::to_string),
             rest: None,
+            ended: false,
         }
     }
 
@@ -1867,6 +1923,7 @@ mod tests {
                     crate::watched_rows::Rest {
                         since_ms: 7,
                         after_failure: false,
+                        at_limit: false,
                     },
                 )]
                 .into(),
@@ -2316,8 +2373,19 @@ mod tests {
         assert!(takes_a_phones_place(&of_stays, &registry, &checked[1]));
     }
 
-    /// The same over a real connection, which waits for its place while its phone is
-    /// removed. A hub slower than that reads the list without it, and answers neither.
+    #[test]
+    fn withdrawal_after_authentication_prevents_the_first_acknowledgement() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let checked = registry.register("Phone".into()).unwrap();
+        // The greeting passed its last token check, then withdrawal won the writer lock.
+        assert!(registry.withdraw_unused(&checked.device_id).unwrap());
+        assert!(!can_acknowledge(&registry, &checked));
+        assert!(registry.load().unwrap().is_empty());
+    }
+
+    /// A real connection waits for its place while its phone is removed.
+    /// A slower hub reads the list without it and also gives no answer.
     #[test]
     fn a_phone_removed_while_it_connects_hears_nothing() {
         let hub = crate::test_hub::TestHub::start(|services| services);

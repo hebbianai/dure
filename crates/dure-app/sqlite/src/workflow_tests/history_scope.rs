@@ -135,13 +135,30 @@ async fn hold_wake(
     delivery: &DeliveryReceipt,
     at_ms: i64,
 ) {
+    hold_for(
+        store,
+        context,
+        delivery,
+        at_ms,
+        "workflow_prompt_provider_busy",
+    )
+    .await;
+}
+
+async fn hold_for(
+    store: &SqliteDomainStore,
+    context: &DispatchContextReceipt,
+    delivery: &DeliveryReceipt,
+    at_ms: i64,
+    reason: &str,
+) {
     let service = store.interaction_service();
     for (transition, offset) in [
         (DeliveryWakeTransition::Request, 0),
         (DeliveryWakeTransition::Claim, 1),
         (
             DeliveryWakeTransition::QueuedUntilNextTurn {
-                reason_code: WakeReasonCode::new("workflow_prompt_provider_busy").unwrap(),
+                reason_code: WakeReasonCode::new(reason).unwrap(),
             },
             2,
         ),
@@ -645,6 +662,38 @@ async fn a_queued_wake_is_listed_once_with_its_own_dispatch() {
         vec![(held.receipt_id, first.session.unwrap())],
         "once, with the Session of the Dispatch it was sent on"
     );
+}
+
+#[tokio::test]
+async fn old_work_receipts_leave_room_for_a_fresh_wake_in_a_bounded_read() {
+    let root = tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let context = prepare_orchestration_context(&store, "wake-window").await;
+    let rebound = crate::WORK_REBOUND_WAKE_REASON;
+    let busy = "workflow_prompt_provider_busy";
+    let day = 24 * 60 * 60_000;
+    for (id, at, reason) in [
+        ("old-first", 2_000, rebound),
+        ("old-second", 3_000, rebound),
+        ("fresh", day + 4_000, busy),
+    ] {
+        let opened = store
+            .interaction_service()
+            .open(message(&context, Revision::INITIAL, id, None, at))
+            .await
+            .unwrap();
+        let delivery = worker_delivery(&context, &opened.deliveries);
+        hold_for(&store, &context, &delivery, at + 1, reason).await;
+    }
+    let queued = store
+        .queued_orchestration_wakes(&[rebound, busy], day + 5_000, 5_000, 2)
+        .await
+        .unwrap();
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0].interaction_id.as_deref(), Some("fresh"));
+    assert_eq!(queued[1].interaction_id.as_deref(), Some("old-first"));
 }
 
 /// The fingerprint the service records an acknowledgement under.
@@ -1255,5 +1304,96 @@ async fn schema_eighty_five_opens_and_keeps_a_channel_origin() {
     assert_eq!(
         SenderSelector::of(record.common().sender.as_ref()),
         SenderSelector::Label("a channel mention".into())
+    );
+}
+
+#[tokio::test]
+async fn terminal_handover_keeps_earlier_wakes_ahead_and_later_ones_behind_after_reopening() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("domain.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let (first, context) = first_dispatch(&store, "first").await;
+    let opened = store
+        .interaction_service()
+        .open(message(
+            &context,
+            Revision::INITIAL,
+            "message.earlier",
+            sender("agent-lead"),
+            1650,
+        ))
+        .await
+        .unwrap();
+    let held = worker_delivery(&context, &opened.deliveries);
+    hold_wake(&store, &context, &held, 1651).await;
+    let session = first.session.unwrap().session_id;
+    let id = dure_app::AgentIdV1::new("child").unwrap();
+    let job = crate::ContextAction {
+        asked_at_ms: 100,
+        progress_at_ms: 100,
+        attempts: 0,
+        waiting: false,
+        agent: id.clone(),
+        revision: 1,
+        conversation: "old".into(),
+        chat: None,
+        terminal: Some(session.clone()),
+        key: "handover-one".into(),
+        compact: false,
+        earlier: Default::default(),
+        messages: Default::default(),
+        step: crate::ContextStep::Waiting,
+    };
+    store.keep_context_action(&job, None).await.unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let earlier = store.context_action(&id).await.unwrap().unwrap().earlier;
+    assert!(
+        store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 0)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .context_holds_terminal(&session, Some(held.receipt_id.as_str()))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .context_holds_terminal(&session, Some("later"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 1651)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE workflow_interaction_deliveries SET delivery_json=json_set(delivery_json,'$.receipt.wake.reasonCode','never_retry') WHERE receipt_id=?1")
+        .bind(held.receipt_id.as_str()).execute(&store.pool).await.unwrap();
+    assert!(
+        !store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 0)
+            .await
+            .unwrap()
+    );
+    // A write with an unknown outcome stays claimed and will never be retried.
+    sqlx::query("UPDATE workflow_interaction_deliveries SET delivery_json=json_set(delivery_json,'$.receipt.wake.state','claimed') WHERE receipt_id=?1")
+        .bind(held.receipt_id.as_str()).execute(&store.pool).await.unwrap();
+    assert!(
+        !store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 0)
+            .await
+            .unwrap()
+    );
+    store.finish_context_action(&id).await.unwrap();
+    assert!(
+        !store
+            .context_holds_terminal(&session, Some("later"))
+            .await
+            .unwrap()
     );
 }

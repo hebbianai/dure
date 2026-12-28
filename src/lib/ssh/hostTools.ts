@@ -44,8 +44,10 @@ export const followHostTools = () =>
 
 /** What a Host's row says about its tools; nothing unless they are on their
  *  way or could not be downloaded. */
-export function useHostToolsNote(host: SshHostConfig): { text: string; failed: boolean } | undefined {
-	const download = useDownloads((all) => all[dialledAddress(host)]);
+export function useHostToolsNote(
+	host: SshHostConfig | undefined,
+): { text: string; failed: boolean } | undefined {
+	const download = useDownloads((all) => (host ? all[dialledAddress(host)] : undefined));
 	if (!download) return undefined;
 	const { received, total, error } = download;
 	if (error) {

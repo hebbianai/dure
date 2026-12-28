@@ -14,7 +14,9 @@ import {
   X,} from "lucide-react";
 import { vcsStatusTone } from "@/lib/scm/status/vcsStatusTone";
 import type { AgentDiffStat, ReviewSnapshotV1 } from "@/lib/ipc";
-import { clampPanelWidth, panelWidthCeiling } from "@/lib/workspace/panelResize";
+import { ResizablePanel } from "@/components/ui/resizable-panel";
+import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
+import { panelWidthCeiling } from "@/lib/workspace/panelResize";
 import { statLabel, statTotals } from "@/lib/scm/diff/diffReview";
 import type { GitReadFailureView } from "@/lib/scm/diff/gitReadFailure";
 import { splitDiffSections } from "@/lib/scm/diff/diffSections";
@@ -94,8 +96,6 @@ export function DiffReview(props: {
   const diffText = stat?.diff ?? "";
   const resolvedWorktreePath = stat?.worktreePath ?? "";
   const [selected, setSelected] = useState<string | null>(null);
-  const [listWidth, setListWidth] = useState(storedListWidth);
-  useEffect(() => setListWidth(storedListWidth), [storedListWidth]);
   // 파일 목록 표시 여부는 pane마다 따로 잡는다 — 설정은 "열 때의 기본값"이지
   // 이미 열린 pane을 되돌리는 값이 아니다(설정을 바꾸는 순간 보던 목록이
   // 사라지면 그게 더 놀랍다).
@@ -103,31 +103,6 @@ export function DiffReview(props: {
   // 인라인/나란히도 같은 규칙 — 설정은 여는 시점의 기본값이고, pane 안에서는
   // 헤더 토글로 바꾼다.
   const [diffView, setDiffView] = useState(lineAction ? "inline" as const : defaultDiffView);
-  const listResizing = useRef(false);
-  const listBounds = () => ({
-    min: 160,
-    max: panelWidthCeiling(typeof window === "undefined" ? 0 : window.innerWidth),
-  });
-  const startListResize = (event: React.MouseEvent) => {
-    event.preventDefault();
-    listResizing.current = true;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    const onMove = (moved: MouseEvent) => {
-      if (!listResizing.current) return;
-      setListWidth(clampPanelWidth(moved.clientX, listBounds()));
-    };
-    const onUp = (moved: MouseEvent) => {
-      listResizing.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      persistDiffFileListWidth(clampPanelWidth(moved.clientX, listBounds()));
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  };
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
@@ -348,10 +323,19 @@ export function DiffReview(props: {
       ) : (
       <div className="flex min-h-0 flex-1">
         {showFileList && (
-        <div
-          className="shrink-0 overflow-auto border-r py-1"
-          style={{ width: listWidth, maxWidth: lineAction ? "40%" : undefined }}
+        <ResizablePanel
+          side="left"
+          label={t("panels.diff.fileList.resize")}
+          preferred={storedListWidth}
+          layout={(room) => {
+            const max = lineAction ? Math.floor(room * 0.4) : panelWidthCeiling(room);
+            return { min: Math.min(160, max), max, initial: DEFAULT_UI_PREFS.diffFileListWidth };
+          }}
+          onWidth={(width) => persistDiffFileListWidth(width ?? DEFAULT_UI_PREFS.diffFileListWidth)}
+          style={{ minWidth: lineAction ? "min(160px, 40%)" : "min(160px, 50%)", maxWidth: lineAction ? "40%" : "50%" }}
+          className="border-r"
         >
+        <div className="h-full overflow-auto py-1">
           <button type="button"
             className={cn(
               "flex w-full items-center gap-2 px-2 py-1 text-left font-mono text-xs hover:bg-accent",
@@ -387,21 +371,7 @@ export function DiffReview(props: {
             </Titled>
           ))}
         </div>
-        )}
-
-        {/* 목록과 본문 사이의 조절 손잡이. 스크롤 컨테이너 안이 아니라 형제로
-            둔다 — 안에 두면 목록을 스크롤할 때 손잡이도 같이 밀려 올라간다. */}
-        {showFileList && (
-        <div
-          className="panel-resize-handle w-1 shrink-0 cursor-col-resize bg-transparent"
-          onMouseDown={startListResize}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t("panels.diff.fileList.resize")}
-          aria-valuenow={listWidth}
-          aria-valuemin={160}
-          aria-valuemax={listBounds().max}
-        />
+        </ResizablePanel>
         )}
 
         <div className="min-w-0 flex-1">

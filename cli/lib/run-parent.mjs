@@ -14,6 +14,7 @@ import {
   validSpawnParentClaim,
 } from "./contracts/spawn-parent.mjs";
 import { callerAsClient, identifyCaller } from "./client-introduction.mjs";
+import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 class RunParentError extends Error {
@@ -55,7 +56,7 @@ export function localBackend(backend) {
  * caller whose backend confirms it. A refusal is coded `<code>_not_found` or
  * `<code>_ambiguous`, and names `alternative`, another way to say it, when
  * there is one. */
-export function registryAgent(selector, registry, { code = "run_parent", alternative, exactAgentId = false } = {}) {
+export function registryAgent(selector, registry, { code = "run_parent", alternative, exactAgentId = false, backend } = {}) {
   const listed = registry?.state === "available" ? matchingAgents(registry, selector) : [];
   if (listed.length === 0 && exactAgentId && isDureDomainIdV1(selector)) return { id: selector };
   if (registry?.state !== "available") {
@@ -72,6 +73,12 @@ export function registryAgent(selector, registry, { code = "run_parent", alterna
         : `${listed.length} Agents match ${selector}. Use an Agent ID${alternative ? `, or ${alternative}` : ""}.`,
     );
   }
+  if (listedWord(listed[0], selector) && unconfirmedNameBackend(registry, { agent: listed[0], backend })) {
+    fail(
+      "agent_list_incomplete",
+      `Couldn't confirm which Agent is named "${selector}". Use its ID (${listed[0].id})${alternative ? `, or ${alternative}` : ""}.`,
+    );
+  }
   return listed[0];
 }
 
@@ -81,7 +88,7 @@ export function registryAgent(selector, registry, { code = "run_parent", alterna
  * Session the list shows it in. The list may not have followed a rehost yet,
  * so a backend that takes claims records the Session from its own binding. */
 function registryParentClaim(selector, registry, backend) {
-  const agent = registryAgent(selector, registry, { alternative: "--parent SESSION_ID --parent-workspace ID" });
+  const agent = registryAgent(selector, registry, { alternative: "--parent SESSION_ID --parent-workspace ID", backend });
   const mismatch = () => fail(
     "run_parent_backend_mismatch",
     `${selector} runs on another backend. A parent must run on the same backend as its child.`,
@@ -180,8 +187,18 @@ async function wholeParentSession(options, list = (keep) => sessionCensus(keep, 
  * the Run. When this computer's backend can't name it, the Run records no
  * parent, as before.
  */
-export async function resolveRunParentAcrossBackends(options, { identify = identifyCaller, list } = {}) {
-  const resolved = resolveRunParent(await wholeParentSession(options, list));
+export async function resolveRunParentAcrossBackends(options, { identify = identifyCaller, list, requestBackend } = {}) {
+  const withSession = await wholeParentSession(options, list);
+  const registry = withSession.noParent || withSession.backend?.error ||
+      withSession.selector === undefined || withSession.workspaceId !== undefined
+    ? withSession.registry
+    : await listedNow({
+      registry: withSession.registry,
+      selector: withSession.selector,
+      backend: withSession.backend,
+      ...(requestBackend ? { requestBackend } : {}),
+    });
+  const resolved = resolveRunParent({ ...withSession, registry });
   if (resolved.parent !== undefined || options.noParent || options.selector !== undefined) return resolved;
   const client = await callerAsClient(options.backend, { environment: options.environment ?? process.env, identify });
   return client ? { parent: client, source: "caller_client" } : resolved;

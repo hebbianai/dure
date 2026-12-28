@@ -8,9 +8,10 @@ import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
-import type { ServerEntry } from "./servers";
+import type { ServerEntry, ServerLabelEdit } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
+import type { EndedSessionOffers } from "./sessionResume";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
@@ -74,9 +75,7 @@ export interface HubRow {
 
 /**
  * Rust `HubOfferPreview` — a scanned QR read **without connecting**.
- *
- * Carries no token. The confirm screen has no use for one, and what never
- * leaves is always easier to take back than what does.
+ * Carries no token: what never leaves is always easier to take back than what does.
  */
 export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" | "relay_offered" | "account"> {
   /** `SHA256:` plus 43 characters. The screen never shortens it — a prefix
@@ -115,6 +114,7 @@ export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> 
   list_error?: CommandError;
   /** 대답하지 못한 상자. 목록에서 빼면 없는 상자로 읽힌다. */
   unreachable: string[];
+  host_labels_revision?: number; // Monotonic revision bumped on stored Host/server renames (#2690).
   /** The newest phone feature this computer serves, sent only while this phone shows less (`phoneUpdate.ts`). */
   newer_phone_feature?: number;
 }
@@ -503,7 +503,7 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
+export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers, EndedSessionOffers {
   presentation?: SessionPresentation | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar
@@ -546,8 +546,6 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
   prompt_images?: boolean;
   /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
   paste_images?: boolean;
-  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
-  last_conversation?: boolean;
   /** The computer raises the read mark of the row's agent (`MarkAgentReadV1`, #2056). Missing from older computers and for a remote box's row. */
   mark_read?: boolean;
   box_id: string;
@@ -643,7 +641,7 @@ export const ipc = {
     await invoke<void>("push_activations", { channel });
   },
   resetDevice: () => invoke<void>("reset_device"),
-  saveServer: (entry: ServerEntry) => invoke<ServerListing>("save_server", { entry }),
+  saveServer: (entry: ServerEntry, labelEdit?: ServerLabelEdit) => invoke<ServerListing>("save_server", { entry, labelEdit }),
   /**
    * Adds a host somebody typed in, by asking the host who it is.
    *

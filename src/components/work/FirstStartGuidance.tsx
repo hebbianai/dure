@@ -32,6 +32,10 @@ import {
 	useFirstStartHistory,
 } from "./useFirstStartHistory";
 
+const MIN_SIDEBAR_WIDTH = 224;
+const MIN_COMPACT_HEIGHT = 440;
+const MIN_SCENE_HEIGHT = 640;
+
 const COPY = {
 	new: {
 		title: "onboarding.firstSteps.new.title",
@@ -96,7 +100,7 @@ function FirstStartSession({
 	const columns = useWorkConversationStore((state) => state.columns);
 	const visible = useDocumentVisible();
 	const [focused, setFocused] = useState(() => document.hasFocus());
-	const [fits, setFits] = useState(false);
+	const [layout, setLayout] = useState({ fits: false, showScene: false });
 	const facts = useFirstStartFacts(list.direct, {
 		started: started !== null || startedBefore,
 		hasAgents: startedBefore,
@@ -117,8 +121,13 @@ function FirstStartSession({
 	useEffect(() => {
 		const element = container.current;
 		if (!element) return;
-		const measure = () =>
-			setFits(element.clientWidth >= 224 && element.clientHeight >= 640);
+		const measure = () => {
+			const fitsWidth = element.clientWidth >= MIN_SIDEBAR_WIDTH;
+			setLayout({
+				fits: fitsWidth && element.clientHeight >= MIN_COMPACT_HEIGHT,
+				showScene: fitsWidth && element.clientHeight >= MIN_SCENE_HEIGHT,
+			});
+		};
 		measure();
 		const observer = new ResizeObserver(measure);
 		observer.observe(element);
@@ -140,11 +149,7 @@ function FirstStartSession({
 	useEffect(() => {
 		retire(completed);
 	}, [completed]);
-	const candidate = firstStartOffer(
-		facts,
-		active ? seen.filter((id) => id !== active.id) : seen,
-		view,
-	);
+	const candidate = firstStartOffer(facts, seen, view);
 	const same =
 		active &&
 		candidate?.id === active.id &&
@@ -155,13 +160,12 @@ function FirstStartSession({
 			setActive(undefined);
 			return;
 		}
-		if (!active && candidate && fits && visible && focused && !blocked) {
+		if (!active && candidate && layout.fits && visible && focused && !blocked) {
 			setActive(candidate);
-			retire([candidate.id]);
 		}
-	}, [active, candidate, same, fits, visible, focused, blocked, setActive]);
+	}, [active, candidate, same, layout.fits, visible, focused, blocked, setActive]);
 	useEffect(() => {
-		if (!active || blocked || !fits) return;
+		if (!active || blocked || !layout.fits) return;
 		const dismissOnEscape = (event: KeyboardEvent) => {
 			if (
 				event.key === "Escape" &&
@@ -169,14 +173,21 @@ function FirstStartSession({
 				!event.isComposing &&
 				(document.activeElement === document.body ||
 					card.current?.contains(document.activeElement))
-			)
+			) {
+				retire([active.id]);
 				setActive(undefined);
+			}
 		};
 		window.addEventListener("keydown", dismissOnEscape);
 		return () => window.removeEventListener("keydown", dismissOnEscape);
-	}, [active, blocked, fits, setActive]);
-	if (!active || !same || !fits || blocked || !visible) return null;
+	}, [active, blocked, layout.fits, setActive]);
+	if (!active || !same || !layout.fits || blocked || !visible) return null;
 	const copy = COPY[active.id];
+	const values = active.id === "phone" ? { page: t("settings.nav.phone") } : undefined;
+	const dismiss = () => {
+		retire([active.id]);
+		setActive(undefined);
+	};
 	const act = () => {
 		if (active.id === "new") requestQuickDispatch();
 		else if (active.id === "phone") openSettingsPage("mobile");
@@ -193,6 +204,7 @@ function FirstStartSession({
 				{ focusComposer: true },
 			);
 		}
+		retire([active.id]);
 		setActive(undefined);
 	};
 	return (
@@ -204,7 +216,9 @@ function FirstStartSession({
 			aria-describedby={body}
 			className="mx-2 mb-3 mt-4 max-w-80 shrink-0 overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-sm"
 		>
-			<FirstStartHintScene step={active.id} paused={!focused} />
+			{layout.showScene && (
+				<FirstStartHintScene step={active.id} paused={!focused} />
+			)}
 			<div className="p-3.5">
 				<h2
 					id={title}
@@ -216,14 +230,14 @@ function FirstStartSession({
 					id={body}
 					className="m-0 text-xs leading-[19px] text-muted-foreground"
 				>
-					{t(copy.body)}
+					{t(copy.body, values)}
 				</p>
 				<div className="mt-4 flex flex-wrap items-center justify-between gap-2">
 					<Button
 						variant="ghost"
 						size="sm"
 						className="px-0 text-muted-foreground"
-						onClick={() => setActive(undefined)}
+						onClick={dismiss}
 					>
 						{t("onboarding.firstSteps.notNow")}
 					</Button>
@@ -232,7 +246,7 @@ function FirstStartSession({
 						className="ml-auto h-auto min-h-8 max-w-full whitespace-normal text-left"
 						onClick={act}
 					>
-						{t(copy.action)}
+						{t(copy.action, values)}
 					</Button>
 				</div>
 			</div>

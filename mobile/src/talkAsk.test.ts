@@ -3,13 +3,17 @@ import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import type { AgentChatLastFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
+import type { ModelOfferPress } from "./modelOfferPresses";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
-import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
+import type { FaultChoices, FaultChoiceState } from "./faultChoices";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
+import { askingTalk, renderTalkAsk, talkAsk, talkAskCard } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
 
@@ -127,11 +131,148 @@ describe("what a conversation shows its agent asks (#3113)", () => {
 	});
 });
 
+describe("an agent that goes on by itself after a passing fault (#4529)", () => {
+	beforeEach(() => vi.useFakeTimers({ now }));
+	afterEach(() => vi.useRealTimers());
+
+	it("never shows its buttons beside those of another model (#4621)", () => {
+		const both = {
+			recoveryFault: { cause: "connection_lost", attemptId: "attempt-both" },
+			goOnWithModel: { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" },
+		};
+		const buttons = (state: string) =>
+			[...(card(state, both, { of: () => undefined, choose: vi.fn() })?.querySelectorAll("button") ?? [])].map((each) => each.textContent);
+		expect(buttons("waiting")).toEqual([t("agents.recovery.goOnNow"), t("agents.recovery.leaveStopped")]);
+		expect(buttons("error")).toEqual([t("agents.chat.recovery.goOnWithModel", { model: "Gemini 4 Neon" })]);
+	});
+
+	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[]) => {
+		const hub: HubSessions = {
+			hubId: "qa-hub",
+			hubLabel: "QA Mac",
+			reachable: true,
+			sessions: [agent("cut", displayState, { presentation: presentation as HubProbeSession["presentation"] })],
+		};
+		const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: [talk("cut")] };
+		return talkAskCard(
+			{
+				listing: () => ({ census: [], hubs: listedAs?.(hub) ?? [hub], layout: { desktop_order: [], placements: {} }, said: [said] }),
+				answers: () => ({}),
+				open: vi.fn(),
+				answer: vi.fn(),
+				faultChoices: () => faultChoices,
+				modelOffer: ({ view }) => view.goOnWithModel && { moving: false, run: vi.fn() },
+			},
+			{ key: talkKey("cut") },
+		);
+	};
+
+	it("says that an agent with another model wasn't told to go on, and nothing beside another card (#4621)", () => {
+		const goOnUntold = true;
+		const words = t("talk.goOnUntold");
+		const line = card("waiting", { goOnUntold });
+		expect(line?.querySelector("[role=status]")?.textContent).toBe(words);
+		expect(line?.querySelector("button")).toBeNull();
+		expect(card("waiting", {})).toBeUndefined();
+		expect(card("error", { goOnUntold })?.textContent).not.toContain(words);
+		expect(card("waiting", { goOnUntold, recoveryFault: { cause: "overloaded" } })?.textContent).not.toContain(words);
+	});
+
+	it("says why it was cut off and when it goes on, and asks nothing", () => {
+		const line = card("waiting", { recoveryFault: { cause: "overloaded" }, continuesAtMs: now + 60_000 });
+		expect(line?.textContent).toMatch(/^The provider was overloaded\. Continues at .+\.$/);
+		expect(line?.querySelector("button")).toBeNull();
+		expect(line?.classList.contains("talk-ask--failed")).toBe(false);
+	});
+
+	it("says that it waits for the provider without a time, or once that has passed", () => {
+		const words = "The connection was lost. Waiting to reach the provider.";
+		const recoveryFault = { cause: "connection_lost" };
+		expect(card("waiting", { recoveryFault })?.textContent).toBe(words);
+		expect(card("waiting", { recoveryFault, continuesAtMs: now - 1 })?.textContent).toBe(words);
+	});
+
+	it("offers the two choices only where the computer names the wait", () => {
+		const choose = vi.fn(async () => {});
+		const buttons = (recoveryFault: object, state?: FaultChoiceState) => {
+			const line = card("waiting", { recoveryFault }, { of: () => state, choose });
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			return { line, all: [...(line?.querySelectorAll("button") ?? [])] };
+		};
+		expect(buttons({ cause: "overloaded" }).all).toEqual([]);
+
+		const wait = { cause: "overloaded", attemptId: "attempt-1" };
+		// One that just came takes no press yet.
+		const fresh = card("waiting", { recoveryFault: wait }, { of: () => undefined, choose })?.querySelector("button");
+		expect(fresh?.disabled).toBe(true);
+		fresh?.click();
+		const { all } = buttons(wait);
+		expect(all.map((button) => button.textContent)).toEqual(["Go on now", "Leave it stopped"]);
+		for (const button of all) button.click();
+		expect(choose.mock.calls).toEqual([
+			["qa-hub", "attempt-1", true],
+			["qa-hub", "attempt-1", false],
+		]);
+		const off = (state: FaultChoiceState) => buttons(wait, state).all.map((button) => button.disabled);
+		expect(off("sending")).toEqual([true, true]);
+		expect(off("goes_on")).toEqual([true, false]);
+		expect(off("over")).toEqual([true, true]);
+		for (const [state, says] of [
+			["unavailable", "The computer could not do this now. Try again."],
+			["not_reached", "The computer could not be reached. Try again."],
+		] as const) {
+			expect(off(state)).toEqual([false, false]);
+			expect(buttons(wait, state).line?.querySelector("[role=alert]")?.textContent).toBe(says);
+		}
+		// The next wait is drawn anew, though it reads the same: its buttons are its own.
+		expect(buttons({ ...wait, attemptId: "attempt-2" }).line?.outerHTML).not.toBe(buttons(wait).line?.outerHTML);
+	});
+
+	it("offers no choice at a computer that didn't name the wait", () => {
+		const recoveryFault = { cause: "overloaded", attemptId: "attempt-1" };
+		// The computer that leads the row says nothing of the agent, another does.
+		const line = card("waiting", { recoveryFault }, { of: () => undefined, choose: vi.fn(async () => {}) }, (hub) => [
+			{ ...hub, sessions: hub.sessions.map((session) => ({ ...session, presentation: undefined })) },
+			{ ...hub, hubId: "other-hub", hubLabel: "Other" },
+		]);
+		expect(line?.textContent).toContain("The provider was overloaded.");
+		expect(line?.querySelector("button")).toBeNull();
+	});
+
+	it("leaves out a cause that it doesn't know, and any line once the agent works", () => {
+		for (const recoveryFault of [{}, { cause: "a_newer_one" }]) {
+			expect(card("waiting", { recoveryFault })?.textContent).toBe("Waiting to reach the provider.");
+		}
+		expect(card("working", { recoveryFault: {} })).toBeUndefined();
+		expect(card("waiting", {})).toBeUndefined();
+	});
+});
+
 describe("the conversation an alert opens on (#3113)", () => {
 	it("is the agent's conversation while the agent asks there", () => {
 		const list = everyWait();
 		expect(askingTalk(list, rowKey(list, "approves"))?.key).toBe(talkKey("approves"));
 		expect(askingTalk(list, rowKey(list, "asks"))?.key).toBe(talkKey("asks"));
+	});
+
+	it("is the conversation of a terminal agent at its limit, whose card offers the switch (#4708)", () => {
+		const errs = (limitResetsAtMs: number, patch: Partial<HubProbeSession> = {}) =>
+			listOf([agent("errs", "error", { ...patch, presentation: { limitResetsAtMs } })], ["errs"]);
+		const ahead = Date.now() + 3_600_000;
+		const limited = errs(ahead);
+		// One whose computer says the limit, but knows no reset, too (#4724).
+		const noReset = listOf([agent("errs", "error", { presentation: { atLimit: true } })], ["errs"]);
+		for (const list of [limited, noReset]) {
+			expect(askingTalk(list, rowKey(list, "errs"))?.key).toBe(talkKey("errs"));
+		}
+		// It exited since, while its row still says the limit: its own screen says that.
+		const failure = { code: "provider_exited", terminal_epoch: "epoch-errs", occurred_unix_ms: String(now) };
+		const exited = listOf([agent("errs", "error", { ready: false, failure, presentation: { atLimit: true } })], ["errs"]);
+		expect(askingTalk(exited, rowKey(exited, "errs"))).toBeUndefined();
+		// The limit is over, or the agent's screen is its chat already.
+		for (const list of [errs(Date.now() - 1), errs(ahead, { agent_chat: true, session_class: "chat_owned" })]) {
+			expect(askingTalk(list, rowKey(list, "errs"))).toBeUndefined();
+		}
 	});
 
 	it("is none for an agent with no conversation, or one that asks nothing there", () => {
@@ -369,6 +510,114 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(open).toHaveBeenCalledTimes(1);
 	});
 
+	it("switches the account of an agent a limit stopped, where a computer offers that", () => {
+		const limit: AgentChatLastFailure = { ...lost, copy: "agents.chat.turnFailure.usageLimit", detail: null, atLimit: true, recoveries: [] };
+		const { card } = draw(chatAgent(), limit);
+		if (!card) throw new Error("no card");
+		const run = vi.fn();
+		const labels = (switchAccount?: () => (() => void) | undefined) => {
+			const node = renderTalkAsk(card, {}, { open, openTerminal, retryTurn, switchAccount });
+			expect(node?.classList).toContain("talk-ask--limit");
+			return [...(node?.querySelectorAll("button") ?? [])];
+		};
+		const buttons = labels(() => run);
+		expect(buttons.map((each) => each.textContent)).toEqual([t("account.action"), t("talk.openChat")]);
+		open.mockClear();
+		buttons[0]?.click();
+		expect(run).toHaveBeenCalledOnce();
+		expect(open).not.toHaveBeenCalled();
+		// An older computer, or one that is away, offers no switch.
+		expect(labels(() => undefined).map((each) => each.textContent)).toEqual([t("talk.openChat")]);
+	});
+
+	it.each([
+		["en", "Resets "],
+		["ko", "에 초기화"],
+	] as const)("says when the limit resets, only while that is ahead (%s, #4588)", (language, words) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			const limit: AgentChatLastFailure = { ...lost, copy: "agents.chat.turnFailure.usageLimit", detail: null, atLimit: true, recoveries: [] };
+			const lines = (resetsAtMs?: number, failure = limit) => {
+				const patch = resetsAtMs === undefined ? {} : { limitResetsAtMs: resetsAtMs };
+				const { node } = draw(chatAgent(patch), failure);
+				return [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent);
+			};
+			const says = t(limit.copy);
+			const resetsAtMs = Date.now() + 26 * 3_600_000;
+			const resets = lines(resetsAtMs);
+			expect(resets).toEqual([says, t("agents.chat.turnFailure.resets", { time: dayAndClockIn(language, resetsAtMs, Date.now()) })]);
+			expect(resets[1]).toContain(words);
+			// An older computer, no reading, or a time that passed.
+			expect(lines()).toEqual([says]);
+			expect(lines(Date.now() - 1)).toEqual([says]);
+			// Any other failure has no limit that resets.
+			expect(lines(resetsAtMs, lost)).toEqual([t(lost.copy)]);
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it.each(["chat", "terminal"])("goes on with the model its computer offers a %s agent, before another account (#4621)", (kind) => {
+		const offer = { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		const patch = { limitResetsAtMs: Date.now() + 3_600_000, goOnWithModel: offer };
+		const limit: AgentChatLastFailure = { ...lost, copy: "agents.chat.turnFailure.usageLimit", detail: null, atLimit: true, recoveries: [] };
+		const { card } = kind === "chat"
+			? draw(chatAgent(patch), limit)
+			: draw(agent("errs", "error", { presentation: patch as never }));
+		if (!card) throw new Error("no card");
+		const run = vi.fn();
+		// A card drawn new takes no press for a moment.
+		vi.useFakeTimers();
+		placeWaits([card], { keys: { cards: [], answers: {} }, folders: { cards: [], answers: {} } });
+		const drawn = (press?: Partial<ModelOfferPress>) => {
+			const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount: () => () => {}, modelOffer: () => press && { moving: false, run, ...press } });
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			return {
+				node,
+				says: [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent),
+				buttons: [...(node?.querySelectorAll("button") ?? [])],
+			};
+		};
+		const offered = drawn({});
+		expect(offered.node?.classList).toContain("talk-ask--limit");
+		expect(offered.says[0]).toBe(t("agents.chat.turnFailure.groupLimit", { model: offer.group }));
+		expect(offered.says[1]).toContain("Resets ");
+		expect(offered.buttons.map((each) => each.textContent)).toEqual([t("agents.chat.recovery.goOnWithModel", { model: offer.name }), t("account.action")]);
+		offered.buttons[0]?.click();
+		expect(run).toHaveBeenCalledOnce();
+
+		const moving = drawn({ moving: true }).buttons;
+		expect(moving.map((each) => [each.textContent, each.disabled])).toEqual([
+			[t("agents.chat.recovery.goOnWithModelMoving", { model: offer.name }), true],
+			[t("account.action"), true],
+		]);
+		expect(drawn({ problem: "It didn't change" }).node?.querySelector("[role=alert]")?.textContent).toBe("It didn't change");
+		// No computer takes the press: the card is as it was without the offer.
+		expect(drawn().buttons.pop()?.textContent).toBe(t(kind === "chat" ? "talk.openChat" : "chat.openTerminal"));
+		vi.useRealTimers();
+	});
+
+	it.each([
+		["work", true, "AfterWork", "ThenTold"],
+		["input", true, "AfterInput", "ThenToldIfCleared"],
+		["input", false, "AfterInput", "ThenTell"],
+		["a_later_word", false, "AfterRest", "ThenTell"],
+	])("says what a change of model waits for, %s, and who tells the agent then, told %s (#4621)", (after, told, until, then) => {
+		const waits = { group: "Claude and GPT models", name: "Gemini 4 Neon", after, ...(told && { told }) };
+		const { card } = draw(agent("errs", "error", { presentation: { limitResetsAtMs: Date.now() + 3_600_000, modelChangeWaits: waits } as never }));
+		if (!card) throw new Error("no card");
+		const switchAccount = vi.fn();
+		const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount: () => switchAccount, modelOffer: () => undefined });
+		const says = [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent);
+		expect(says[0]).toBe(t("agents.chat.turnFailure.groupLimit", { model: waits.group }));
+		expect(says[1]).toContain("Resets ");
+		expect(says[2]).toBe(`${t(`agents.chat.recovery.goOnWithModel${until}`, { model: waits.name })} ${t(`agents.chat.recovery.goOnWithModel${then}`)}`);
+		const buttons = [...(node?.querySelectorAll("button") ?? [])];
+		expect(buttons.map((each) => each.textContent)).toEqual([t("account.action"), t("chat.openTerminal")]);
+		// Nothing is asked of the person, so neither stands out.
+		expect(node?.querySelector(".needs-you__action--primary")).toBeNull();
+	});
+
 	it("adds Dure's own words on a cloud's failure", () => {
 		const detail = { key: "work.cloud.signIn", vars: { name: "Codex Cloud", provider: "Codex", version: "1" } };
 		const { says } = draw(chatAgent(), { ...lost, copy: "agents.chat.turnFailure.providerError", detail, recoveries: [] });
@@ -395,9 +644,89 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(draw(chatAgent({ restingSinceMs: now - 1000 } as never), lost).says).toBe(t(lost.copy));
 	});
 
+	it("says the limit a terminal agent stands at, and offers the switch before its terminal (#4708)", () => {
+		const resetsAtMs = Date.now() + 26 * 3_600_000;
+		const at = (limitResetsAtMs?: number) =>
+			talkAsk(
+				listOf([agent("errs", "error", { presentation: { ...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }) } })], ["errs"]),
+				talkKey("errs"),
+			)!;
+		const run = vi.fn();
+		const drawn = (card: ReturnType<typeof at>, switchAccount?: WaitActions["switchAccount"]) => {
+			const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount })!;
+			return {
+				limit: node.classList.contains("talk-ask--limit"),
+				lines: [...node.querySelectorAll("[role=status] p")].map((line) => line.textContent),
+				buttons: [...node.querySelectorAll("button")],
+			};
+		};
+		const words = ({ buttons }: ReturnType<typeof drawn>) => buttons.map((button) => button.textContent);
+		const limited = at(resetsAtMs);
+		const card = drawn(limited, () => run);
+		expect(card.limit).toBe(true);
+		expect(card.lines).toEqual([
+			t("agents.chat.turnFailure.usageLimit"),
+			t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", resetsAtMs, Date.now()) }),
+		]);
+		expect(words(card)).toEqual([t("account.action"), t("chat.openTerminal")]);
+		openTerminal.mockClear();
+		card.buttons[0].click();
+		expect(run).toHaveBeenCalledOnce();
+		expect(openTerminal).not.toHaveBeenCalled();
+		card.buttons[1].click();
+		expect(openTerminal).toHaveBeenCalledWith(limited.view.row.source);
+		// A computer that can't switch this agent now: no button that is refused.
+		expect(words(drawn(limited, () => undefined))).toEqual([t("chat.openTerminal")]);
+		// No reset, or one that passed: the failed turn's card, as before.
+		for (const plain of [at(), at(Date.now() - 1)]) {
+			const failed = drawn(plain, () => run);
+			expect(failed.limit).toBe(false);
+			expect(failed.lines).toEqual([t("agents.chat.turnFailure.providerError")]);
+			expect(words(failed)).toEqual([t("chat.openTerminal")]);
+		}
+	});
+
+	it("keeps the dialog of a terminal agent as an older computer sends it (#4708)", () => {
+		const list = listOf([agent("asks", "input", { presentation: { terminalDialog: true } })], ["asks"]);
+		const node = renderTalkAsk(talkAsk(list, talkKey("asks"))!, {}, { open, openTerminal, switchAccount: () => () => {} });
+		expect(node?.classList).not.toContain("talk-ask--limit");
+		expect(node?.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.dialog"));
+		expect([...(node?.querySelectorAll("button") ?? [])].map((each) => each.textContent)).toEqual([t("chat.openTerminal")]);
+	});
+
 	it("leads to a terminal agent's terminal, whose computer sends no reason", () => {
-		const { says, button } = draw(agent("errs", "error"));
+		const { node, says, button } = draw(agent("errs", "error"));
+		expect(node?.classList).toContain("talk-ask--failed");
 		expect(says).toBe(t("agents.chat.turnFailure.providerError"));
 		expect(button?.textContent).toBe(t("chat.openTerminal"));
+	});
+
+	it("shows a terminal agent stopped at a usage limit in the person-wait accent (#4724)", () => {
+		const future = Date.now() + 2 * 3_600_000;
+		const withTime = agent("errs", "error", { presentation: { atLimit: true, limitResetsAtMs: future } as never });
+		const withoutTime = agent("errs", "error", { presentation: { atLimit: true } as never });
+		const drawWithSwitch = (session: HubProbeSession) => {
+			const list = listOf([session], ["errs"]);
+			const card = talkAsk(list, talkKey("errs"));
+			const run = vi.fn();
+			const node = card && renderTalkAsk(card, {}, { open, openTerminal, retryTurn, switchAccount: () => run });
+			return {
+				node,
+				lines: [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent),
+				buttons: [...(node?.querySelectorAll("button") ?? [])].map((button) => button.textContent),
+			};
+		};
+		const plain = drawWithSwitch(withoutTime);
+		expect(plain.node?.classList).toContain("talk-ask--limit");
+		expect(plain.lines).toEqual([t("agents.status.limitReached")]);
+		expect(plain.buttons).toEqual([t("account.action"), t("chat.openTerminal")]);
+
+		const timed = drawWithSwitch(withTime);
+		expect(timed.node?.classList).toContain("talk-ask--limit");
+		expect(timed.lines).toEqual([
+			t("agents.chat.turnFailure.usageLimit"),
+			t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", future, Date.now()) }),
+		]);
+		expect(timed.buttons).toEqual([t("account.action"), t("chat.openTerminal")]);
 	});
 });

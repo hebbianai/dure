@@ -1,20 +1,20 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dure_app::ProviderIdV1;
 use dure_app_sqlite::SqliteDomainStore;
+use fs2::FileExt as _;
 use hebbian_bounded_process::launch_umask;
-use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
 
 use crate::agent_runtime_transition_apply::deferred::idle;
-use crate::hub_run_record::{HubLaunch, HubRun};
+use crate::backend_log::event::StartStep;
+use crate::hub_run_record::{EndingSignals, HubLaunch, HubRun};
 use crate::installation_identity::descriptor_records_installation;
 use crate::{generation_lock, previous_backend, private_record, replacement, start_gate};
 
@@ -33,6 +33,12 @@ use super::{
     structured_provider_composition, structured_provider_runtime, valid_generation,
     valid_replacement_direction, workflow_launch, workspace_git, write_descriptor,
 };
+
+mod bound_socket;
+pub(crate) mod start_steps;
+
+use bound_socket::BoundSocket;
+use start_steps::{GiveUpAtEnd, StartSteps};
 
 /// How long a staged activation waits for another transition: less than the CLI
 /// gives the whole command (`activateStagedTarget`).
@@ -75,9 +81,7 @@ pub(crate) fn with_descriptor_transition<T>(
     transition: impl FnOnce(&Path) -> Result<T, ControlPlaneError>,
 ) -> Result<T, ControlPlaneError> {
     let lock = owner_file(&root.join("descriptor.transition.lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+    lock.lock_exclusive()?;
     under_descriptor_transition(root, lock, transition)
 }
 
@@ -92,9 +96,8 @@ pub(crate) fn with_descriptor_transition_within<T>(
 ) -> Result<T, ControlPlaneError> {
     let lock = owner_file(&root.join("descriptor.transition.lock"))?;
     let deadline = Instant::now() + timeout;
-    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock {
+    while let Err(error) = lock.try_lock_exclusive() {
+        if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() {
             return Err(error.into());
         }
         if Instant::now() >= deadline {
@@ -142,7 +145,7 @@ pub fn activate_staged(
                     "control-plane descriptor generation conflicts",
                 ));
             }
-            File::open(&root)?.sync_all()?;
+            private_record::sync_directory(&root)?;
             return Ok(ControlPlaneEndpoint::from(&current));
         }
         if current.generation != options.source_generation {
@@ -188,8 +191,8 @@ pub fn activate_staged(
             &replacement::kept_descriptor_path(&root, &options.source_generation),
             &current,
         )?;
-        fs::rename(&candidate_path, canonical_path)?;
-        File::open(&root)?.sync_all()?;
+        dure_private_files::replace_file(&candidate_path, canonical_path)?;
+        private_record::sync_directory(&root)?;
         Ok(ControlPlaneEndpoint::from(&candidate))
     });
     match switched {
@@ -206,69 +209,6 @@ pub fn activate_staged(
 /// How long a backend that is told to go waits for its Chat providers'
 /// connections to let go. A handover waits 10 s for the generation lock.
 const SHUTDOWN_DETACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
-
-struct BoundSocket {
-    listener: Option<UnixListener>,
-    path: Option<PathBuf>,
-}
-
-impl BoundSocket {
-    fn bind(path: PathBuf) -> Result<Self, ControlPlaneError> {
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(&path)?,
-            Ok(_) => return Err(ControlPlaneError::Invalid("socket path is not a socket")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        let listener = UnixListener::bind(&path)?;
-        let socket = Self {
-            listener: Some(listener),
-            path: Some(path),
-        };
-        fs::set_permissions(socket.path(), fs::Permissions::from_mode(0o600))?;
-        Ok(socket)
-    }
-
-    fn listener(&self) -> &UnixListener {
-        self.listener
-            .as_ref()
-            .expect("bound control-plane socket listens while serving")
-    }
-
-    /// Stops listening and removes the socket's path, so a client finds no
-    /// backend here at once rather than waiting for this one's end. A path
-    /// that can't go yet stays for [`Self::cleanup`].
-    fn close(&mut self) {
-        self.listener = None;
-        let _ = self.cleanup();
-    }
-
-    fn path(&self) -> &Path {
-        self.path
-            .as_deref()
-            .expect("bound control-plane socket retains its path while serving")
-    }
-
-    fn cleanup(&mut self) -> io::Result<()> {
-        let Some(path) = self.path.take() else {
-            return Ok(());
-        };
-        match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => {
-                self.path = Some(path);
-                Err(error)
-            }
-        }
-    }
-}
-
-impl Drop for BoundSocket {
-    fn drop(&mut self) {
-        let _ = self.cleanup();
-    }
-}
 
 enum DescriptorTarget {
     Canonical {
@@ -355,6 +295,11 @@ impl Drop for StagedDescriptorPublication {
     }
 }
 
+/// What starts and serves a backend. It is boxed so that this library compiles the
+/// whole service once: each program that awaits an `async fn` compiles its body,
+/// and all it awaits, again.
+pub type ServiceFuture<T> = Pin<Box<dyn Future<Output = Result<T, ControlPlaneError>> + Send>>;
+
 struct ControlPlaneRuntime {
     socket: BoundSocket,
     state: Arc<ServiceState>,
@@ -368,23 +313,23 @@ pub struct PreparedControlPlane {
     descriptor_target: DescriptorTarget,
     /// Until it is published, so that no older backend is ended meanwhile.
     starting: File,
+    start: StartSteps,
 }
 
 impl PreparedControlPlane {
     /// Publishes the descriptor and serves requests until shutdown.
-    pub async fn serve(self) -> Result<(), ControlPlaneError> {
-        self.serve_observed(|_| {}).await
+    pub fn serve(self) -> ServiceFuture<()> {
+        Box::pin(self.serve_observed(|_| {}))
     }
 
     /// Serves requests and emits the endpoint after descriptor publication.
-    pub async fn serve_with_publication(
+    pub fn serve_with_publication(
         self,
         published: oneshot::Sender<ControlPlaneEndpoint>,
-    ) -> Result<(), ControlPlaneError> {
-        self.serve_observed(move |endpoint| {
+    ) -> ServiceFuture<()> {
+        Box::pin(self.serve_observed(move |endpoint| {
             let _ = published.send(endpoint);
-        })
-        .await
+        }))
     }
 
     async fn serve_observed(
@@ -395,20 +340,26 @@ impl PreparedControlPlane {
             mut runtime,
             descriptor_target,
             starting,
+            start,
         } = self;
+        start.enter(StartStep::PublishDescriptor);
         let mut staged_publication = descriptor_target.publish(&runtime.state.descriptor)?;
         let_go_of_start_report();
         drop(starting);
         on_published(ControlPlaneEndpoint::from(&runtime.state.descriptor));
+        start.leave();
 
         let state = Arc::clone(&runtime.state);
         let mut background_tasks = JoinSet::new();
         background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_runtime_at_rest::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_compaction::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::first_prompt::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::follow::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
@@ -445,6 +396,7 @@ impl PreparedControlPlane {
         ));
         let mut connections = JoinSet::new();
         let mut listener_error = None;
+        start.ready();
         loop {
             let permit = tokio::select! {
                 permit = Arc::clone(&state.connection_slots).acquire_owned() => {
@@ -458,7 +410,7 @@ impl PreparedControlPlane {
             };
             tokio::select! {
                 accepted = runtime.socket.listener().accept() => {
-                    let (stream, _) = match accepted {
+                    let stream = match accepted {
                         Ok(accepted) => accepted,
                         Err(error) => {
                             listener_error = Some(error);
@@ -522,8 +474,10 @@ impl PreparedControlPlane {
 /// a file it has already unlinked (`local-backend-service-wait.mjs`). Nobody
 /// reads that file once the backend is published, so nothing more may go there.
 /// Any other stderr stays.
+#[cfg(unix)]
 fn let_go_of_start_report() {
     use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::fs::MetadataExt as _;
     let stderr = std::io::stderr();
     let unlinked = stderr
         .as_fd()
@@ -533,14 +487,25 @@ fn let_go_of_start_report() {
     if !unlinked {
         return;
     }
-    if let Ok(nowhere) = OpenOptions::new().write(true).open("/dev/null") {
+    if let Ok(nowhere) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
         // SAFETY: both descriptors are open; `dup2` replaces stderr's alone.
         unsafe { libc::dup2(nowhere.as_raw_fd(), stderr.as_raw_fd()) };
     }
 }
 
+/// The CLI removes the report by its name once the backend answers. What is
+/// written to it after that goes nowhere, as to `/dev/null` elsewhere.
+#[cfg(windows)]
+fn let_go_of_start_report() {}
+
 /// Serves this process as the hub and keeps its durable run record.
-pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
+pub fn serve(options: ServeOptions, launch: HubLaunch) -> ServiceFuture<()> {
+    Box::pin(serve_hub(options, launch))
+}
+
+async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
+    let start = StartSteps::begin();
+    start.enter(StartStep::OpenLogs);
     let backend_root = options.home.join("backend");
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
@@ -549,15 +514,19 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         let _ = crate::backend_log::install(&backend_root);
     }
     let _flush_at_end = crate::backend_log::FlushAtEnd;
+    let _give_up_at_end = GiveUpAtEnd(start.clone());
+    let signals = EndingSignals::observe(start.clone());
     crate::phone_hub::record_library_troubles();
     crate::account_sharing_log::record_left_undone();
     // Room for the phone hub's links, which this process may host.
     dure_phone_hub::open_files::raise_at_startup();
-    let prepared = prepare_with_agent_conversation_runtimes(
+    let prepared = prepare_control_plane(
         options,
         Arc::new(agent_conversation_api::AgentConversationRuntimeRegistry::default()),
+        start.clone(),
     )
     .await?;
+    start.enter(StartStep::OpenLogs);
     // The store's slow statements, in this backend's own directory, which
     // `prepare` made owner-only.
     if let Err(error) = crate::slow_statement_log::install(&backend_root) {
@@ -572,6 +541,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         let _ = crate::backend_log::install(&backend_root);
     }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
+    tokio::spawn(crate::refusal_record::expire_daily(backend_root.clone()));
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()
         .name("ssh-folders".into())
@@ -582,6 +552,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             )),
         });
     let descriptor = &prepared.runtime.state.descriptor;
+    start.enter(StartStep::RecordRun);
     let run = HubRun::begin(
         &backend_root,
         &descriptor.generation,
@@ -590,6 +561,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             .as_deref()
             .unwrap_or(control_plane_build_id()),
         launch,
+        &signals,
     );
     let state = Arc::clone(&prepared.runtime.state);
     if descriptor.activation_source_generation.is_some() {
@@ -602,7 +574,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
                 .next()
         }));
     }
-    let result = prepared.serve().await;
+    let result = prepared.serve_observed(|_| {}).await;
     run.finish(&result, replacement::ended_unused(&state));
     result
 }
@@ -628,16 +600,30 @@ fn take_generation(
     Ok((starting, lock))
 }
 
-pub async fn prepare_with_agent_conversation_runtimes(
+pub fn prepare_with_agent_conversation_runtimes(
     options: ServeOptions,
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
+) -> ServiceFuture<PreparedControlPlane> {
+    Box::pin(prepare_control_plane(
+        options,
+        agent_conversation_runtimes,
+        StartSteps::begin(),
+    ))
+}
+
+async fn prepare_control_plane(
+    options: ServeOptions,
+    agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
+    start: StartSteps,
 ) -> Result<PreparedControlPlane, ControlPlaneError> {
+    start.enter(StartStep::PrepareFolder);
     launch_umask::keep_own_files_private();
     let projects_catalog_path = options.home.join("backend-projects.json");
     let backend_root = ensure_backend_root(&options.home)?;
     let root = backend_root.durable().to_path_buf();
     let descriptor_path = root.join("control-plane.json");
     let current_descriptor = read_descriptor(&descriptor_path)?;
+    start.enter(StartStep::HashPrograms);
     let hmux_identity = resolve_hmux_toolchain_identity(
         &options.hmux_bin,
         &options.hmux_runtime_bin,
@@ -648,6 +634,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         None => std::env::current_exe()?,
     };
     let control_plane_identity = resolve_control_plane_executable_identity(&launch_executable)?;
+    start.enter(StartStep::TakeGeneration);
     let control_plane_executable = control_plane_identity.executable_path.clone();
     let database_path = root.join("application-state.sqlite3");
     let generation = match current_descriptor.as_ref() {
@@ -735,6 +722,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
     // new one takes its agents' Hosts from (#2843).
     let replaced = match current_descriptor.as_ref().filter(|_| options.staged) {
         Some(current) => {
+            start.enter(StartStep::IdentifyPrevious);
             let served_at = backend_root
                 .control_plane_socket(current.schema_version, &current.generation)
                 .ok()
@@ -749,12 +737,14 @@ pub async fn prepare_with_agent_conversation_runtimes(
         }
         None => None,
     };
+    start.enter(StartStep::InspectStore);
     drop(owner_store_file(&database_path)?);
     let store = Arc::new(
-        SqliteDomainStore::open(database_path.clone())
+        SqliteDomainStore::open_observed(&database_path, &|step| start.store_opens(step))
             .await
             .map_err(|error| ControlPlaneError::Message(error.to_string()))?,
     );
+    start.enter(StartStep::PrepareChats);
     assert_owner_regular_file(&database_path)?;
     let descriptor = ServiceDescriptor {
         schema_version: SERVICE_DESCRIPTOR_SCHEMA_VERSION,
@@ -787,7 +777,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversation::AgentConversationService::new(Arc::clone(&store))
             .with_backend_home(options.home.clone()),
     );
-    let platform_home = std::env::var_os("HOME")
+    let platform_home = std::env::var_os(crate::person_home::VARIABLE)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from);
     let credential_profiles = Arc::new(
@@ -875,6 +865,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
     // them; `dure doctor` names the check a failed publication leaves unmet
     // for Claude and Codex, the backend's log names a provider it left out,
     // and that provider's refused start names the file.
+    start.enter(StartStep::ProviderIntegrations);
     let mut left_out = provider_extension::LeftOutProviders::new();
     match provider_extension::publish_backend_integrations(
         &options.home,
@@ -896,11 +887,14 @@ pub async fn prepare_with_agent_conversation_runtimes(
             ));
         }
     }
+    start.enter(StartStep::AssembleServices);
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
         &options.home,
         Arc::clone(&structured_runtimes) as Arc<dyn provider_extension::StructuredSessionSource>,
     ));
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
+    // Before any answer can come in.
+    crate::phone_hub::answer_files::started_at_ms();
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
         // Whose own Claude login the usage check reads, and the `HOME` it
@@ -938,6 +932,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             agent_providers,
         )),
         typed_messages: crate::agent_inbox::TypedMessages::default(),
+        first_prompts: crate::first_prompt::FirstPrompts::default(),
         workflow_prompt_activity_observer: Arc::new(
             workflow_launch::HmuxWorkflowPromptActivityObserver::new(
                 hmux_identity.discovery_root.clone(),
@@ -971,7 +966,9 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
-        agent_directory_root: std::env::var_os("HOME")
+        provider_suggestions: Default::default(),
+        schedule_review: Default::default(),
+        agent_directory_root: std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .ok_or(ControlPlaneError::Invalid(
@@ -991,9 +988,12 @@ pub async fn prepare_with_agent_conversation_runtimes(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
+        compactions: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
+        rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
         runtime_idle: idle::IdleRuntime::from_environment(),
@@ -1020,11 +1020,14 @@ pub async fn prepare_with_agent_conversation_runtimes(
         },
         descriptor_target,
         starting,
+        start,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     fn descriptor(

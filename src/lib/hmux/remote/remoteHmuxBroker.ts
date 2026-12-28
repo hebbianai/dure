@@ -65,6 +65,8 @@ export interface RemoteHmuxCatalogReceiptV1 {
 	schemaVersion: typeof REMOTE_HMUX_BROKER_SCHEMA_VERSION;
 	hostId: string;
 	sessions: RemoteHmuxCatalogSessionV1[];
+	/** An exact read found this standalone session's current or archived exit record. */
+	endedStandalone?: { sessionId: string; workspaceId: string };
 }
 
 interface RemoteHmuxCommandInterceptV1 {
@@ -128,6 +130,8 @@ export interface RemoteHmuxManagedCreateReceiptV1 {
 	bridgeNonce: string;
 	outcome: "created" | "reused";
 	initialPromptAccepted?: boolean;
+	/** The server's Hmux was too old to say what the conversation ran on. */
+	settingsNotKept?: true;
 	session: RemoteHmuxCatalogSessionV1 & {
 		sessionClass: "managed";
 	};
@@ -178,6 +182,8 @@ export interface RemoteHmuxManagedRehostReceiptV1 {
 	conversationId: string | null;
 	launchReference?: string;
 	replayed: boolean;
+	/** As on a create's receipt. */
+	settingsNotKept?: true;
 	sourceStopReceipt: {
 		stopId: string;
 		sessionId: string;
@@ -383,6 +389,13 @@ export function planRemoteHmuxCatalogTarget(
 	};
 }
 
+function isSessionKey(value: unknown): boolean {
+	if (!value || typeof value !== "object") return false;
+	const key = value as Record<string, unknown>;
+	return safeOpaqueId(key.sessionId) && safeOpaqueId(key.workspaceId) &&
+		hasOnlyKeys(key, ["sessionId", "workspaceId"]);
+}
+
 export function isRemoteHmuxCatalogReceiptV1(
 	value: unknown,
 	expectedHostId?: string,
@@ -396,7 +409,10 @@ export function isRemoteHmuxCatalogReceiptV1(
 		Array.isArray(receipt.sessions) &&
 		receipt.sessions.length <= 1_024 &&
 		receipt.sessions.every(isRemoteHmuxCatalogSessionV1) &&
-		hasOnlyKeys(receipt, ["schemaVersion", "hostId", "sessions"])
+		(receipt.endedStandalone === undefined ||
+			(isSessionKey(receipt.endedStandalone) &&
+				receipt.sessions.length === 0)) &&
+		hasOnlyKeys(receipt, ["schemaVersion", "hostId", "sessions", "endedStandalone"])
 	);
 }
 
@@ -500,6 +516,8 @@ function parseRemoteHmuxManagedCreateReceiptV1(
 			(receipt.outcome === "created" || receipt.outcome === "reused") &&
 			(receipt.initialPromptAccepted === undefined ||
 				typeof receipt.initialPromptAccepted === "boolean") &&
+			(receipt.settingsNotKept === undefined ||
+				receipt.settingsNotKept === true) &&
 			(state === "advanced"
 				? session.sessionId !== expected.sessionId
 				: session.sessionId === expected.sessionId) &&
@@ -517,6 +535,7 @@ function parseRemoteHmuxManagedCreateReceiptV1(
 		...(receipt.initialPromptAccepted === true
 			? { initialPromptAccepted: true }
 			: {}),
+		...(receipt.settingsNotKept === true ? { settingsNotKept: true } : {}),
 		session,
 	};
 }
@@ -617,6 +636,8 @@ export function isRemoteHmuxManagedRehostReceiptV1(
 		(receipt.launchReference === undefined ||
 			safeOpaqueId(receipt.launchReference)) &&
 		typeof receipt.replayed === "boolean" &&
+		(receipt.settingsNotKept === undefined ||
+			receipt.settingsNotKept === true) &&
 		source.stopId === `managed_rehost_stop_${expected.operationId}` &&
 		source.sessionId === expected.sourceSessionId &&
 		source.workspaceId === expected.sourceWorkspaceId &&
@@ -646,6 +667,7 @@ export function isRemoteHmuxManagedRehostReceiptV1(
 			"conversationId",
 			"launchReference",
 			"replayed",
+			"settingsNotKept",
 			"sourceStopReceipt",
 			"replacement",
 		])
@@ -685,7 +707,17 @@ export function selectRemoteHmuxSession(
 			session.sessionId === expected.sessionId &&
 			session.workspaceId === expected.workspaceId,
 	);
+	const exited = () => new HmuxStructuredTerminalAttachError({
+		code: "hmux_session_exited",
+		message: "remote_hmux_session_exited",
+		retryDirective: "never",
+	});
 	if (matches.length !== 1) {
+		if (
+			expected.sessionClass === "standalone" &&
+			receipt.endedStandalone?.sessionId === expected.sessionId &&
+			receipt.endedStandalone.workspaceId === expected.workspaceId
+		) throw exited();
 		throw new Error(
 			matches.length === 0
 				? "remote_hmux_session_not_found"
@@ -693,23 +725,17 @@ export function selectRemoteHmuxSession(
 		);
 	}
 	const session = matches[0];
-	if (session.lifecycle !== "ready") {
-		const message = "remote_hmux_session_exited";
-		// An Agent's pane goes to its ended state by this code, as it does for a
-		// session here, and offers a new start: attaching again can't work (#4032).
-		throw session.sessionClass === "managed"
-			? new HmuxStructuredTerminalAttachError({
-					code: "hmux_session_exited",
-					message,
-					retryDirective: "never",
-				})
-			: new Error(message);
-	}
 	if (
 		expected.sessionClass !== undefined &&
 		session.sessionClass !== expected.sessionClass
 	) {
 		throw new Error("remote_hmux_session_class_mismatch");
+	}
+	if (session.lifecycle === "exited") {
+		if (session.sessionClass === "managed" || expected.sessionClass === "standalone") {
+			throw exited();
+		}
+		throw new Error("remote_hmux_session_exited");
 	}
 	return session;
 }

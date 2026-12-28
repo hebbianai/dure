@@ -121,6 +121,11 @@ impl AgentPromptAdmissionSignal {
         self.changed.notify_all();
     }
 
+    #[cfg(test)]
+    pub(crate) fn revision(&self) -> u64 {
+        self.state.lock().unwrap().revision
+    }
+
     /// Counts a write to `target` in the Host while the returned guard
     /// lives, when it is a fresh brief; see `FreshPromptWrite`. A Host that
     /// cannot count it refuses the write itself, under its own checks.

@@ -161,7 +161,7 @@ describe("explicit goal commands", () => {
       "agent_goal_interaction_profile_unsupported",
       "terminal",
       "native_cli",
-      /^agent_goal_interaction_profile_unsupported: native_cli \(terminal\): This agent runs a native CLI .* retrying cannot succeed\.$/u,
+      /^agent_goal_interaction_profile_unsupported: native_cli \(terminal\): This agent runs in a terminal \(native CLI\), and Dure goals go on only in Chat .* mark it complete or paused with agent_goal_put\. To continue an active goal, a person can switch this agent back to Chat; do not switch it yourself .* retrying cannot succeed\.$/u,
     ],
     [
       "agent_goal_conversation_not_found",

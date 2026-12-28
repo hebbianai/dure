@@ -35,10 +35,7 @@ pub(super) async fn dispatch(
             boxed_operation(|| agent_runtime_transition_apply::project_move::apply(state, body))
                 .await
         }
-        "agent_runtime.native.read"
-        | "agent_runtime.native.input"
-        | "agent_runtime.native.answer"
-        | "agent_runtime.native.answer_question" => {
+        operation if agent_runtime_native_io::takes(operation) => {
             boxed_operation(|| agent_runtime_native_io::dispatch(state, request)).await
         }
         "agent_runtime.idle.inspect" => {
@@ -53,8 +50,17 @@ pub(super) async fn dispatch(
         agent_runtime_resting::OPERATION => {
             Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
         }
+        agent_compaction::handover::OPERATION => {
+            boxed_operation(|| agent_compaction::handover::ask(state, &request.body)).await
+        }
+        agent_compaction::OPERATION => {
+            boxed_operation(|| agent_compaction::read(state, &request.body)).await
+        }
         agent_turn_model::OPERATION => {
             Ok(boxed_operation(|| agent_turn_model::list(state, &request.body)).await?)
+        }
+        pull_requests::follow::GET | pull_requests::follow::SET => {
+            boxed_operation(|| pull_requests::follow::dispatch(state, request)).await
         }
         agent_keep_awake::GET_OPERATION => {
             boxed_operation(|| agent_keep_awake::get(state, &request.body)).await
@@ -127,6 +133,15 @@ pub(super) async fn dispatch(
             serde_json::to_value(observation)
                 .map_err(|_| "agent_runtime_projection_inspect_response_invalid".into())
         }
+        "agent_runtime.at_rest.inspect" => {
+            let body: agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_runtime_projection_inspect_request_invalid".to_string())?;
+            Ok(
+                boxed_operation(|| agent_runtime_transition_apply::at_rest_holding(state, body))
+                    .await?,
+            )
+        }
         "agent_runtime.conversation_account.inspect" => {
             let body: ConversationAccountInspectBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {
@@ -179,25 +194,53 @@ pub(super) async fn dispatch(
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
         "agent_runtime.stop" | "agent_runtime.remove" => {
-            let body: agent_runtime_close_apply::AgentRuntimeStopBodyV1 =
-                serde_json::from_value(request.body.clone()).map_err(|_| {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct AgentRuntimeStopRequestV1 {
+                schema_version: u16,
+                agent_id: dure_app::AgentIdV1,
+                #[serde(default)]
+                caller: Option<crate::caller_agent_claim::CallerAgentClaimV1>,
+                #[serde(default)]
+                caller_client: Option<dure_app::AgentSpawnParentClientV1>,
+            }
+            let incoming: AgentRuntimeStopRequestV1 = serde_json::from_value(request.body.clone())
+                .map_err(|_| {
                     BackendDispatchError::terminal("agent_runtime_stop_request_invalid")
                 })?;
+            let body = agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: incoming.schema_version,
+                agent_id: incoming.agent_id,
+            };
             if request.operation == "agent_runtime.remove" {
                 boxed_operation(|| {
-                    agent_runtime_remove_apply::apply(state, &request.request_id, body)
+                    agent_runtime_remove_apply::apply_by(
+                        state,
+                        &request.request_id,
+                        body,
+                        incoming.caller,
+                        incoming.caller_client,
+                    )
                 })
                 .await
             } else {
                 boxed_operation(|| {
-                    agent_runtime_close_apply::apply(state, &request.request_id, body)
+                    agent_runtime_close_apply::apply_by(
+                        state,
+                        &request.request_id,
+                        body,
+                        incoming.caller,
+                        incoming.caller_client,
+                    )
                 })
                 .await
             }
         }
         "agent_runtime.hibernate" => {
-            let body = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_runtime_hibernate_request_invalid".to_string())?;
+            let body: agent_runtime_transition_apply::deferred::HibernateBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_runtime_hibernate_request_invalid".to_string())?;
+            let asked = body.clone();
             let observation = boxed_operation(|| {
                 agent_runtime_transition_apply::deferred::hibernate(
                     state,
@@ -206,18 +249,47 @@ pub(super) async fn dispatch(
                 )
             })
             .await?;
-            serde_json::to_value(observation)
-                .map_err(|_| "agent_runtime_hibernate_response_invalid".into())
+            let mut answer = serde_json::to_value(observation)
+                .map_err(|_| "agent_runtime_hibernate_response_invalid")?;
+            // Only for a request that carried `stopProcesses`: no other client
+            // is answered a field it doesn't know.
+            let agreed = agent_runtime_transition_apply::deferred::after_agreed(
+                state,
+                &request.request_id,
+                &asked,
+            )
+            .await;
+            if let Some(agreed) = agreed {
+                answer["agreedProcesses"] = serde_json::to_value(agreed)
+                    .map_err(|_| "agent_runtime_hibernate_response_invalid")?;
+            }
+            Ok(answer)
         }
         "agent_runtime.wake" => {
             let body = serde_json::from_value(request.body.clone())
                 .map_err(|_| "agent_runtime_wake_request_invalid".to_string())?;
-            let observation = boxed_operation(|| {
-                agent_runtime_transition_apply::deferred::wake(state, &request.request_id, body)
-            })
-            .await?;
-            serde_json::to_value(observation)
-                .map_err(|_| "agent_runtime_wake_response_invalid".into())
+            use agent_runtime_transition_apply::deferred::{wake, wake_reporting};
+            let mut prompt = crate::first_prompt::FirstPrompt::NotSaid;
+            let observation = if request.asks_first_prompt() {
+                boxed_operation(|| {
+                    wake_reporting(state, &request.request_id, body, Some(&mut prompt))
+                })
+                .await
+                .map_err(|mut error| {
+                    if error.code == "agent_runtime_wake_without_inbox" {
+                        error.code = "agent_runtime_wake_first_prompt_only".into();
+                    }
+                    error
+                })?
+            } else {
+                boxed_operation(|| wake(state, &request.request_id, body)).await?
+            };
+            let mut result = serde_json::to_value(observation)
+                .map_err(|_| "agent_runtime_wake_response_invalid")?;
+            if let Some(answer) = prompt.wire() {
+                result["firstPrompt"] = answer;
+            }
+            Ok(result)
         }
         _ => Err("backend_operation_unavailable".into()),
     }

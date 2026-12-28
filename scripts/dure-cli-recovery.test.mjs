@@ -62,21 +62,50 @@ test("continuing after a reset is sent only when on and requires its capability"
     "[]", "--expected-revision", "0", "--continue-after-reset", "yes"]));
 });
 
-test("recovery groups are sent only when named and require the boundary capability", async () => {
+test("recovery groups are sent only when named, require the boundary capability, and warn about unlisted accounts", async () => {
   const requests = [];
+  const warnings = [];
   const f = fixture(async (_, request) => {
     requests.push(request);
     return { result: { schemaVersion: 1, policy: { revision: 1 } } };
   });
+  const options = { ...f.options, warn: (line) => warnings.push(line) };
   const groups = [{ name: "Both jobs", accounts: ["team", "default"] }];
   for (const named of [JSON.stringify(groups), "[]"]) {
     assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
-      "--expected-revision", "0", "--groups", named], f.options), true);
+      "--expected-revision", "0", "--groups", named], options), true);
   }
   assert.deepEqual(requests.map(({ body, requiredCapabilities }) => [body.groups, requiredCapabilities]), [
     [groups, ["account_recovery.v1", "account_recovery.boundary.v1"]],
     [undefined, ["account_recovery.v1"]],
   ]);
+  // `team` is not on `--accounts`, so put warns; `default` is excluded.
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes("team") && warnings[0].includes("Both jobs"));
+  assert.ok(!warnings[0].includes("default"));
+  assert.deepEqual(f.output[0].warnings, [warnings[0].replace(/^Warning: /, "")]);
+  assert.equal(f.output[1].warnings, undefined);
+
+  // When every non-default grouped account is on `--accounts`, no warning is emitted.
+  warnings.length = 0;
+  const listed = JSON.stringify([{ profile: claudeProfile("team", "credential-v2-team"), name: "Team" }]);
+  assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", listed,
+    "--expected-revision", "1", "--groups", JSON.stringify(groups)], options), true);
+  assert.deepEqual(warnings, []);
+
+  // When a backend reports `warnings: []` (for example after matching a login
+  // alias), the CLI trusts it and does not emit a false raw-ID warning.
+  const aliasWarnings = [];
+  const aliasFixture = fixture(async () => ({
+    result: { schemaVersion: 1, policy: { revision: 2 }, warnings: [] },
+  }));
+  assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
+    "--expected-revision", "1", "--groups", JSON.stringify(groups)], {
+    ...aliasFixture.options, warn: (line) => aliasWarnings.push(line),
+  }), true);
+  assert.deepEqual(aliasWarnings, []);
+  assert.equal(aliasFixture.output[0].warnings, undefined);
+
   assert.throws(() => parseRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
     "--expected-revision", "0", "--groups", "{}"]));
 });
@@ -201,6 +230,15 @@ test("policy edits require an explicit revision, setting and account pool", () =
 });
 
 const NOW = Date.UTC(2026, 9, 29, 12, 0, 0);
+function signedOutClock(sinceMs, nowMs = NOW) {
+  const at = new Date(sinceMs);
+  const now = new Date(nowMs);
+  const sameDay = at.getFullYear() === now.getFullYear() &&
+    at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  return new Intl.DateTimeFormat("en-US", sameDay
+    ? { hour: "numeric", minute: "2-digit" }
+    : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
+}
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -639,7 +677,62 @@ test("a login an agent found signed out reads as signed out on any backend", asy
   }
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
-  assert.match(human.output.join("\n"), /acc-work-a {2}name unknown {2}signed out · usage unknown/);
+  const signedOutTime = signedOutClock(NOW - HOUR);
+  assert.match(
+    human.output.join("\n"),
+    new RegExp(
+      `acc-work-a {2}name unknown {2}signed out since ${signedOutTime.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n {14}Claude Code refused the sign-in`,
+    ),
+  );
+  const jsonAccount = JSON.parse(
+    (await (async () => {
+      const cmd = accountsCommand({ result, kind: "ssh", home, environment, args: ["--json"] });
+      assert.equal(await cmd.run(), true);
+      return cmd.output[0];
+    })()),
+  ).registeredAccounts[0];
+  assert.deepEqual(jsonAccount.signedOut, { sinceMs: NOW - HOUR, lastSeen: "login_refused" });
+});
+
+test("accounts list says when a sign-in ends once within a week and exposes loginExpiresAtMs in json", async () => {
+  const soon = NOW + 3 * DAY;
+  const far = NOW + 10 * DAY;
+  const soonDate = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" }).format(new Date(soon));
+  const { home, environment } = localAccountsFixture({
+    profiles: { "claude-soon": "credential-v2-soon", "claude-far": "credential-v2-far" },
+  });
+  const result = {
+    schemaVersion: 1,
+    policy: null,
+    signedOut: [],
+    profiles: [
+      claudeProfile("acc-soon", "credential-v2-soon"),
+      claudeProfile("acc-far", "credential-v2-far"),
+    ],
+    logins: [
+      { credentialGeneration: "credential-v2-soon", signedIn: true, loginExpiresAtMs: soon, usage: null },
+      { credentialGeneration: "credential-v2-far", signedIn: true, loginExpiresAtMs: far, usage: null },
+    ],
+  };
+  const human = accountsCommand({ result, kind: "local", home, environment });
+  assert.equal(await human.run(), true);
+  const text = human.output.join("\n");
+  assert.match(text, new RegExp(`acc-soon\\s+claude-soon\\s+sign-in ends ${soonDate} · usage unknown`));
+  assert.match(text, /acc-far\s+claude-far\s+usage unknown/);
+  assert.doesNotMatch(text, /acc-far.*sign-in ends/);
+
+  const jsonCmd = accountsCommand({ result, kind: "local", home, environment, args: ["--json"] });
+  assert.equal(await jsonCmd.run(), true);
+  assert.deepEqual(
+    JSON.parse(jsonCmd.output[0]).registeredAccounts.map(({ referenceId, loginExpiresAtMs }) => ({
+      referenceId,
+      loginExpiresAtMs,
+    })),
+    [
+      { referenceId: "acc-soon", loginExpiresAtMs: soon },
+      { referenceId: "acc-far", loginExpiresAtMs: far },
+    ],
+  );
 });
 
 test("unreadable or ambiguous markers and malformed observations leave the name or usage unknown", async () => {
@@ -757,7 +850,7 @@ test("the login the backend serves is presented as the control plane's test tabl
   assert.equal((await run([])).split("\n")[1], `  acc-work  name unknown  signed out · ${usage}`);
   const bounded = (await run([], [LOGIN_OBSERVATION_CAPABILITY, RECOVERY_BOUNDARY_CAPABILITY])).split("\n");
   assert.equal(bounded[1], `  acc-work  name unknown  signed out · organization Example Team (claude_team) · ${usage}`);
-  assert.ok(bounded.some((line) => line.startsWith("Automatic recovery moves an agent only to an account of its own organization")));
+  assert.ok(bounded.some((line) => line.startsWith("Automatic recovery moves an agent only within a recovery group")));
   assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].organization,
     { id: "org-work", name: "Example Team", plan: "claude_team", kind: "company" });
   assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].usage, {
@@ -833,13 +926,15 @@ test("codex usage explains a full weekly window that keeps working and a failed 
     assert.equal(await command.run(), true);
     return command.output.join("\n");
   };
-  assert.deepEqual((await run([])).split("\n").slice(1, 9), [
+  assert.deepEqual((await run([])).split("\n").slice(1, 11), [
     "  acc-full        codex-full        weekly 100% (resets in 4d 14h) · credits 40,147.94 · usage resets 2 · observed 3m ago",
     "  acc-fresh       codex-fresh       weekly 1% (resets in 6d 23h) · observed 3m ago",
-    "  acc-signed-out  codex-signed-out  signed out · usage unknown · check failed 2m ago (not signed in)",
+    `  acc-signed-out  codex-signed-out  signed out since ${signedOutClock(NOW - 2 * MINUTE)}`,
+    "                  No sign-in is stored for it",
     "  acc-failing     codex-failing     weekly 0% (resets in 4d) · unlimited credits · usage resets 1 · observed 3d ago · " +
       "check failed 2m ago (codex_usage_unavailable)",
-    "  acc-expired     codex-expired     signed out · usage unknown · observed 9d ago · check failed 6m ago (login expired)",
+    `  acc-expired     codex-expired     signed out since ${signedOutClock(NOW - 6 * MINUTE)} · observed 9d ago`,
+    "                  The sign-in expired",
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     "  CODEX_HOME=~/.dure/accounts/codex-signed-out dure accounts login codex",
     "  CODEX_HOME=~/.dure/accounts/codex-expired dure accounts login codex",

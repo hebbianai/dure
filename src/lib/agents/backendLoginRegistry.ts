@@ -6,6 +6,7 @@ import {
 	type RecoverySettingsSnapshot,
 } from "@/lib/ipc/dureAccountRecovery";
 import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
+import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import type { Provider } from "@/types";
 
 /**
@@ -20,12 +21,12 @@ import type { Provider } from "@/types";
 export type BackendLoginRegistry = Pick<
 	RecoverySettingsSnapshot,
 	"profiles" | "policy" | "logins" | "names"
->;
+> & Partial<Pick<RecoverySettingsSnapshot, "agentRan">>;
 
 interface Entry {
 	readonly readAtMs?: number;
 	readonly authority?: DureBackendRouteAuthorityV1;
-	readonly registry?: BackendLoginRegistry;
+	readonly registry?: RecoverySettingsSnapshot;
 	readonly loading: boolean;
 	readonly failed: boolean;
 	/** The read out now asks the backend to observe its logins. */
@@ -82,6 +83,12 @@ function patch(key: string, next: Partial<Entry>) {
 	}));
 }
 
+/** Publish a successful edit only to the registry it was made against. */
+export function publishRecoverySettings(provider: Provider, snapshot: RecoverySettingsSnapshot, next: RecoverySettingsSnapshot) {
+	const key = entryKey({ profileId: snapshot.routeAuthority.profileId, provider });
+	if (useEntries.getState()[key]?.registry === snapshot) patch(key, { registry: next });
+}
+
 /** Reads one backend's logins into its entry; a read already out for the
  * same entry and kind is shared. */
 function readBackendLogins(place: Place, observe: boolean): Promise<void> {
@@ -101,12 +108,7 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 				patch(key, {
 					readAtMs,
 					authority: snapshot.routeAuthority,
-					registry: {
-						profiles: snapshot.profiles,
-						policy: snapshot.policy,
-						logins: snapshot.logins,
-						names: snapshot.names,
-					},
+					registry: snapshot,
 					loading: false,
 					observing: false,
 				});
@@ -128,7 +130,8 @@ export async function refreshBackendLogins(
 	provider: Provider,
 ): Promise<void> {
 	const place = { profileId, provider };
-	await inFlight.get(`${entryKey(place)}\u0000true`);
+	const active = inFlight.get(`${entryKey(place)}\u0000true`);
+	if (active) await active;
 	await readBackendLogins(place, true);
 }
 
@@ -175,10 +178,12 @@ export function useBackendLogins(
 		if (place) void readBackendLogins(place, open && observe);
 	}, [key, open, observe]);
 	const known = entry?.registry !== undefined;
+	const failed = !known && (entry?.failed ?? false);
+	const starting = useReadAtBackendStart(profileId, failed, retry);
 	return {
 		registry: entry?.registry,
-		loading: !!key && !known && (entry?.loading ?? true),
-		failed: !known && (entry?.failed ?? false),
+		loading: !!key && !known && (starting || (entry?.loading ?? true)),
+		failed: failed && !starting,
 		observing: known && (entry?.observing ?? false),
 		retry,
 	};
@@ -189,8 +194,9 @@ export function useBackendLogins(
  * hover card; #3901): what the window last read, and one read of its own
  * where nothing has asked this backend for the provider yet. That read is
  * the one every reader shares and is never observed. A read that failed is
- * not asked again from here, so the name stays as it was; a menu that opens
- * asks again. Nothing is read without a profile and a provider.
+ * not asked again from here, so the name stays as it was, except once this
+ * computer's backend is up that wasn't yet (#4418); a menu that opens asks
+ * again. Nothing is read without a profile and a provider.
  */
 export function useBackendLoginNames(
 	profileId: string | undefined,
@@ -201,6 +207,10 @@ export function useBackendLoginNames(
 	const registry = useEntries((entries) =>
 		key ? entries[key]?.registry : undefined,
 	);
+	const failed = useEntries((entries) => !!key && !entries[key]?.registry && entries[key]?.failed === true);
+	useReadAtBackendStart(profileId, failed, () => {
+		if (place) void readBackendLogins(place, false);
+	});
 	useEffect(() => {
 		if (!place || !key) return;
 		// An entry is there from the first read on, also while it is out and
@@ -221,12 +231,10 @@ export function useBackendLoginRegistries(
 	profileId: string,
 	providers: readonly Provider[],
 	{ open, observe }: { open: boolean; observe: boolean },
-): ReadonlyMap<Provider, BackendLoginRegistry> {
+) {
 	const keys = providers.map((provider) => entryKey({ profileId, provider }));
 	const named = keys.join("\u0001");
-	const registries = useEntries(
-		useShallow((entries) => keys.map((key) => entries[key]?.registry)),
-	);
+	const entries = useEntries(useShallow((all) => keys.map((key) => all[key])));
 	useEffect(() => {
 		for (const provider of providers) {
 			const place = { profileId, provider };
@@ -235,15 +243,51 @@ export function useBackendLoginRegistries(
 		}
 		// The providers are in `named`.
 	}, [named, open, observe]);
-	return useMemo(
-		() =>
-			new Map(
-				providers.flatMap((provider, index) => {
-					const registry = registries[index];
-					return registry ? [[provider, registry] as const] : [];
-				}),
-			),
-		// The providers are in `named`.
-		[named, registries],
-	);
+	return useMemo(() => {
+		const registries = new Map<Provider, RecoverySettingsSnapshot>();
+		const failed = new Set<Provider>();
+		const loading = new Set<Provider>();
+		providers.forEach((provider, index) => {
+			const entry = entries[index];
+			if (entry?.registry) registries.set(provider, entry.registry);
+			if (entry?.failed) failed.add(provider);
+			if (!entry || entry.loading) loading.add(provider);
+		});
+		return { registries, failed, loading };
+	}, [named, entries]);
+}
+
+/** Every backend snapshot this window currently holds for `providers` (selected
+ * route per backend profile), so proactive notices read the single registry
+ * owner instead of keeping a second copy. */
+export function useBackendLoginSnapshotsForProviders(
+	providers: readonly Provider[],
+): ReadonlyArray<{
+	readonly profileId: string;
+	readonly provider: Provider;
+	readonly snapshot: RecoverySettingsSnapshot;
+}> {
+	const entries = useEntries();
+	const providerKey = providers.join("\u0001");
+	return useMemo(() => {
+		const wanted = new Set<string>(providers);
+		const results: Array<{
+			readonly profileId: string;
+			readonly provider: Provider;
+			readonly snapshot: RecoverySettingsSnapshot;
+		}> = [];
+		for (const [key, entry] of Object.entries(entries)) {
+			if (!entry.registry) continue;
+			const parts = key.split("\u0000");
+			if (parts.length !== 3 || parts[2] !== "") continue;
+			const [profileId, provider] = parts;
+			if (!profileId || !wanted.has(provider)) continue;
+			results.push({
+				profileId,
+				provider: provider as Provider,
+				snapshot: entry.registry,
+			});
+		}
+		return results;
+	}, [entries, providerKey]);
 }

@@ -4,6 +4,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -131,4 +132,24 @@ it("keeps the words that no conversation holds, and never sends them twice", asy
 	expectKept("Look at the cache");
 	expect(screen.getByText(t("work.new.promptUncertain"))).toBeTruthy();
 	expect(backend.start).toHaveBeenCalledOnce();
+});
+
+it("checks a kept start again by itself once this computer's backend is up (#4418)", async () => {
+	const tell = (start: "starting" | "failed" | "up" | null) =>
+		act(async () => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } }));
+	backend.start.mockRejectedValueOnce(new Error("Response lost"));
+	await send("Look at the cache");
+	cleanup();
+	useWorkNewStore.setState({ attempt: null });
+	useComposerDrafts.setState({ drafts: new Map() });
+	backend.status.mockRejectedValue(new Error("not started yet"));
+	await tell("starting");
+	await act(async () => void render(<WorkNewComposer />));
+	expect(screen.queryByText("not started yet")).toBeNull();
+	await tell("failed");
+	expect(screen.getByText("not started yet")).toBeTruthy();
+	backend.status.mockResolvedValue(uncertain(held));
+	await tell("up");
+	await tell(null);
+	expectFree();
 });

@@ -795,9 +795,11 @@ describe("TranscriptContents", () => {
 			}),
 		);
 		value.finalCursor = { epoch: "timeline-1", sequence: 6 };
-		const view = render(
-			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		value.latestFailure = { itemId: "turn-failed", createdAtMs: 6, reason: "provider_error", userInput: null };
+		const transcript = () => (
+			<TranscriptContents page={{ ...value }} loadingOlder={false} onLoadOlder={async () => {}} />
 		);
+		const view = render(transcript());
 
 		const footer = view.container.querySelector<HTMLElement>("[data-agent-turn-footer]");
 		const [sentence, detail] = Array.from(footer?.children ?? []);
@@ -807,6 +809,38 @@ describe("TranscriptContents", () => {
 		expect(detail?.hasAttribute("data-selectable")).toBe(true);
 		// The words are the failure's, not an alert of their own above it.
 		expect(view.getAllByText(words)).toHaveLength(1);
+
+		// A failure the conversation went on after is no error any more (#4529).
+		value.latestFailure = null;
+		view.rerender(transcript());
+		expect(view.getByText(t("agents.chat.turnFailure.requestRejected")).classList).not.toContain(
+			"text-destructive",
+		);
+	});
+
+	it.each([
+		["usage_limit", "agents.chat.turnFailure.usageLimit", "text-status-warn"],
+		["provider_error", "agents.chat.turnFailure.providerError", "text-destructive"],
+	] as const)("draws a page that begins at a %s in that failure's colour", (detail, copy, colour) => {
+		const value = page();
+		value.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 6 },
+				item: {
+					itemId: "turn-failed",
+					turnId: null,
+					clientMessageId: "m1",
+					providerMessageId: null,
+					body: { type: "lifecycle", state: "turn_failed", detail },
+					createdAtMs: 6,
+				},
+			},
+		];
+		value.finalCursor = { epoch: "timeline-1", sequence: 6 };
+		const view = render(
+			<TranscriptContents page={value} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+		expect(view.getByText(t(copy)).classList).toContain(colour);
 	});
 
 	it("draws a message Dure queued again once, and the turn that was cut as one quiet line", () => {

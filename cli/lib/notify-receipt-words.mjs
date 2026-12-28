@@ -5,6 +5,7 @@
  */
 import { formatDuration } from "./hub-run-records.mjs";
 import { notAskedWords } from "./notify-ask.mjs";
+import { notReplacedWords, versionLines } from "./notify-replaces.mjs";
 
 /** Why an agent's message was not kept, as `notKept` says it. */
 const NOT_KEPT = {
@@ -37,6 +38,7 @@ const HOST_SAYS = {
   no_app: "no Dure app is connected to this host",
   computer_limit: "this computer's notification limits held it back",
   not_kept: "a notification would show only part of it",
+  replaces: "it replaces a message the person has not written after",
 };
 
 /** Why neither part alerts while the person has these notifications off in
@@ -63,6 +65,7 @@ const PHONE = {
       rate_limited: APP_SAYS.rate_limited,
       computer_limit: HOST_SAYS.computer_limit,
       not_kept: HOST_SAYS.not_kept,
+      replaces: HOST_SAYS.replaces,
       off: TURNED_OFF,
       no_phone: "no phone paired with this host gets messages",
       no_push_service: "this host has no push service it can use",
@@ -127,15 +130,18 @@ function otherPhonesMayAlert(receipt, appHere) {
 }
 
 /** One line for whoever reads the terminal. `appHere`: whether a Dure app
- *  runs on this host. */
-export function describeNotifyReceipt(receipt, { ask, appHere } = {}) {
+ *  runs on this host. `files`: the paths the message carries, as given, and
+ *  `replaces` the message it was to replace. */
+export function describeNotifyReceipt(receipt, { ask, files = [], replaces, appHere } = {}) {
   const notAsked = receipt.notKept === "refused" ? notAskedWords(receipt.refusal) : undefined;
   if (notAsked) return `Not asked: ${notAsked} Nothing was shown.`;
+  const notReplaced = receipt.notKept === "refused" ? notReplacedWords(receipt.refusal, replaces) : undefined;
+  if (notReplaced) return `Not sent: ${notReplaced} Nothing was shown.`;
   const said = describeKeptReceipt(receipt, appHere);
   const seq = receipt.kept?.seq;
   return ask && Number.isSafeInteger(seq)
     ? `${said}\nThe question is message ${seq}; dure notify --withdraw ${seq} withdraws it.`
-    : said;
+    : [said, ...versionLines(receipt.kept, files)].join("\n");
 }
 
 function describeKeptReceipt(receipt, appHere) {
@@ -150,7 +156,7 @@ function describeKeptReceipt(receipt, appHere) {
     : "a command";
   if (receipt.progress) {
     if (receipt.kept) {
-      return `Kept quiet progress for the person from ${sender} (no desktop or phone alert; your final answer will still return automatically).`;
+      return `Kept quiet progress for the person from ${sender} (no desktop or phone alert). It is not your answer: the person still waits for that.`;
     }
     return notKept
       ? `Progress not kept from ${sender}: ${notKept}.`

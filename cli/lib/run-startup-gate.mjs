@@ -3,8 +3,10 @@
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
 import { ownLoginWords, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { firstSetupLogin } from "./contracts/account-preparation-check.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
+const FIRST_SETUP_OPEN = "antigravity_first_setup_open";
 const STARTUP_GATES = ["workspace_trust", "login", "code_mode", "hook_review"];
 
 /** The gate a prompt delivery that stopped at one names. */
@@ -26,8 +28,16 @@ const GATE_QUESTIONS = {
   terminal: "Something in the agent's terminal needs a person.",
 };
 
+/** What a receipt that stopped at the start can say of its agent: it tells how
+ * the start went, and the agent may have gone on or ended since. */
+const STARTED_NOT_WORKING = "The agent was started, but was not working yet.";
+const PROMPT_HELD = "agent_spawn_prompt_held";
+
+/** Whether the Host holds the Run's prompt for a reason the receipt doesn't name. */
+export const holdsPrompt = (receipt) => receipt?.state !== "succeeded" && receipt?.recovery?.error_code === PROMPT_HELD;
+
 /** The evidence of the Run's runtime launch. */
-const launchEvidence = (receipt) => Array.isArray(receipt?.completed)
+export const launchEvidence = (receipt) => Array.isArray(receipt?.completed)
   ? receipt.completed.find((stage) => stage?.stage === "runtime_launch")?.evidence : undefined;
 
 /** The gate a prompt delivery's failure code names, or null. */
@@ -95,18 +105,33 @@ function taskPastGate(receipt, gate) {
 }
 
 /** What `dure run` says about a Run whose prompt delivery stopped at a
- * first-run gate: that only a person answers it, how to show them the agent's
- * waiting terminal, unless its pane is open in the app, and what becomes of
- * the task then. Null for any other Run. */
-export function startupGateGuidance({ receipt, source }, presentation = null) {
+ * first-run gate: that its agent was started, that only a person answers the
+ * gate, how to show them the agent's waiting terminal, unless its pane is open
+ * in the app, and what becomes of the task then. Of a prompt the Host holds it
+ * says only what becomes of it: `startWait`, where there is one, says that the
+ * agent runs and what it waits on. Null for any other Run. */
+export function startupGateGuidance({ receipt, source, startWait }, presentation = null) {
+  if (receipt?.state === "prompt_delivery_uncertain" && receipt.recovery?.error_code === FIRST_SETUP_OPEN) {
+    const { agentId, request } = receipt.plan;
+    const session = launchEvidence(receipt)?.session;
+    const show = waitingTerminalCommands({ agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
+      backendProfileId: source?.profileId });
+    const login = firstSetupLogin({ detail: receipt.recovery.error_detail }) ?? request.executionProfile?.reference_id ?? "the default account";
+    return "Antigravity's first setup is still open for " + login + "." +
+      " Answer its questions in the agent's terminal (" + show + ") and do not send the task again.";
+  }
+  if (holdsPrompt(receipt)) {
+    const held = "Dure holds the task and types it once the agent takes one: do not send the task again.";
+    return startWait ? held : `${STARTED_NOT_WORKING} ${held}`;
+  }
   // The gate the delivery's failure names: a gate the launch recorded may have
   // been answered since, before the delivery stopped for another reason.
   const gate = receipt?.state === "succeeded" ? null : gateNamedBy(receipt?.recovery?.error_code);
   const task = gate && taskPastGate(receipt, gate);
   if (!task) return null;
   const session = launchEvidence(receipt)?.session;
-  return [gateGuidance({ gate, agentId: receipt.plan.agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
-    backendProfileId: source?.profileId }, presentation), task].join("\n");
+  return [`${STARTED_NOT_WORKING} ${gateGuidance({ gate, agentId: receipt.plan.agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
+    backendProfileId: source?.profileId }, presentation)}`, task].join("\n");
 }
 
 /** What an agent stopped at `gate` shows a person, and how to show it to them. */
@@ -117,15 +142,31 @@ export function gateGuidance({ gate, ...agent }, presentation = null) {
   return `${GATE_QUESTIONS[gate]} ${where}`;
 }
 
-const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust";
+const WAITING_FOR_FOLDER_TRUST = "agent_spawn_waiting_for_folder_trust";
+
+const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === WAITING_FOR_FOLDER_TRUST;
+
+/** Whether a stage's failure code says that the start waits for an answer only a person gives. */
+export const waitsForPerson = (code) => code === WAITING_FOR_FOLDER_TRUST || code === FIRST_SETUP_OPEN || gateNamedBy(code) !== null;
+
+/** One sentence that holds wherever the Run is: its receipt doesn't say
+ * whether that is a server. A phone hears of either from the app. */
+const WHERE_ANSWERED = "They answer in the main window of their Dure app, for a server in the app on the computer that " +
+  "added it, once that app is connected, or on the phone paired with that computer.";
+
+/** Whether a Run that has not succeeded was made all the same and only waits:
+ * its agent stands at a first-run gate, its Host holds the prompt until the
+ * agent takes one, or Dure asks the person about its folder before the start. */
+export const startWaits = (receipt) => holdsPrompt(receipt) ||
+  receipt?.state !== "succeeded" && waitsForPerson(receipt?.recovery?.error_code);
 
 /** Where a Run stands whose folder the person hasn't trusted, whoever started
  * it: Dure asks them in its own window and starts the agent on their answer,
  * or they said no. Null for any other Run. */
 export function folderTrustStanding(receipt) {
   if (waitsForFolderTrust(receipt)) {
-    return "The agent has not started: Dure is asking the person, in its window or on their paired phone, whether to " +
-      "trust its folder, and only they can answer. Once they trust it, the agent starts by itself. If its account was " +
+    return "The agent has not started: Dure is asking the person whether to trust its folder, and only they can answer. " +
+      `${WHERE_ANSWERED} Once they trust it, the agent starts by itself. If its account was ` +
       "removed or signed in again meanwhile, they can only end this start there.";
   }
   if (receipt?.terminalCode !== "agent_spawn_folder_not_trusted") return null;

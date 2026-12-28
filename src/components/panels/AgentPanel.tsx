@@ -1,5 +1,7 @@
 import { useAgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
 import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
+import { Button } from "@/components/ui/button";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { NativeAgentPanel } from "@/components/panels/NativeAgentPanel";
@@ -22,7 +24,8 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	const historyActionLease = useAgentConversationHistoryActionLease();
 	const statusCard = usePaneStatusCard<HTMLDivElement>();
 	const { agent } = controller;
-	const updating = useAgentUpdatingLine(agentId ?? "", props.api.id);
+	const finish = useFinishAgentRestart(agent, props.api.id);
+	const updating = useAgentUpdatingLine(agentId ?? "", props.api.id, finish?.text);
 	useFollowConversationInPane(agent, props);
 	if (!agent) {
 		return <PanelStatus>{t("common.unavailable")}</PanelStatus>;
@@ -31,6 +34,11 @@ export function AgentPanel(props: AgentPanelDockProps) {
 		<PaneRehostBoundary
 			pane={props.api}
 			contentSpeaks={statusCard.shown}
+			replacementAction={finish?.action && (
+				<Button type="button" variant="outline" size="sm" className="text-foreground" onClick={finish.finish} disabled={finish.busy}>
+					{finish.action}
+				</Button>
+			)}
 			replacement={updating ?? undefined}
 		>
 			<div ref={statusCard.ref} className="h-full min-h-0">

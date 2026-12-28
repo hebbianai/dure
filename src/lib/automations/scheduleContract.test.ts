@@ -60,6 +60,118 @@ function startDraft(value: unknown) {
 }
 
 describe("schedule contracts", () => {
+	it("uses the recorded blocker even when the runtime could not be read", () => {
+		const run = { ...occurrence, trigger: { kind: "scheduled", scheduledForMs: 0 } };
+		for (const [blockedReason, key] of [
+			["no_turn", "automations.blocked.noTurn"],
+			["sign_in", "automations.blocked.signIn"],
+			["usage_limit", "work.conversations.failed.usageLimit"],
+			["question", "automations.blocked.question"],
+			["folder_trust", "automations.blocked.folderTrust"],
+			["start_failed", "automations.startFailed"],
+			["later_reason", "automations.blocked.unknown"],
+		]) {
+			expect(occurrenceStatus(parseOccurrence({ ...run, blockedReason }))).toBe(t(key));
+			expect(t(key)).not.toBe(key);
+		}
+		const runtime = {
+			state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native",
+			conversation: { activity: "waiting", attention: "input_required" },
+		};
+		expect(occurrenceStatus(parseOccurrence({ ...run, runtime, blockedReason: "usage_limit" })))
+			.toBe(t("work.conversations.failed.usageLimit"));
+		runtime.conversation.attention = "approval_required";
+		expect(occurrenceStatus(parseOccurrence({ ...run, runtime, blockedReason: "question" })))
+			.toBe(t("agents.status.approvalRequired"));
+		expect(occurrenceStatus(parseOccurrence(run))).toBe(t("automations.awaitingReport"));
+		const refused = parseOccurrence({
+			...run, launchState: "failed", errorCode: "agent_spawn_folder_not_trusted",
+			blockedReason: "folder_trust",
+		});
+		expect(occurrenceStatus(refused)).toBe(t("automations.folderNotTrusted"));
+		const login = parseOccurrence({ ...refused, errorCode: "login_failed", blockedReason: "sign_in" });
+		expect(occurrenceStatus(login)).toBe(t("automations.blocked.signIn"));
+		expect(saysWhyNotStarted(login)).toBe(true);
+	});
+
+	it.each(["started", "failed"])("describes a past folder hold after the launch %s", (launchState) => {
+		const held = {
+			...occurrence,
+			blockedReason: "folder_trust",
+			runtime: { state: "unavailable", observedAtMs: 2, errorCode: "agent_spawn_waiting_for_folder_trust" },
+		};
+		expect(occurrenceStatus(parseOccurrence({ ...held, launchState: "pending" })))
+			.toBe(t("automations.folderWaits"));
+		const run = parseOccurrence({
+			...held, launchState, errorCode: launchState === "failed" ? "launch_error" : undefined,
+		});
+		expect(occurrenceStatus(run)).toContain(t("automations.blocked.folderTrust"));
+		expect(occurrenceStatus(run)).not.toContain(t("automations.folderWaits"));
+	});
+
+	it("shows a sleeping agent instead of an old folder question", () => {
+		const runtime = { state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_sleeping" };
+		const run = parseOccurrence({ ...occurrence, runtime, blockedReason: "folder_trust" });
+		expect(occurrenceStatus(run)).toBe(t("automations.asleep"));
+	});
+
+	it("keeps the blocker when the turn failed on it or the agent stopped", () => {
+		const read = (blockedReason: string, runtime: object) =>
+			occurrenceStatus(parseOccurrence({ ...occurrence, blockedReason, runtime: { state: "unavailable", observedAtMs: 2, ...runtime } }));
+		const failed = { errorCode: "schedule_runtime_not_native", conversation: { activity: "waiting", attention: "error", reasonCode: "usage_limit" } };
+		expect(read("usage_limit", failed)).toBe(t("work.conversations.failed.usageLimit"));
+		expect(read("sign_in", { errorCode: "schedule_runtime_sleeping" })).toBe(t("automations.blocked.signIn"));
+	});
+
+	it("promises no report of a blocked run unless its agent goes on", () => {
+		const blocked = { ...occurrence, blockedReason: "sign_in" };
+		expect(withoutReport(parseOccurrence(blocked))).toBe(t("automations.stoppedBeforeReport"));
+		const runtime = {
+			state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native",
+			conversation: { activity: "working", attention: "none" },
+		};
+		expect(withoutReport(parseOccurrence({ ...blocked, runtime }))).toBe(t("automations.noReport"));
+	});
+
+	it("uses a live sign-in request and stops saying signed out when work resumes", () => {
+		const runtime = {
+			state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native",
+			conversation: { activity: "waiting", attention: "error", reasonCode: "codex_app_server_credential_stale" },
+		};
+		const run = { ...occurrence, runtime, blockedReason: "sign_in" };
+		expect(occurrenceStatus(parseOccurrence(run))).toBe(t("agents.status.signedOut"));
+		const working = { ...runtime, conversation: { activity: "working", attention: "none" } };
+		expect(occurrenceStatus(parseOccurrence({ ...run, runtime: working })))
+			.toBe(t("automations.providerWorking"));
+		const idle = { ...runtime, conversation: { activity: "waiting", attention: "none" } };
+		expect(occurrenceStatus(parseOccurrence({ ...run, runtime: idle })))
+			.toBe(t("automations.blocked.signIn"));
+	});
+
+	it("keeps the cause of a failed start when a blocker does not explain it", () => {
+		const failed = { ...occurrence, launchState: "failed", errorCode: "launch_error" };
+		for (const blockedReason of ["start_failed", "unknown", "later_reason"]) {
+			expect(saysWhyNotStarted(parseOccurrence({ ...failed, blockedReason }))).toBe(false);
+		}
+	});
+
+	it("drops malformed progress and keeps pause data out of the draft", () => {
+		const paused = { ...schedule, enabled: false, autoPause: { reason: "sign_in", atMs: 1 } };
+		expect(parseSchedule(paused).autoPause).toEqual(paused.autoPause);
+		expect(startDraft(paused)).not.toHaveProperty("autoPause");
+		for (const atMs of [-1, 0.5, "1", 9e15])
+			expect(parseSchedule({ ...paused, autoPause: { reason: "question", atMs } }))
+				.toEqual({ ...schedule, enabled: false });
+		for (const reason of [42, null, "", "not a reason"]) {
+			expect(parseSchedule({ ...paused, autoPause: { reason, atMs: 1 } }))
+				.toEqual({ ...schedule, enabled: false });
+			expect(parseOccurrence({ ...occurrence, blockedReason: reason })).toEqual(occurrence);
+		}
+		expect(parseSchedule({ ...paused, enabled: true })).toEqual(schedule);
+		expect(parseOccurrence({ ...occurrence, agentId: "a", blockedReason: "sign_in" }))
+			.toEqual({ ...occurrence, agentId: "a" });
+	});
+
 	it("folds the runs skipped behind one question into a line (#3460)", () => {
 		const run = (idempotencyKey: string, errorCode?: string) =>
 			parseOccurrence({
@@ -422,6 +534,9 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 			expect(said(terminal(patch))).toBe(
 				text(`automations.agentPrompt.waits.${reason}`),
 			);
+		expect(said({ ...waits, runtime: {
+			state: "unavailable", observedAtMs: 3, errorCode: "antigravity_first_setup_open",
+		} })).toBe(text("ipc.dureRun.antigravitySchedule"));
 		const asleep = { state: "unavailable", observedAtMs: 3, errorCode: "schedule_runtime_sleeping" };
 		expect(said({ ...waits, runtime: asleep })).toBe(
 			text("automations.agentPrompt.waits.asleep"),
@@ -454,6 +569,9 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 			);
 			expect(saysWhyNotStarted(notSent(errorCode))).toBe(true);
 		}
+		const unconfirmed = notSent("agent_conversation_turn_unconfirmed");
+		expect(occurrenceStatus(unconfirmed)).toBe(t("ipc.agentConversation.deliveryUnconfirmed"));
+		expect(saysWhyNotStarted(unconfirmed)).toBe(true);
 		// A reason this app has no words for stays visible as its code.
 		expect(occurrenceStatus(notSent("schedule_prompt_new"))).toBe(
 			text("automations.agentPrompt.notSent"),
@@ -496,4 +614,11 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 			"schedule_request_invalid",
 		);
 	});
+});
+
+it("explains an Antigravity setup refusal in a scheduled run", () => {
+	const failed = parseOccurrence({ ...occurrence, launchState: "failed", operationId: undefined,
+		errorCode: "antigravity_first_setup_open" });
+	expect(saysWhyNotStarted(failed)).toBe(true);
+	expect(occurrenceStatus(failed)).toContain("Antigravity");
 });

@@ -5,7 +5,8 @@
 //! the Chat runtime's programs too.
 
 use super::native_account_recovery_tests::{
-    Adopted, NativeRecovery, claude_at_a_limit, iso_now, native_recovery_adopted,
+    Adopted, NativeRecovery, claude_at_a_limit, host, iso_now, latest_session,
+    native_recovery_adopted,
 };
 use super::*;
 use crate::agent_runtime_transition_apply::{Look, Tried, try_at_rest_locked};
@@ -13,7 +14,7 @@ use dure_app::{
     AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore,
     AgentRuntimeLaunchSelectionV1,
 };
-use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
+use hmux_client::{AgentCompaction, AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
 pub(super) const SLEEPS: &str = "#!/bin/sh\nexec sleep 300\n";
 pub(super) const MODEL: &str = "gpt-6-astra";
@@ -222,6 +223,11 @@ async fn a_busy_agent_keeps_the_change_and_takes_it_once_at_rest() {
     assert_eq!(hmux.requests().len(), 1);
 
     rests(&hmux, &source);
+    // A manual /compact between turns still holds off --when-idle.
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Started);
+    assert_eq!(look(&state, &agent_id).await, Tried::Waits);
+    assert!(hmux.session(&source).same_generation(&original));
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Ended);
     assert_eq!(look(&state, &agent_id).await, Tried::Applied);
     let current = projection(&state, &agent_id).await;
     assert_eq!(current["state"], "stable", "{current}");
@@ -518,6 +524,15 @@ async fn an_agent_whose_provider_exited_is_not_started() {
         waits["atRest"]
     );
     assert_eq!(selection(&state, &agent_id).await.revision, 1);
+
+    // The command that waits for it asks in its place, which is a person
+    // asking now: that starts the Agent, and nothing waits any more (#2961).
+    let replaces = json!({"replaces": waits["atRest"]["changeId"]});
+    let started = ask(&state, "exited-asked", &body, replaces).await.unwrap();
+    assert_eq!(started["receipt"]["selectionRevision"], 2, "{started}");
+    assert_eq!(hmux.requests().len(), 2);
+    assert_eq!(held(&state, &agent_id).await, None);
+    stop(&state, &agent_id, "exited-close").await;
 }
 
 #[tokio::test]
@@ -821,6 +836,235 @@ async fn a_try_a_backend_left_under_way_applies_once() {
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_restart_over_background_work_leaves_the_change_to_the_session_it_starts() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal("at-rest-over-work", SLEEPS).await;
+    let body = change(&agent_id, Some(model(MODEL)));
+    ask(&state, "over-work-kept", &body, json!({}))
+        .await
+        .unwrap();
+    let restart = async |attempt: &str| {
+        let mut request = orchestration_backend_request(&state, attempt, "", Value::Null);
+        request.operation = "agent_runtime.hibernate".into();
+        request.expected.required_capabilities.clear();
+        request.body = json!({ "schemaVersion": 1, "agentId": agent_id,
+            "expectedSourceRevision": 1, "wakeAfterStop": true, "stopBackgroundWork": true });
+        dispatch(&state, &request).await
+    };
+    // It ends no running turn.
+    let refused = restart("over-work-turn").await.unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_source_busy", "{refused:?}");
+    assert_eq!(hmux.requests().len(), 1);
+
+    // The turn ended and left work running, which holds the change.
+    state_reporter::report_background_work(&hmux, &source, AgentRuntimeActivity::Waiting);
+    assert_eq!(look(&state, &agent_id).await, Tried::Waits);
+    // The person agrees to end it: the change waits on through the restart,
+    // and the session that starts takes it once it shows its rest (#2961).
+    let restarted = restart("over-work-ended").await.unwrap();
+    assert_eq!(restarted["state"], "stable", "{restarted}");
+    assert_eq!(hmux.requests().len(), 2);
+    assert!(held(&state, &agent_id).await.is_some());
+    rests(&hmux, &latest_session(&hmux));
+    assert_eq!(look(&state, &agent_id).await, Tried::Applied);
+    assert_eq!(selection(&state, &agent_id).await.model, model(MODEL).model);
+    assert_eq!(held(&state, &agent_id).await, None);
+    stop(&state, &agent_id, "over-work-close").await;
+}
+
+/// A provider that keeps two servers and a stubborn one running in process
+/// sessions of their own, as scripts started in the background. A later start
+/// finds them started.
+const PROVIDER_WITH_SERVERS: &str = r#"#!/bin/sh
+folder="${0%/*}"
+if [ ! -f "$folder/servers.ready" ]; then
+    own() { exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
+    own sleep 641 &
+    echo "$!" > "$folder/named.pid"
+    own sleep 642 &
+    echo "$!" > "$folder/unnamed.pid"
+    perl -MPOSIX -e 'POSIX::setsid(); $SIG{TERM} = "IGNORE"; exec @ARGV' sleep 643 &
+    echo "$!" > "$folder/stubborn.pid"
+    : > "$folder/servers.ready"
+fi
+exec sleep 300
+"#;
+
+/// The person reads the names, agrees to two of the three, and the real stop
+/// of a real Host ends exactly those: one asked to end, one that ignores
+/// that. An app that sends no list stops nothing, as before (#4681).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_restart_stops_the_processes_it_named_and_no_other() {
+    /// Ends the servers this test's provider started, also when it fails.
+    struct Ends(Vec<hmux_client::ProcessDescriptor>);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            for process in self.0.iter().filter(|one| runs(one)) {
+                let pid = libc::pid_t::try_from(process.process_id).unwrap();
+                // SAFETY: `kill` takes no pointers, and this test recorded the
+                // server its own provider started, which still runs.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+    fn runs(process: &hmux_client::ProcessDescriptor) -> bool {
+        matches!(
+            hmux_client::probe_local_process_generation(process),
+            Ok(hmux_client::LocalProcessGenerationStatus::Live)
+        ) && !hebbian_process_sampler::process_has_ended(process.process_id)
+    }
+
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal("at-rest-named", PROVIDER_WITH_SERVERS).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !hmux.root.join("servers.ready").exists() {
+        assert!(std::time::Instant::now() < deadline, "no servers");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let servers = Ends(
+        ["named", "unnamed", "stubborn"]
+            .map(|name| {
+                let pid = std::fs::read_to_string(hmux.root.join(format!("{name}.pid"))).unwrap();
+                hmux_client::exact_local_process_generation(pid.trim().parse().unwrap()).unwrap()
+            })
+            .into(),
+    );
+    let [named, unnamed, stubborn] = &servers.0[..] else {
+        panic!("three servers")
+    };
+    let ask = async |operation: &str, attempt: &str, body: Value| {
+        let mut request = orchestration_backend_request(&state, attempt, "", Value::Null);
+        request.operation = operation.into();
+        request.expected.required_capabilities.clear();
+        request.body = body;
+        dispatch(&state, &request).await.unwrap()
+    };
+    state_reporter::report_background_work(&hmux, &source, AgentRuntimeActivity::Waiting);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let list = loop {
+        let answer = ask(
+            "agent_runtime.at_rest.inspect",
+            "named-read",
+            json!({ "schemaVersion": 1, "agentId": agent_id }),
+        )
+        .await;
+        // Until Perl runs what it was given, the program is Perl.
+        let list = answer["backgroundProcesses"].as_array().cloned();
+        if let Some(list) = list
+            && list.len() == 3
+            && list.iter().all(|one| one["program"] == "sleep")
+        {
+            break list;
+        }
+        assert!(std::time::Instant::now() < deadline, "{answer}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let agreed: Vec<Value> = list
+        .iter()
+        .filter(|one| one["processId"] != unnamed.process_id)
+        .map(|one| json!({ "processId": one["processId"], "startTime": one["startTime"] }))
+        .collect();
+    let original = hmux.session(&source);
+    let restart = |revision: i64, list: Value| {
+        let mut body = json!({ "schemaVersion": 1, "agentId": agent_id,
+            "expectedSourceRevision": revision, "wakeAfterStop": true, "stopBackgroundWork": true });
+        if !list.is_null() {
+            body["stopProcesses"] = list;
+        }
+        body
+    };
+    let answer = ask(
+        "agent_runtime.hibernate",
+        "named-restart",
+        restart(1, json!(agreed)),
+    )
+    .await;
+    RealHmux::assert_exited(&original).await;
+    assert_eq!(answer["state"], "stable", "{answer}");
+    assert!(!runs(named) && !runs(stubborn), "{answer}");
+    assert!(runs(unnamed), "it was not named: {answer}");
+    let told = &answer["agreedProcesses"];
+    let mut stopped: Vec<_> = told["stopped"].as_array().unwrap().clone();
+    stopped.sort_by_key(|one| one["processId"].as_u64());
+    let mut both = [named, stubborn].map(|one| one.process_id);
+    both.sort_unstable();
+    assert_eq!(
+        stopped,
+        both.map(|pid| json!({ "processId": pid, "program": "sleep" }))
+    );
+    assert_eq!(told["stillRunning"], json!([]), "{answer}");
+    let notice = told["notice"].as_str().unwrap();
+    let lives = format!("stopped none of them: sleep ({}). ", unnamed.process_id);
+    assert!(notice.contains(&lives), "{notice}");
+
+    // The request's replay stops nothing again and says the same.
+    let replayed = ask(
+        "agent_runtime.hibernate",
+        "named-restart",
+        restart(1, json!(agreed)),
+    )
+    .await;
+    assert_eq!(replayed["agreedProcesses"]["stopped"], told["stopped"]);
+    assert!(runs(unnamed));
+
+    stop(&state, &agent_id, "named-close").await;
+}
+
+/// An app from before the list sends none, and the restart stops nothing.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_restart_without_a_list_stops_no_process() {
+    let Terminal {
+        hmux,
+        state,
+        agent_id,
+        source,
+    } = working_terminal(
+        "at-rest-unnamed",
+        "#!/bin/sh\nfolder=\"${0%/*}\"\nif [ ! -f \"$folder/server.pid\" ]; then\n    \
+        perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sleep 644 &\n    \
+        echo \"$!\" > \"$folder/server.next\"\n    \
+        mv \"$folder/server.next\" \"$folder/server.pid\"\nfi\nexec sleep 300\n",
+    )
+    .await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !hmux.root.join("server.pid").exists() {
+        assert!(std::time::Instant::now() < deadline, "no server");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let server = std::fs::read_to_string(hmux.root.join("server.pid")).unwrap();
+    let server: u32 = server.trim().parse().unwrap();
+    state_reporter::report_background_work(&hmux, &source, AgentRuntimeActivity::Waiting);
+    let original = hmux.session(&source);
+    let mut request = orchestration_backend_request(&state, "unnamed-restart", "", Value::Null);
+    request.operation = "agent_runtime.hibernate".into();
+    request.expected.required_capabilities.clear();
+    request.body = json!({ "schemaVersion": 1, "agentId": agent_id,
+        "expectedSourceRevision": 1, "wakeAfterStop": true, "stopBackgroundWork": true });
+    let answer = dispatch(&state, &request).await;
+    RealHmux::assert_exited(&original).await;
+    let ran = !hebbian_process_sampler::process_has_ended(server);
+    if ran {
+        // SAFETY: the server this test's provider started, which still runs.
+        unsafe { libc::kill(libc::pid_t::try_from(server).unwrap(), libc::SIGKILL) };
+    }
+    assert!(ran, "nothing stops the server");
+    let answer = answer.unwrap();
+    assert_eq!(answer.get("agreedProcesses"), None, "{answer}");
+    stop(&state, &agent_id, "unnamed-close").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
 async fn an_update_restart_lets_the_waiting_change_go_first() {
     let Terminal {
         hmux,
@@ -871,6 +1115,7 @@ async fn a_held_prompt_waits_for_the_change_its_agent_keeps() {
         &state,
         &dure_app_sqlite::NativeTerminalAgentV1 {
             agent_id: agent_id.clone(),
+            provider_id: selection(&state, &agent_id).await.provider_id,
             recovery_candidate: false,
             unfinished_attempt: false,
             reads_quota_groups: false,
@@ -981,7 +1226,41 @@ async fn at_its_limit_a_change_on_the_same_account_ends_no_work() {
         .unwrap();
     assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
     assert!(waits.get("receipt").is_none(), "{waits}");
+    assert!(waits["atRest"].get("goesOnFrom").is_none(), "{waits}");
+    // Asked to go on from this limit, it keeps that too, and says so (#4621).
+    let goes_on = ask(
+        state,
+        "limit-model-goes-on",
+        &same_account,
+        json!({"goesOn": true, "replaces": waits["atRest"]["changeId"]}),
+    )
+    .await
+    .unwrap();
+    let stop_id = stands_at(state, &claude.source).await;
+    assert_eq!(goes_on["atRest"]["goesOnFrom"], stop_id, "{goes_on}");
+    assert_eq!(
+        held(state, agent_id).await.unwrap().goes_on_from,
+        Some(stop_id.clone())
+    );
     assert_eq!(look(state, agent_id).await, Tried::Waits);
+    // Its person writes to it, it stops at the limit again, and then they edit
+    // the change. The wish stays with the stop it was made at.
+    works(&claude.hmux, &claude.source);
+    state_reporter::report_turn_failure(
+        &claude.hmux,
+        &claude.source,
+        Some(AgentTurnFailure::RateLimit),
+    );
+    assert_ne!(stands_at(state, &claude.source).await, stop_id);
+    let edited = ask(
+        state,
+        "limit-model-edited",
+        &same_account,
+        json!({"replaces": goes_on["atRest"]["changeId"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited["atRest"]["goesOnFrom"], stop_id, "{edited}");
     assert!(
         claude
             .hmux
@@ -1039,6 +1318,143 @@ async fn a_try_that_found_its_agent_on_the_choice_ends_the_change_after_a_backen
     assert!(projection(&state, &agent_id).await.get("atRest").is_none());
     assert_eq!(hmux.requests().len(), 1);
     stop(&state, &agent_id, "chosen-close").await;
+}
+
+/// The stop `source` stands at, by the ID a waiting change keeps of it.
+async fn stands_at(state: &ServiceState, source: &WorkflowSessionGenerationV1) -> String {
+    let shown = host(state, source).await;
+    format!("{}:{}", shown.terminal_epoch, shown.attention_id().unwrap())
+}
+
+/// A terminal that stopped at its limit, with a change of its model that waits
+/// and tells it to go on from that stop. What it is told is in the deliverer.
+async fn keeps_going_on(key: &str) -> (Terminal, FakePromptDeliverer) {
+    let mut terminal = working_terminal(key, SLEEPS).await;
+    let prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed]);
+    terminal.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    let body = change(agent_id, Some(model(MODEL)));
+    let waits = ask(state, "goes-on", &body, json!({"goesOn": true}))
+        .await
+        .unwrap();
+    // It works: there is no stop to go on from yet.
+    assert!(waits["atRest"].get("goesOnFrom").is_none(), "{waits}");
+    let kept = held(state, agent_id).await.unwrap();
+    state_reporter::report_turn_failure(
+        &terminal.hmux,
+        &terminal.source,
+        Some(AgentTurnFailure::RateLimit),
+    );
+    let stop = stands_at(state, &terminal.source).await;
+    state
+        .store
+        .put_agent_runtime_at_rest_change(&dure_app::AgentRuntimeAtRestPutV1 {
+            replaces: Some(kept.change_id.clone()),
+            change: AgentRuntimeAtRestChangeV1 {
+                change_id: dure_app::agent_runtime_at_rest_change_id("goes-on-from"),
+                goes_on_from: Some(stop),
+                ..kept
+            },
+            fingerprint: "goes-on-from".into(),
+            reason_code: "agent_background_work".into(),
+        })
+        .await
+        .unwrap();
+    (terminal, prompts)
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn an_agent_that_still_stands_at_its_limit_is_told_once_to_go_on_with_the_model() {
+    let (terminal, prompts) = keeps_going_on("at-rest-goes-on").await;
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    assert_eq!(look(state, agent_id).await, Tried::Applied);
+    assert_eq!(selection(state, agent_id).await.model, model(MODEL).model);
+    let told = prompts.requests();
+    assert_eq!(told.len(), 1);
+    assert_ne!(told[0].session, terminal.source);
+    assert!(
+        told[0].handoff.contains(
+            "Dure restarted this conversation with another model, as requested; \
+             continue where you left off."
+        ),
+        "{}",
+        told[0].handoff
+    );
+    assert_eq!(look(state, agent_id).await, Tried::Nothing);
+    assert_eq!(prompts.requests().len(), 1);
+    stop(state, agent_id, "goes-on-close").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_change_its_person_applies_at_once_still_tells_the_agent_to_go_on() {
+    // With the model it was asked with, also over the work that held it.
+    let (terminal, prompts) = keeps_going_on("at-rest-applied-now").await;
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    let mut now = change(agent_id, Some(model(MODEL)));
+    now.source_stop_policy = dure_app::AgentRuntimeSourceStopPolicyV1::Discard;
+    plain(state, "applied-now", &now).await.unwrap();
+    assert_eq!(held(state, agent_id).await, None);
+    assert_eq!(selection(state, agent_id).await.model, model(MODEL).model);
+    assert_eq!(prompts.requests().len(), 1);
+    stop(state, agent_id, "applied-now-close").await;
+
+    // Another model is another choice.
+    let (terminal, prompts) = keeps_going_on("at-rest-another-model").await;
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    plain(
+        state,
+        "another-model",
+        &change(agent_id, Some(effort("low"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(held(state, agent_id).await, None);
+    assert_eq!(prompts.requests().len(), 0);
+    stop(state, agent_id, "another-model-close").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn an_agent_that_worked_since_or_whose_change_was_taken_back_is_not_told_to_go_on() {
+    // Its person wrote to it, and it stopped at the limit again.
+    let (terminal, prompts) = keeps_going_on("at-rest-worked-since").await;
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    works(&terminal.hmux, &terminal.source);
+    state_reporter::report_turn_failure(
+        &terminal.hmux,
+        &terminal.source,
+        Some(AgentTurnFailure::RateLimit),
+    );
+    assert_eq!(look(state, agent_id).await, Tried::Applied);
+    assert_eq!(selection(state, agent_id).await.model, model(MODEL).model);
+    assert_eq!(prompts.requests().len(), 0);
+    stop(state, agent_id, "worked-since-close").await;
+
+    let (terminal, prompts) = keeps_going_on("at-rest-taken-back").await;
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    let kept = held(state, agent_id).await.unwrap().change_id;
+    let source = selection(state, agent_id).await;
+    let same = AgentRuntimeLaunchSelectionV1 {
+        model: source.model.clone(),
+        effort: source.effort.clone(),
+        permission_mode: None,
+    };
+    ask(
+        state,
+        "taken-back",
+        &change(agent_id, Some(same)),
+        json!({"replaces": kept}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(held(state, agent_id).await, None);
+    assert_eq!(look(state, agent_id).await, Tried::Nothing);
+    assert_eq!(selection(state, agent_id).await.model, source.model);
+    assert_eq!(prompts.requests().len(), 0);
+    assert_eq!(terminal.hmux.requests().len(), 1);
+    stop(state, agent_id, "taken-back-close").await;
 }
 
 #[tokio::test]
@@ -1295,4 +1711,51 @@ fn held_try(attempt: &str) -> (OperationIdV1, String) {
         dure_app::agent_runtime_at_rest_change_id(attempt)
     ))
     .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_real_host_nudges_the_pass_on_attach_and_when_a_turn_finishes() {
+    use crate::host_pass::{HostPass, HostReader, HostReading, Nudges};
+    struct Turns(tokio::sync::mpsc::UnboundedSender<bool>);
+    impl HostReader for Turns {
+        fn widens(&mut self, _: &ServiceState) -> bool {
+            true
+        }
+        fn wants(
+            &mut self,
+            _: &ServiceState,
+            _: &dure_app_sqlite::NativeTerminalAgentV1,
+            _: Option<&dure_app::AgentCheckpointBindingAuthorityV1>,
+        ) -> bool {
+            true
+        }
+        fn read(&mut self, _: &ServiceState, reading: &HostReading) {
+            self.0.send(reading.runtime.is_turn_running()).unwrap();
+        }
+        fn finish(&mut self, _: bool) {}
+        fn reads_between(&mut self, _: &ServiceState, between: crate::host_pass::Between) -> bool {
+            between == crate::host_pass::Between::Nudged
+        }
+    }
+    let Terminal {
+        hmux,
+        state,
+        source,
+        ..
+    } = working_terminal("host-pass", SLEEPS).await;
+    let (sent, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = Turns(sent);
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    tokio::select! {
+        () = pass.keep_reading(&state, &mut readers, &nudges) => unreachable!(),
+        result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            assert_eq!(reads.recv().await, Some(true)); // Listing.
+            assert_eq!(reads.recv().await, Some(true)); // Subscription seed.
+            rests(&hmux, &source);
+            while reads.recv().await.expect("turn state") {}
+        }) => result.expect("a turn should not wait for the next pass"),
+    }
 }

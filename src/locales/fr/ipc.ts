@@ -1,4 +1,11 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"La configuration initiale d’Antigravity reste à terminer pour {account}. Lancez un agent sans tâche sur ce compte et répondez aux questions dans son terminal, ou lancez cet agent en mode Chat. Puis réessayez.",
+	"ipc.dureRun.antigravityUnchanged":
+		"Rien n’a changé. La configuration initiale d’Antigravity reste à terminer pour {account}. Lancez un agent sans tâche sur ce compte, répondez aux questions dans son terminal, puis réessayez.",
+	"ipc.dureRun.antigravitySchedule": "La configuration initiale d’Antigravity reste à terminer.",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"La configuration initiale d’Antigravity reste à terminer pour {account}. Répondez aux questions dans le terminal de l’agent. Ne renvoyez pas la tâche.",
 	"ipc.dureRun.providerNotFound":
 		"Le CLI de cet agent n’est pas installé là où il s’exécuterait, ou n’est pas dans le PATH. Installez-le, puis réessayez.",
 	"ipc.dureRun.providerNotExecutable":
@@ -28,7 +35,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "Cette version de Dure ne peut pas faire cela. Mettez Dure à jour, puis réessayez.",
 	"ipc.dureBackend.projectRootUnsafe": "Le dossier du projet doit être un répertoire qui vous appartient, désigné par son chemin réel sans liens symboliques, et dans lequel d’autres utilisateurs ne peuvent pas écrire. Corrigez le dossier ou choisissez-en un autre, puis réessayez.",
 	"ipc.dureBackend.projectRootWritableByOthers": "D’autres utilisateurs peuvent écrire dans le dossier du projet, Dure n’y exécutera donc pas d’agents. Retirez leur accès en écriture avec chmod go-w <project-folder>, puis réessayez. L’écriture par le groupe n’est acceptée que lorsque le groupe du dossier est votre groupe privé.",
-	"ipc.dureBackend.stoppedOnTheWay": "Impossible de joindre le backend via ses hôtes de rebond. Paramètres → Serveurs indique pourquoi.",
+	"ipc.dureBackend.stoppedOnTheWay": "Impossible de joindre le backend via ses hôtes de rebond. Paramètres → {page} indique pourquoi.",
 	"ipc.dureCoordinator.bindingMismatch": "La réponse de liaison du coordinateur ne correspond pas au volet actuel.",
 	"ipc.dureDelegation.invalidResponse": "Le backend Dure a renvoyé une réponse de délégation invalide.",
 	"ipc.dureDelegation.receiptMismatch": "Le backend Dure a renvoyé un reçu de délégation qui ne correspond pas à la requête.",

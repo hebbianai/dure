@@ -196,6 +196,33 @@ describe("Dure Agent runtime client", () => {
 		expect(invokeCommand).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		{ state: "applying", operationId: "held-1" },
+		{ state: "applying", operationId: "held-1", startedAtMs: 123456 },
+		{ state: "unavailable" },
+		{ state: "future", operationId: "held-1", startedAtMs: 123456 },
+	])(
+		"reads native restart status %j from the backend",
+		async (pendingNativeRehost) => {
+			const source = envelope();
+			const invokeCommand = vi.fn().mockResolvedValue({
+				...source,
+				result: {
+					state: "stable",
+					schemaVersion: 1,
+					projectionContext: projectionContext(),
+					receipt: nativeRuntimeReceipt({ kind: "provider_default" }),
+					pendingNativeRehost,
+				},
+			});
+			const client = createDureAgentRuntimeClient({ invokeCommand });
+			await expect(client.inspect("agent-1")).resolves.toMatchObject({
+				state: "stable",
+				pendingNativeRehost: pendingNativeRehost.state === "future" ? { state: "unavailable" } : pendingNativeRehost,
+			});
+		},
+	);
+
 	it("parses canonical context only from projection inspect", async () => {
 		const source = envelope();
 		const context = projectionContext();
@@ -1532,6 +1559,29 @@ describe("Dure Agent runtime client", () => {
 				source: sourceGeneration,
 				target,
 			},
+		});
+	});
+
+	it("publishes an existing native operation by its exact source without a new launch", async () => {
+		const source = envelope();
+		const invokeCommand = vi.fn().mockResolvedValue({
+			...source,
+			result: { schemaVersion: 1, receipt: nativeRuntimeReceipt({ kind: "provider_default" }) },
+		});
+		const identity = {
+			agentId: "agent-1",
+			operationId: "held-1",
+			sourceSessionId: "runtime-native-1",
+			sourceWorkspaceId: "workspace-1",
+		};
+		await createDureAgentRuntimeClient({ invokeCommand }).reconcileNativeRehost({
+			...identity,
+			routeAuthority: source.routeAuthority,
+		});
+		expect(invokeCommand).toHaveBeenCalledExactlyOnceWith("dure_backend_request", {
+			route: { kind: "exact", authority: source.routeAuthority },
+			operation: "agent_runtime.native_rehost.reconcile",
+			body: { schemaVersion: 1, ...identity },
 		});
 	});
 

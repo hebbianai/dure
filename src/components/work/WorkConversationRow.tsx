@@ -3,10 +3,12 @@ import { memo, useCallback, useSyncExternalStore } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { agentRecoveryText } from "@/components/agents/AgentRow";
+import { stopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
+import { RowMenuButton } from "@/components/ui/icon-button";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { useWorkRowAccount } from "@/components/work/useWorkRowAccount";
 import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
@@ -19,8 +21,9 @@ import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageUnanswered, readerMessageUnconfirmed, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
+import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
@@ -28,6 +31,7 @@ import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
+import { subscribeSettledWork, turnWasStopped } from "@/lib/work/workTurnReads";
 
 /** The newest words, "You: …" when they are the person's own. */
 function rowWords(row: WorkRow): string | undefined {
@@ -60,13 +64,20 @@ const AWAY_WORDS = {
  * Settings → Backends says its backend reaches nothing and whether its
  * provider exited on its own (`useNeedsPerson`): `words` in place of
  * the newest words (a working one's time in whole minutes), or `state` for
- * the row's accessible name alone. */
+ * the row's accessible name alone. `stopped`: the words say why it
+ * stopped, so a compact row, which shows none, says them there too.
+ * `mark`: what its mark shows in place of its own session's activity. */
 function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; resting?: true } {
-	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
+	// A message of which nobody knows whether it arrived waits for nothing:
+	// its row says that instead (`unconfirmed` below), and its agent's state
+	// is then for the row's accessible name alone.
+	const unconfirmed = row.direct !== undefined && readerMessageUnconfirmed(row.direct);
+	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct) && !unconfirmed;
+	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(
@@ -75,46 +86,72 @@ function useAgentWords(
 	const now = rowAgentNow(
 		useAppAgentNow(
 			row.agent?.id,
-			messageWaits ? row.direct?.newest.atMs : undefined,
+			unanswered ? row.direct?.newest.atMs : undefined,
 		),
 		{
 			words: row.direct !== undefined,
 			messageWaits,
+			unanswered,
 			wordsWait,
+			asks: (row.direct?.asking ?? 0) > 0,
 			unreachable,
 			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
 	);
+	const turnStopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
 	const time = useWorkedFor(
-		now?.kind === "responding" ? now.sinceMs : undefined,
+		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
 	);
 	const resting = useRestingText(
-		now && now.kind !== "responding" ? now.restingSinceMs : undefined,
+		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
-	if (!now) return {};
+	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
+	// The row has one time, its newest message's.
+	if (now.kind === "stopped") {
+		const { row: short, text, atLimit } = stopWords(now, undefined, now.atLimit);
+		return { words: short ?? text, stopped: true, mark: atLimit && "limit" };
+	}
+	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }), stopped: true };
 	if (now.kind !== "responding") {
-		const said = !resting
-			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
-			: now.messageWaits
-				? t("work.conversations.restingMessageWaits")
-				: resting;
+		// Only a row that stays although its agent is done is known as stopped.
+		if (turnStopped && !now.restsAfterFailure) return {
+			words: t("work.conversations.stopped"),
+			stopped: true,
+			...(resting ? { state: resting, mark: "waiting" as const } : {}),
+			...(now.kind === "unreached" ? {} : { ended: true as const }),
+		};
+		const said = now.restsAfterFailure
+			? stopWords({}, undefined, now.restsAfterFailure === "limit").text
+			: !resting
+				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+				: now.messageWaits
+					? t("work.conversations.restingMessageWaits")
+					: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return {
-			...(now.inPlace ? { words: said } : { state: said }),
+			...(now.inPlace && !unconfirmed ? { words: said } : { state: said }),
 			...ended,
-			...(resting ? { resting: true as const } : {}),
+			mark: !resting
+				? undefined
+				: now.restsAfterFailure === "limit"
+					? "limit"
+					: now.restsAfterFailure
+						? "error"
+						: "waiting",
+			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}
+	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
 	const word = t(
-		now.unconfirmed
+		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
 			: AGENT_STATUS_MARK[now.display].labelKey,
 	);
-	return { words: time ? `${word} · ${time}` : word };
+	return { words: time ? `${word} · ${time}` : word, mark: now.compactingSinceMs !== undefined ? "working" : undefined };
 }
 
 /** Today's time, else the day. */
-function rowTime(atMs: number, nowMs: number): string {
+export function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
 }
 
@@ -172,9 +209,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		else onSelect?.();
 	}, [onSelectRow, onSelect, row]);
 	const opens = useOpenBesideRow(row, handleSelect);
-	const session = useAgentAttention((state) =>
-		row.agent ? state.displayStates[row.agent.id] : undefined,
-	);
+	const session = useAgentMarkedState(row.agent?.id);
 	// Its request is still its lead's to answer: the row stays where it is.
 	const waitsForLead = useAgentAttention((state) =>
 		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
@@ -187,16 +222,29 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	// A failed child is listed only while it needs a sign-in.
 	const startWords = row.child
 		? "agents.row.signInExit"
-		: row.startWaits
-			? "work.conversations.notStartedMessageWaits"
-			: "work.conversations.notStarted";
+		: failedStart?.folderDeclined
+			? "agents.startFailure.folderNotTrusted"
+			: row.startWaits
+				? "work.conversations.notStartedMessageWaits"
+				: "work.conversations.notStarted";
+	// Nobody knows whether its agent has a message of the person's (#4301):
+	// the row says so in place of its agent's state, and waits for them
+	// unless the agent is stopped (`unconfirmedWaits`).
+	const unconfirmed =
+		!failedStart &&
+		!folderWaits &&
+		row.direct !== undefined &&
+		readerMessageUnconfirmed(row.direct)
+			? t("work.conversations.deliveryUnconfirmed")
+			: undefined;
 	const words = failedStart
 		? t(startWords)
 		: folderWaits
 			? t("work.conversations.folderWaits")
-			: waitsForLead && !row.waits
-				? t("work.conversations.waitsForLead")
-				: (said.words ?? rowWords(row));
+			: (unconfirmed ??
+				(waitsForLead && !row.waits
+					? t("work.conversations.waitsForLead")
+					: (said.words ?? rowWords(row))));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -243,11 +291,21 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={workRowProvider(row)}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.mark ?? (waitsForLead ? "waiting" : session))}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-							<span className="flex min-w-0 items-center gap-1.5">
+							<span
+								className={cn(
+									"flex min-w-0 items-center gap-1.5",
+									goOn && row.atMs === undefined &&
+										"group-hover/work-row:pr-12 group-focus-within/work-row:pr-12 group-data-[state=open]/work-row-menu:pr-12",
+									goOn && row.atMs !== undefined &&
+										"group-hover/work-row:pr-5 group-focus-within/work-row:pr-5 group-data-[state=open]/work-row-menu:pr-5",
+									!goOn && row.atMs === undefined &&
+										"group-hover/work-row:pr-6 group-focus-within/work-row:pr-6 group-data-[state=open]/work-row-menu:pr-6",
+								)}
+							>
 								{/* Beside an account the name keeps its own width, and
 								    the account takes what is left (#3901). */}
 								<span
@@ -264,7 +322,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
+								{((compact && said.stopped) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
+								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
 										aria-label={t("spaces.pane.pinned")}
@@ -291,18 +351,10 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								{compact && unread > 0 && <UnreadMark count={unread} />}
 								{row.atMs !== undefined && (
 									<time
-										className={cn(
-											"shrink-0 text-meta text-muted-foreground tabular-nums",
-											goOn &&
-												"group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0",
-										)}
+										className="shrink-0 text-meta text-muted-foreground tabular-nums transition-opacity group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0 group-data-[state=open]/work-row-menu:opacity-0"
 									>
 										{rowTime(row.atMs, Date.now())}
 									</time>
-								)}
-								{/* Room for Resume where no time stands. */}
-								{goOn && row.atMs === undefined && (
-									<span aria-hidden="true" className="w-3.5 shrink-0" />
 								)}
 							</span>
 							{!compact && (words || unread > 0) && (
@@ -310,9 +362,10 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 									<span
 										className={cn(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
-											waits
-												? "line-clamp-2 text-foreground/90"
-												: "truncate text-muted-foreground",
+											waits ? "text-foreground/90" : "text-muted-foreground",
+											// Why it stopped or didn't start, and that delivery was not
+											// confirmed, is read whole, though nothing waits.
+											waits || said.stopped || failedStart?.folderDeclined || unconfirmed ? "line-clamp-2" : "truncate",
 										)}
 									>
 										{words}
@@ -322,22 +375,35 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							)}
 						</span>
 					</button>
-					{goOn && (
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon-xs"
-							title={t(resume ? "common.resumeContinue" : "common.retry")}
-							aria-busy={resuming || retrying || undefined}
-							className={cn(
-								"invisible absolute right-1 text-muted-foreground group-focus-within/work-row:visible group-hover/work-row:visible",
-								compact ? "top-0" : "top-0.5",
-							)}
-							onClick={goOn}
-						>
-							{resume ? <Play className="fill-current" /> : <RotateCw />}
-						</Button>
-					)}
+					<div
+						className={cn(
+							"pointer-events-none absolute right-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within/work-row:pointer-events-auto group-focus-within/work-row:opacity-100 group-hover/work-row:pointer-events-auto group-hover/work-row:opacity-100 group-data-[state=open]/work-row-menu:pointer-events-auto group-data-[state=open]/work-row-menu:opacity-100",
+							compact ? "top-0.5" : "top-1",
+						)}
+					>
+						{goOn && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-xs"
+								title={t(resume ? "common.resumeContinue" : "common.retry")}
+								aria-busy={resuming || retrying || undefined}
+								className="size-[22px] text-muted-foreground"
+								onClick={goOn}
+							>
+								{resume ? <Play className="fill-current" /> : <RotateCw />}
+							</Button>
+						)}
+						<RowMenuButton
+							title={t("work.row.actions")}
+							aria-haspopup="menu"
+							className="text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground group-data-[state=open]/work-row-menu:bg-glass-tint-selected group-data-[state=open]/work-row-menu:text-foreground"
+							onClick={(event) => {
+								event.stopPropagation();
+								openContextMenuFromElement(event.currentTarget);
+							}}
+						/>
+					</div>
 				</div>
 			</WorkRowHoverCard>
 		</WorkRowMenu>

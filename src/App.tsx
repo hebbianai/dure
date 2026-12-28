@@ -16,6 +16,7 @@ import {
   TeamFlowsDialogsHost,
 } from "@/components/team/flows/TeamFlowsEntry";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { WorkImportSessionDialogHost } from "@/components/work/WorkImportSessionDialog";
 import { WorkMain } from "@/components/work/WorkMain";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
@@ -25,6 +26,7 @@ import { installAccountServersLeft } from "@/lib/agents/accountServersLeft";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
+import { installTerminalAttentionNotifier } from "@/lib/agents/terminalAttentionNotifier";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
@@ -328,6 +330,8 @@ export default function App() {
   // attention watcher — 해석 표시 상태·에피소드의 단일 생산자.
   // 모든 창에서 돈다 (dot/unread는 창별 스토어).
   useEffect(() => installAgentAttentionWatch(), []);
+  // The same alerts for an agent started by hand in a free terminal.
+  useEffect(() => installTerminalAttentionNotifier(), []);
   // When each agent and shell provider came to rest, in every window for its
   // whole life, so Idle times a rest from its end whether or not a list is
   // open. It follows the display states the attention watch publishes.
@@ -509,6 +513,7 @@ export default function App() {
       <AgentRemovalDialogHost />
       <AgentProjectMoveDialogHost />
       <TeamFlowsDialogsHost />
+      <WorkImportSessionDialogHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
       <LazyFeedbackDialog />

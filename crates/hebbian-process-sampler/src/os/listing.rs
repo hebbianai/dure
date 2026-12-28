@@ -3,7 +3,8 @@
 //!
 //! macOS lists every process with one `sysctl(KERN_PROC_ALL)`, the call `ps`
 //! makes. A command line comes from `KERN_PROCARGS2`, which reads only the
-//! person's own processes. Linux reads `/proc`.
+//! person's own processes. Linux reads `/proc`, and Windows takes a snapshot of
+//! its process table.
 
 use std::io;
 
@@ -17,7 +18,7 @@ pub(crate) struct Listed {
     /// Its terminal's foreground process group, as `ps` shows `tpgid`: 0 on
     /// macOS and -1 on Linux for a process without a terminal.
     pub(crate) foreground_process_group: i32,
-    /// Linux lists it. On macOS `getsid` answers, as it did beside `ps`.
+    /// Linux lists it, and Windows has none. On macOS `getsid` answers, as it did beside `ps`.
     pub(crate) session_id: Option<u32>,
     /// In [`crate::os::process_start_time`]'s unit, so that a command line
     /// read later is known to be this process's and not a reused pid's.
@@ -32,6 +33,11 @@ pub(crate) struct Listed {
 /// What `ps` shows as the command of a process whose command line can't be
 /// read here, from its short `name`.
 pub(crate) fn shown_without_command_line(name: &str, zombie: bool) -> String {
+    // A process that ended is not in Windows' table.
+    #[cfg(windows)]
+    let _ = zombie;
+    #[cfg(windows)]
+    return format!("({name})");
     #[cfg(target_os = "macos")]
     return if zombie {
         "<defunct>".to_owned()
@@ -58,6 +64,7 @@ pub(crate) fn list(limit: usize) -> io::Result<(Vec<Listed>, bool)> {
 
 /// Every process listed, by pid alone: for a reader that must not miss one
 /// whose entry it cannot make out.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn pids() -> io::Result<Vec<u32>> {
     imp::pids()
 }
@@ -65,6 +72,7 @@ pub(crate) fn pids() -> io::Result<Vec<u32>> {
 /// Whether `pid` is shown to run nothing any more: no process has it, or only
 /// one that ended and that its parent hasn't collected. `false` when that can't
 /// be told.
+#[cfg(unix)]
 #[must_use]
 pub fn process_has_ended(pid: u32) -> bool {
     let Some(asked) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {
@@ -95,8 +103,18 @@ pub(crate) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState
 /// arguments joined by spaces. `None` for a process this user can't read, one
 /// without arguments, or one that exited.
 pub(crate) fn command_line(pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    return imp::command_line(pid);
+    #[cfg(unix)]
     imp::command_line(&crate::os::process_argument_bytes(pid)?)
 }
+
+#[cfg(windows)]
+pub use super::windows::process_has_ended;
+
+#[cfg(windows)]
+#[path = "listing/windows.rs"]
+mod imp;
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -365,5 +383,5 @@ mod imp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

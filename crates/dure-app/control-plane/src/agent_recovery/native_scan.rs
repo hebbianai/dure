@@ -18,11 +18,15 @@
 //! newer reading may decide such an episode again, a pass wakes the owner
 //! again once the app wrote its readings since, and the owner compares the
 //! account's reading with the one it decided on.
+//!
+//! A provider error may pass by itself (#4529), whatever the policy, so every
+//! Agent the pass lists is read for one. The pass lists each open native
+//! terminal Agent for `host_pass::ProviderConversations` anyway.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1};
+use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentTurnFailureReasonV1};
 use dure_app_sqlite::NativeTerminalAgentV1;
 use tokio::sync::mpsc;
 
@@ -43,11 +47,14 @@ pub(crate) struct NativeFailures {
     watched: BTreeSet<AgentIdV1>,
     /// The watched Agents this pass read unchanged.
     unchanged_watched: BTreeSet<AgentIdV1>,
+    /// The Agents of this pass whose provider has an active recovery policy
+    /// or an unfinished attempt.
+    recovering: BTreeSet<AgentIdV1>,
     /// The Agents of this pass whose provider reports its quotas per group
     /// of models.
     quota_groups: BTreeSet<AgentIdV1>,
-    /// The other Agents of this pass recovery may move, whose dialog may be
-    /// their provider's limit (#2662).
+    /// The Agents of this pass whose provider writes limit messages beside a
+    /// terminal dialog (#2662, #4592), whether recovery is on or off.
     dialogs: BTreeSet<AgentIdV1>,
     limits: LimitEpisodes,
     watches: Arc<TargetWatches>,
@@ -65,6 +72,7 @@ impl NativeFailures {
             failing: BTreeSet::new(),
             watched: BTreeSet::new(),
             unchanged_watched: BTreeSet::new(),
+            recovering: BTreeSet::new(),
             quota_groups: BTreeSet::new(),
             dialogs: BTreeSet::new(),
             limits,
@@ -74,18 +82,32 @@ impl NativeFailures {
 }
 
 impl HostReader for NativeFailures {
+    fn widens(&mut self, _state: &ServiceState) -> bool {
+        true
+    }
+
     fn wants(
         &mut self,
-        _state: &ServiceState,
+        state: &ServiceState,
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
-        if !agent.recovery_candidate && !agent.reads_quota_groups {
-            return false;
+        if let Some(waiting) = state.rehost_watches.waiting(&agent.agent_id, authority) {
+            if waiting {
+                return false;
+            }
+            // The same failure still needs its first attempt.
+            self.sent
+                .retain(|(agent_id, ..)| agent_id != &agent.agent_id);
         }
+        if agent.recovery_candidate {
+            self.recovering.insert(agent.agent_id.clone());
+        }
+        let reads_limit_dialogs =
+            dure_provider_profile::transcript::writes_api_errors(agent.provider_id.as_str());
         if agent.reads_quota_groups {
             self.quota_groups.insert(agent.agent_id.clone());
-        } else if agent.recovery_candidate {
+        } else if reads_limit_dialogs {
             self.dialogs.insert(agent.agent_id.clone());
         }
         // An unfinished attempt is the owner's until it settles, and is only
@@ -114,22 +136,23 @@ impl HostReader for NativeFailures {
         // make a limit: agy's error with no reason, or another provider's
         // dialog, which the owner reads once, and again on a newer reading.
         let untyped = if self.quota_groups.contains(&reading.agent_id) {
-            reading.runtime.settled_untyped_error()
+            reading.runtime.settled_untyped_error().map(str::to_owned)
         } else if self.dialogs.contains(&reading.agent_id) {
-            reading.runtime.terminal_dialog()
+            self.dialog_or_after(reading)
         } else {
             None
         };
-        if self.quota_groups.contains(&reading.agent_id) || self.dialogs.contains(&reading.agent_id)
-        {
-            self.limits.saw(
-                &reading.agent_id,
-                untyped.map(|attention_id| (reading.terminal_epoch(), attention_id)),
-            );
-        }
-        let Some(attention_id) =
-            recoverable_failure(&reading.runtime).or_else(|| untyped.map(str::to_owned))
-        else {
+        // One that Claude's own records say passes by itself, or not.
+        let untyped = untyped.or_else(|| provider_error(&reading.runtime));
+        self.limits.saw(
+            &reading.agent_id,
+            untyped
+                .as_deref()
+                .map(|attention_id| (reading.terminal_epoch(), attention_id)),
+        );
+        let recoverable = recoverable_failure(&reading.runtime)
+            .filter(|_| self.recovering.contains(&reading.agent_id));
+        let Some(attention_id) = recoverable.or(untyped) else {
             return;
         };
         let episode = (
@@ -147,7 +170,11 @@ impl HostReader for NativeFailures {
         let failing = std::mem::take(&mut self.failing);
         let unchanged = std::mem::take(&mut self.unchanged_watched);
         self.watched.clear();
+        self.recovering.clear();
         self.quota_groups.clear();
+        if complete {
+            self.limits.retain_dialog_turns(&self.dialogs);
+        }
         self.dialogs.clear();
         for agent_id in self.watches.finish(&unchanged, complete) {
             let _ = self.wake.send(agent_id);
@@ -160,6 +187,33 @@ impl HostReader for NativeFailures {
             self.limits.retain_open(&failing);
             self.sent = failing;
         }
+    }
+}
+
+impl NativeFailures {
+    /// The dialog the Agent's Host waits on, or the one it waited on over the
+    /// turn it reads as working once that dialog was closed: the episode
+    /// stays the dialog's. Any other turn is no such episode.
+    fn dialog_or_after(&self, reading: &HostReading) -> Option<String> {
+        let epoch = reading.terminal_epoch();
+        if let Some(attention_id) = reading.runtime.terminal_dialog() {
+            match reading.runtime.dialog_turn() {
+                Some(turn) => self
+                    .limits
+                    .saw_dialog(&reading.agent_id, epoch, turn, attention_id),
+                None => self.limits.dialog_turn_ended(&reading.agent_id),
+            }
+            return Some(attention_id.to_owned());
+        }
+        let after = reading
+            .runtime
+            .working_turn()
+            .and_then(|turn| self.limits.dialog_of(&reading.agent_id, epoch, turn));
+        if after.is_none() && reading.runtime.attention_id().is_none() {
+            // That turn ended, or another terminal runs.
+            self.limits.dialog_turn_ended(&reading.agent_id);
+        }
+        after
     }
 }
 
@@ -193,11 +247,17 @@ fn recoverable_failure(runtime: &AgentRuntimeState) -> Option<String> {
     runtime.attention_id().map(str::to_owned)
 }
 
+/// The open episode of a turn that settled on a provider error.
+fn provider_error(runtime: &AgentRuntimeState) -> Option<String> {
+    let (reason, _) = runtime.settled_reason()?;
+    (reason == AgentTurnFailureReasonV1::ProviderError)
+        .then(|| runtime.attention_id().map(str::to_owned))
+        .flatten()
+}
+
 #[cfg(test)]
 mod tests {
-    use dure_app::{
-        AgentNativeTurnFailureV1, AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
-    };
+    use dure_app::{AgentNativeTurnFailureV1, AgentRecoveryStopV1, AgentRecoveryStore};
 
     use super::super::target_wait::TargetFacts;
     use super::*;
@@ -317,8 +377,38 @@ mod tests {
         error["attention_id"] = "attention-4".into();
         hosts.show("g", error);
         assert_eq!(scan_wakes(&hosts, &mut sent).await, ["g"]);
-        assert!(!limits.unchanged(&g, None, None));
+        assert!(!limits.unchanged(&g, None, None, None));
         assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+    }
+
+    /// A provider error may pass by itself, so it wakes the owner once whatever
+    /// the policy (#4529); any other failure of such an Agent wakes nobody.
+    #[tokio::test]
+    async fn a_provider_error_wakes_the_owner_without_a_policy() {
+        let mut hosts = FakeHosts::new().await;
+        for (name, reason) in [("x", "provider_error"), ("y", "usage_limit")] {
+            hosts.add(name, "claude").await;
+            hosts.show(name, runtime_state("error", Some(("turn_failure", reason))));
+        }
+        let (wake, mut woken) = mpsc::unbounded_channel();
+        let mut failures = NativeFailures::new(
+            wake,
+            hosts.state.native_limits.clone(),
+            Arc::clone(&hosts.state.native_recovery_watches),
+        );
+        for expected in [vec!["x"], vec![]] {
+            HostPass::default()
+                .read(
+                    &hosts.state,
+                    &mut [
+                        &mut failures as &mut dyn HostReader,
+                        &mut crate::host_pass::ProviderConversations as &mut dyn HostReader,
+                    ],
+                )
+                .await
+                .unwrap();
+            assert_eq!(drain(&mut woken), expected);
+        }
     }
 
     /// An Agent listed only because its provider reports quota groups costs

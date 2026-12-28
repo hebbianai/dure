@@ -17,6 +17,14 @@ use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::SessionFence;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitTail {
+    Disabled,
+    Requested,
+    Pending,
+    Captured,
+}
+
 /// Ephemeral presentation state for one attached structured surface.
 ///
 /// The runtime stores this value beside the attachment's geometry proposal.
@@ -27,6 +35,7 @@ pub struct ViewProjection {
     projection_id: u64,
     attached: bool,
     viewport_rows: Option<u16>,
+    exit_tail: ExitTail,
     follow_tail: bool,
     anchor_status: ViewportAnchorStatus,
     rows_from_tail: Option<u64>,
@@ -126,6 +135,7 @@ impl ViewProjection {
             projection_id,
             attached: true,
             viewport_rows: Some(viewport_rows),
+            exit_tail: ExitTail::Disabled,
             follow_tail: true,
             anchor_status: ViewportAnchorStatus::FollowTail,
             rows_from_tail: Some(0),
@@ -170,6 +180,33 @@ impl ViewProjection {
         })
     }
 
+    /// Opt this attachment into a tail frame when its provider ends.
+    pub fn request_exit_tail(&mut self) {
+        self.exit_tail = ExitTail::Requested;
+    }
+
+    /// Emit exactly one marked picture for each opted-in attachment, even
+    /// if it already follows the tail. No client intent is consumed.
+    pub fn prepare_exit(&mut self) -> bool {
+        if self.exit_tail != ExitTail::Requested {
+            return false;
+        }
+        self.exit_tail = ExitTail::Pending;
+        self.reset_to_tail();
+        self.pending_local_change = true;
+        true
+    }
+
+    fn reset_to_tail(&mut self) {
+        self.follow_tail = true;
+        self.anchor_status = ViewportAnchorStatus::FollowTail;
+        self.rows_from_tail = Some(0);
+        self.anchor = None;
+        self.anchor_logical = None;
+        self.anchor_buffer = None;
+        self.pending_scroll_rows = 0;
+    }
+
     /// Gives up a scroll that is too long to show in one step, so the viewport
     /// stays where it is. Returns whether there was one.
     pub fn discard_pending_scroll(&mut self) -> bool {
@@ -187,6 +224,7 @@ impl ViewProjection {
             projection_id: self.projection_id,
             attached: self.attached,
             viewport_rows: self.viewport_rows,
+            exit_tail: self.exit_tail,
             follow_tail: self.follow_tail,
             anchor_status: self.anchor_status,
             rows_from_tail: self.rows_from_tail,
@@ -333,6 +371,11 @@ impl CapturedViewportSource {
                 reason: "capture projection is detached or belongs to another source",
             });
         }
+        // A late resize or viewport intent must not replace the final batch
+        // while the runtime is still preparing the Exit control record.
+        if projection.exit_tail == ExitTail::Captured {
+            return Ok(None);
+        }
         let Some(viewport_rows) = projection.viewport_rows else {
             return Ok(None);
         };
@@ -430,6 +473,10 @@ impl CapturedViewportSource {
             .find
             .as_ref()
             .map(|find| find.viewport_find(&viewport.rows, self.source.snapshot.columns));
+        let exit_tail = projection.exit_tail == ExitTail::Pending;
+        if exit_tail {
+            projection.exit_tail = ExitTail::Captured;
+        }
         Ok(Some(CapturedViewportFrame {
             terminal_epoch: self.origin_fence.terminal_epoch.clone(),
             through_output_seq: self.through_output_seq,
@@ -437,6 +484,7 @@ impl CapturedViewportSource {
             projection_revision,
             geometry,
             source: self.source.clone(),
+            exit_tail: exit_tail.then_some(true),
             follow_tail: projection.follow_tail,
             applied_intent_seq: projection.applied_intent_seq,
             anchor_status: projection.anchor_status,
@@ -553,6 +601,7 @@ pub struct CapturedViewportFrame {
     projection_revision: u64,
     geometry: ViewportProjectionGeometry,
     source: CachedViewportSource,
+    exit_tail: Option<bool>,
     follow_tail: bool,
     applied_intent_seq: u64,
     anchor_status: ViewportAnchorStatus,
@@ -577,6 +626,7 @@ impl CapturedViewportFrame {
             projection_revision: self.projection_revision,
             rows: self.geometry.viewport_rows,
             source: self.source.clone(),
+            exit_tail: self.exit_tail,
             follow_tail: self.follow_tail,
             applied_intent_seq: self.applied_intent_seq,
             anchor_status: self.anchor_status,
@@ -601,6 +651,7 @@ impl CapturedViewportFrame {
                 projection_revision: self.projection_revision,
                 geometry: &self.geometry,
                 source: &self.source,
+                exit_tail: self.exit_tail,
                 follow_tail: self.follow_tail,
                 applied_intent_seq: self.applied_intent_seq,
                 anchor_status: self.anchor_status,
@@ -646,6 +697,7 @@ struct DegradedViewportFrame {
     projection_revision: u64,
     rows: u16,
     source: CachedViewportSource,
+    exit_tail: Option<bool>,
     follow_tail: bool,
     applied_intent_seq: u64,
     anchor_status: ViewportAnchorStatus,
@@ -703,6 +755,7 @@ impl DegradedViewportFrame {
             input_output_timing: None,
             find: None,
             content_reduced: false,
+            exit_tail: self.exit_tail,
         };
         let tail = ViewportFrame {
             title: String::new(),
@@ -828,13 +881,7 @@ impl TerminalReplay {
                     projection.rows_from_tail = Some(0);
                     ViewportIntentDisposition::NoChange
                 } else {
-                    projection.follow_tail = true;
-                    projection.anchor_status = ViewportAnchorStatus::FollowTail;
-                    projection.rows_from_tail = Some(0);
-                    projection.anchor = None;
-                    projection.anchor_logical = None;
-                    projection.anchor_buffer = None;
-                    projection.pending_scroll_rows = 0;
+                    projection.reset_to_tail();
                     ViewportIntentDisposition::Applied
                 }
             }
@@ -1208,13 +1255,7 @@ impl TerminalReplay {
         }
         projection.attached = false;
         projection.viewport_rows = None;
-        projection.follow_tail = true;
-        projection.anchor_status = ViewportAnchorStatus::FollowTail;
-        projection.rows_from_tail = Some(0);
-        projection.anchor = None;
-        projection.anchor_logical = None;
-        projection.anchor_buffer = None;
-        projection.pending_scroll_rows = 0;
+        projection.reset_to_tail();
         projection.pending_local_change = false;
         projection.last_intent = None;
         projection.applied_intent_seq = 0;
@@ -1290,6 +1331,7 @@ struct ViewportFrameMetadata<'a> {
     projection_revision: u64,
     geometry: &'a ViewportProjectionGeometry,
     source: &'a CachedViewportSource,
+    exit_tail: Option<bool>,
     follow_tail: bool,
     applied_intent_seq: u64,
     anchor_status: ViewportAnchorStatus,
@@ -1305,6 +1347,7 @@ fn build_viewport_frame(
         projection_revision,
         geometry,
         source,
+        exit_tail,
         follow_tail,
         applied_intent_seq,
         anchor_status,
@@ -1370,6 +1413,7 @@ fn build_viewport_frame(
         active_buffer: source.snapshot.active_buffer,
         rows: viewport.rows,
         tables: Some(viewport.tables),
+        exit_tail,
         content_reduced: viewport.content_reduced,
         cursor,
         input_modes: source.snapshot.input_modes,
@@ -1394,6 +1438,8 @@ fn build_viewport_frame(
 mod large_views;
 #[cfg(test)]
 mod random_output;
+#[cfg(test)]
+mod wide_lines;
 
 #[cfg(test)]
 mod tests {
@@ -1403,6 +1449,7 @@ mod tests {
         terminal_state_record, viewport_intent,
     };
 
+    use super::super::cold_history::ColdMoveStep;
     use super::*;
     use crate::local_discovery::{DiscoveryKey, DiscoveryRoot};
     use crate::local_protocol::SessionFence;
@@ -1600,7 +1647,7 @@ mod tests {
     /// keeps retiring transfers. A commit that never settles stops them,
     /// while a busy runner only slows them, so how fast the machine is
     /// decides nothing.
-    fn wait_for_cold_storage(replay: &mut TerminalReplay) {
+    pub(super) fn wait_for_cold_storage(replay: &mut TerminalReplay) {
         const STALL: std::time::Duration = std::time::Duration::from_secs(10);
         // A hang guard for a change that would slow every transfer without
         // stopping any.
@@ -2470,6 +2517,72 @@ mod tests {
     }
 
     #[test]
+    fn exit_tail_is_never_inferred_from_returning_from_the_alternate_screen() {
+        let mut replay = replay();
+        populate(&mut replay, "history", 18);
+        let mut view = replay.attach_view_projection().unwrap();
+        view.request_exit_tail();
+        configure(&mut replay, &mut view, 1, 3);
+        assert_eq!(frame(&take_frame(&mut replay, &mut view)).exit_tail, None);
+        scroll(&mut replay, &mut view, 2, 5);
+        assert!(!frame(&take_frame(&mut replay, &mut view)).follow_tail);
+        for bytes in [b"\x1b[?1049happ".as_slice(), b"\x1b[?1049l", b"live"] {
+            replay.ingest_output(bytes).unwrap();
+            let record = take_frame(&mut replay, &mut view);
+            assert!(frame(&record).follow_tail);
+            assert_eq!(frame(&record).applied_intent_seq, 2);
+            assert_eq!(frame(&record).exit_tail, None);
+        }
+        assert!(view.prepare_exit());
+        let mut fork = view.fork_for_projection();
+        let last = take_frame(&mut replay, &mut fork);
+        assert_eq!(frame(&last).exit_tail, Some(true));
+        assert!(view.commit_projected(fork).unwrap());
+        // A resize racing finalization must not supersede the marked batch.
+        configure(&mut replay, &mut view, 3, 4);
+        assert!(
+            replay
+                .take_latest_viewport_frame(&mut view)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn exit_tail_reprojects_only_a_watching_surface_even_without_more_output() {
+        let mut replay = replay();
+        populate(&mut replay, "history", 18);
+        for watching in [false, true] {
+            let mut view = replay.attach_view_projection().unwrap();
+            if watching {
+                view.request_exit_tail();
+            }
+            configure(&mut replay, &mut view, 1, 3);
+            let tail = take_frame(&mut replay, &mut view);
+            assert_eq!(frame(&tail).exit_tail, None);
+            scroll(&mut replay, &mut view, 2, 5);
+            let pinned = take_frame(&mut replay, &mut view);
+            assert!(!frame(&pinned).follow_tail);
+
+            assert_eq!(view.prepare_exit(), watching);
+            if watching {
+                let last = take_frame(&mut replay, &mut view);
+                assert!(frame(&last).follow_tail);
+                assert_eq!(frame(&last).exit_tail, Some(true));
+                assert_eq!(frame(&last).applied_intent_seq, 2);
+                assert_eq!(row_text(frame(&last), 0), row_text(frame(&tail), 0));
+                assert!(!view.prepare_exit());
+            }
+            assert!(
+                replay
+                    .take_latest_viewport_frame(&mut view)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn two_attached_surfaces_scroll_independently() {
         let mut replay = replay();
         populate(&mut replay, "history", 18);
@@ -2987,7 +3100,7 @@ mod tests {
     }
 
     #[test]
-    fn complex_cold_bulk_move_reports_partial_work_without_claiming_start() {
+    fn complex_cold_bulk_move_goes_on_in_bounded_steps_until_the_start() {
         let mut replay = TerminalReplay::new(
             SessionFence {
                 workspace_id: "workspace".into(),
@@ -3043,29 +3156,334 @@ mod tests {
             .store()
             .capture_projection_source()
             .unwrap();
-        let cold_anchor = cold_source
-            .resolve_anchor(complex_anchor)
-            .unwrap_or_else(|_| panic!("complex logical anchor must be cold-owned"));
-        projection.follow_tail = false;
-        projection.anchor_status = ViewportAnchorStatus::Anchored;
-        projection.rows_from_tail = Some(10_000);
-        projection.anchor = Some(Box::new(cold_anchor));
-        projection.anchor_buffer = Some(BufferId::Normal as i32);
+        let resolve = || {
+            cold_source
+                .resolve_anchor(complex_anchor)
+                .unwrap_or_else(|_| panic!("complex logical anchor must be cold-owned"))
+        };
 
-        scroll(&mut replay, &mut projection, 2, 2_048);
-        let moved = take_frame(&mut replay, &mut projection);
-        let moved = frame(&moved);
-        assert_eq!(
-            moved.anchor_status,
-            ViewportAnchorStatus::Anchored as i32,
-            "bounded partial movement must not pretend it reached cold-history start"
-        );
-        assert!(moved.has_more_before);
-        let (visited, work) = projection.projection_work();
-        assert!(visited <= 12, "{visited}");
+        // One step holds the store for a bounded amount of work.
+        let request = projection.capture_request().unwrap();
+        let source = replay
+            .capture_viewport_source(std::slice::from_ref(&request), usize::MAX)
+            .unwrap()
+            .source;
+        let geometry = viewport_geometry(&source, 8).unwrap();
+        let mut one_step = resolve();
+        let mut steps = 0;
+        loop {
+            // Looking for the rows of the line is split up like the move.
+            let step = one_step
+                .move_rows_step(-2_048, &geometry)
+                .unwrap_or_else(|_| panic!("complex anchor must move"));
+            let work = one_step.take_pending_work();
+            assert!(work.index_nodes_visited <= 256, "{work:?}");
+            assert!(work.chunks_visited <= 32, "{work:?}");
+            assert!(work.cells_visited <= 128 * 1024, "{work:?}");
+            steps += 1;
+            if let ColdMoveStep::Moved(rows) = step {
+                assert!((-2_048..0).contains(&rows), "{rows}");
+                break;
+            }
+            assert_eq!(step, ColdMoveStep::Searched);
+        }
+        assert!(steps > 50, "a line of 1,093 rows was read in {steps} steps");
+        let work = one_step
+            .project_rows(&geometry)
+            .unwrap_or_else(|_| panic!("complex anchor must project"))
+            .work;
         assert!(work.index_nodes_visited <= 256, "{work:?}");
         assert!(work.chunks_visited <= 32, "{work:?}");
         assert!(work.cells_visited <= 128 * 1024, "{work:?}");
+
+        projection.follow_tail = false;
+        projection.anchor_status = ViewportAnchorStatus::Anchored;
+        projection.rows_from_tail = Some(10_000);
+        projection.anchor = Some(Box::new(resolve()));
+        projection.anchor_buffer = Some(BufferId::Normal as i32);
+
+        scroll(&mut replay, &mut projection, 2, 600);
+        let moved = take_frame(&mut replay, &mut projection);
+        let moved = frame(&moved);
+        assert_eq!(
+            moved.rows[0].logical_cell_offset,
+            complex_anchor.logical_cell_offset - 600 * 80
+        );
+        assert_eq!(moved.anchor_status, ViewportAnchorStatus::Anchored as i32);
+        assert!(moved.has_more_before);
+
+        scroll(&mut replay, &mut projection, 3, 2_048);
+        let moved = take_frame(&mut replay, &mut projection);
+        let moved = frame(&moved);
+        assert_eq!(row_text(moved, 0), "P000");
+        assert_eq!(
+            moved.anchor_status,
+            ViewportAnchorStatus::ClampedStart as i32
+        );
+        assert!(!moved.has_more_before);
+        let (visited, _) = projection.projection_work();
+        assert!(visited <= 12, "{visited}");
+    }
+
+    pub(super) fn replay_of(rows: u16, columns: u16) -> TerminalReplay {
+        TerminalReplay::new(
+            replay().fence().clone(),
+            rows,
+            columns,
+            TerminalReplayLimits::default(),
+        )
+        .unwrap()
+    }
+
+    pub(super) fn print_lines(replay: &mut TerminalReplay, count: usize, line: &str) {
+        for start in (0..count).step_by(500) {
+            let lines = 500.min(count - start);
+            replay
+                .ingest_output(format!("{line}\r\n").repeat(lines).as_bytes())
+                .unwrap();
+        }
+    }
+
+    /// The place `rows` from the given one, or from the tail, in `source`.
+    fn place_after_scroll(
+        source: &CapturedViewportSource,
+        projection: &ViewProjection,
+        rows: i32,
+    ) -> (LogicalCellAnchor, bool) {
+        let mut projection = projection.fork_for_projection();
+        projection.pending_scroll_rows = i64::from(rows);
+        projection.pending_local_change = true;
+        let record = source
+            .capture_latest_viewport_frame(&mut projection)
+            .unwrap()
+            .expect("a scroll has a frame")
+            .finish()
+            .unwrap();
+        let frame = frame(&record);
+        (row_logical_anchor(&frame.rows[0]), frame.follow_tail)
+    }
+
+    /// The Host copies the hot rows first and moves the view afterwards. More
+    /// history can go into cold storage in between.
+    #[test]
+    fn a_scroll_moves_all_its_rows_when_history_goes_cold_after_the_capture() {
+        const ROWS: i32 = 120;
+        for line in ["h", "\u{754c}"] {
+            let mut replay = replay_of(ROWS as u16, 80);
+            print_lines(&mut replay, 6_000, line);
+            wait_for_cold_storage(&mut replay);
+            let mut tail = replay.attach_view_projection().unwrap();
+            take_frame(&mut replay, &mut tail);
+            let mut parked = tail.fork_for_projection();
+            for record_id in 1..=3 {
+                scroll(&mut replay, &mut parked, record_id, 1_950);
+                take_frame(&mut replay, &mut parked);
+            }
+            let landed = parked.anchor_logical.unwrap().logical_line_id;
+
+            let requests = [(&parked, -2_048), (&tail, 2_048)].map(|(projection, rows)| {
+                let mut request = projection.capture_request().unwrap();
+                request.pending_scroll_rows = rows;
+                request
+            });
+            let source = replay
+                .capture_viewport_source(&requests, usize::MAX)
+                .unwrap();
+            let cold = replay
+                .history_transfer
+                .store()
+                .capture_projection_source()
+                .unwrap();
+            let end = cold
+                .visible_history_state()
+                .end_boundary
+                .as_ref()
+                .and_then(|boundary| boundary.adjacent_anchor)
+                .unwrap()
+                .logical_line_id;
+            let to_hot = i32::try_from(end - landed).unwrap();
+            assert!((ROWS..2_000).contains(&to_hot), "{to_hot} rows are cold");
+            let scrolls = [
+                (&parked, -500),
+                (&parked, 1 - to_hot),
+                (&parked, -to_hot),
+                (&parked, -to_hot - 1),
+                (&parked, -2_048),
+                (&parked, 100),
+                (&parked, 2_048),
+                (&tail, 2_048),
+                (&tail, 5_000),
+            ];
+            let places =
+                || scrolls.map(|(projection, rows)| place_after_scroll(&source, projection, rows));
+
+            let watermark = |replay: &TerminalReplay| {
+                replay
+                    .history_transfer
+                    .store()
+                    .committed_transfer_watermark()
+            };
+            let captured_at = watermark(&replay);
+            let before = places();
+            assert_eq!(before[0].0.logical_line_id, landed + 500);
+            print_lines(&mut replay, 2_000, "later");
+            wait_for_cold_storage(&mut replay);
+            assert!(watermark(&replay) > captured_at, "no history went cold");
+
+            assert_eq!(places(), before, "{line:?}");
+        }
+    }
+
+    /// Lines from another width, and lines with wide characters, are walked in
+    /// bounded steps. The steps go on until the scroll is complete.
+    #[test]
+    fn a_scroll_through_wrapped_or_wide_lines_moves_all_its_rows() {
+        for (line, columns_after) in [("h", 90), ("\u{754c}", 80)] {
+            let mut replay = replay_of(8, 80);
+            print_lines(&mut replay, 9_000, line);
+            wait_for_cold_storage(&mut replay);
+            replay.resize(8, columns_after).unwrap();
+            let mut projection = replay.attach_view_projection().unwrap();
+            take_frame(&mut replay, &mut projection);
+            let mut record_id = 0;
+            let mut place_after = |rows| {
+                record_id += 1;
+                scroll(&mut replay, &mut projection, record_id, rows);
+                let record = take_frame(&mut replay, &mut projection);
+                frame(&record).rows[0].logical_line_id
+            };
+            let mut place = place_after(2_048);
+            for rows in [2_048, 2_048, 500, -500, -2_048, 1_000] {
+                let next = place_after(rows);
+                assert_eq!(
+                    next,
+                    place.checked_add_signed(-i64::from(rows)).unwrap(),
+                    "{line:?} at {columns_after} columns, {rows} rows"
+                );
+                place = next;
+            }
+        }
+    }
+
+    /// A line can wrap into more rows than one step reads. A scroll goes on
+    /// through it, and counts its rows.
+    #[test]
+    fn a_scroll_counts_the_rows_of_a_line_longer_than_one_step_reads() {
+        let mut replay = replay_of(8, 80);
+        print_lines(&mut replay, 1, &"\u{754c}".repeat(4_000));
+        print_lines(&mut replay, 7_000, "h");
+        wait_for_cold_storage(&mut replay);
+        let mut projection = replay.attach_view_projection().unwrap();
+        take_frame(&mut replay, &mut projection);
+        let request = projection.capture_request().unwrap();
+        let captured = replay
+            .capture_viewport_source(std::slice::from_ref(&request), usize::MAX)
+            .unwrap();
+        let geometry = viewport_geometry(&captured.source, 8).unwrap();
+        let mut anchor = replay
+            .history_transfer
+            .store()
+            .capture_projection_source()
+            .unwrap()
+            .resolve_anchor(LogicalCellAnchor {
+                logical_line_id: 6,
+                logical_cell_offset: 0,
+            })
+            .unwrap_or_else(|_| panic!("the line must be cold"));
+
+        let moved = anchor
+            .move_rows(-2_048, &geometry)
+            .unwrap_or_else(|_| panic!("every row above must be reachable"));
+
+        // The long line is line 1, of 100 rows.
+        assert_eq!(
+            anchor.logical_anchor(),
+            Some(LogicalCellAnchor {
+                logical_line_id: 1,
+                logical_cell_offset: 0,
+            })
+        );
+        assert_eq!(moved, 2 - 6 - 100);
+    }
+
+    /// A search can read the cold history just before the first rows go there.
+    #[test]
+    fn a_capture_without_cold_history_has_no_rows_when_history_goes_cold_after_it() {
+        let mut replay = replay_of(8, 80);
+        let empty = replay
+            .history_transfer
+            .store()
+            .capture_projection_source()
+            .unwrap();
+        print_lines(&mut replay, 7_000, "h");
+        wait_for_cold_storage(&mut replay);
+        let mut projection = replay.attach_view_projection().unwrap();
+        take_frame(&mut replay, &mut projection);
+        let request = projection.capture_request().unwrap();
+        let captured = replay
+            .capture_viewport_source(std::slice::from_ref(&request), usize::MAX)
+            .unwrap();
+        let geometry = viewport_geometry(&captured.source, 8).unwrap();
+
+        let moved = empty
+            .tail_anchor()
+            .move_rows(-256, &geometry)
+            .unwrap_or_else(|_| panic!("an empty capture has nothing to move through"));
+
+        assert_eq!(moved, 0);
+    }
+
+    /// Lines of one row and of several, narrow and wide.
+    #[test]
+    fn a_long_scroll_lands_where_the_same_scroll_row_by_row_does() {
+        const ROWS: i32 = 300;
+        for columns in [80, 60] {
+            let mut replay = replay_of(8, 80);
+            let mut block = String::new();
+            for line in 0..60 {
+                block += &match line % 6 {
+                    0 => "\u{754c}".repeat(100),
+                    2 => "x".repeat(200),
+                    _ => "short".into(),
+                };
+                block += "\r\n";
+            }
+            for _ in 0..12 {
+                replay.ingest_output(block.as_bytes()).unwrap();
+            }
+            print_lines(&mut replay, 7_000, "later");
+            wait_for_cold_storage(&mut replay);
+            replay.resize(8, columns).unwrap();
+            let mut projection = replay.attach_view_projection().unwrap();
+            take_frame(&mut replay, &mut projection);
+            projection.follow_tail = false;
+            projection.anchor_status = ViewportAnchorStatus::Anchored;
+            projection.anchor_buffer = Some(BufferId::Normal as i32);
+            projection.anchor_logical = Some(LogicalCellAnchor {
+                logical_line_id: 400,
+                logical_cell_offset: 0,
+            });
+            let request = projection.capture_request().unwrap();
+            let source = replay
+                .capture_viewport_source(std::slice::from_ref(&request), usize::MAX)
+                .unwrap();
+            for direction in [1, -1] {
+                let mut row_by_row = projection.fork_for_projection();
+                for row in 1..=ROWS {
+                    row_by_row.anchor_logical =
+                        Some(place_after_scroll(&source, &row_by_row, direction).0);
+                    if row % 25 != 0 {
+                        continue;
+                    }
+                    assert_eq!(
+                        place_after_scroll(&source, &projection, direction * row).0,
+                        row_by_row.anchor_logical.unwrap(),
+                        "{columns} columns, {} rows",
+                        direction * row
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -3890,7 +4308,7 @@ mod tests {
         assert!(frame(&cleared).find.is_none());
     }
 
-    fn apply_find_intent(
+    pub(super) fn apply_find_intent(
         replay: &mut TerminalReplay,
         projection: &mut ViewProjection,
         record_id: u64,

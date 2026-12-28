@@ -5,7 +5,7 @@
 //! Managed Hmux input crosses this authenticated boundary and reaches the Host
 //! through the app's typed terminal-surface command path.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -20,6 +20,7 @@ pub(crate) mod launch_queries;
 mod listener;
 mod replayable_request;
 mod request_broker;
+use crate::awake::{self, AwakeForRequest};
 use frontend_receipt::{
     dispatch_frontend_receipt, remote_receipt_busy, wait_for_frontend_receipt, waits_on_remote_host,
 };
@@ -190,7 +191,7 @@ fn delivering_window_label(
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
         "agent.present" | "browser.present" | "hmux.attach" | "pane.act" | "pane.open"
-        | "pane.move" => PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT,
+        | "pane.move" | "pane.state" => PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT,
         "hmux.create" => HMUX_CREATE_CLAIMED_REQUEST_TIMEOUT,
         "hmux.upgrade" => HMUX_UPGRADE_CLAIMED_REQUEST_TIMEOUT,
         "hmux.rehost" | "agent.reuse" => HMUX_REHOST_CLAIMED_REQUEST_TIMEOUT,
@@ -647,6 +648,13 @@ fn frontend_route(method: &Method, url: &str) -> Option<&'static FrontendRoute> 
         .find(|route| route.method == *method && route.path == url)
 }
 
+/// Whether a page may have to answer this request, or goes on with it. The
+/// other routes wake no page: the CLI asks one of them every second, for as
+/// long as a person takes to answer.
+fn asks_a_page(method: &Method, url: &str) -> bool {
+    frontend_route(method, url).is_some() || (*method == Method::Post && url == "/spawn/v2")
+}
+
 fn frontend_window_label(params: &Value) -> Result<&str, ()> {
     match params.get("windowLabel") {
         None => Ok("main"),
@@ -720,43 +728,11 @@ pub fn cli_request_complete(
 pub(crate) use crate::random_token::gen_token;
 
 fn write_server_descriptor(dir: &Path, descriptor: &ServerDescriptor) -> std::io::Result<()> {
-    let path = dir.join("server.json");
-    let temporary_path = dir.join(format!(".server.json.{}.tmp", gen_token()?));
     let mut contents = serde_json::to_vec(descriptor).map_err(std::io::Error::other)?;
     contents.push(b'\n');
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary_path)?;
-        file.write_all(&contents)?;
-        file.sync_all()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            if path
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.file_type().is_symlink())
-            {
-                return Err(std::io::Error::other(
-                    "refusing to replace symlinked server descriptor",
-                ));
-            }
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        // Replaces an existing descriptor in one step on every platform, so a
-        // reader never finds it missing.
-        std::fs::rename(&temporary_path, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary_path);
-    }
-    result
+    // Replaces an existing descriptor in one step on every platform, so a
+    // reader never finds it missing.
+    crate::managed_hooks::write_owner_only_file(dir, &dir.join("server.json"), &contents, 0o600)
 }
 
 /// 앱 시작 시 호출. 서버 스레드를 띄우고 현재 앱 채널의 server.json에
@@ -834,9 +810,7 @@ pub fn start(
         eprintln!("could not publish Dure CLI server descriptor: {error}");
         return;
     }
-    let claude_publication = app
-        .path()
-        .resource_dir()
+    let claude_publication = crate::app_resources::resource_dir(&app)
         .map_err(std::io::Error::other)
         .and_then(|resources| {
             let hmux_runtime =
@@ -870,7 +844,8 @@ pub fn start(
     // The accept loop below only authenticates, rate-limits and answers the
     // reporting routes, none of which waits on the WebView, so a liveness check
     // is never queued behind a pane request.
-    let (control_sender, control_requests) = mpsc::channel::<tiny_http::Request>();
+    let (control_sender, control_requests) =
+        mpsc::channel::<(tiny_http::Request, Option<AwakeForRequest>)>();
     let control_app = app.clone();
     let control_broker = Arc::clone(&broker);
     let control_waiters = Arc::clone(&remote_receipt_waiters);
@@ -879,7 +854,7 @@ pub fn start(
         .spawn(move || {
             let (app, broker, remote_receipt_waiters) =
                 (control_app, control_broker, control_waiters);
-            for mut req in control_requests {
+            for (mut req, awake) in control_requests {
                 let url = req.url().to_string();
                 let method = req.method().clone();
                 if method == Method::Post && url == "/transcript" {
@@ -1166,7 +1141,15 @@ pub fn start(
                 // POST actions are handled by the frontend, where DockView and the
                 // application store live.
                 if let Some(route) = frontend_route(&method, &url) {
-                    serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
+                    serve_frontend_route(
+                        req,
+                        awake,
+                        route,
+                        &url,
+                        &app,
+                        &broker,
+                        &remote_receipt_waiters,
+                    );
                     continue;
                 }
 
@@ -1283,7 +1266,10 @@ pub fn start(
             }
 
             if scope == Some(RouteScope::Control) {
-                if let Err(mpsc::SendError(req)) = control_sender.send(req) {
+                let awake = asks_a_page(&method, &url)
+                    .then(|| awake::for_request(&app))
+                    .flatten();
+                if let Err(mpsc::SendError((req, _awake))) = control_sender.send((req, awake)) {
                     let _ = req.respond(json_response(
                         503,
                         serde_json::json!({
@@ -1319,7 +1305,15 @@ pub fn start(
             }
 
             if let Some(route) = frontend_route(&method, &url) {
-                serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
+                serve_frontend_route(
+                    req,
+                    awake::for_request(&app),
+                    route,
+                    &url,
+                    &app,
+                    &broker,
+                    &remote_receipt_waiters,
+                );
                 continue;
             }
 
@@ -1347,6 +1341,7 @@ pub fn start(
 /// store live, and answers with its receipt when the route waits for one.
 fn serve_frontend_route(
     mut req: tiny_http::Request,
+    awake: Option<AwakeForRequest>,
     route: &'static FrontendRoute,
     url: &str,
     app: &AppHandle,
@@ -1551,7 +1546,7 @@ fn serve_frontend_route(
                 req_id.clone(),
                 action,
                 receiver,
-                permit,
+                (permit, awake),
             ) {
                 broker.cancel(&req_id);
                 eprintln!("could not start remote receipt worker: {error}");
@@ -2108,6 +2103,11 @@ mod tests {
             claimed_request_timeout("pane.act"),
             PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT
         );
+        // A state may open the pane's Space first.
+        assert_eq!(
+            claimed_request_timeout("pane.state"),
+            PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT
+        );
         assert_eq!(
             claimed_request_timeout("pane.move"),
             PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT
@@ -2302,6 +2302,15 @@ mod tests {
                 "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1", "ports_v1"],
             })
         );
+    }
+
+    #[test]
+    fn only_requests_for_a_page_wake_the_pages() {
+        assert!(asks_a_page(&Method::Post, "/agent/launch-account"));
+        assert!(asks_a_page(&Method::Post, "/spawn/v2"));
+        assert!(!asks_a_page(&Method::Post, "/ssh/hosts/key/ask"));
+        assert!(!asks_a_page(&Method::Post, "/transcript"));
+        assert!(!asks_a_page(&Method::Get, "/ping"));
     }
 
     #[test]
@@ -2743,16 +2752,8 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn server_descriptor_is_published_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory =
-            std::env::temp_dir().join(format!("hebbian-ide-server-test-{}", gen_token().unwrap()));
-        std::fs::create_dir(&directory).unwrap();
-
-        let descriptor = ServerDescriptor {
+    fn descriptor() -> ServerDescriptor {
+        ServerDescriptor {
             app_instance_lock_version: crate::app_instance::LOCK_VERSION,
             schema_version: 1,
             api_version: CLI_API_VERSION,
@@ -2768,8 +2769,32 @@ mod tests {
             capabilities: SERVER_CAPABILITIES,
             capability_features: SERVER_CAPABILITY_FEATURES,
             local_api: None,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_descriptor_opens_for_this_account_only_also_where_a_wider_one_lay() {
+        use crate::managed_hooks::windows_tests::{
+            folder_open_to_all, opens_for_this_account_only,
         };
-        write_server_descriptor(&directory, &descriptor).unwrap();
+        let (folder, path) = folder_open_to_all("server.json");
+        write_server_descriptor(folder.path(), &descriptor()).unwrap();
+        assert!(opens_for_this_account_only(&path));
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["token"], "test-token");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_descriptor_is_published_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory =
+            std::env::temp_dir().join(format!("hebbian-ide-server-test-{}", gen_token().unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+
+        write_server_descriptor(&directory, &descriptor()).unwrap();
 
         let path = directory.join("server.json");
         assert_eq!(

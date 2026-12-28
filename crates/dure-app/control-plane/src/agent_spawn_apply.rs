@@ -9,16 +9,17 @@ use dure_app::{
     AgentDispatchStopStateV1, AgentDispatchStopStore, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentLastStartV1,
     AgentProviderConversationPlanV1, AgentProviderPromptTargetV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1,
-    AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPlanTokenV1,
-    AgentSpawnRecoveryDirectiveV1, AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1,
-    AgentSpawnStageInputsV1, AgentSpawnStageV1, AgentSpawnStartupGateKindV1,
-    AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorktreePolicyV1,
-    AgentStartCauseV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
-    DomainStore, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1,
-    ProviderLaunchFeatureIdV1, SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
+    AgentRuntimeCloseIntentV1, AgentRuntimeCloseStore, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1, AgentSpawnJournalEventBodyV1,
+    AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
+    AgentSpawnJournalStore, AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1,
+    AgentSpawnPermissionModeV1, AgentSpawnPlanTokenV1, AgentSpawnRecoveryDirectiveV1,
+    AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1,
+    AgentSpawnStageV1, AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1,
+    AgentSpawnTerminalOutcomeV1, AgentSpawnWorktreePolicyV1, AgentStartCauseV1,
+    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1, DomainStore,
+    DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1, ProviderLaunchFeatureIdV1,
+    SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
     WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
@@ -29,9 +30,13 @@ use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::ServiceState;
+use crate::agent_final_response::inspect_terminal;
 use crate::agent_spawn_support::{random_nonce, store_error};
 use crate::asked_folders::{AskedFolder, MadeWorktree};
+use crate::first_prompt::FirstPrompt;
 use crate::folder_questions::FolderHold;
+use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::owner_write_access::SystemAccounts;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
@@ -73,6 +78,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) keep_folder: &'a KeepFolder<'a>,
     /// What starts the Agent (#3249).
     pub(crate) start_cause: Option<AgentStartCauseV1>,
+    /// Nobody is at the start to answer what the provider asks once
+    /// ([`crate::start_attendance`]).
+    pub(crate) unattended: bool,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -99,6 +107,13 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
         provider_id: &'a ProviderIdV1,
         execution_profile: &'a AgentExecutionProfileV1,
     ) -> ProviderStatePreparationFuture<'a>;
+
+    fn first_setup_open<'a>(
+        &'a self,
+        _request: &'a dure_app::AgentSpawnPreviewRequestV1,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async { false })
+    }
 
     /// Whether the provider already trusts `workspace` in the profile that
     /// `execution_profile` selects. `Ok(false)` predicts its folder-trust
@@ -161,6 +176,13 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
                 .map(|prepared| prepared.environment())
                 .map_err(|failure| spawn_preparation_error(&failure))
         })
+    }
+
+    fn first_setup_open<'a>(
+        &'a self,
+        request: &'a dure_app::AgentSpawnPreviewRequestV1,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(self.first_setup_open(&request.provider_id, &request.execution_profile))
     }
 
     fn workspace_trusted<'a>(
@@ -529,6 +551,8 @@ pub(crate) struct StructuredAgentLaunchFailure {
     /// sees the cause, not only the code (2026-08-31: a day was spent
     /// rediscovering a cause the backend already knew).
     pub(crate) detail: Option<String>,
+    /// The provider surely has nothing of the prompt.
+    pub(crate) never_sent: bool,
 }
 
 pub(crate) type StructuredLaunchFuture<'a> = Pin<
@@ -970,6 +994,7 @@ async fn execute_prepared_stage(
                 working_directory: workspace_root.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
                 first_run_prompts: first_run_prompts.clone(),
+                unattended: execution.unattended,
             };
             launch
                 .validate()
@@ -983,7 +1008,7 @@ async fn execute_prepared_stage(
             // Behind a gate the provider reads nothing until the person
             // answers, so a prompt the launch command carries is queued, not
             // accepted; the receipt says so instead of claiming delivery.
-            let mut hook_review = false;
+            let mut delivery_only = false;
             let mut startup_gate = match folder_trust_before_launch(
                 store,
                 &receipt,
@@ -1053,34 +1078,32 @@ async fn execute_prepared_stage(
                         execution,
                         dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch),
                     );
-                    // A brief the Host types is the delivery's to watch, and
-                    // nobody reports its gate: to the Host a report that
-                    // input is required is the provider's own stop at
-                    // sign-in, which would refuse the brief it holds. Claude
-                    // Code 2.1.346 and later report their folder-trust dialog
-                    // themselves, and the Host raises its own wait for a
-                    // question the launch named.
-                    if launch_prompt_carried {
+                    // Only report gates for a prompt carried by the command.
+                    // A synthetic input request can cause the Host to reject
+                    // a brief it holds for delivery. Antigravity reports and
+                    // clears its own setup question, even without a task.
+                    if provider_state_preparer
+                        .first_setup_open(&receipt.plan.request)
+                        .await
+                    {
+                        startup_gate = None;
+                        delivery_only = true;
+                    } else if launch_prompt_carried {
                         if let Some(gate) = &startup_gate {
-                            // The Host owns what the agent is doing. Without
-                            // this report it shows a merely waiting agent
-                            // while the provider sits on a question only a
-                            // person can answer. A Host that cannot take the
-                            // report leaves the spawn receipt as the only
-                            // evidence.
-                            let _ = launcher
-                                .report_startup_gate(session.clone(), gate.kind)
-                                .await;
+                            // If the Host misses this question, the receipt
+                            // still records it.
+                            let report = launcher.report_startup_gate(session.clone(), gate.kind);
+                            let _ = report.await;
                         } else {
                             match stop_ahead_of_prompt(*launcher, &receipt, &session, true).await {
                                 Some(FirstPromptStop::Gate(gate)) => startup_gate = Some(gate),
-                                Some(FirstPromptStop::HookReview) => hook_review = true,
+                                Some(FirstPromptStop::HookReview) => delivery_only = true,
                                 None => {}
                             }
                         }
                     }
                     let initial_prompt_accepted =
-                        launch_prompt_carried && startup_gate.is_none() && !hook_review;
+                        launch_prompt_carried && startup_gate.is_none() && !delivery_only;
                     append(
                         store,
                         &receipt,
@@ -1181,23 +1204,39 @@ async fn execute_prepared_stage(
                 )
                 .await;
             }
-            // The launch command carried the prompt, and the launch stage
-            // neither saw it accepted nor named a gate: Codex holds it behind
-            // its question about hooks, and typing it would answer that.
+            // The command carried the prompt but the provider stopped at
+            // a question only the delivery can name. Never type it again.
             if startup_gate.is_none() && launch_carries_prompt(*prompt_target, &prompt) {
-                let (situation, next) = (
-                    "Codex is asking about hooks that are new or changed before it reads anything",
-                    "the prompt rode the launch command and Codex submits it once the question \
-                     is answered in the session, so it must not be sent again",
-                );
+                let request = &receipt.plan.request;
+                let (code, detail) = if request.provider_id.as_str() == "antigravity" {
+                    let name = crate::agent_recovery::account_name(
+                        store,
+                        &request.provider_id,
+                        &request.execution_profile,
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let login = name.as_deref().unwrap_or("this account");
+                    (
+                        crate::provider_credential_profile::FIRST_SETUP_OPEN,
+                        format!(
+                            "Antigravity's first setup is still open for {login}. Answer its questions in the agent's terminal. The prompt was sent with the launch command and must not be sent again."
+                        ),
+                    )
+                } else {
+                    ("agent_spawn_prompt_behind_hook_review",
+                    "Codex is asking about hooks that are new or changed before it reads anything; \
+                     the prompt rode the launch command and Codex submits it once the question \
+                     is answered in the session, so it must not be sent again".to_string())
+                };
                 return append(
                     store,
                     &receipt,
                     AgentSpawnJournalEventBodyV1::StageFailed {
                         stage: AgentSpawnStageV1::PromptDelivery,
                         attempt,
-                        error_code: "agent_spawn_prompt_behind_hook_review".into(),
-                        error_detail: Some(format!("{situation}; {next}")),
+                        error_code: code.into(),
+                        error_detail: Some(detail),
                         may_have_written: Some(true),
                     },
                 )
@@ -1461,30 +1500,36 @@ async fn execute_prepared_stage(
                     )
                     .await
                 }
-                Ok(_) => {
+                result => {
+                    let never_sent = result.as_ref().is_err_and(|failure| failure.never_sent);
+                    let (code, detail) = match result {
+                        Ok(effect)
+                            if matches!(
+                                effect.state,
+                                AgentTurnEffectStateV1::Uncertain
+                                    | AgentTurnEffectStateV1::Prepared
+                            ) || dure_app::agent_input_is_unconfirmed(
+                                effect.provider_receipt.as_ref(),
+                            ) =>
+                        {
+                            (dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(), None)
+                        }
+                        Ok(_) => ("agent_spawn_structured_prompt_failed".into(), None),
+                        Err(failure) => (failure.code, failure.detail),
+                    };
                     append(
                         store,
                         &receipt,
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::StructuredPromptDelivery,
                             attempt,
-                            error_code: "agent_spawn_structured_prompt_failed".into(),
-                            error_detail: None,
-                            may_have_written: None,
-                        },
-                    )
-                    .await
-                }
-                Err(failure) => {
-                    append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::StructuredPromptDelivery,
-                            attempt,
-                            error_code: failure.code,
-                            error_detail: failure.detail,
-                            may_have_written: None,
+                            may_have_written: match never_sent {
+                                true => Some(false),
+                                false => (code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                                    .then_some(true),
+                            },
+                            error_code: code,
+                            error_detail: detail,
                         },
                     )
                     .await
@@ -1741,7 +1786,7 @@ fn native_launch(
     }
 }
 
-fn structured_binding(
+pub(crate) fn structured_binding(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<&AgentInteractionBindingV1, String> {
     receipt
@@ -1755,6 +1800,8 @@ fn structured_binding(
 }
 
 const PROMPT_BEHIND_LOGIN: &str = "agent_spawn_prompt_behind_login";
+const PROMPT_BEHIND_CODE_MODE: &str = "agent_spawn_prompt_behind_code_mode";
+const PROMPT_BEHIND_WORKSPACE_TRUST: &str = "agent_spawn_prompt_behind_workspace_trust";
 /// The Host holds the prompt and types it once the agent takes one.
 const PROMPT_HELD: &str = "agent_spawn_prompt_held";
 
@@ -1781,6 +1828,135 @@ pub(crate) fn terminal_prompt_taken(
             && !failed_at_sign_in
             && first_prompt.is_some()
             && first_prompt == receipt.plan.request.prompt_digest.as_ref()
+}
+
+/// The start whose Host may hold this receipt's prompt still, or held it.
+pub(crate) fn session_holding_prompt(
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Option<WorkflowSessionGenerationV1> {
+    let held = receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        && matches!(
+            receipt.failure_code(),
+            Some(
+                PROMPT_HELD
+                    | PROMPT_BEHIND_LOGIN
+                    | PROMPT_BEHIND_CODE_MODE
+                    | PROMPT_BEHIND_WORKSPACE_TRUST
+            )
+        );
+    held.then(|| runtime_session(receipt).ok()).flatten()
+}
+
+/// Whom a reading of a first prompt asks. A page asks the start's Host, which
+/// starts a process each time, and reads the agent's conversation in its
+/// provider's folder. A list of many rows asks nobody: it goes by what this
+/// backend heard of that Host while it ran. The reply route settles a prompt
+/// that the conversation shows.
+#[derive(Clone, Copy)]
+pub(crate) enum Ask {
+    Host,
+    Nobody,
+}
+
+/// What the terminal of a stopped agent left behind. Nobody can say more of
+/// its prompt than that the agent may not have received it.
+pub(crate) async fn first_prompt_of_stopped(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    ask: Ask,
+) -> FirstPrompt {
+    let Some(session) = session_holding_prompt(receipt) else {
+        return FirstPrompt::NotSaid;
+    };
+    let close = state
+        .store
+        .effective_agent_runtime_close(&receipt.plan.agent_id)
+        .await;
+    let known = match close.ok().flatten().map(|close| close.intent) {
+        Some(AgentRuntimeCloseIntentV1 {
+            source,
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            ..
+        }) => match ask {
+            Ask::Host => {
+                let host = inspect_terminal(state, &source, &authority).await;
+                let host = host.ok().flatten();
+                first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
+            }
+            Ask::Nobody => first_prompt_left(state, receipt, &authority),
+        },
+        _ => state.first_prompts.standing(&session.terminal_epoch, None),
+    };
+    match known {
+        FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
+        known => known,
+    }
+}
+
+/// The first prompt of an agent whose terminal is `authority`'s, once the
+/// start's Host is gone, for a reader that asks nobody: what that Host said
+/// to this backend before it stopped, or that nobody knows.
+pub(crate) fn first_prompt_left(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> FirstPrompt {
+    match first_prompt_said(state, receipt, authority, None) {
+        FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
+        known => known,
+    }
+}
+
+/// What the start's Host says of its prompt, or said to this backend before
+/// it stopped, of an agent whose terminal is `authority`'s now.
+fn first_prompt_said(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    host: Option<&HmuxSessionInspection>,
+) -> FirstPrompt {
+    match session_holding_prompt(receipt) {
+        // The start's own Host stopped as the agent moved to another.
+        Some(session) if session.terminal_epoch != authority.terminal_epoch => state
+            .first_prompts
+            .standing_of_replaced(&session.terminal_epoch),
+        Some(session) => state.first_prompts.standing(&session.terminal_epoch, host),
+        None => FirstPrompt::NotSaid,
+    }
+}
+
+/// The first prompt of an agent whose terminal is `authority`'s now, by what
+/// that terminal's `host` says. The agent's own conversation proves that it
+/// got the prompt where no Host can say, as an older one never does.
+pub(crate) async fn first_prompt_on(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    host: Option<&HmuxSessionInspection>,
+) -> FirstPrompt {
+    let known = first_prompt_said(state, receipt, authority, host);
+    if matches!(known, FirstPrompt::Written | FirstPrompt::LetGo(_)) {
+        return known;
+    }
+    let conversation = match host {
+        Some(host) => {
+            crate::agent_runtime_transition_apply::native_source_conversation(authority, host)
+        }
+        None => authority.binding.provider_conversation_id.clone(),
+    };
+    let first = match conversation {
+        Some(conversation) => {
+            crate::agent_runtime_native_io::native_initial_prompt(state, selection, &conversation)
+                .await
+        }
+        None => None,
+    };
+    if first.is_some_and(|(digest, _)| terminal_prompt_taken(receipt, Some(&digest))) {
+        FirstPrompt::Written
+    } else {
+        known
+    }
 }
 
 fn runtime_session(
@@ -1924,7 +2100,7 @@ fn startup_gate_prompt_failure(
                 _ => ("Claude Code", "Claude"),
             };
             (
-                "agent_spawn_prompt_behind_workspace_trust",
+                PROMPT_BEHIND_WORKSPACE_TRUST,
                 format!("{label} is asking whether to trust this folder before it reads anything"),
                 program,
                 "the folder is trusted in the session",
@@ -1933,7 +2109,7 @@ fn startup_gate_prompt_failure(
             )
         }
         AgentSpawnStartupGateKindV1::CodeMode => (
-            "agent_spawn_prompt_behind_code_mode",
+            PROMPT_BEHIND_CODE_MODE,
             "Claude Code is asking once for this account whether to turn on Code Mode before it \
              reads anything"
                 .to_string(),
@@ -1982,7 +2158,8 @@ fn startup_gate_prompt_failure(
              must not be sent again"
         ),
         GatedPrompt::Held => format!(
-            "Dure holds the prompt and types it once {passed}, so it must not be sent again"
+            "Dure holds the prompt and types it once {passed}, so it must not be sent again unless \
+             dure runs show says that the agent never got it"
         ),
         GatedPrompt::Taken => {
             format!("the prompt may already have reached {program}, so it must not be sent again")
@@ -1997,7 +2174,7 @@ fn startup_gate_prompt_failure(
 fn held_prompt_detail() -> String {
     "the agent has not said it can take a prompt yet, for example while a dialog is open in \
      its terminal; Dure holds the prompt and types it once the agent is ready, so it must not \
-     be sent again"
+     be sent again unless dure runs show says that the agent never got it"
         .into()
 }
 
@@ -2010,7 +2187,7 @@ async fn amp_login_confirmed(
         .cloned()
         .collect();
     let Some(executable) =
-        dure_provider_adapter::managed_environment::unix_managed_launch_program(&command)
+        dure_provider_adapter::managed_environment::managed_launch_program(&command)
             .map(PathBuf::from)
             .filter(|program| {
                 program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")
@@ -2134,4 +2311,4 @@ fn clock_ms() -> Result<i64, String> {
 
 #[cfg(test)]
 #[path = "agent_spawn_apply_tests.rs"]
-mod tests;
+pub(crate) mod tests;

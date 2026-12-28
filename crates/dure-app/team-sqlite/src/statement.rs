@@ -102,7 +102,8 @@ macro_rules! message_where {
         concat!(
             "SELECT id, conversation, seq, thread_root, author, on_behalf_of, body, mentions,
                     client_id, created_at_ms, edited_at_ms, deleted_at_ms, replies,
-                    not_delivered, reactions, device, sent_at_ms, signed, ask, answers
+                    not_delivered, reactions, device, sent_at_ms, signed, ask, answers,
+                    replaces, replaced_by
              FROM message WHERE ",
             $condition
         )
@@ -263,6 +264,10 @@ statements! {
     MESSAGE = message_where!("conversation = ?1 AND seq = ?2");
     MESSAGE_BY_ID = message_where!("id = ?1");
     MESSAGE_BY_CLIENT = message_where!("author = ?1 AND client_id = ?2");
+    /// What was said in a conversation and is still there, for a search.
+    SAID_IN =
+        "SELECT seq, body, created_at_ms FROM message
+         WHERE conversation = ?1 AND deleted_at_ms IS NULL";
     LAST_MESSAGE_BY = message_where!(
         "conversation = ?1 AND author = ?2 ORDER BY seq DESC LIMIT 1"
     );
@@ -282,9 +287,19 @@ statements! {
         "INSERT INTO message (id, conversation, seq, thread_root, author, on_behalf_of, body,
                               mentions, client_id, created_at_ms, edited_at_ms, deleted_at_ms,
                               replies, not_delivered, reactions, device, sent_at_ms, signed,
-                              ask, answers)
+                              ask, answers, replaces)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20)";
+                 ?18, ?19, ?20, ?21)";
+    SET_REPLACED_BY =
+        "UPDATE message SET replaced_by = ?3 WHERE conversation = ?1 AND seq = ?2";
+    NEWEST_VERSION =
+        "SELECT seq FROM message
+         WHERE conversation = ?1 AND replaces IS NOT NULL
+           AND json_extract(replaces, '$.first') = ?2 AND deleted_at_ms IS NULL
+         ORDER BY seq DESC LIMIT 1";
+    REPLACED_AFTER =
+        "SELECT COUNT(*) FROM message
+         WHERE conversation = ?1 AND seq > ?2 AND replaced_by IS NOT NULL";
     /// Only the message after the newest one becomes the newest.
     MOVE_LAST_SEQ =
         "UPDATE conversation SET last_seq = ?2, last_at_ms = ?3 WHERE id = ?1 AND last_seq = ?2 - 1";
@@ -387,6 +402,12 @@ statements! {
     FILES_OF_MESSAGE =
         "SELECT id, name, media_type, bytes, sha256 FROM upload
          WHERE conversation = ?1 AND attached_to = ?2 ORDER BY position";
+    /// The newest message before one that carries a file of this name from
+    /// this uploader. It walks back over the conversation's files only.
+    FILE_SENT_BEFORE =
+        "SELECT attached_to FROM upload
+         WHERE conversation = ?1 AND attached_to < ?2 AND uploader = ?3 AND name = ?4
+         ORDER BY attached_to DESC LIMIT 1";
     /// Takes the files a message carries with it, and says which they were.
     DROP_FILES_OF_MESSAGE =
         "DELETE FROM upload WHERE conversation = ?1 AND attached_to = ?2 RETURNING id";

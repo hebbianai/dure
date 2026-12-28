@@ -141,6 +141,7 @@ impl Mentioned {
             client_id: client(id),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         };
         let posted = command(&self.state, None, &post).await.unwrap();
@@ -593,6 +594,69 @@ async fn a_mention_of_a_stopped_agent_goes_once_it_runs_again() {
     for _ in 0..2 {
         mentioned.pass(&mut route, &turns).await;
     }
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn phone_resume_delivers_a_waiting_mention_once() {
+    use super::phone_resume_tests::{advanced, ended, target};
+    use dure_hub_protocol::session_resume::ResumeOutcome;
+    let (root, _dest, mut state, _) = ended("codex", advanced()).await;
+    let wakes = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed; 4]);
+    state.workflow_prompt_deliverer = Arc::new(wakes.clone());
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    switch(&state, true).await;
+    let notes = notes(&state).await;
+    let agent = add(&state, AGENT, &notes).await;
+    let mentioned = Mentioned {
+        _root: root,
+        state,
+        context: Value::Null,
+        wakes,
+        notes,
+        agent,
+    };
+    let (_, delivery) = mentioned.mention("@coordinator ready?", "c-1").await;
+    let mut route = Route::default();
+    let opened = mentioned.opened().await;
+    pass(&mentioned.state, &opened, &mut route, &Runtimes)
+        .await
+        .unwrap();
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+    assert!(mentioned.wakes.requests().is_empty());
+    let mut changes = mentioned
+        .state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let result = crate::phone_hub::resumes::resume(
+        &mentioned.state,
+        &target(),
+        "phone",
+        &dure_phone_hub::permission::PhonePermission::always(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, ResumeOutcome::Resumed { .. }),
+        "{result:?}"
+    );
+    let change = tokio::time::timeout(Duration::from_secs(2), changes.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(route.runtime_changed(&change));
+    for _ in 0..3 {
+        pass(&mentioned.state, &opened, &mut route, &Runtimes)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
     assert_eq!(mentioned.wakes.requests().len(), 1);
 }
 
@@ -1143,6 +1207,7 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         client_id: client("c-direct"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     command(&mentioned.state, None, &post).await.unwrap();
@@ -1158,17 +1223,21 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         "The user wrote to you in a direct conversation"
     );
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
-    assert!(body.contains("`dure notify -- <text>`"), "{body}");
-    assert!(
-        body.contains("first say in one line what you are going to check"),
-        "{body}"
-    );
+    // It names the form for each kind of answer (#4479).
+    for form in [
+        "end your response with a fenced code block marked `dure`",
+        "`file: <path>`",
+        "`dure notify --permission --option A --option B -- <question>`",
+        "`dure notify --file PATH -- <text>`",
+        "`dure notify --progress -- <one line>`",
+    ] {
+        assert_eq!(body.matches(form).count(), 1, "{form}: {body}");
+    }
     // Kept and notified are two things (#3470).
     assert!(
-        body.contains("even when no app or phone could be notified"),
+        body.contains("can be read even when nobody was notified: never send it again"),
         "{body}"
     );
-    assert!(body.contains("a kept answer is never sent again"), "{body}");
     assert!(!body.contains("--reply-to"), "{body}");
     // A view shows the person's words alone (#3559).
     assert_eq!(
@@ -1230,6 +1299,7 @@ impl<'a> Direct<'a> {
             client_id: client(&format!("c-direct-{}", self.sent)),
             ask: ask.map(Box::new),
             answers: answers.map(Box::new),
+            replaces: None,
             signed: None,
         };
         let posted = command(&self.mentioned.state, agent, &post).await.unwrap();
@@ -1428,6 +1498,7 @@ async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
         client_id: client("c-direct"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let posted = command(&mentioned.state, None, &post).await.unwrap();
@@ -1507,6 +1578,7 @@ async fn a_file_that_cant_be_put_here_holds_back_no_words() {
         client_id: client("c-plan"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     command(&mentioned.state, None, &post).await.unwrap();

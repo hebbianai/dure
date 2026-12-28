@@ -623,9 +623,9 @@ where
         {
             let home = attachment
                 .environment
-                .get("HOME")
+                .get(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
                 .ok_or_else(|| ClaudeConversationHostErrorV1::new("memory_unavailable"))?;
             let config = PathBuf::from(config);
             let memory_cwd = cwd.clone();
@@ -1417,6 +1417,11 @@ where
             terminal: _,
         } = attached;
         let host_identity = host_identity_from_snapshot(snapshot)?;
+        watch_compactions(
+            Arc::downgrade(&self.routes),
+            Arc::downgrade(&self.service),
+            client.compactions(),
+        );
         spawn_event_router(
             Arc::downgrade(&self.routes),
             Arc::downgrade(&self.runtime_registry),
@@ -1572,6 +1577,8 @@ where
         identity: &ClaudeDch1QueryIdentity,
         route: &Arc<ConversationRoute<S>>,
     ) -> Result<(), ClaudeConversationHostErrorV1> {
+        // Keep a replayed exit from racing recovery in the store.
+        let _guard = route.reconcile_lock.lock().await;
         let routes = self.routes.read().await;
         if routes
             .get(identity)
@@ -1580,8 +1587,16 @@ where
             if !route.bridge.query_exited() {
                 return self
                     .runtime_registry
-                    .register(binding.clone(), route.bridge.clone())
-                    .map_err(registry_error);
+                    .register_attached(&self.service, binding, route.bridge.clone())
+                    .await
+                    .map_err(|error| match error {
+                        AgentConversationApiErrorV1::Conflict => registry_error(error),
+                        // A failed recovery says nothing about the live Query.
+                        _ => ClaudeConversationHostErrorV1::attach_unknown(format!(
+                            "registry_{}",
+                            error.code()
+                        )),
+                    });
             }
             // Reconciliation can commit an exit before events reach this route.
             drop(routes);
@@ -1631,6 +1646,40 @@ fn valid_released_authority_receipt(
             }
             ClaudeDch1ProviderRetirementPhase::Released => false,
         }
+}
+
+/// Compaction changes no replay cursor. Tell only the affected live
+/// conversations, even when several edges coalesced during a store read.
+fn watch_compactions<S: AgentTimelineStore + 'static>(
+    routes: Weak<RwLock<RouteMap<S>>>,
+    service: Weak<AgentConversationService<S>>,
+    mut live: tokio::sync::watch::Receiver<crate::claude_sdk_host_client::LiveCompactions>,
+) {
+    let mut previous = live.borrow_and_update().clone();
+    tokio::spawn(async move {
+        while live.changed().await.is_ok() {
+            let current = live.borrow_and_update().clone();
+            let (Some(routes), Some(service)) = (routes.upgrade(), service.upgrade()) else {
+                break;
+            };
+            let affected = routes
+                .read()
+                .await
+                .iter()
+                .filter(|(id, _)| previous.get(*id) != current.get(*id))
+                .map(|(id, route)| (id.clone(), route.interaction_session_id.clone()))
+                .collect::<Vec<_>>();
+            previous = current;
+            for (id, session) in affected {
+                if let Ok(Some(binding)) = service.binding(&session).await
+                    && binding.runtime.runtime_generation == id.runtime_generation
+                    && binding.runtime.provider_epoch == id.query_epoch
+                {
+                    let _ = service.invalidate_runtime(&binding).await;
+                }
+            }
+        }
+    });
 }
 
 /// Commits each pushed event to its conversation, and retires a route as
@@ -1816,7 +1865,9 @@ fn host_identity_from_snapshot(
     Ok(identity)
 }
 
-/// One Query as its host lists it in a snapshot.
+/// One Query as its host lists it in a snapshot. Every backend receives
+/// `queries[].compactingSinceMs` when present, regardless of event opt-in.
+/// The SDK client reads it on attach. This view and older backends ignore it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedQuery {
@@ -2001,9 +2052,9 @@ fn claude_state_directory(environment: &BTreeMap<String, String>) -> Option<Path
         .map(PathBuf::from)
         .or_else(|| {
             environment
-                .get("HOME")
+                .get(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
                 .map(|home| home.join(".claude"))
         })
 }
@@ -2012,9 +2063,8 @@ fn exact_directory(path: &Path) -> Result<PathBuf, ClaudeConversationHostErrorV1
     if !path.is_absolute() {
         return Err(ClaudeConversationHostErrorV1::new("cwd_invalid"));
     }
-    let canonical = path
-        .canonicalize()
-        .map_err(|_| ClaudeConversationHostErrorV1::new("cwd_invalid"))?;
+    let canonical =
+        dunce::canonicalize(path).map_err(|_| ClaudeConversationHostErrorV1::new("cwd_invalid"))?;
     if !canonical.is_dir() {
         return Err(ClaudeConversationHostErrorV1::new("cwd_invalid"));
     }
@@ -2262,7 +2312,7 @@ mod tests {
 
         let identity = route.bridge.identity();
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let shell = std::fs::canonicalize("/bin/sh").unwrap();
+        let shell = dunce::canonicalize("/bin/sh").unwrap();
         let configuration = ClaudeSdkHostSupervisorConfiguration::new(
             &shell,
             &shell,
@@ -2297,6 +2347,73 @@ mod tests {
             conversation_observer: None,
         };
         (host, attachment)
+    }
+
+    #[tokio::test]
+    async fn claude_reattach_recovers_an_abandoned_background_steer() {
+        use crate::timeline_bridge_test_support::{
+            abandon_inputs, assert_background_recovered, conversation_with_reference,
+        };
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        abandon_inputs(&home.path().join("domain.sqlite"), &binding).await;
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
+        let attaching = host.attach(attachment);
+        tokio::pin!(attaching);
+        tokio::select! {
+            result = &mut attaching => result,
+            _ = answer_reattach(&mut peer, &[]) => attaching.await,
+        }
+        .unwrap();
+        assert!(host.runtime_registry.for_stop(&binding).is_ok());
+        assert_background_recovered(&service, &binding).await;
+    }
+
+    #[tokio::test]
+    async fn claude_recovery_store_failure_leaves_the_query_for_the_next_attach() {
+        use crate::timeline_bridge_test_support::{
+            abandon_inputs, assert_background_recovered, conversation_with_reference,
+        };
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let path = home.path().join("domain.sqlite");
+        abandon_inputs(&path, &binding).await;
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TRIGGER fail_recovery BEFORE UPDATE ON agent_turn_effects BEGIN SELECT RAISE(ABORT, 'store unavailable'); END")
+            .execute(&db).await.unwrap();
+
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
+        let error = host
+            .register_route(&binding, &identity, &route)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.attach_effect(),
+            &ClaudeConversationAttachEffectV1::Unknown
+        );
+        assert!(host.runtime_registry.for_stop(&binding).is_err());
+        assert!(Arc::ptr_eq(&host.routes.read().await[&identity], &route));
+
+        sqlx::query("DROP TRIGGER fail_recovery")
+            .execute(&db)
+            .await
+            .unwrap();
+        let retry = host.attach(attachment);
+        tokio::pin!(retry);
+        tokio::select! {
+            result = &mut retry => result,
+            _ = answer_reattach(&mut peer, &[]) => retry.await,
+        }
+        .unwrap();
+        assert!(host.runtime_registry.for_stop(&binding).is_ok());
+        assert_background_recovered(&service, &binding).await;
     }
 
     #[tokio::test]

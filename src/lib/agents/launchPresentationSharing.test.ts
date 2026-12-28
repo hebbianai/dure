@@ -58,6 +58,25 @@ describe("shareLaunchPresentations", () => {
 	});
 	afterEach(() => stop());
 
+	it("keeps the launch settings when another window sends a newer restart state", () => {
+		const base = settings(2, "opus");
+		broadcast.hear?.("win-2", { agentId: "agent-1",
+			presentation: { ...base, pendingNativeRehost: { state: "future", startedAtMs: 1000 } } });
+		expect(known()).toEqual({ ...base, pendingNativeRehost: { state: "unavailable" } });
+	});
+
+	it("shares and clears a restart without a selection revision change", () => {
+		const base = settings(2, "opus");
+		const pendingNativeRehost = { state: "applying", operationId: "held-1" };
+		broadcast.hear?.("win-2", { agentId: "agent-1", presentation: { ...base, pendingNativeRehost } });
+		expect(known()).toMatchObject({ pendingNativeRehost });
+		const timed = { ...pendingNativeRehost, startedAtMs: 123456 };
+		broadcast.hear?.("win-2", { agentId: "agent-1", presentation: { ...base, pendingNativeRehost: timed } });
+		expect(known()?.pendingNativeRehost).toEqual(timed);
+		broadcast.hear?.("win-2", { agentId: "agent-1", presentation: base });
+		expect(known()).toEqual(base);
+	});
+
 	it("tells the other windows what this one learns, once", () => {
 		recordAgentLaunchPresentation("agent-1", settings(2, "opus"));
 		recordAgentLaunchPresentation("agent-1", settings(2, "opus"));

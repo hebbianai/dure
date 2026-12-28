@@ -6,7 +6,7 @@ use hmux_host::local_protocol::{
     LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
 };
 use hmux_host::local_protocol::{
-    AgentRuntimeStateProjection, OperationReceiptReason, SessionFence,
+    AgentRuntimeStateProjection, AnswerRefusal, OperationReceiptReason, SessionFence,
 };
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{ProgramStatusRead, SubmitWrite};
@@ -31,17 +31,19 @@ pub(crate) enum InputAdmission {
     /// attention is current, no key input reached the PTY since it was raised
     /// and, for an approval, the terminal shows the dialog they answer.
     AttentionResponse(hmux_host::terminal_replay::AttentionResponse),
+    /// Answers for the hook that waits for them, under that same rule. They
+    /// write nothing to the PTY (`question_answers`).
+    QuestionAnswers(hmux_host::terminal_replay::QuestionAnswers),
     /// The person's Enter or Backspaces for the unsent draft the Host
     /// counted, admitted only while that exact draft revision is current and
     /// no dialog, question or approval holds the keys.
     DraftResolution {
         expected_draft_revision: u64,
     },
-    /// The Host's own Enter for a fresh brief whose Enter the program never
-    /// read (`brief_resubmit`), admitted only while it still waits on that
-    /// Enter alone (`SessionHost::brief_resubmit_admitted`).
-    #[cfg(unix)]
-    BriefResubmit,
+    /// The Host's own Enter for a sender whose Enter the program never read
+    /// (`resubmit`), admitted only while the text still waits on that Enter
+    /// alone (`SessionHost::resubmit_admitted`).
+    Resubmit,
 }
 
 /// The fenced writes one writable attachment may send, as the capabilities
@@ -50,7 +52,7 @@ pub(crate) enum InputAdmission {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct FencedInputGrants {
     pub(crate) draft_guarded: hmux_runtime_contract::DraftGuardedInput,
-    pub(crate) attention_response: bool,
+    pub(crate) attention_response: hmux_runtime_contract::AttentionResponseInput,
     pub(crate) draft_resolution: bool,
 }
 
@@ -121,7 +123,14 @@ impl InputAdmission {
         if let input_intent::Intent::AttentionResponse(response) = intent {
             // Never degrade to ordinary keys: an unnegotiated answer is an
             // authorization refusal, not unfenced input.
-            return if fenced.attention_response {
+            if let Some(answers) = question_answers::of(response) {
+                return if fenced.attention_response.answers {
+                    Ok(Self::QuestionAnswers(answers))
+                } else {
+                    Err(hmux_runtime_contract::TERMINAL_ATTENTION_ANSWERS_INPUT_CAPABILITY)
+                };
+            }
+            return if fenced.attention_response.keys {
                 Ok(Self::AttentionResponse(
                     hmux_host::terminal_replay::AttentionResponse {
                         expected_attention_id: response.expected_attention_id.clone(),
@@ -152,6 +161,14 @@ impl InputAdmission {
                     wait: Duration::from_millis(u64::from(guarded.admission_wait_ms)),
                     scope: if guarded.over_draft {
                         DraftGuardScope::OverDraft
+                    } else if let [key] = guarded.keys.as_slice()
+                        && !key.repeat
+                        && guarded.utf8.is_empty()
+                        && !guarded.submit
+                        && dure_provider_hooks::program_status::queued_message_key(host_provider_id)
+                            == Some((key.key.as_str(), key.code.as_str(), key.modifiers))
+                    {
+                        DraftGuardScope::QueuedPrompt
                     } else {
                         DraftGuardScope::Whole
                     },
@@ -250,20 +267,37 @@ impl InputAdmission {
     /// `hmux`, or the app's route). A draft
     /// resolution is the person's own Enter on the line as it stands. Every
     /// other admitted kind writes for a sender, a fresh agent's brief among
-    /// them, and the Host's own Enter for a brief writes for that sender, as
-    /// the brief's Enter. An attention answer records no submit (its keys are
-    /// a write only), so it never reaches the Host as one.
+    /// them, and the Host's own Enter writes for the sender it was claimed for.
+    /// An attention answer records no submit (its keys are a write only), so it
+    /// never reaches the Host as one.
     pub(crate) fn submit_write(&self, text_before_submit: bool) -> SubmitWrite {
         match self {
             Self::Ordinary if text_before_submit => SubmitWrite::OrdinaryText,
             Self::Ordinary => SubmitWrite::OrdinaryEnter,
             Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
             Self::AgentPrompt(prompt) if prompt.target.is_fresh() => SubmitWrite::Brief,
-            Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse(_) => {
-                SubmitWrite::Admitted
+            Self::AgentPrompt(prompt) => match &prompt.target {
+                hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation {
+                    expected_provider_id,
+                    accepts_input_while_working: true,
+                    ..
+                } if dure_provider_hooks::program_status::queued_message_key(
+                    expected_provider_id,
+                )
+                .is_some() =>
+                {
+                    SubmitWrite::Queueable
+                }
+                _ => SubmitWrite::Admitted,
+            },
+            Self::DraftGuarded { .. } | Self::AttentionResponse(_) | Self::QuestionAnswers(_) => {
+                if text_before_submit {
+                    SubmitWrite::Admitted
+                } else {
+                    SubmitWrite::AdmittedEnter
+                }
             }
-            #[cfg(unix)]
-            Self::BriefResubmit => SubmitWrite::BriefResubmit,
+            Self::Resubmit => SubmitWrite::Resubmit,
         }
     }
 
@@ -286,9 +320,9 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            #[cfg(unix)]
-            Self::BriefResubmit => None,
+            Self::Resubmit => None,
         }
     }
 
@@ -366,6 +400,10 @@ impl InputAdmission {
         paste_open: bool,
     ) -> Result<Option<OperationReceiptReason>, SessionHostError> {
         Ok(match self {
+            Self::DraftGuarded {
+                scope: hmux_host::terminal_replay::DraftGuardScope::QueuedPrompt,
+                ..
+            } if paste_open => Some(OperationReceiptReason::UnsubmittedDraft),
             Self::DraftGuarded { scope, .. } => host
                 .input_reserved_within(fence, *scope)?
                 .then_some(OperationReceiptReason::UnsubmittedDraft),
@@ -377,17 +415,16 @@ impl InputAdmission {
                 expected_draft_revision,
             } => (!host.admit_draft_resolution(fence, *expected_draft_revision)?)
                 .then_some(OperationReceiptReason::DraftChanged),
-            #[cfg(unix)]
-            Self::BriefResubmit => (!host.brief_resubmit_admitted(fence)?)
+            Self::Resubmit => (!host.resubmit_admitted(fence)?)
                 .then_some(OperationReceiptReason::AgentRuntimeChanged),
-            Self::Ordinary | Self::AgentPrompt(_) => None,
+            Self::Ordinary | Self::AgentPrompt(_) | Self::QuestionAnswers(_) => None,
         })
     }
 
     /// Whether a pass of this write applies the provider's readable output
     /// before it decides: every pass before the first byte, since each one
     /// decides again. A sender's write, a draft resolution, an attention's
-    /// answer and the Host's own Enter for a brief always do: a program draws
+    /// answer and the Host's own Enter always do: a program draws
     /// and reports a dialog in one go, and those bytes may still sit in the
     /// PTY. Any other write does while the Host sees a dialog
     /// (`terminal_dialog_open`, read only then): its keys count as that
@@ -406,13 +443,13 @@ impl InputAdmission {
                     | Self::DraftGuarded { .. }
                     | Self::DraftResolution { .. }
                     | Self::AttentionResponse(_)
-                    | Self::BriefResubmit
+                    | Self::QuestionAnswers(_)
+                    | Self::Resubmit
             ) || terminal_dialog_open())
     }
 
     /// The text of a fresh prompt its sender asked the Host to hold for its
     /// start (`held_fresh_prompt`), or `None` for every other write.
-    #[cfg(unix)]
     pub(crate) fn held_prompt_key(&self) -> Option<hmux_host::terminal_replay::AgentPromptKey> {
         match self {
             Self::AgentPrompt(prompt) if prompt.hold_until_admitted => Some(prompt.key),
@@ -420,14 +457,38 @@ impl InputAdmission {
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => None,
+            | Self::QuestionAnswers(_)
+            | Self::DraftResolution { .. } => None,
+            Self::Resubmit => None,
         }
+    }
+
+    /// The text of a fresh brief, whether or not its sender asked for the
+    /// hold, or `None` for every other write.
+    pub(crate) fn fresh_prompt_key(&self) -> Option<hmux_host::terminal_replay::AgentPromptKey> {
+        match self {
+            Self::AgentPrompt(prompt) if prompt.target.is_fresh() => Some(prompt.key),
+            Self::Ordinary
+            | Self::AgentPrompt(_)
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
+            | Self::DraftResolution { .. } => None,
+            Self::Resubmit => None,
+        }
+    }
+
+    /// Whether this is a fresh brief whose one attempt something else that
+    /// was typed used up (`SessionHost::fresh_prompt_spent`).
+    pub(crate) fn fresh_prompt_spent(&self, host: &SessionHost, fence: &SessionFence) -> bool {
+        self.fresh_prompt_key().is_some()
+            && self
+                .agent_prompt()
+                .is_some_and(|(target, _)| host.fresh_prompt_spent(fence, target))
     }
 
     /// Whether this is a fresh brief whose attempt is over in the Host
     /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
-    #[cfg(unix)]
     pub(crate) fn fresh_prompt_attempt_over(
         &self,
         host: &SessionHost,
@@ -438,14 +499,14 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => false,
+            | Self::QuestionAnswers(_)
+            | Self::DraftResolution { .. } => false,
+            Self::Resubmit => false,
         }
     }
 
     /// The same admission for the Host's own write of a held prompt: each
     /// pass waits `pass` for its start, and it is never held again.
-    #[cfg(unix)]
     pub(crate) fn for_held_write(&self, pass: Duration) -> Self {
         match self {
             Self::AgentPrompt(prompt) => Self::AgentPrompt(ParsedAgentPromptAdmission {
@@ -477,8 +538,9 @@ impl InputAdmission {
             Self::Ordinary
             | Self::AgentPrompt(_)
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
-            | Self::BriefResubmit => None,
+            | Self::Resubmit => None,
         }
     }
 
@@ -516,8 +578,9 @@ impl InputAdmission {
             Self::Ordinary
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
-            | Self::BriefResubmit => None,
+            | Self::Resubmit => None,
         }
     }
 
@@ -526,7 +589,6 @@ impl InputAdmission {
     /// draft-guarded write waits while the terminal's input is the person's.
     /// The bounded wait outside the PTY writer and the check under it, once
     /// the provider's output is settled, read this one answer.
-    #[cfg(unix)]
     pub(crate) fn host_readiness(
         &self,
         host: &SessionHost,
@@ -548,8 +610,9 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => AgentPromptAdmission::Eligible,
+            | Self::QuestionAnswers(_)
+            | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
+            Self::Resubmit => AgentPromptAdmission::Eligible,
         })
     }
 
@@ -593,8 +656,9 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
+            | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
-            | Self::BriefResubmit => (OperationReceiptReason::HostExiting, None),
+            | Self::Resubmit => (OperationReceiptReason::HostExiting, None),
         }
     }
 }
@@ -634,6 +698,9 @@ pub(crate) enum InputTransactionOutcome {
     Written,
     NotWritten(OperationReceiptReason),
     Failed(OperationReceiptReason),
+    /// Answers went to the hook that waits for them, not to the PTY.
+    HandedOver,
+    AnswersRefused(AnswerRefusal),
 }
 
 impl InputTransactionOutcome {
@@ -756,15 +823,13 @@ impl PtyWriteOutcome {
 }
 
 mod prepared;
+mod question_answers;
 pub(crate) use prepared::{InputStep, PreparedInput};
 
-/// Windows supplies one complete blocking write; Unix advances the same
-/// transaction in nonblocking steps without retaining Host state while waiting.
-#[cfg(any(windows, test))]
 /// Applies one input with a writer that completes synchronously, as the
-/// Windows Host does. It can not apply the provider's readable output before
-/// deciding, so its read is `Unsettled`, and an approval's answer goes out
-/// only once the provider wrote nothing for a while.
+/// Windows Host does. Unix advances the same transaction in nonblocking steps
+/// without retaining Host state while waiting.
+#[cfg(any(windows, test))]
 pub(crate) fn apply_input_transaction(
     host: &mut SessionHost,
     fence: &SessionFence,
@@ -774,8 +839,34 @@ pub(crate) fn apply_input_transaction(
     admission: InputAdmission,
     write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
 ) -> Result<InputTransaction, InputTransactionFailure> {
-    let mut prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
-    match prepared.advance(host, fence, scanner, ProgramStatusRead::Unsettled, write)? {
+    let prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
+    complete_synchronously(
+        prepared,
+        host,
+        fence,
+        scanner,
+        std::time::Instant::now(),
+        write,
+    )
+}
+
+/// Writes `prepared` whole, decided at `now`. The writer can not apply the
+/// provider's readable output before deciding, so an approval's answer, and a
+/// key of the person's that is to count as a dialog's answer, need a provider
+/// that wrote nothing for a while (`SessionHost::read_without_settling`).
+#[cfg(any(windows, test))]
+pub(crate) fn complete_synchronously(
+    mut prepared: PreparedInput<'_>,
+    host: &mut SessionHost,
+    fence: &SessionFence,
+    scanner: &mut SubmitScanner,
+    now: std::time::Instant,
+    write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
+) -> Result<InputTransaction, InputTransactionFailure> {
+    let read = host
+        .read_without_settling(fence, now)
+        .unwrap_or(ProgramStatusRead::Unsettled);
+    match prepared.advance(host, fence, scanner, read, write)? {
         InputStep::Complete(transaction) => Ok(transaction),
         InputStep::Pending(_runtime_state) => {
             unreachable!("a synchronous writer must report completion")

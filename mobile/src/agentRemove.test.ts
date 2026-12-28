@@ -70,6 +70,7 @@ describe("createAgentRemover", () => {
       describeError: () => "Lost the connection",
       report: vi.fn(),
       finish: vi.fn(),
+      hideRemoved: vi.fn(),
       refresh: vi.fn(async () => {}),
       onRefusal: vi.fn(),
     };
@@ -109,6 +110,20 @@ describe("createAgentRemover", () => {
     await remover.remove(target);
     expect(presses()).toEqual(["press-1", "press-1", "press-1", "press-2"]);
     expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the exact declined folder choice only on the computer's yes", async () => {
+    const { port, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    const hideOnRemove = { "hub-1\nagent-1": '["dm",1]@123' };
+    const declined = { hubId, agentId, title, startFailedAtMs: 123, hideOnRemove };
+    sent.mockResolvedValueOnce(refused("not_removable")).mockRejectedValueOnce(new Error("lost")).mockResolvedValue(removed);
+    await remover.remove(declined);
+    await remover.remove(declined);
+    expect(port.hideRemoved).not.toHaveBeenCalled();
+    await remover.remove(declined);
+    expect(port.hideRemoved.mock.calls).toEqual([[hideOnRemove]]);
+    expect(presses()).toEqual(["start:123:press-1", "start:123:press-2", "start:123:press-2"]);
   });
 
   it("says that a failed start is running when the desktop retry won", async () => {

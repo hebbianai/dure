@@ -35,7 +35,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use super::{AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome};
+use super::{
+    AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome, SignedOutObservation,
+    SnapshotSignedOut,
+};
 use crate::login_usage::{LoginUsageLocation, LoginUsageV1, read_login_usage};
 
 const CACHE_SCHEMA_VERSION: u32 = 1;
@@ -203,7 +206,7 @@ impl UsageAccount {
 struct AccountsInner<T> {
     loaded: bool,
     /// The file as last loaded, to load again only once it changed.
-    loaded_stamp: Option<Vec<crate::conversation_files::Stamp>>,
+    loaded_stamp: Option<crate::platform::CacheStamp>,
     accounts: BTreeMap<String, UsageAccount>,
     snapshots: BTreeMap<String, AccountUsageSnapshot<T>>,
 }
@@ -446,7 +449,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             inner.loaded = true;
             return;
         };
-        let stamp = crate::conversation_files::stamps(&path).ok();
+        let stamp = crate::platform::cache_stamp(&path).ok();
         if inner.loaded && stamp == inner.loaded_stamp {
             return;
         }
@@ -754,14 +757,15 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let Some(home) = self.dure_home.person_home() else {
             return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE);
         };
-        let context = match R::prepare(&home).await {
+        let home = dunce::simplified(&home);
+        let context = match R::prepare(home).await {
             Ok(context) => context,
             Err(code) => return self.record_all_failures(&accounts, code),
         };
         // Each read waits for one of the slots, then for its turn to start.
         let slots = tokio::sync::Semaphore::new(READS_AT_ONCE);
         let next_start = AsyncMutex::new(tokio::time::Instant::now());
-        let (slots, next_start, context, home) = (&slots, &next_start, &context, &home);
+        let (slots, next_start, context) = (&slots, &next_start, &context);
         let reads = accounts.iter().map(|account| {
             Box::pin(async move {
                 // Never closed.
@@ -1054,7 +1058,7 @@ pub fn validate_accounts<R: AccountUsageReader>(
             (None, None) if !R::READS_DEFAULT_LOGIN => {
                 return Err("account_usage_default_login_unread".to_string());
             }
-            (None, None) => Some(R::default_directory(Path::new(home))),
+            (None, None) => Some(R::default_directory(dunce::simplified(Path::new(home)))),
             (Some(credential_id), Some(directory)) => crate::resolve_account_profile_directory(
                 R::PROVIDER,
                 home,
@@ -1085,12 +1089,25 @@ pub fn apply_check<T>(
         Ok(reading) => {
             snapshot.captured_at = Some(attempted_at);
             snapshot.error = None;
+            snapshot.signed_out = None;
             snapshot.reading = reading;
         }
         Err(code) => {
             // The last success is never erased. The error describes only this
             // attempt, which the app shows as stale beside `captured_at`.
             snapshot.error = Some(code.to_string());
+            if let Some(observation) = SignedOutObservation::from_check_error(code) {
+                snapshot.signed_out = Some(match snapshot.signed_out {
+                    Some(existing) => SnapshotSignedOut {
+                        since: existing.since.min(attempted_at),
+                        last_seen: existing.last_seen.prefer(observation),
+                    },
+                    None => SnapshotSignedOut {
+                        since: attempted_at,
+                        last_seen: observation,
+                    },
+                });
+            }
         }
     }
 }
@@ -1126,11 +1143,6 @@ pub fn now_millis() -> i64 {
 /// Up to `max` more, spread by the clock so clients do not retry together.
 fn jitter(now: u64, max: Duration) -> Duration {
     Duration::from_secs(now % (max.as_secs() + 1))
-}
-
-fn owner_only(options: &mut std::fs::OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
 }
 
 /// The outputs of `futures`, in their order, once each is ready. They run
@@ -1172,17 +1184,16 @@ fn persist_cache<T: Serialize>(home: &dyn UsageHome, path: &Path, cache: &T) -> 
         TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed),
     ));
     let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        owner_only(&mut options);
-        let mut file = options
-            .open(&temporary)
+        let mut file = dure_private_files::create_private_file(&temporary)
             .map_err(|_| "account_usage_cache_unavailable".to_string())?;
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
             .map_err(|_| "account_usage_cache_write_failed".to_string())?;
+        #[cfg(windows)]
+        drop(file);
         std::fs::rename(&temporary, path)
             .map_err(|_| "account_usage_cache_publish_failed".to_string())?;
+        #[cfg(unix)]
         std::fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(|_| "account_usage_cache_publish_failed".to_string())?;

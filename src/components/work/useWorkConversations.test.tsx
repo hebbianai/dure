@@ -46,6 +46,7 @@ vi.mock("@/lib/agents/needsPersonFacts", async (importOriginal) => ({
 }));
 
 import { useWorkConversations, workRowKeyOf } from "@/components/work/useWorkConversations";
+import { turnWasStopped } from "@/lib/work/workTurnReads";
 
 const initial = useStore.getState();
 afterEach(() => {
@@ -107,7 +108,9 @@ describe("Work conversations with an agent", () => {
 		const placements = () => send.mock.calls[send.mock.calls.length - 1][0].placements;
 		const time = (id: string) => Object.values(placements())
 			.find((seat) => seat.presentation?.agentId === id)?.presentation?.settledAtMs;
-		return { send, time, placements, ...hook };
+		const stopped = (id: string) => Object.values(placements())
+			.find((seat) => seat.presentation?.agentId === id)?.presentation?.stoppedAtMs;
+		return { send, time, stopped, placements, ...hook };
 	}
 
 	/** The person's conversation with `agentId`, its newest words by `author`. */
@@ -225,6 +228,188 @@ describe("Work conversations with an agent", () => {
 		}));
 		expect(Object.values(hub.placements())[0].presentation).toMatchObject({ displayState: "error", restingSinceMs: 5 });
 		expect(hub.time(id)).toBeUndefined();
+	});
+
+	const DAY = 86_400_000;
+	/** Puts these agents to rest `ago` before now, without a conversation. */
+	function rest(ids: readonly string[], ago: number) {
+		listed.rows = [];
+		useAgentAttention.setState({
+			displayStates: Object.fromEntries(ids.map((id) => [id, "exited"])),
+			restingSince: Object.fromEntries(ids.map((id) => [id, Date.now() - ago])),
+		});
+	}
+
+	it("folds an agent nobody wrote to a day after it came to rest, and returns it when it works", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = "silent-rest";
+		chats(id);
+		rest([id], DAY - 60_000);
+		const hub = phone();
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		expect(hub.time(id)).toBeUndefined();
+		await act(() => vi.advanceTimersByTimeAsync(61_000));
+		await act(() => vi.advanceTimersByTimeAsync(5_000));
+		expect(result.current.projected.finished).toHaveLength(1);
+		expect(hub.time(id)).toBe(99 * DAY + 60_000);
+		await act(async () => useAgentAttention.setState({ displayStates: { [id]: "working" }, restingSince: {} }));
+		expect(result.current.projected.finished).toHaveLength(0);
+		expect(hub.time(id)).toBeUndefined();
+	});
+
+	it("keeps an agent nobody wrote to while its result is unread", async () => {
+		const id = "silent-unread";
+		chats(id);
+		rest([id], 50 * DAY);
+		useAgentAttention.setState({ turns: { [id]: { terminalEpoch: id, completed: 1 } }, watchedFinishes: { [id]: id } });
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it.each(["gone", "no turn on the page", "not reported"])("folds an agent whose last turn can't be read (%s) after a week at rest", async (reason) => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = `unreadable-${reason}`;
+		chats(id);
+		if (reason === "not reported") useStore.setState({ structuredAgentRuntimeTiers: {} });
+		if (reason === "no turn on the page") listed.tail.mockResolvedValue({ ...answer(id), rows: [] });
+		else listed.tail.mockRejectedValue(new Error("gone"));
+		rest([id], 7 * DAY - 60_000);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		await act(() => vi.advanceTimersByTimeAsync(61_000));
+		expect(result.current.projected.finished).toHaveLength(1);
+	});
+
+	it("reads a long resting agent again after a failed read, and returns it when its turn failed", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = "unreadable-once";
+		chats(id);
+		listed.tail.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue(answer(id, "turn_failed"));
+		rest([id], 8 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(1);
+		await act(() => vi.advanceTimersByTimeAsync(60_000));
+		await act(async () => useStore.setState(({ agents }) => ({ agents: [...agents] })));
+		expect(listed.tail).toHaveBeenCalledTimes(2);
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it("drops a long rest's unread turn as soon as the agent works", async () => {
+		const id = "unreadable-works";
+		chats(id);
+		listed.tail.mockRejectedValue(new Error("gone"));
+		rest([id], 8 * DAY);
+		const work = renderHook(useList);
+		await act(async () => {});
+		expect(work.result.current.projected.finished).toHaveLength(1);
+		work.unmount();
+		act(() => useAgentAttention.setState({ displayStates: { [id]: "working" } }));
+		act(() => useAgentAttention.setState({ displayStates: { [id]: "exited" } }));
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		listed.tail.mockImplementation(async () => { await held; return answer(id, "turn_failed"); });
+		const { result } = renderHook(useList);
+		expect(result.current.projected.finished).toHaveLength(0);
+		await act(async () => release());
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it("keeps a long resting agent whose last turn failed", async () => {
+		const id = "long-failed";
+		chats(id);
+		listed.tail.mockResolvedValue(answer(id, "turn_failed"));
+		rest([id], 50 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+		expect(result.current.projected.finished).toHaveLength(0);
+		expect(turnWasStopped(workRowKeyOf(useStore.getState().agents[0]))).toBe(false);
+	});
+
+	it("folds a Chat whose last turn was stopped after a week at rest, and says why it stays before (#4436)", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = "stopped-chat";
+		chats(id);
+		listed.tail.mockResolvedValue(answer(id, "turn_canceled"));
+		const [agent] = useStore.getState().agents;
+		const at = 94 * DAY;
+		rest([id], 6 * DAY);
+		const hub = phone();
+		const early = renderHook(useList);
+		await act(async () => {});
+		expect(early.result.current.projected.finished).toHaveLength(0);
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(true);
+		expect([hub.time(id), hub.stopped(id)]).toEqual([undefined, at]);
+		early.unmount();
+		vi.setSystemTime(102 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(1);
+		expect(await result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(false);
+		expect([hub.time(id), hub.stopped(id)]).toEqual([at, undefined]);
+	});
+
+	it("forgets the stop once its agent works again (#4436)", async () => {
+		const id = "stopped-works";
+		chats(id);
+		listed.tail.mockResolvedValue(answer(id, "turn_canceled"));
+		const hub = phone();
+		renderHook(useList);
+		await act(async () => {});
+		const [agent] = useStore.getState().agents;
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(true);
+		expect(hub.stopped(id)).toBe(1_000);
+		await act(async () => useAgentAttention.setState({ displayStates: { [id]: "working" } }));
+		expect(hub.stopped(id)).toBeUndefined();
+		listed.tail.mockResolvedValue(answer(id));
+		await act(async () => useAgentAttention.setState({ displayStates: { [id]: "waiting" } }));
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(false);
+		expect(hub.stopped(id)).toBeUndefined();
+	});
+
+	it("keeps a terminal agent without a final answer, and claims no stop (#4436)", async () => {
+		const id = "terminal-no-answer";
+		vi.spyOn(conversations, "readProviderConversationTranscript").mockResolvedValue({
+			schemaVersion: 1, provider: "codex", conversationId: id, historyComplete: true, entries: [], finalResponse: null,
+		});
+		useStore.setState({ agents: [terminal(id).agent], sessionAgentRuntimeState: {} });
+		rest([id], 50 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		expect(turnWasStopped(workRowKeyOf(useStore.getState().agents[0]))).toBe(false);
+	});
+
+	it("folds terminals after a week at rest whose history is gone, cut or on a server", async () => {
+		const agents = ["no-file", "cut", "server"].map((id) => terminal(id).agent);
+		agents[2] = agentFixture({ id: "server", sessionId: "server" });
+		vi.spyOn(conversations, "readProviderConversationTranscript").mockImplementation(async (_provider, id) => {
+			if (id === "no-file") throw new Error("not found");
+			return { schemaVersion: 1, provider: "codex", conversationId: id, historyComplete: false, entries: [], finalResponse: null };
+		});
+		useStore.setState({ agents, sessionAgentRuntimeState: {} });
+		const ids = agents.map(({ id }) => id);
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		rest(ids, 6 * DAY);
+		const early = renderHook(useList);
+		await act(async () => {});
+		expect(early.result.current.projected.finished).toHaveLength(0);
+		early.unmount();
+		vi.setSystemTime(102 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(3);
 	});
 
 	it("needs Work open after the full day, even if it was open earlier", async () => {

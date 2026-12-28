@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 mod client_session_environment;
 mod provider_exit_diagnostic;
+mod question_answers;
 mod standalone_create;
 mod standalone_create_operation;
 mod standalone_recipe;
@@ -27,9 +28,15 @@ pub use standalone_create::{
     StandaloneCreateRequest,
 };
 
-pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
-#[cfg(unix)]
-pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
+pub use provider_exit_diagnostic::{
+    HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV, leave_provider_exit_diagnostic,
+};
+
+pub use question_answers::{
+    AttentionResponseInput, MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND, ManagedQuestionWaitRequest,
+    ManagedQuestionWaitResponse, TERMINAL_ATTENTION_ANSWERS_INPUT_CAPABILITY,
+    read_managed_question_wait_request, write_managed_question_wait_response,
+};
 
 pub use client_session_environment::launching_client_session_env_keys;
 
@@ -275,6 +282,9 @@ pub const TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY: &str = "terminal_draft_guarde
 /// and grants nothing without it. Records use the base minor.
 pub const TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY: &str =
     "terminal_draft_guarded_keys_input_v1";
+/// The Host guards the provider's queued-message shortcut and treats it
+/// as a command. Older Hosts may count the chord as draft text.
+pub const TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY: &str = "terminal_queued_message_key_v1";
 /// Lets a draft-guarded intent go over the person's unsubmitted draft
 /// (`over_draft`): its text joins that draft and its submit sends both, while
 /// an open question or approval prompt, a dialog the program reports, a
@@ -298,6 +308,10 @@ pub const TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY: &str = "terminal_draft_res
 /// The minor-7 find intent rides the ordered viewport stream and its answer
 /// rides the attachment's own viewport frames; other records keep their minor.
 pub const TERMINAL_HISTORY_FIND_CAPABILITY: &str = "terminal_history_find_v1";
+
+/// A viewport requests the output tail before Exit, even if its
+/// current viewport is scrolled. That last frame alone carries `exit_tail`.
+pub const TERMINAL_EXIT_TAIL_CAPABILITY: &str = "terminal_exit_tail_v1";
 
 /// Selects exactly one prompt wire lane without reinterpreting independent
 /// terminal capabilities requested by the same attachment.
@@ -372,19 +386,18 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
     let agent_prompt =
         requested(AGENT_PROMPT_CAPABILITY) || requested(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY);
     let process_observed_agent_prompt = requested(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
+    let exit_tail = requested(TERMINAL_EXIT_TAIL_CAPABILITY);
     let dependent = input
+        || exit_tail
         || agent_prompt
         || process_observed_agent_prompt
         || requested(TERMINAL_VIEWPORT_WHEEL_CAPABILITY)
         || requested(TERMINAL_VIEWPORT_MULTIPART_CAPABILITY)
         || requested(TERMINAL_PREFERRED_WIDTH_CAPABILITY)
-        || requested(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
-        || requested(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
-        || requested(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY)
-        || requested(TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
-        || requested(TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY)
+        || WRITABLE_SURFACE_CAPABILITIES.into_iter().any(requested)
         || requested(TERMINAL_HISTORY_FIND_CAPABILITY);
     binary == viewport
+        && (!exit_tail || !agent_prompt)
         && (!dependent || (binary && viewport))
         && (!process_observed_agent_prompt || requested(AGENT_PROMPT_CAPABILITY))
 }
@@ -444,11 +457,13 @@ pub fn terminal_viewport_wheel_permitted(selected_capabilities: &[String]) -> bo
 
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 5] = [
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 7] = [
+    TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
     TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
+    TERMINAL_ATTENTION_ANSWERS_INPUT_CAPABILITY,
     TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
 ];
 
@@ -476,6 +491,13 @@ fn writable_surface_permits(selected_capabilities: &[String], capability: &str) 
     })
 }
 
+/// Input authority and the final viewport are negotiated independently.
+#[must_use]
+pub fn terminal_exit_tail_permitted(selected: &[String]) -> bool {
+    selected.iter().any(|c| c == TERMINAL_EXIT_TAIL_CAPABILITY)
+        && terminal_capability_request_is_consistent(selected)
+}
+
 /// Whether this attachment selected minor-7 history find. Find is read-only
 /// presentation, so an observer may search without input authority.
 #[must_use]
@@ -497,18 +519,7 @@ pub fn terminal_history_find_permitted(selected_capabilities: &[String]) -> bool
 /// General writer support never opts an attachment into this role.
 #[must_use]
 pub fn terminal_preferred_width_permitted(selected_capabilities: &[String]) -> bool {
-    [
-        TERMINAL_STATE_BINARY_CAPABILITY,
-        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-        TERMINAL_INPUT_INTENT_CAPABILITY,
-        TERMINAL_PREFERRED_WIDTH_CAPABILITY,
-    ]
-    .into_iter()
-    .all(|required| {
-        selected_capabilities
-            .iter()
-            .any(|selected| selected == required)
-    })
+    writable_surface_permits(selected_capabilities, TERMINAL_PREFERRED_WIDTH_CAPABILITY)
 }
 
 /// Draft-guarded input is a writable-surface operation; neither presentation
@@ -574,16 +585,6 @@ impl DraftGuardedInput {
             Self::Granted(_) => None,
         }
     }
-}
-
-/// An attention response is a writable-surface operation; neither
-/// presentation nor the capability alone grants it.
-#[must_use]
-pub fn terminal_attention_response_input_permitted(selected_capabilities: &[String]) -> bool {
-    writable_surface_permits(
-        selected_capabilities,
-        TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
-    )
 }
 
 /// A draft resolution is a writable-surface operation; neither presentation
@@ -1921,6 +1922,13 @@ pub struct ManagedCreateRequest {
     /// runtimes that predate it ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
+    /// Nobody is at this start to answer what its provider asks once: another
+    /// agent, a schedule or a workflow makes it. The Host then starts the
+    /// provider without the features whose question the account has not
+    /// answered. Advisory, as `first_run_prompts` is: a runtime that predates
+    /// it leaves the question to a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unattended: bool,
 }
 
 /// Transient broker and Host frames only. The ledger binds these bytes
@@ -1988,6 +1996,7 @@ impl ManagedCreateRequest {
             managed_rehost_recipe: None,
             terminal_default_colors: None,
             first_run_prompts: Vec::new(),
+            unattended: false,
         };
         request.validate()?;
         Ok(request)
@@ -2114,6 +2123,13 @@ impl ManagedCreateRequest {
         Ok(self)
     }
 
+    /// Says whether nobody is at this start to answer (see `unattended`).
+    #[must_use]
+    pub fn with_unattended(mut self, unattended: bool) -> Self {
+        self.unattended = unattended;
+        self
+    }
+
     #[must_use]
     pub fn idempotency_key(&self) -> &str {
         &self.idempotency_key
@@ -2199,15 +2215,20 @@ impl ManagedCreateRequest {
         &self.first_run_prompts
     }
 
-    /// The request without what launches nothing: its presentation defaults
-    /// and the first-run prompts the Host watches for. A retry that differs
-    /// only in these is the same create, so identities are bound without
-    /// them.
+    #[must_use]
+    pub fn unattended(&self) -> bool {
+        self.unattended
+    }
+
+    /// The request without its presentation defaults and what it says of the
+    /// provider's first-run prompts. A retry that differs only in these is
+    /// the same create, so identities are bound without them.
     pub fn without_advisory_fields(&self) -> Result<Self, RuntimeContractError> {
         self.validate()?;
         let mut request = self.clone();
         request.terminal_default_colors = None;
         request.first_run_prompts = Vec::new();
+        request.unattended = false;
         request.refresh_schema();
         request.validate()?;
         Ok(request)
@@ -2229,9 +2250,9 @@ impl ManagedCreateRequest {
     }
 
     /// Canonical logical-create identity. Recovery authority, presentation
-    /// defaults and the first-run prompts the Host watches for are bound
-    /// separately, so none invalidates an exact retry: the provider launches
-    /// the same either way.
+    /// defaults and what the request says of first-run prompts are bound
+    /// separately, so none invalidates an exact retry: one that differs only
+    /// in these is the same create.
     pub fn canonical_create_identity_json(&self) -> Result<String, RuntimeContractError> {
         let mut identity = self.without_advisory_fields()?;
         identity.managed_rehost_recipe = None;
@@ -3527,11 +3548,8 @@ pub fn validate_managed_agent_state_report(
     }
     validate_announcing_process(announced_by_process)?;
     // Only a report that names the announced conversation says which process
-    // announced it, and the Host accepts the continuation the broker derives
-    // from it only in causal order.
-    if announced_by_process.is_some()
-        && (report.conversation_identity.is_none() || report.causality.is_none())
-    {
+    // announced it.
+    if announced_by_process.is_some() && report.conversation_identity.is_none() {
         return Err(RuntimeContractError::new(
             "managed agent state report announcement is invalid",
         ));
@@ -6520,6 +6538,7 @@ mod tests {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compaction: None,
             },
         )
         .unwrap();
@@ -6642,6 +6661,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let plain = ManagedAgentStateReportRequest::new(fence.clone(), report.clone()).unwrap();
         assert!(
@@ -6684,7 +6704,7 @@ mod tests {
             plain
         );
 
-        // No process, no conversation, or no causal order.
+        // No process, or no conversation.
         assert!(plain.clone().announced_by(1).is_err());
         assert!(plain.clone().announced_by(0).is_err());
         let mut activity_only = report.clone();
@@ -6695,14 +6715,13 @@ mod tests {
                 .announced_by(4242)
                 .is_err()
         );
+        // agy runs its hooks one after another and gives them no order.
         let mut unordered = report;
         unordered.causality = None;
-        assert!(
-            ManagedAgentStateReportRequest::new(fence, unordered)
-                .unwrap()
-                .announced_by(4242)
-                .is_err()
-        );
+        ManagedAgentStateReportRequest::new(fence, unordered)
+            .unwrap()
+            .announced_by(4242)
+            .unwrap();
     }
 
     /// The script hook of a remote Claude sends the event as Claude gave it
@@ -6903,14 +6922,14 @@ mod tests {
         .map(str::to_string)
         .to_vec();
         assert!(terminal_capability_request_is_consistent(&complete));
-        assert!(terminal_attention_response_input_permitted(&complete));
+        assert!(AttentionResponseInput::selected(&complete).keys);
         for excluded in &complete {
             let incomplete = complete
                 .iter()
                 .filter(|value| *value != excluded)
                 .cloned()
                 .collect::<Vec<_>>();
-            assert!(!terminal_attention_response_input_permitted(&incomplete));
+            assert!(!AttentionResponseInput::selected(&incomplete).keys);
         }
         assert!(!terminal_capability_request_is_consistent(&[
             TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string(),
@@ -7047,6 +7066,33 @@ mod tests {
             DraftGuardedInput::Unavailable.missing_capability(text),
             Some(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
         );
+    }
+
+    #[test]
+    fn exit_tail_needs_the_hosts_explicit_selection() {
+        let mut selected = vec![
+            TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
+            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
+        ];
+        assert!(!terminal_exit_tail_permitted(&selected));
+        selected.push(TERMINAL_EXIT_TAIL_CAPABILITY.to_string());
+        assert!(terminal_exit_tail_permitted(&selected));
+        selected.push(TERMINAL_INPUT_INTENT_CAPABILITY.to_string());
+        assert!(terminal_exit_tail_permitted(&selected));
+    }
+
+    #[test]
+    fn exit_tail_is_for_viewports_including_writers_but_not_agent_prompts() {
+        let mut request = vec!["terminal_exit_tail_v1".to_string()];
+        assert!(!terminal_capability_request_is_consistent(&request));
+        request.push(TERMINAL_STATE_BINARY_CAPABILITY.to_string());
+        request.push(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string());
+        assert!(terminal_capability_request_is_consistent(&request));
+        request.push(TERMINAL_INPUT_INTENT_CAPABILITY.to_string());
+        assert!(terminal_capability_request_is_consistent(&request));
+        request.pop();
+        request.push(AGENT_PROMPT_CAPABILITY.to_string());
+        assert!(!terminal_capability_request_is_consistent(&request));
     }
 
     #[test]
@@ -8695,6 +8741,19 @@ mod tests {
         assert_eq!(named.without_advisory_fields().unwrap(), plain);
         assert_eq!(
             named.canonical_create_identity_json().unwrap(),
+            plain.canonical_create_identity_json().unwrap()
+        );
+        // Whether somebody attends the start is said the same way.
+        assert!(wire.get("unattended").is_none());
+        let unattended = plain.clone().with_unattended(true);
+        assert_eq!(
+            serde_json::to_value(&unattended).unwrap()["unattended"],
+            serde_json::json!(true)
+        );
+        assert!(unattended.required_host_capabilities().next().is_none());
+        assert_eq!(unattended.without_advisory_fields().unwrap(), plain);
+        assert_eq!(
+            unattended.canonical_create_identity_json().unwrap(),
             plain.canonical_create_identity_json().unwrap()
         );
         // A runtime reads past a field it does not know, which is how one

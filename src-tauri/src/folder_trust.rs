@@ -22,6 +22,9 @@ use crate::dure_backend_transport::DureBackendTransportState;
 pub(crate) mod phone;
 pub(crate) mod server;
 
+/// The backend profile of this computer's own.
+const HERE: &str = "local";
+
 /// What the card names: whom the folder would be trusted for.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,14 +52,18 @@ fn refused(command: &str, why: &str) -> String {
     format!("{command}_refused: {why}")
 }
 
-/// The starts this computer's backend holds for the person's answer.
-async fn held_questions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<Value, String> {
+/// The starts that the backend `profile_id` reaches holds for the person's
+/// answer.
+async fn held_questions<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    profile_id: &str,
+) -> Result<Value, String> {
     let backend = app
         .try_state::<DureBackendTransportState>()
         .ok_or("this app has no backend")?;
     backend
         .request_result(
-            "local",
+            profile_id,
             "agent_spawn.folder_questions",
             json!({ "schemaVersion": 1 }),
             None,
@@ -107,7 +114,7 @@ fn give(
     dure_provider_profile::grant_folder_trust(dure_home, home, &grant, may_answer).map(|_| ())
 }
 
-async fn in_homes<T: Send + 'static>(
+pub(crate) async fn in_homes<T: Send + 'static>(
     work: impl FnOnce(PathBuf, PathBuf) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -127,7 +134,7 @@ pub(crate) async fn folder_trust_give<R: tauri::Runtime>(
     question: FolderQuestion,
 ) -> Result<(), String> {
     main_window_only(&window, "folder_trust_give")?;
-    let held = held_questions(window.app_handle())
+    let held = held_questions(window.app_handle(), HERE)
         .await
         .map_err(|error| refused("folder_trust_give", &error))?;
     in_homes(move |dure_home, home| give(&dure_home, &home, &held, question, None, || Ok(()))).await

@@ -22,6 +22,7 @@ function failedStart(value: unknown): TeamRecentConversation["failedStart"] {
 	const doc = record(value);
 	if (!doc || !moment(doc.startFailedAtMs) || !doc.startFailedAtMs) return undefined;
 	const { stage, reason } = doc;
+	if (stage === "folder_not_trusted") return { startFailedAtMs: doc.startFailedAtMs, stage };
 	return {
 		startFailedAtMs: doc.startFailedAtMs,
 		// A step this build doesn't know is still a start that failed.
@@ -59,6 +60,8 @@ function readRecent(value: unknown): TeamRecentConversation | undefined {
 		kind: doc.kind,
 		with: each(doc.with, readParty),
 		...(doc.messagesWithdrawn === true ? { messagesWithdrawn: true } : {}),
+		...(doc.messagesReceived === true ? { messagesReceived: true } : {}),
+		...(doc.messagesUnconfirmed === true ? { messagesUnconfirmed: true } : {}),
 		newest: {
 			seq: newest.seq,
 			atMs: newest.atMs,

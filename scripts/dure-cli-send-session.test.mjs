@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,10 +51,27 @@ else if (args.includes('command-input')) {
 } else process.exit(72);
 `);
   chmodSync(hmux, 0o700);
-  return { root, hmux, calls: () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse) };
+  // Tracked and remote sends have no Session lookup deadline.
+  const send = (...args) => spawnSync(process.execPath, [cliPath, "send", "session-1", ...args], {
+    encoding: "utf8", env: { PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux },
+  });
+  return { root, hmux, send, calls: () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse) };
 }
 
 describe("exact managed Session send without a client registry", () => {
+  it("warns once when background work is running, without an extra lookup or write", () => {
+    const f = fixture(hmuxSession(1, { agentRuntimeState: {
+      terminal_epoch: "terminal-1", revision: "4", observed_through_output_seq: "11", lifecycle: "running",
+      activity: "working", attention: "none", attention_id: null, source: "provider_event", turn_completed_count: "1",
+      background_work: true,
+    } }));
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--workspace", "workspace-1", "--deadline-ms", "5000", "--json", "hello"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).ok).toBe(true);
+    expect(result.stderr.match(/busy with background work\. .*dure run/g)).toHaveLength(1);
+    for (const action of ["show", "command-input"]) expect(f.calls().filter((args) => args.includes(action))).toHaveLength(1);
+  });
+
   it("explicit Session/workspace keys ignore a conflicting client display name", () => {
     const f = fixture();
     writeRegistry(f.root, [{id:"other-agent", name:"session-1", sessionId:"session-2", project:"other"}]);
@@ -157,14 +174,14 @@ describe("exact managed Session send without a client registry", () => {
   });
   it("reports an unavailable tracked target without a stack trace", () => {
     const f = fixture(hmuxSession(1, { health: "unprobed" }));
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--track", "hello"]);
+    const result = f.send("--track", "hello");
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Nothing was sent");
     expect(result.stderr).not.toMatch(/^\s+at /m);
   });
   it.each([["--backend", "remote"], ["--idempotency-key", "request-1"], ["--window-label", "peer"]])("refuses unsupported routing before input: %j", (...options) => {
     const f = fixture();
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", ...options, "hello"]);
+    const result = f.send(...options, "hello");
     expect(result.status).not.toBe(0);
     expect(f.calls().some((args) => args.includes("command-input"))).toBe(false);
   });

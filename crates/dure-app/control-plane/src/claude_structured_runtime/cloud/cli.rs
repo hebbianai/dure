@@ -3,6 +3,7 @@
 use super::{CommandError, failure};
 use std::fs::File;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::Path;
 use std::process::Stdio;
@@ -77,6 +78,14 @@ fn json_receipt(text: &[u8], expected: &str) -> bool {
         && v["url"].as_str().and_then(session_from_link) == Some(expected)
 }
 
+/// Windows gives a program a terminal of another kind, which this can't open
+/// yet.
+#[cfg(windows)]
+fn terminal() -> io::Result<(File, File)> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+#[cfg(unix)]
 fn terminal() -> io::Result<(File, File)> {
     let (mut master, mut slave) = (-1, -1);
     let mut size = libc::winsize {
@@ -154,15 +163,22 @@ pub(super) async fn launch(mut command: Command, prompt: &str) -> Result<String,
             }
             let raw = String::from_utf8_lossy(&data);
             let text = plain(&raw);
+            // The session exists from this line on, and it ends with the task's
+            // title, which can hold a diagnostic's words.
+            let refusal = (!text
+                .lines()
+                .any(|line| line.trim_start().starts_with("Created cloud session:")))
+            .then(|| diagnostic(&text))
+            .flatten();
             if let Some(status) = status {
                 if status.success()
                     && let Some(id) = launch_receipt(&text)
                 {
                     return Ok(id);
                 }
-                return Err(diagnostic(&text).unwrap_or_else(unknown));
+                return Err(refusal.unwrap_or_else(unknown));
             }
-            if let Some(error) = diagnostic(&text) {
+            if let Some(error) = refusal {
                 return Err(error);
             }
             sleep(Duration::from_millis(50)).await;

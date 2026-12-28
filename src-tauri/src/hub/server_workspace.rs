@@ -32,6 +32,7 @@ use dure_team::file::{check_file, Attachment, Received, MAX_PART_BYTES};
 use dure_team::foreign::{is_file, Foreign};
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
+use dure_team::host::feature::MESSAGES_REPLACE;
 use dure_team::host::{Answer, Command, Event, Query, Recent, Refusal, Reply, MAX_PAGE_ITEMS};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalId, ResourceId};
 
@@ -162,8 +163,10 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             Ok(json!({}))
         }
         PersonalOperation::Query => {
-            let query = reading(strictly(only(body, "query")?.clone())?)?;
-            Ok(json!({ "query": query }))
+            let mut asked: QueryAsked = strictly(body.clone())?;
+            knows_features(&asked.reads)?;
+            asked.query = reading(asked.query)?;
+            Ok(json!(asked))
         }
         PersonalOperation::Command => {
             let command: Command = strictly(only(body, "command")?.clone())?;
@@ -173,6 +176,7 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
         }
         PersonalOperation::Watch => {
             let mut asked: WatchAsked = strictly(body.clone())?;
+            knows_features(&asked.reads)?;
             asked.limit = asked.limit.min(MAX_PAGE_ITEMS);
             Ok(json!(asked))
         }
@@ -222,10 +226,34 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
 }
 
 #[derive(Deserialize, Serialize)]
+struct QueryAsked {
+    query: Query,
+    /// What the window reads of a message beyond what every backend sends.
+    /// It names only what that server's status lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reads: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
 struct WatchAsked {
     limit: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<Cursor>,
+    /// As [`QueryAsked::reads`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reads: Vec<String>,
+}
+
+/// The features of messages this build checks in what comes back.
+pub(super) const MESSAGE_FEATURES: [&str; 1] = [MESSAGES_REPLACE];
+
+/// Refuses a feature of messages that is not one of them.
+fn knows_features(reads: &[String]) -> Result<(), TeamError> {
+    reads
+        .iter()
+        .all(|feature| MESSAGE_FEATURES.contains(&feature.as_str()))
+        .then_some(())
+        .ok_or_else(TeamError::not_allowed)
 }
 
 /// A step of sending a file of the person's. Its beginning names the
@@ -268,31 +296,34 @@ fn only<'a>(body: &'a Value, name: &str) -> Result<&'a Value, TeamError> {
         .ok_or_else(TeamError::not_allowed)
 }
 
-/// `query` when it reads the person's conversations with agents, or the
-/// messages of one, for a page no longer than [`shown_page`] takes. The
-/// messages also tell whether an answer arrived, by its client id.
-fn reading(query: Query) -> Result<Query, TeamError> {
-    match query {
+/// `query` when it reads the person's conversations with agents, the
+/// messages of one, or the newest messages in them that match a text, for a
+/// page no longer than [`shown_page`] takes. The messages also tell whether
+/// an answer arrived, by its client id.
+fn reading(mut query: Query) -> Result<Query, TeamError> {
+    let limit = match &mut query {
         Query::Timeline {
-            conversation,
+            conversation: _,
             range,
             limit,
-        } if !matches!(range, Range::Unknown) => Ok(Query::Timeline {
-            conversation,
-            range,
-            limit: limit.min(MAX_PAGE_ITEMS),
-        }),
+        } if !matches!(range, Range::Unknown) => limit,
+        Query::DirectWith { agent_id: _ } => return Ok(query),
         Query::Recent {
             kinds,
-            after,
+            after: _,
             limit,
-        } if kinds == [ConversationKind::Dm] => Ok(Query::Recent {
+        } if kinds.as_slice() == [ConversationKind::Dm] => limit,
+        Query::Search {
+            text: _,
             kinds,
-            after,
-            limit: limit.min(MAX_PAGE_ITEMS),
-        }),
-        _ => Err(TeamError::not_allowed()),
-    }
+            conversation: None,
+            before: None,
+            limit,
+        } if kinds.as_slice() == [ConversationKind::Dm] => limit,
+        _ => return Err(TeamError::not_allowed()),
+    };
+    *limit = (*limit).min(MAX_PAGE_ITEMS);
+    Ok(query)
 }
 
 /// Whether `command` is one that answering takes: words and files of the
@@ -313,6 +344,7 @@ fn answers(command: &Command) -> bool {
             client_id: _,
             ask: None,
             answers,
+            replaces: None,
             signed,
         } => {
             thread.is_none()
@@ -465,6 +497,7 @@ fn leave_out_unread(answer: &mut Value) -> Option<u64> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Listing {
     Messages,
+    Hits,
     Events,
     Rows,
 }
@@ -473,6 +506,7 @@ impl Listing {
     fn of(answer: &Value) -> Option<Self> {
         match answer.pointer("/answer/answer").and_then(Value::as_str)? {
             "messages" => Some(Self::Messages),
+            "found" => Some(Self::Hits),
             "watched" => Some(Self::Events),
             "recent" => Some(Self::Rows),
             _ => None,
@@ -483,6 +517,7 @@ impl Listing {
     fn key(self) -> &'static str {
         match self {
             Self::Messages => "messages",
+            Self::Hits => "hits",
             Self::Events => "events",
             Self::Rows => "items",
         }
@@ -491,7 +526,7 @@ impl Listing {
     /// Whether this build reads `item` as one of them.
     fn reads(self, item: &Value) -> bool {
         match self {
-            Self::Messages => Message::deserialize(item).is_ok(),
+            Self::Messages | Self::Hits => Message::deserialize(item).is_ok(),
             Self::Events => Event::deserialize(item).is_ok(),
             Self::Rows => Recent::deserialize(item).is_ok(),
         }
@@ -611,6 +646,14 @@ fn shown_page(
             }
             Ok(Answer::Messages(page))
         }
+        (PersonalOperation::Query, Answer::Found(mut found))
+            if found.hits.len() <= MAX_PAGE_ITEMS =>
+        {
+            for message in &mut found.hits {
+                reader.message(message);
+            }
+            Ok(Answer::Found(found))
+        }
         (PersonalOperation::Query, Answer::Recent(mut page))
             if page.items.len() <= MAX_PAGE_ITEMS =>
         {
@@ -723,6 +766,10 @@ mod tests {
             (PersonalOperation::Status, json!({})),
             (PersonalOperation::Query, timeline(50)),
             (PersonalOperation::Query, recent(&json!(["dm"]), 50)),
+            (
+                PersonalOperation::Query,
+                json!({ "query": { "read": "direct_with", "agentId": "agent-1" } }),
+            ),
             (PersonalOperation::Open, json!({ "agentId": "agent-1" })),
             (
                 PersonalOperation::Command,
@@ -858,6 +905,12 @@ mod tests {
             json!({ "read": "conversations", "limit": 50 }),
             json!({ "read": "messages", "conversation": "cnv-1", "range": "latest", "limit": 50 }),
             json!({ "read": "search", "text": "key", "limit": 50 }),
+            json!({ "read": "search", "text": "key", "kinds": ["dm", "channel"], "limit": 50 }),
+            json!({ "read": "search", "text": "key", "kinds": ["dm"], "conversation": "cnv-1", "limit": 50 }),
+            json!({
+                "read": "search", "text": "key", "kinds": ["dm"], "limit": 50,
+                "before": { "atMs": 1, "conversation": "cnv-1", "seq": 1 },
+            }),
             json!({ "read": "timeline", "conversation": "cnv-1", "range": "oldest", "limit": 50 }),
             json!({ "read": "no_such_question" }),
         ] {
@@ -945,6 +998,25 @@ mod tests {
         }
         let watch = sent(PersonalOperation::Watch, &json!({ "limit": 100 })).expect("it goes");
         assert_eq!(watch["limit"], MAX_PAGE_ITEMS);
+    }
+
+    /// A window names what it reads of a message (#4573), and gets it: a
+    /// feature this build does not know is one it could not check.
+    #[test]
+    fn newer_versions_are_asked_for_and_given() {
+        let mut query = timeline(50);
+        let mut watch = json!({ "limit": 50 });
+        for (operation, body) in [
+            (PersonalOperation::Query, &mut query),
+            (PersonalOperation::Watch, &mut watch),
+        ] {
+            body["reads"] = json!([MESSAGES_REPLACE]);
+            assert_eq!(sent(operation, body).as_ref(), Ok(&*body));
+            for unknown in [json!(["messages.other.v9"]), json!([MESSAGES_REPLACE, "x"])] {
+                body["reads"] = unknown;
+                refused(operation, body);
+            }
+        }
     }
 
     /// The transport reads an empty name as the default profile, and while the
@@ -1195,6 +1267,35 @@ mod tests {
         let shown = &shown["answer"]["with"]["events"][0];
         assert_eq!(shown["body"], "Ready.");
         assert_eq!(shown["createdAtMs"], NOW);
+    }
+
+    /// A server is searched as a whole, for no more than a page, and what it
+    /// finds is made fit to show as any message is (#3270).
+    #[test]
+    fn a_search_goes_to_a_server_and_its_hits_are_made_fit_to_show() {
+        let search = json!({ "query": { "read": "search", "text": "ready", "kinds": ["dm"], "limit": 500 } });
+        let sent = sent(PersonalOperation::Query, &search).expect("it goes");
+        assert_eq!(
+            sent["query"],
+            json!({ "read": "search", "text": "ready", "kinds": ["dm"], "limit": MAX_PAGE_ITEMS })
+        );
+
+        let found = |hits: Vec<Value>| {
+            json!({ "schemaVersion": 1, "answer": { "answer": "found", "with": {
+                "hits": hits, "complete": true,
+            } } })
+        };
+        let late = message(NOW + 86_400_000, "Ready\u{202e}.");
+        let shown = hear(
+            PersonalOperation::Query,
+            found(vec![late.clone(), message_at(2, false)]),
+        );
+        let shown = &shown.expect("it reads")["answer"]["with"];
+        assert_eq!(shown["hits"].as_array().map(Vec::len), Some(1));
+        assert_eq!(shown["hits"][0]["body"], "Ready.");
+        assert_eq!(shown["hits"][0]["createdAtMs"], NOW);
+        let too_many = found(vec![late; MAX_PAGE_ITEMS + 1]);
+        assert!(hear(PersonalOperation::Query, too_many).is_err());
     }
 
     /// The message `seq`, or one of a form this build does not have, as a

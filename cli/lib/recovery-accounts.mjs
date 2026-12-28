@@ -4,6 +4,16 @@ import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import {
+  CHECK_ERROR_SIGNED_OUT,
+  formatLoginExpiryRow,
+  formatSignedOutNote,
+  formatSignedOutRow,
+  mergeSignedOutDetails,
+  parseLoginExpiresAtMs,
+  parseSignedOutDetail,
+  signedOutFromCheckError,
+} from "./contracts/signed-out-detail.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { formatPaceRate, windowPace } from "./usage-pace.mjs";
 
@@ -211,14 +221,26 @@ function organizationSummary(organization) {
     kind: ORGANIZATION_KINDS.includes(organization.kind) ? organization.kind : null };
 }
 
-/** Generations of the logins the backend saw an agent find signed out, newer
- * than any usage reading; anything malformed names none. */
+function signedOutFromCheck(usage) {
+  const check = usage?.lastCheck;
+  if (!check?.error) return null;
+  if (usage.observedAtMs !== null && check.checkedAtMs < usage.observedAtMs) return null;
+  return signedOutFromCheckError(check.error, check.checkedAtMs);
+}
+
+/** Standing Agent sign-out reports by credential generation (`signedOut`),
+ * preserving when an agent first saw the provider refuse the sign-in. */
 function signedOutLogins(result, providerId) {
   const logins = Array.isArray(result?.signedOut) ? result.signedOut : [];
-  return new Set(logins
-    .filter((login) => login?.profile?.providerId === providerId &&
-      isDureDomainIdV1(login.profile.credentialGeneration))
-    .map((login) => login.profile.credentialGeneration));
+  const reports = new Map();
+  for (const login of logins) {
+    if (login?.profile?.providerId !== providerId || !isDureDomainIdV1(login.profile.credentialGeneration)) continue;
+    const generation = login.profile.credentialGeneration;
+    const sinceMs = Number.isSafeInteger(login.signedOutAtMs) && login.signedOutAtMs > 0 ? login.signedOutAtMs : null;
+    const detail = { sinceMs, lastSeen: sinceMs !== null ? "login_refused" : null };
+    reports.set(generation, mergeSignedOutDetails(reports.get(generation), detail) ?? detail);
+  }
+  return reports;
 }
 
 /** Generations of the logins the backend says Dure ran an Agent on, or null
@@ -313,6 +335,22 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
     const referenceId = ids.find((id) => namesOf({ referenceId: id }).name) ?? ids[0];
     const { name, profileName } = namesOf({ referenceId, credentialGeneration });
     const login = observed?.get(credentialGeneration);
+    const usage = usageSummary(login?.usage);
+    const report = signedOut.get(credentialGeneration);
+    const signedIn = report !== undefined ? false
+      : typeof login?.signedIn === "boolean" ? login.signedIn : null;
+    const backendSignedOut = parseSignedOutDetail(login?.signedOut);
+    const signedOutDetail = signedIn === false
+      ? mergeSignedOutDetails(
+        report,
+        backendSignedOut,
+        backendSignedOut === null && report === undefined
+          ? mergeSignedOutDetails(parseSignedOutDetail(login?.usage?.signedOut), signedOutFromCheck(usage))
+          : null,
+      ) : null;
+    const loginExpiresAtMs = signedIn !== false
+      ? parseLoginExpiresAtMs(login?.loginExpiresAtMs)
+      : null;
     return {
       referenceId,
       aliasReferenceIds: ids.filter((id) => id !== referenceId),
@@ -321,10 +359,17 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       profileName: profileName ?? null,
       // An agent that found the sign-in expired outranks a stored login
       // that still looks valid to the backend.
-      signedIn: signedOut.has(credentialGeneration) ? false
-        : typeof login?.signedIn === "boolean" ? login.signedIn : null,
-      usage: usageSummary(login?.usage),
+      signedIn,
+      ...(signedOutDetail ? { signedOut: signedOutDetail } : {}),
+      ...(loginExpiresAtMs !== null ? { loginExpiresAtMs } : {}),
+      usage,
       organization: organizationSummary(login?.organization),
+      ...(result.agents && { agents: ids.flatMap((id) => {
+        const agents = result.agents[id];
+        if (!Array.isArray(agents)) return [];
+        return agents.filter((agent) => isDureDomainIdV1(agent?.agentId)).map(({ agentId, name }) =>
+          ({ agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId }));
+      }) }),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
       recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
     };
@@ -424,9 +469,11 @@ function formatPace(pace, kind, nowMs) {
 
 /** Lists the windows the provider currently describes, then those that reset
  * since the last reading; a provider that reports a weekly window alone has
- * no 5h limit to show. */
-function formatUsage(usage, nowMs) {
-  if (!usage) return "usage unknown";
+ * no 5h limit to show. When `signedOut` is true, omits redundant "usage
+ * unknown" and signed-out check failures already stated by the signed-out
+ * summary. */
+function formatUsage(usage, nowMs, { signedOut = false } = {}) {
+  if (!usage) return signedOut ? null : "usage unknown";
   const window = (label, kind, value) => {
     const reset = value.resetsAtMs === null ? "reset time unknown"
       : `resets in ${duration(value.resetsAtMs - nowMs)}`;
@@ -439,12 +486,17 @@ function formatUsage(usage, nowMs) {
     .filter(([, , value]) => value).map(([label, kind, value]) => window(label, kind, value))
     .concat(formatResets(usage.resetWindows ?? [], nowMs));
   const { credits, usageResetsAvailable } = usage;
-  return [...(windows.length ? windows : ["usage unknown"]),
+  const checkNotes = signedOut && usage.lastCheck?.error && Object.hasOwn(CHECK_ERROR_SIGNED_OUT, usage.lastCheck.error)
+    ? (usage.observedAtMs === null ? [] : [`observed ${duration(nowMs - usage.observedAtMs)} ago`])
+    : formatCheck(usage, nowMs);
+  const parts = [
+    ...(windows.length ? windows : signedOut ? [] : ["usage unknown"]),
     ...(credits?.unlimited ? ["unlimited credits"] : credits?.balance > 0
       ? [`credits ${credits.balance.toLocaleString("en-US", { maximumFractionDigits: 2 })}`] : []),
     ...(usageResetsAvailable > 0 ? [`usage resets ${usageResetsAvailable}`] : []),
-    ...formatCheck(usage, nowMs)]
-    .join(" · ");
+    ...checkNotes,
+  ];
+  return parts.length ? parts.join(" · ") : null;
 }
 
 /** Where a login's work belongs, as automatic recovery decides with it. */
@@ -487,17 +539,27 @@ function policyState(policy) {
 }
 
 /** A row per login, with its notes, as dure accounts list shows them. */
-export function accountRows({ accounts, boundary }, nowMs) {
+export function accountRows({ accounts, boundary, providerId }, nowMs) {
   const lines = [];
   const idWidth = Math.max(0, ...accounts.map(({ referenceId }) => referenceId.length));
   const labelWidth = Math.max(0, ...accounts.map((account) => accountLabel(account).length));
   for (const account of accounts) {
-    lines.push(`  ${account.referenceId.padEnd(idWidth)}  ${accountLabel(account).padEnd(labelWidth)}  ` +
-      `${account.signedIn === false ? "signed out · " : ""}` +
-      `${account.recoveryListed === false ? `${NOT_LISTED} · ` : ""}` +
-      `${boundary ? `${formatOrganization(account.organization)} · ` : ""}${formatUsage(account.usage, nowMs)}`);
+    const isSignedOut = account.signedIn === false;
+    const expiryRow = !isSignedOut ? formatLoginExpiryRow(account.loginExpiresAtMs, nowMs) : null;
+    const summary = [
+      isSignedOut ? formatSignedOutRow(account.signedOut, nowMs) : null,
+      expiryRow,
+      account.recoveryListed === false ? NOT_LISTED : null,
+      boundary ? formatOrganization(account.organization) : null,
+      formatUsage(account.usage, nowMs, { signedOut: isSignedOut }),
+    ].filter(Boolean).join(" · ");
+    lines.push(`  ${account.referenceId.padEnd(idWidth)}  ${accountLabel(account).padEnd(labelWidth)}  ${summary}`);
+    const signedOutNote = isSignedOut ? formatSignedOutNote(account.signedOut, providerId) : null;
     const notes = [
+      ...(signedOutNote ? [signedOutNote] : []),
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
+      ...(account.agents?.length ? [`Agents: ${account.agents.slice(0, 3).map((agent) => agent.name).join(", ")}` +
+        (account.agents.length > 3 ? ` and ${account.agents.length - 3} more` : "")] : []),
       ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
     ];
     lines.push(...notes.map((note) => `${" ".repeat(idWidth + 4)}${note}`));
@@ -512,7 +574,7 @@ const NOT_LISTED = "not on the recovery list";
 function providerLines({ providerId, policy, accounts, boundary }, backendId, nowMs) {
   const lines = [`${providerId} accounts on backend ${backendId} (automatic recovery: ${policyState(policy)})`];
   if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
-  lines.push(...accountRows({ accounts, boundary }, nowMs));
+  lines.push(...accountRows({ accounts, boundary, providerId }, nowMs));
   for (const group of Array.isArray(policy?.groups) ? policy.groups : []) {
     lines.push(`  recovery group ${group.name}: ${group.accounts.join(", ")}`);
   }
@@ -534,8 +596,9 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
   lines.push(...listings.flatMap(({ providerId, accounts }) =>
     signInLines({ providerId, accounts, environment, homeDirectory })));
   if (listings.some(({ boundary }) => boundary)) {
-    lines.push("Automatic recovery moves an agent only to an account of its own organization, between two " +
-      "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
+    lines.push("Automatic recovery moves an agent only within a recovery group when either account is named " +
+      "in one; otherwise to an account of its own organization or between two personal plans " +
+      "(an unknown organization or plan counts as another one).");
   }
   if (listings.some(({ accounts }) => accounts.some(({ recoveryListed }) => recoveryListed === false))) {
     lines.push(`An account ${NOT_LISTED} is one automatic recovery never moves an agent to, and an agent on it ` +

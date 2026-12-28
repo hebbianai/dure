@@ -54,7 +54,7 @@ list keeps how each phone registers (`push_api` in `hub-devices.json`,
   that phone at any other service; only the phone's own sync registers it
   there). From the official service it is `service_outdated`. A `/v2/send` never falls back:
   its `404` ends the registration until the phone's next sync.
-- Settings → Mobile shows each phone's state from the device list
+- Settings → Phone shows each phone's state from the device list
   (`DeviceToken::alert_state`, `phone_hub.devices`' `alerts`): on, and in a
   V2 grant's last three days the date to open Dure on the phone by; paused
   until Dure opens on the phone (also a phone the service has not answered
@@ -141,8 +141,10 @@ the alert's text is all of it, moves the alert to the category
 `dure.request.whole`, which also has Allow once. When it read that the computer
 takes no answer to the request now, it takes the category away, and Deny with
 it. Without an answer from the computer, or with **Agent details in
-notifications** off, the alert keeps Deny. The app checks the text against the
-request again when Allow once is pressed. The service never sends
+notifications** off, the alert keeps Deny. While the
+phone shows no previews, nobody can read the request on the alert, so an
+alert the phone rewrote has no buttons at all and a tap opens the app. The app
+checks the text against the request again when Allow once is pressed. The service never sends
 `dure.request.whole`. Nor does it send `dure.approval`, under which older
 phones registered other actions. They show an alert with a category they don't
 know without actions, and a tap still opens the agent. Deploy the service with

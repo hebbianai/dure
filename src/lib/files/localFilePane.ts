@@ -1,6 +1,8 @@
 import { localFilePanePath } from "../../../cli/lib/contracts/local-file-pane.mjs";
 import { openFileViewerOn } from "@/lib/files/fileViewerPane";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
+import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
+import { useHiddenFilePanes } from "@/lib/workspace/pane/hiddenFilePanesStore";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 
@@ -25,12 +27,28 @@ export async function openLocalFilePane(spaceId: string, path: string) {
 			`Space ${spaceId} is not mounted; to show the file in front instead, use: dure client pane open file PATH --window`,
 		);
 	const existingIds = new Set(api.panels.map((pane) => pane.id));
-	const pane = openFileViewerOn(api, target);
-	return {
-		panelId: pane.id,
-		component: pane.api.component,
-		file: target,
-		mounted: true,
-		reused: existingIds.has(pane.id),
-	};
+	const changed = `Space ${spaceId} changed before the file opened`;
+	const hidden = useHiddenFilePanes.getState().hidden;
+	try {
+		// Saved here: the Space saves its own changes only while this window has the
+		// focus, and an agent opens files while the person is elsewhere.
+		const pane = commitExplicitDockviewMutation({
+			desktopId: spaceId,
+			api,
+			mutate: () => openFileViewerOn(api, target),
+			targetChangedError: () => new PaneCommandError("pane_changed", changed),
+		});
+		return {
+			panelId: pane.id,
+			component: pane.api.component,
+			file: target,
+			mounted: true,
+			reused: existingIds.has(pane.id),
+		};
+	} catch (error) {
+		// The layout is back as it was. A hidden pane that the opener had
+		// brought back is hidden again, so its record comes back with it.
+		useHiddenFilePanes.setState({ hidden });
+		throw error;
+	}
 }

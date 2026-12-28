@@ -39,7 +39,6 @@
 				"ffmpeg",
 				"ffprobe",
 				"where.exe",
-				"tasklist.exe",
 				"openssl",
 				"plutil",
 				"xattr",

@@ -7,6 +7,7 @@ import {
 	shownWorkRow,
 	type NamedWorkRow,
 	workConversationList,
+	alikeAgentDetails,
 	workRowDetails,
 } from "@/lib/work/conversationList";
 
@@ -44,6 +45,43 @@ const direct = (
 };
 
 const keys = (list: ReturnType<typeof workConversationList>) => list.rows.map((row) => row.key);
+
+/** The person didn't trust the folder of its start, which ended at `at`. */
+const declinedStarts = (at: number) => new Map([["local\na", { folderDeclined: true, startFailedAtMs: at } as const]]);
+
+describe("a start whose folder the person declined (#4391)", () => {
+	const waiting = new Map([["local\na", { sinceMs: 10 }]]);
+	const [quiet, other] = [direct("a", 50), direct("b", 90)];
+
+	it("doesn't wait for the person, whichever client names it, and stands by its newest words", () => {
+		const phone = { ...quiet, failedStart: { stage: "folder_not_trusted", startFailedAtMs: 10 } } as const;
+		const lists = [
+			workConversationList([], [phone, other], undefined, waiting),
+			workConversationList([], [quiet, other], undefined, waiting, declinedStarts(10)),
+		];
+		for (const list of lists) {
+			expect(keys(list)).toEqual(["local\nb", "local\na"]);
+			expect(list.rows[1]).toMatchObject({ waits: false, direct: { failedStart: phone.failedStart } });
+			expect(list.rows[1].startWaits).toBeUndefined();
+		}
+	});
+
+	it("leaves words of it that the person didn't read, and every other failed start, waiting", () => {
+		const unread = workConversationList([], [{ ...quiet, unread: 1 }], undefined, waiting, declinedStarts(10));
+		expect(unread.rows[0].waits).toBe(true);
+		const failed = { ...quiet, failedStart: { stage: "runtime_launch", startFailedAtMs: 10 } } as const;
+		for (const each of [quiet, failed]) {
+			const list = workConversationList([], [each, other], undefined, waiting, new Map([["local\na", {}]]));
+			expect(keys(list)).toEqual(["local\na", "local\nb"]);
+			expect(list.rows[0]).toMatchObject({ waits: true, startWaits: true });
+		}
+	});
+
+	it("is nothing of an agent that is listed after all", () => {
+		const list = workConversationList([agent("a")], [quiet], undefined, undefined, declinedStarts(10));
+		expect(list.rows[0].direct).toBe(quiet);
+	});
+});
 
 describe("workConversationList", () => {
     it("opens the just-started conversation first without mixing identical ids on another backend", () => {
@@ -93,6 +131,60 @@ describe("workConversationList", () => {
 		);
 		expect(keys(list)).toEqual(["local\nnewer", "local\nstopped", "local\nolder"]);
 		expect(list.rows.map((row) => row.waits)).toEqual([false, false, false]);
+	});
+
+	it("waits for the person while nobody knows whether the agent has a message of theirs (#4301)", () => {
+		const mine = (agentId: string, atMs: number, more: Partial<DirectConversation> = {}) =>
+			direct(agentId, atMs, { newest: { seq: 2, atMs, author: "p-person", text: "still there?", files: 0 }, lastReadSeq: 2, ...more });
+		const lost = { messagesUnconfirmed: true as const };
+		const removed = mine("removed", 400, lost);
+		const list = workConversationList(
+			[agent("newer"), agent("lost"), agent("waits")],
+			[direct("newer", 300), mine("lost", 100, lost), mine("waits", 200), { ...removed, with: removed.with.map((party) => ({ ...party, here: false })) }],
+		);
+		// It stands before newer words. A message that only waits, and one for
+		// an agent that was removed, keep their place.
+		expect(list.rows.map((row) => [row.key, row.waits])).toEqual([
+			["local\nlost", true],
+			["local\nremoved", false],
+			["local\nnewer", false],
+			["local\nwaits", false],
+		]);
+	});
+
+	it("leaves a stopped agent's such row in its place, until the agent is resumed (#4301)", () => {
+		const lost = (agentId: string, atMs: number) =>
+			direct(agentId, atMs, {
+				newest: { seq: 2, atMs, author: "p-person", text: "still there?", files: 0 },
+				lastReadSeq: 2,
+				messagesUnconfirmed: true,
+			});
+		const rows = (stopped: Partial<ListAgent>) =>
+			workConversationList(
+				[agent("newer"), agent("stopped", stopped), agent("moved")],
+				[direct("newer", 300), lost("stopped", 100), lost("moved", 200)],
+			).rows.map((row) => [row.key, row.waits]);
+		// A stopped agent takes nothing until someone resumes it, so nothing calls
+		// the person for it. One that runs somewhere else stands on top.
+		expect(rows({ session: "ended" })).toEqual([
+			["local\nmoved", true],
+			["local\nnewer", false],
+			["local\nstopped", false],
+		]);
+		// Resumed, it waits like the others. So does one the app can't reach, which
+		// proves no stop, one that exited by itself, and one at rest whose computer
+		// doesn't answer.
+		for (const now of [
+			{ session: "live" },
+			{ session: "unreached" },
+			{ session: "ended", needsPerson: true },
+			{ session: "ended", restingSince: 50 },
+		] as const)
+			expect(rows(now)).toEqual([
+				["local\nmoved", true],
+				["local\nstopped", true],
+				["local\nnewer", false],
+			]);
 	});
 
 	it("counts an unread word as waiting", () => {
@@ -305,6 +397,24 @@ describe("search over the Work list", () => {
 		expect(findWorkConversations(elsewhere.every, "staging", () => ({}))).toHaveLength(1);
 	});
 
+	it("finds waiting children by their displayed name or fallback agentId while keeping agent title precedence", () => {
+		const waiting = workConversationList(
+			[],
+			[],
+			undefined,
+			new Map([
+				["local\nreview", { child: { agentId: "review", name: "Patch reviewer", profile: "local", lead: "local\nlead" }, sinceMs: 10 }],
+				["local\nblank", { child: { agentId: "worker-42", name: "   ", profile: "local", lead: "local\nlead" }, sinceMs: 9 }],
+			]),
+		);
+		expect(findWorkConversations(waiting.every, "reviewer", () => ({})).map((row) => row.key)).toEqual(["local\nreview"]);
+		expect(findWorkConversations(waiting.every, "worker-42", () => ({})).map((row) => row.key)).toEqual(["local\nblank"]);
+		expect(findWorkConversations(waiting.every, "Custom title", () => ({ name: "Custom title" })).map((row) => row.key)).toEqual([
+			"local\nreview",
+			"local\nblank",
+		]);
+	});
+
 	it("is the list itself when it leaves nobody out", () => {
 		const whole = workConversationList([agent("a")], []);
 		expect(whole.every).toBe(whole.rows);
@@ -364,6 +474,42 @@ describe("shownWorkRow", () => {
 			key: "local\nlead",
 			waiting: false,
 		});
+	});
+});
+
+describe("alikeAgentDetails", () => {
+	const fixer = (key: string, facts: object = {}) => ({ key, reads: "Fixer\nshop", ...facts });
+
+	it("says nothing of an agent that reads like no other", () => {
+		expect(alikeAgentDetails([fixer("a", { branch: "main" }), { key: "b", reads: "Docs", branch: "main" }])).toEqual(new Map());
+	});
+
+	it("tells those that read alike apart by branch, else by folder", () => {
+		expect(alikeAgentDetails([fixer("a", { branch: "agent/a" }), fixer("b", { branch: "agent/b" })])).toEqual(
+			new Map([["a", { where: "agent/a" }], ["b", { where: "agent/b" }]]),
+		);
+		expect(
+			alikeAgentDetails([
+				fixer("a", { branch: "main", worktreePath: "/dev/shop" }),
+				fixer("b", { branch: "main", worktreePath: "/dev/shop-2" }),
+			]),
+		).toEqual(new Map([["a", { where: "shop" }], ["b", { where: "shop-2" }]]));
+	});
+
+	it("says when each started where any two share branch and folder, and nothing of one it doesn't know", () => {
+		const same = { branch: "main", worktreePath: "/dev/shop" };
+		expect(
+			alikeAgentDetails([
+				fixer("a", { ...same, startedAt: 1 }),
+				fixer("b", { ...same, startedAt: 2 }),
+				fixer("c", { branch: "agent/c", worktreePath: "/dev/c", startedAt: 3 }),
+				fixer("unlisted"),
+			]),
+		).toEqual(new Map([["a", { startedAt: 1 }], ["b", { startedAt: 2 }], ["c", { startedAt: 3 }]]));
+		// Made before starts were kept: the branch tells at least one apart.
+		expect(alikeAgentDetails([fixer("a", same), fixer("b", same), fixer("c", { branch: "agent/c" })])).toEqual(
+			new Map([["a", { where: "main" }], ["b", { where: "main" }], ["c", { where: "agent/c" }]]),
+		);
 	});
 });
 

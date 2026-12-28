@@ -174,15 +174,39 @@ the variable, or set it to `on`, to use the profile again. Any other value
 stops the build. An installed app that still starts updates to the unentitled
 build as usual. An app that can't start has to be replaced from the DMG by hand.
 
+### Dictation helper
+
+macOS counts every program in Dure's terminals as Dure, so the app itself never
+holds the microphone. "Dure Dictation" does, a small app in
+`Contents/Resources/resources/dictation`. `scripts/stage-dictation-helper.mjs`
+builds it before the app is bundled and signs it with
+`APPLE_SIGNING_IDENTITY`, the hardened runtime and one entitlement, the
+microphone. It serves only a running app that the system says is
+`io.hebbian.ade`, signed with this team's Developer ID.
+
+`validate-release-assets.mjs` refuses a release when the helper is missing, was
+built for a checkout's unsigned app, or claims anything but the microphone, and
+when any other program in the bundle claims the microphone, the main executable
+included. Changing the app's identifier or team means changing the rule in
+[`caller.rs`](../../crates/dure-app/dictation/src/helper/caller.rs) too. The
+person's permission belongs to the helper's identifier and team, so an update
+keeps it.
+
 ## Reconcile versions after each release
 
 A release never changes `main`. The version job commits the seven version
 inventory files (`package.json`, `cli/package.json`, `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml`, `hmux/Cargo.toml` and the `Cargo.lock` files of
 `src-tauri` and `hmux`) only to `release/vX.Y.Z` and its tag. Once a version
-tag exists, reconcile `main` through it before the next dispatch, whether that
-release was published, left as a draft or stopped after tagging. Otherwise the
-next run selects the same version and preflight refuses it as already reserved.
+tag exists, reconcile `main` through it, whether that release was published, left
+as a draft or stopped after tagging.
+
+The next release doesn't wait for that. Its version follows the newest tag that a
+verified release run reserved, whatever source that run built, so a draft built
+from a branch takes a version for good (`scripts/lib/release-version-floor.mjs`).
+The tag's commit names its run in a `Release-Run:` line. When that run doesn't
+check out, or GitHub can't be read, the version comes from `main`'s files, and
+preflight refuses one that is already reserved.
 
 Of Dure's own crates only the programs take the release version: the app
 (`dure`), `hmux-cli` and `hmux-runtime`. The libraries keep version 0.1.0, so a
@@ -282,8 +306,9 @@ main's last 30 first-parent commits that passes this, so neither a head that
 isn't checked yet nor one whose check failed holds it, and no merge waits for a
 release. Main's head at dispatch, the workflow commit, runs the release tooling
 (`isReleaseTooling` in `scripts/lib/release-gate.mjs`: workflows, scripts but
-tests, Cargo's configuration, the toolchain and package pins); while none of
-those files differs from the source's, the source's check covers it, and
+tests, fixtures and the architecture-fitness baseline, Cargo's configuration,
+the toolchain and package pins); while none of those files differs from the
+source's, the source's check covers it, and
 otherwise it needs the same check itself (`release_beta_workflow_ci_required`).
 Publication relies on that source job, which it
 requires to have succeeded, and doesn't read main's runs again. A Beta's tag
@@ -439,6 +464,15 @@ draft's exact four files with the successful workflow artifact, check the
 single-parent version commit, verify the updater archive
 against the exact-tag public key, and check beta/version/immutable URLs.
 It is integrity evidence, **not native acceptance**.
+
+`verify` and `publish` also refuse, before any download, a draft that people must
+not get:
+- `release_source_outside_main`: its source isn't in `main`'s history. A draft
+  built from a branch proves a build and is never published. `metadata-only` and
+  `stable` refuse one too, so no feed offers it if somebody made it public by hand.
+- `release_source_lacks_published`: its source doesn't contain the source of the
+  newest published release, so it would take away what people already have.
+
 Each download (workflow artifacts, release assets and the anonymous files)
 gets up to three attempts with backoff when the failure is a transport error
 such as a timeout, reset or HTTP 5xx. A retry starts from an empty destination,
@@ -629,7 +663,14 @@ How the packages are made:
    action checks each archive's digest, and signing refuses anything but this
    version's four packages and two backend payloads as regular nonempty files
    (a source from before the payloads builds the four packages alone).
-   It signs them with the existing
+   When the tag’s CLI launcher recognizes `install.json.sig`, the signer
+   checks each standalone backend against the SHA-256 digest in its
+   `versions/<build>/install.json` before signing that manifest. It adds
+   `install.json.sig` beside the manifest with the same owner and timestamp,
+   then signs the completed archive. The installer keeps the signature and
+   restores it on a reinstall of the same build. Older tags keep the original
+   archive. This step leaves the desktop packages and backend handover unchanged.
+   The manifest and packages use the existing
    `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
    through the pinned Tauri CLI, checks every signature against the tag's
    updater public key and keeps the twelve files as `release-linux-assets-vX.Y.Z`

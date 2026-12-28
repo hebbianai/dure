@@ -109,6 +109,17 @@ fn emit_backend_runtime_rerun_paths(repository_root: &Path) {
     }
 }
 
+/// Tauri puts the manifest that asks for the current window controls in the app
+/// alone, and without it Windows doesn't start the program of the app's tests.
+/// So the linker puts it in both.
+fn link_windows_manifest() -> tauri_build::WindowsAttributes {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("windows/app.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    tauri_build::WindowsAttributes::new_without_app_manifest()
+}
+
 fn main() {
     let repository_root = repository_root();
     let version = env!("CARGO_PKG_VERSION");
@@ -132,7 +143,7 @@ fn main() {
     emit_backend_runtime_rerun_paths(&repository_root);
     println!(
         "cargo:rerun-if-changed={}",
-        repository_root.join("plugins/beads").display()
+        repository_root.join("plugins/core").display()
     );
     println!("cargo:rerun-if-changed=src");
     let window_focus_qa = InlinedPlugin::new()
@@ -172,10 +183,17 @@ fn main() {
             "sign_again",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
-    tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .plugin("window-focus-qa", window_focus_qa)
-            .plugin("team", team),
-    )
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // The bundle names this folder, and tauri-build stops where it is
+        // missing. Only an installer build fills it.
+        fs::create_dir_all("resources/dure-cli").expect("the command line's folder is made");
+    }
+    let mut attributes = tauri_build::Attributes::new()
+        .plugin("window-focus-qa", window_focus_qa)
+        .plugin("team", team);
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        attributes = attributes.windows_attributes(link_windows_manifest());
+    }
+    tauri_build::try_build(attributes)
     .expect("failed to run Tauri build script")
 }

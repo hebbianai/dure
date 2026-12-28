@@ -1,6 +1,8 @@
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { describe, expect, it, vi } from "vitest";
 import {
 	answerNativeAgentApproval,
+	answerNativeAgentQuestions,
 	sendNativeAgentPrompt,
 } from "@/lib/ipc/dureAgentNativeInput";
 import {
@@ -71,6 +73,7 @@ describe("native agent prompt input", () => {
 				expectedSelectionRevision: 4,
 				expectedTerminalEpoch: "terminal-1",
 				text: "Ship it",
+				keepDuringHandover: true,
 			},
 		});
 	});
@@ -245,6 +248,69 @@ describe("native agent approval answer", () => {
 	});
 });
 
+describe("native agent answers to all questions of an ask", () => {
+	const answers = [
+		{ question: "Which database?", labels: ["SQLite"] },
+		{
+			question: "어떤 검사?",
+			labels: ["린트, 빠르게", " Types"],
+			ownWords: " and the docs ",
+		},
+	];
+	const answered = (receipt: Record<string, unknown>) =>
+		vi
+			.fn()
+			.mockResolvedValueOnce(projection())
+			.mockResolvedValueOnce(
+				inputResponse({
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-8",
+					state: "handed_over",
+					...receipt,
+				}),
+			);
+
+	it("sends the list as it is, once", async () => {
+		const invokeCommand = answered({});
+		await expect(
+			answerNativeAgentQuestions(target, "attention-8", answers, {
+				invokeCommand,
+			}),
+		).resolves.toEqual({
+			terminalEpoch: "terminal-1",
+			attentionId: "attention-8",
+		});
+		expect(invokeCommand).toHaveBeenCalledTimes(2);
+		expect(invokeCommand.mock.calls[1][1]).toEqual({
+			route: { kind: "exact", authority: envelope().routeAuthority },
+			operation: "agent_runtime.native.answer_questions",
+			body: {
+				schemaVersion: 1,
+				agentId: "agent-1",
+				expectedSelectionRevision: 4,
+				expectedTerminalEpoch: "terminal-1",
+				attentionId: "attention-8",
+				answers,
+			},
+		});
+	});
+
+	it("takes only the Host's word that it has them as sent", async () => {
+		for (const receipt of [
+			{ state: "written_to_pty" },
+			{ attentionId: "attention-9" },
+		]) {
+			await expect(
+				answerNativeAgentQuestions(target, "attention-8", answers, {
+					invokeCommand: answered(receipt),
+				}),
+			).rejects.toMatchObject({
+				code: "agent_runtime_native_answer_unconfirmed",
+			});
+		}
+	});
+});
+
 it("only offers a retry for a known schedule notice on the observed terminal", async () => {
 	const { createDureAgentRuntimeClient } = await import("./dureAgentRuntime");
 	for (const state of ["failed", "uncertain", "future", undefined]) {
@@ -292,4 +358,51 @@ it("sends only the offered schedule revision on the same route and selection", a
 		});
 		expect(invokeCommand).toHaveBeenCalledTimes(1);
 	}
+});
+
+it("accepts a durable inbox receipt while a handover holds terminal input", async () => {
+	const invokeCommand = vi
+		.fn()
+		.mockResolvedValueOnce(projection())
+		.mockResolvedValueOnce(
+			inputResponse({ terminalEpoch: "terminal-1", state: "kept_in_inbox" }),
+		);
+	await expect(
+		sendNativeAgentPrompt(target, "Keep me", { invokeCommand }),
+	).resolves.toEqual({ terminalEpoch: "terminal-1", recordId: null });
+});
+
+it("sends without the handover field to a backend that has no handovers", async () => {
+	const missing = {
+		code: "backend_transport_capability_missing",
+		message: "missing",
+		details: { capability: "agent_runtime.reduce_context.v1" },
+	};
+	const written = inputResponse({
+		terminalEpoch: "terminal-1",
+		state: "written_to_pty",
+	});
+	const invokeCommand = vi
+		.fn()
+		.mockResolvedValueOnce(projection())
+		.mockRejectedValueOnce(missing)
+		.mockResolvedValueOnce(written);
+	await sendNativeAgentPrompt(target, "Ship it", { invokeCommand });
+	expect(invokeCommand.mock.calls[1][1].body.keepDuringHandover).toBe(true);
+	expect(invokeCommand.mock.calls[2][1].body).toEqual({
+		schemaVersion: 1,
+		agentId: "agent-1",
+		expectedSelectionRevision: 4,
+		expectedTerminalEpoch: "terminal-1",
+		text: "Ship it",
+	});
+	// Any other failure may have written the text: never send it again.
+	const failing = vi
+		.fn()
+		.mockResolvedValueOnce(projection())
+		.mockRejectedValueOnce({ code: "backend_transport_eof", message: "eof" });
+	await expect(
+		sendNativeAgentPrompt(target, "Ship it", { invokeCommand: failing }),
+	).rejects.toBeInstanceOf(DureBackendRequestError);
+	expect(failing).toHaveBeenCalledTimes(2);
 });

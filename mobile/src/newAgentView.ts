@@ -1,5 +1,6 @@
 /** New uses the same persistent chat frame as every phone conversation. */
 import "./newAgentView.css";
+import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { newActionId } from "./actionId";
 import { renderAgentChatScreen } from "./agentChatView";
 import { createChatFrame } from "./chatFrame";
@@ -569,16 +570,15 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						attempt.hubId,
 						attempt.input.providerId,
 					);
+				// Only the start itself says which account Dure chose, not a status read later.
+				const accountNotice = answer.result.accountNotice ?? attempt.result?.accountNotice;
+				const result = { ...answer.result, accountNotice };
 				kept = {
 					...kept,
-					attempt: {
-						...kept.attempt!,
-						result: answer.result,
-						refusal: undefined,
-					},
+					attempt: { ...kept.attempt!, result, refusal: undefined },
 				};
 				if (!save()) return;
-				await goOn(attempt, answer.result);
+				await goOn(attempt, result);
 			}
 		} catch (error) {
 			notice =
@@ -773,13 +773,24 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				);
 		} else if (active === "account") {
 			choose(inherit(), () => selected({ executionProfile: undefined }, true));
+			const activeProviderId = defaulted("providerId");
 			for (const account of offer?.accounts ?? [])
 				choose(
 					[
 						accountName(account),
-						account.usage,
-						account.availability && account.availability !== "unknown"
+						account.availability === "signed_out"
+							? account.signedOut
+								? signedOutText(account.signedOut, activeProviderId)
+								: t("new.account.signed_out")
+							: undefined,
+						account.availability !== "signed_out" ? account.usage : undefined,
+						account.availability &&
+						account.availability !== "unknown" &&
+						account.availability !== "signed_out"
 							? t(`new.account.${account.availability}`)
+							: undefined,
+						account.availability !== "signed_out"
+							? (loginExpiryText(account.loginExpiresAtMs) ?? undefined)
 							: undefined,
 					]
 						.filter(Boolean)

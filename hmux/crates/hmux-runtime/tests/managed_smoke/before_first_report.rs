@@ -28,7 +28,11 @@ fn silent_agy_fixture_provider() {
             println!("RECEIVED:{}", line.unwrap());
         }
     });
-    println!("\x1b]7501;?\x07STARTED");
+    if program.with_extension("probed").exists() {
+        println!("STARTED");
+    } else {
+        println!("\x1b]7501;?\x07STARTED");
+    }
     let mut shown = String::new();
     loop {
         let shows = fs::read_to_string(program.with_extension("shows")).unwrap_or_default();
@@ -48,14 +52,33 @@ struct Resumed {
 
 impl Resumed {
     fn start(label: &str) -> Self {
+        Self::launch(label, false)
+    }
+
+    fn launch(label: &str, early_idle: bool) -> Self {
         let programs = tempfile::tempdir().unwrap();
         // The Host sees an agent by its program's name.
         let program = programs.path().join("agy");
         std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &program).unwrap();
+        // The stand-in draws its first screen before process inspection
+        // can identify it. Read the nine-byte probe reply in raw mode, then
+        // hold the shell until an inspection has passed that screen.
+        let probed = program.with_extension("probed");
+        let start = if early_idle {
+            format!(
+                "stty raw -echo; printf '\\033]7501;?\\007'; \
+                 dd bs=1 count=9 >/dev/null 2>&1; stty sane -echo; \
+                 printf '{IDLE}EARLY_IDLE\\n'; \
+                 while [ ! -f '{}' ]; do sleep 0.05; done; ",
+                probed.display()
+            )
+        } else {
+            String::new()
+        };
         let fixture = UnixAgentPromptFixture::with_launch(
             label,
             &format!(
-                "exec '{}' --ignored --exact before_first_report::silent_agy_fixture_provider --nocapture",
+                "{start}exec '{}' --ignored --exact before_first_report::silent_agy_fixture_provider --nocapture",
                 program.display()
             ),
             std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
@@ -64,8 +87,36 @@ impl Resumed {
                 request
                     .with_conversation_identity(conversation(CONVERSATION))
                     .unwrap()
+                    .with_required_managed_stop_request_version(
+                        hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+                    )
+                    .unwrap()
             },
         );
+        if early_idle {
+            wait_for_screen_text(fixture.created.session(), &["EARLY_IDLE"]);
+            let deadline = Instant::now() + STATE_WAIT;
+            loop {
+                let observer = fixture.writer();
+                let through = observer
+                    .initial_agent_identity()
+                    .unwrap()
+                    .observed_through_output_seq
+                    .parse::<u64>()
+                    .unwrap();
+                let drawn = observer.current_frame().through_output_seq();
+                observer.detach().unwrap();
+                if through >= drawn {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no inspection after the idle report"
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+            fs::write(probed, b"").unwrap();
+        }
         wait_for_screen_text(fixture.created.session(), &["STARTED"]);
         Self {
             _programs: programs,
@@ -160,6 +211,61 @@ fn conversation(id: &str) -> ProviderConversationIdentitySeed {
 
 fn refused(code: &str) -> Result<(), (String, &'static str)> {
     Err((code.to_string(), "not_written"))
+}
+
+#[test]
+fn three_waiting_work_messages_reach_the_resumed_shell_agent_after_one_idle() {
+    let label = "work-resume-early-idle";
+    let resumed = Resumed::launch(label, true);
+    let deadline = Instant::now() + STATE_WAIT;
+    while resumed.runtime().is_none() {
+        assert!(Instant::now() < deadline, "the agent was never seen");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let runtime = resumed.runtime().unwrap();
+    assert_eq!(
+        runtime.source,
+        hmux_client::AgentRuntimeStateSource::ProcessLifecycle
+    );
+    assert_eq!(
+        runtime.program_status.as_ref().map(|status| status.state),
+        Some(hmux_host::local_protocol::ProgramStatusState::Idle),
+        "the one idle was lost"
+    );
+    let waiting = ["work-one", "work-two", "work-three"];
+    for word in waiting {
+        let mut surface = resumed.fixture.surface();
+        surface
+            .send_existing_agent_message_confirmed(
+                word.into(),
+                &conversation(CONVERSATION),
+                true,
+                None,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap_or_else(|error| panic!("{word}: {error:?}"));
+        surface.detach().unwrap();
+        wait_for_screen_text(
+            resumed.fixture.created.session(),
+            &[&format!("RECEIVED:{word}")],
+        );
+        // The provider first names the conversation after reading input.
+        // Re-arm with a waiting hook as in the existing prompt smoke.
+        let mut report = resumed.fixture.waiting_report(Some(CONVERSATION));
+        report.conversation_identity.as_mut().unwrap().provider_id = "antigravity".into();
+        assert_eq!(
+            resumed.fixture.report(report),
+            AgentStateReportOutcome::Applied
+        );
+    }
+    let screen = resumed.screen();
+    let received: Vec<_> = screen
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("RECEIVED:"))
+        .collect();
+    assert_eq!(received, waiting);
+    resumed.fixture.stop(label);
 }
 
 #[test]
@@ -296,5 +402,118 @@ fn a_message_never_joins_the_persons_unsent_text() {
         refused("hmux_input_draft_pending")
     );
     assert!(!resumed.screen().contains("must not merge"));
+    resumed.fixture.stop(label);
+}
+
+/// Moving this agent to Chat stops it here (#1925), at the state just seen.
+#[test]
+fn it_may_be_stopped_once_the_program_says_that_it_is_idle() {
+    let label = "before-first-report-stop";
+    let resumed = Resumed::start(label);
+    let stops = |attempt: &str| {
+        let observer = LocalSessionObserver::connect(
+            &LocalSessionCatalog::new(&resumed.fixture.discovery_root),
+            &SessionSelector::new(
+                &resumed.fixture.expected_fence.session_id,
+                Some(resumed.fixture.expected_fence.workspace_id.clone()),
+            ),
+            ObserverAttachOptions::default(),
+        )
+        .unwrap();
+        let snapshot = &observer.attachment().initial_snapshot;
+        let runtime = snapshot.agent_runtime_state.as_ref().unwrap();
+        let seen = ManagedStopQuiescenceFence::new(
+            runtime.terminal_epoch.clone(),
+            runtime.revision.parse().unwrap(),
+            snapshot.sequence_through.parse().unwrap(),
+        )
+        .unwrap();
+        observer.detach().unwrap();
+        ManagedSessionStopper::new(&resumed.fixture.runtime, &resumed.fixture.cwd)
+            .with_discovery_root(&resumed.fixture.discovery_root)
+            .stop(
+                exact_managed_stop_request(
+                    format!("{label}-{attempt}"),
+                    resumed.fixture.created.session().descriptor(),
+                )
+                .with_expected_quiescence(seen)
+                .unwrap(),
+            )
+            .map(|stopped| stopped.outcome())
+            .map_err(|error| error.code().to_string())
+    };
+    let refused = Err("hmux_managed_stop_refused".to_string());
+    resumed.shows("SOMETHING_THE_PROGRAM_DOES_NOT_NAME");
+    assert_eq!(stops("silent"), refused);
+    resumed.shows(SIGN_IN);
+    assert_eq!(stops("sign-in"), refused);
+    resumed.shows(IDLE);
+    assert!(
+        matches!(
+            stops("idle"),
+            Ok(ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited)
+        ),
+        "the Host kept an idle agent"
+    );
+}
+
+/// The person opened another conversation in agy, which reports it with its
+/// next turn there, in no order. Only the Host's own agy moves the Host.
+#[test]
+fn the_host_follows_its_own_agy_into_the_conversation_opened_there() {
+    let label = "before-first-report-moved";
+    let resumed = Resumed::start(label);
+    resumed.shows(IDLE);
+    let reports = |announced_by: Option<u32>, id: &str| {
+        let mut request = serde_json::json!({
+            "schema": "hmux-managed-agent-state-report-v1",
+            "schemaVersion": 1,
+            "expectedFence": resumed.fixture.expected_fence,
+            "report": {
+                "request_id": "moved", "identity_only": false, "activity": "waiting",
+                "attention": "none", "turn_completed": false,
+                "conversation_identity": { "provider_id": "antigravity", "conversation_id": id },
+            },
+        });
+        if let Some(process) = announced_by {
+            request["announcedByProcess"] = process.into();
+        }
+        let mut broker = std::process::Command::new(&resumed.fixture.runtime)
+            .args(["--no-autostart", "internal-hmux-managed-agent-state-report"])
+            .env("HMUX_DISCOVERY_ROOT", &resumed.fixture.discovery_root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        hmux_runtime_contract::write_json_frame(&mut broker.stdin.take().unwrap(), &request)
+            .unwrap();
+        let output = broker.wait_with_output().unwrap().stdout;
+        serde_json::from_slice::<serde_json::Value>(&output[4..]).unwrap()["state"].clone()
+    };
+    let agy = resumed
+        .fixture
+        .created
+        .session()
+        .descriptor()
+        .provider_process
+        .process_id;
+    assert_eq!(reports(None, "conversation-opened"), "refused");
+    assert_eq!(
+        reports(Some(std::process::id()), "conversation-opened"),
+        "refused",
+        "another process moves no Host"
+    );
+    assert_eq!(reports(Some(agy), "conversation-opened"), "completed");
+    // The turn's later reports announce nothing.
+    assert_eq!(reports(None, "conversation-opened"), "completed");
+    assert_eq!(
+        reports(None, CONVERSATION),
+        "refused",
+        "the one left behind brings nobody back"
+    );
+    resumed
+        .asks_the_host("the message", "conversation-opened")
+        .unwrap();
+    wait_for_screen_text(resumed.fixture.created.session(), &["RECEIVED:the message"]);
     resumed.fixture.stop(label);
 }

@@ -16,6 +16,7 @@ mod held_prompts;
 mod hooks_only_provider;
 mod input_while_working;
 mod interrupt_request;
+mod left_message;
 mod line_reading;
 mod line_steps;
 mod person_enter;
@@ -1651,6 +1652,7 @@ fn state_report(
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     }
 }
 

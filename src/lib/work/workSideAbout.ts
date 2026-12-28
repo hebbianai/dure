@@ -18,10 +18,14 @@ import {
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
+	catalogAllowsCustomModel,
+	catalogAllowsSignIn,
 	catalogEffortOptions,
 	catalogModelMenu,
 	humanizeModelId,
 	type ObservedProviderCatalogV1,
+	type ProviderCatalogFailureReason,
+	providerCatalogStatusText,
 } from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
 import {
@@ -48,6 +52,11 @@ export interface AboutLaunchField {
 	readonly busy: boolean;
 	readonly status?: string;
 	readonly footerNote?: string;
+	/** Whether the menu offers manual model name entry (an older installed
+	 * program that can't list models). */
+	readonly allowCustomModel?: true;
+	/** Whether the menu offers opening sign-in for a missing login. */
+	readonly allowSignIn?: true;
 	/** `display` and `checkedValue` are a choice kept for when the agent
 	 * rests, not what it runs on now: `display` reads "→ Sonnet", as the
 	 * account row does for a switch that waits. */
@@ -100,8 +109,11 @@ export function resolveAboutLaunchFacts({
 	catalog,
 	catalogLoading = false,
 	catalogError = false,
+	catalogFailure,
+	catalogRemote = false,
 	editable,
 	busy = false,
+	unread = false,
 }: {
 	provider: Provider;
 	selection?: AboutLaunchSelection;
@@ -109,9 +121,16 @@ export function resolveAboutLaunchFacts({
 	catalog?: ObservedProviderCatalogV1;
 	catalogLoading?: boolean;
 	catalogError?: boolean;
+	catalogFailure?: ProviderCatalogFailureReason;
+	catalogRemote?: boolean;
 	editable: boolean;
 	busy?: boolean;
+	/** The backend that knows the selection still starts, or didn't give it: a
+	 * row without one says nothing, rather than Auto. */
+	unread?: boolean;
 }): AboutLaunchFacts {
+	const nothingRead = unread && !selection;
+	const unset = (automatic: string) => (nothingRead ? "—" : automatic);
 	const models = catalog?.models ?? [];
 	const modelMenu = catalogModelMenu(
 		provider,
@@ -134,11 +153,14 @@ export function resolveAboutLaunchFacts({
 		models,
 		selectedModelValue,
 	);
-	const catalogStatus = catalogLoading
-		? t("common.loading")
-		: catalogError
-			? t("agents.catalog.loadFailed")
-			: undefined;
+	const effectiveCatalogFailure =
+		catalogFailure ?? (catalogError ? "failed" : undefined);
+	const catalogStatus = providerCatalogStatusText({
+		provider,
+		loading: catalogLoading,
+		error: catalogError,
+		failure: effectiveCatalogFailure,
+	});
 
 	const selectedModelOption = modelMenu.options.find(
 		(option) => option.value === selectedModelValue,
@@ -151,9 +173,9 @@ export function resolveAboutLaunchFacts({
 					selectedModelOption?.label ??
 						(selectedModelValue !== null
 							? humanizeModelId(selectedModelValue)
-							: t("agents.quickDispatch.autoModel")),
+							: unset(t("agents.quickDispatch.autoModel"))),
 				),
-				editable,
+				editable: editable && !nothingRead,
 				checkedValue: selectedModelValue,
 				options: [
 					{ value: null, label: t("agents.quickDispatch.autoModel") },
@@ -162,6 +184,13 @@ export function resolveAboutLaunchFacts({
 				busy,
 				...(catalogStatus ? { status: catalogStatus } : {}),
 				...(modelMenu.runtimeNote ? { footerNote: modelMenu.runtimeNote } : {}),
+				...(catalogAllowsCustomModel(provider, effectiveCatalogFailure)
+					? { allowCustomModel: true as const }
+					: {}),
+				...(!catalogRemote &&
+				catalogAllowsSignIn(provider, effectiveCatalogFailure, false)
+					? { allowSignIn: true as const }
+					: {}),
 			}
 		: undefined;
 
@@ -182,9 +211,9 @@ export function resolveAboutLaunchFacts({
 					selectedEffortOption?.label ??
 						(selectedEffortValue !== null
 							? humanizeEffort(selectedEffortValue)
-							: t("agents.quickDispatch.autoEffort")),
+							: unset(t("agents.quickDispatch.autoEffort"))),
 				),
-				editable: editable && !catalogRulesOutEffort,
+				editable: editable && !nothingRead && !catalogRulesOutEffort,
 				checkedValue: selectedEffortValue,
 				options: [
 					{ value: null, label: t("agents.quickDispatch.autoEffort") },

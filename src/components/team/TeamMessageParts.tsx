@@ -9,7 +9,7 @@ import {
 	SmilePlus,
 	Trash2,
 } from "lucide-react";
-import { type ReactElement, type Ref, useContext, useRef, useState } from "react";
+import { type ReactElement, type Ref, useContext, useEffect, useRef, useState } from "react";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { broughtFiles } from "@/components/files/broughtFiles";
 import { OpenAgentTerminal } from "@/components/team/TeamAgentNow";
@@ -32,7 +32,11 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
-import { AGENT_STEP, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
+import { useAgentNow } from "@/components/team/useAgentNow";
+import { readClipboardFiles } from "@/lib/ipc";
+import { AGENT_STEP, canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
@@ -255,6 +259,23 @@ export function EditBody({
 	onCancel(): void;
 }) {
 	const [draft, setDraft] = useState(body);
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
+	const onNativePaste = () => {
+		void readClipboardFiles().then(
+			(payloads) => {
+				if (mounted.current && payloads.length > 0) onFiles();
+			},
+			() => {
+				if (mounted.current) onFiles();
+			},
+		);
+	};
 	const save = () => {
 		if (busy || closed) return;
 		if (draft.trim() && draft !== body) onSave(draft);
@@ -268,7 +289,7 @@ export function EditBody({
 				aria-label={t("team.message.editLabel")}
 				aria-busy={busy || undefined}
 				className="min-h-16 resize-none text-[length:inherit]"
-				{...broughtFiles<HTMLTextAreaElement>(onFiles)}
+				{...broughtFiles<HTMLTextAreaElement>(onFiles, onNativePaste)}
 				onChange={(event) => setDraft(event.target.value)}
 				onKeyDown={(event) => {
 					if (event.key === "Escape") {
@@ -360,7 +381,31 @@ export function ThreadLine({
 	);
 }
 
-export function NotDeliveredLines({ message }: { message: TeamMessage }) {
+function StepWords({ agent }: { agent: string }) {
+	const { snapshot } = useTeamChannels();
+	const principal = snapshot.directory.get(agent);
+	const now = useAgentNow(principal, undefined);
+	const compacting = now?.kind === "responding" && now.compactingSinceMs !== undefined;
+	const app = useIndexedAgent(principal?.kind === "agent" ? principal.agentId ?? "" : "");
+	const title = useAgentTitle(compacting ? app : undefined);
+	return t(compacting ? "team.notDelivered.compacting" : "team.notDelivered.agentStep", {
+		agent: nameInWords(title ?? principalName(snapshot.directory, agent)),
+	});
+}
+
+/** Whom a message did not reach, and why. `onSendAgain` sends it again to an
+ * agent that never got it or may not have, where `sendsAgain` offers that. */
+export function NotDeliveredLines({
+	message,
+	busy = false,
+	sendsAgain,
+	onSendAgain,
+}: {
+	message: TeamMessage;
+	busy?: boolean;
+	sendsAgain?(agent: PrincipalId): boolean;
+	onSendAgain?(agent: PrincipalId): void;
+}) {
 	const { snapshot } = useTeamChannels();
 	const openTerminal = useContext(OpenAgentTerminal);
 	if (!message.notDelivered?.length) return null;
@@ -375,7 +420,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 					<CircleSlash aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
 					<span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
 					<span>
-						{t(notDeliveredKey(each.reason), {
+						{each.reason === AGENT_STEP ? <StepWords agent={each.agent} /> : t(notDeliveredKey(each.reason), {
 							agent: nameInWords(principalName(snapshot.directory, each.agent)),
 						})}
 					</span>
@@ -384,9 +429,14 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 							{t("team.notDelivered.until", { time: momentLabel(each.untilMs, Date.now()) })}
 						</span>
 					)}
-					{(each.reason === DELIVERY_WAITING || each.reason === AGENT_STEP) && openTerminal && (
+					{each.reason === DELIVERY_WAITING && openTerminal && (
 						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" onClick={openTerminal}>
 							{t("work.conversation.openTerminal")}
+						</Button>
+					)}
+					{canSendAgain(each.reason) && sendsAgain?.(each.agent) && (
+						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" disabled={busy} onClick={() => onSendAgain?.(each.agent)}>
+							{t("team.notDelivered.sendAgain")}
 						</Button>
 					)}
 					</span>

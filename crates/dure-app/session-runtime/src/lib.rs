@@ -36,6 +36,7 @@ use cleanup::finish_managed_close;
 mod create;
 mod handoff;
 mod managed_cleanup;
+use managed_cleanup::AbandonedCreation;
 pub use managed_cleanup::reconcile_managed_close;
 mod managed_create_resolution;
 pub use managed_create_resolution::{
@@ -155,12 +156,14 @@ impl CheckoutSessionRuntime {
     async fn reconcile_creation(
         &self,
         reconcile: ManagedCreateReconcileRequest,
+        abandoned: AbandonedCreation,
     ) -> Result<(), SessionCheckoutError> {
         let reconciler = self.reconciler.clone();
         managed_cleanup::reconcile_creation(
             self.store.clone(),
             self.namespace.clone(),
             reconcile,
+            abandoned,
             move || Ok(reconciler),
         )
         .await

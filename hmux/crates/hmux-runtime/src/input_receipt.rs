@@ -1,7 +1,7 @@
-use hmux_host::local_protocol::{InputReceiptState, OperationReceiptReason};
+use hmux_host::local_protocol::{AnswerRefusal, InputReceiptState, OperationReceiptReason};
 use terminal_state_protocol::{
-    InputFailed, InputFailureReason, InputReceipt, InputRefusalReason, InputRefused,
-    InputWrittenToPty, input_receipt,
+    InputAnswersHandedOver, InputFailed, InputFailureReason, InputReceipt, InputRefusalReason,
+    InputRefused, InputWrittenToPty, input_receipt,
 };
 
 use crate::input_transaction::InputTransactionOutcome;
@@ -22,6 +22,54 @@ pub(crate) fn classic_outcome(
         }
         InputTransactionOutcome::NotWritten(reason) => (InputReceiptState::Refused, Some(reason)),
         InputTransactionOutcome::Failed(reason) => (InputReceiptState::Failed, Some(reason)),
+        // Classic input is bytes for the PTY and never carries answers.
+        InputTransactionOutcome::HandedOver | InputTransactionOutcome::AnswersRefused(_) => (
+            InputReceiptState::Refused,
+            Some(OperationReceiptReason::AttentionChanged),
+        ),
+    }
+}
+
+/// The receipt of one settled structured input. `baseline` is the output its
+/// write is to be read after, for one that was written.
+pub(crate) fn of_outcome(
+    record_id: u64,
+    outcome: InputTransactionOutcome,
+    detail: Option<String>,
+    baseline: u64,
+    agent_runtime_revision: Option<u64>,
+) -> InputReceipt {
+    match outcome {
+        InputTransactionOutcome::Written => written(record_id, baseline, agent_runtime_revision),
+        InputTransactionOutcome::NotWritten(reason) => not_written(record_id, reason, detail),
+        InputTransactionOutcome::Failed(reason) => failed(record_id, reason, detail),
+        InputTransactionOutcome::HandedOver => InputReceipt {
+            in_reply_to_record_id: record_id,
+            outcome: Some(input_receipt::Outcome::AnswersHandedOver(
+                InputAnswersHandedOver {},
+            )),
+        },
+        InputTransactionOutcome::AnswersRefused(refusal) => {
+            refused(record_id, answers_refused(refusal), None)
+        }
+    }
+}
+
+fn answers_refused(refusal: AnswerRefusal) -> InputRefusalReason {
+    match refusal {
+        AnswerRefusal::AttentionChanged => InputRefusalReason::AttentionChanged,
+        AnswerRefusal::WithKeys => InputRefusalReason::AnswersWithKeys,
+        AnswerRefusal::NotTaken => InputRefusalReason::AnswersNotTaken,
+        AnswerRefusal::AlreadyAnswered => InputRefusalReason::QuestionAlreadyAnswered,
+        AnswerRefusal::QuestionUnknown => InputRefusalReason::AnswerQuestionUnknown,
+        AnswerRefusal::QuestionRepeated => InputRefusalReason::AnswerQuestionRepeated,
+        AnswerRefusal::QuestionMissing => InputRefusalReason::AnswerQuestionMissing,
+        AnswerRefusal::LabelUnknown => InputRefusalReason::AnswerLabelUnknown,
+        AnswerRefusal::LabelRepeated => InputRefusalReason::AnswerLabelRepeated,
+        AnswerRefusal::TooManyChoices => InputRefusalReason::AnswerTooManyChoices,
+        AnswerRefusal::Empty => InputRefusalReason::AnswerEmpty,
+        AnswerRefusal::OwnWordsNotOffered => InputRefusalReason::AnswerOwnWordsNotOffered,
+        AnswerRefusal::TooLarge => InputRefusalReason::AnswerTooLarge,
     }
 }
 
@@ -195,6 +243,41 @@ mod tests {
                     if reason == expected as i32
             ));
         }
+    }
+
+    /// Answers handed over are no terminal write, and every refusal of them
+    /// says which it is.
+    #[test]
+    fn answers_get_a_receipt_of_their_own() {
+        let outcome = |outcome| of_outcome(5, outcome, None, 9, Some(3)).outcome.unwrap();
+        assert!(matches!(
+            outcome(InputTransactionOutcome::HandedOver),
+            input_receipt::Outcome::AnswersHandedOver(_)
+        ));
+        let reasons = [
+            AnswerRefusal::AttentionChanged,
+            AnswerRefusal::WithKeys,
+            AnswerRefusal::NotTaken,
+            AnswerRefusal::AlreadyAnswered,
+            AnswerRefusal::QuestionUnknown,
+            AnswerRefusal::QuestionRepeated,
+            AnswerRefusal::QuestionMissing,
+            AnswerRefusal::LabelUnknown,
+            AnswerRefusal::LabelRepeated,
+            AnswerRefusal::TooManyChoices,
+            AnswerRefusal::Empty,
+            AnswerRefusal::OwnWordsNotOffered,
+            AnswerRefusal::TooLarge,
+        ]
+        .map(
+            |refusal| match outcome(InputTransactionOutcome::AnswersRefused(refusal)) {
+                input_receipt::Outcome::Refused(refused) => refused.reason,
+                _ => panic!("{refusal:?} is no refusal"),
+            },
+        );
+        let distinct = std::collections::HashSet::from(reasons);
+        assert_eq!(distinct.len(), reasons.len());
+        assert!(!distinct.contains(&(InputRefusalReason::Unspecified as i32)));
     }
 
     #[test]

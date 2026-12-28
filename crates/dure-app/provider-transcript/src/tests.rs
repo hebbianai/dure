@@ -593,9 +593,35 @@ fn claudes_limit_message_stands_until_something_runs_since() {
         message(&[turn(1), limit(4, "Fable")], Some(3)),
         stands("limit-4", Some("Fable"))
     );
+    // Any API error's message stands so too, with what Claude names of it.
+    let api_error = |lines: &[serde_json::Value]| {
+        message(lines, None).unwrap();
+        read_api_error_roots(&transcripts, "claude", id, None).unwrap()
+    };
+    let mut lost = limit(2, "Fable");
+    lost["error"] = "server_error".into();
+    let named = |error: &str, status| ApiError {
+        error: Some(error.into()),
+        status,
+        written_at_ms: unix_ms(&at(2)),
+    };
+    assert_eq!(
+        api_error(&[turn(1), lost.clone()]),
+        Some(named("server_error", None))
+    );
+    lost["apiErrorStatus"] = 529.into();
+    assert_eq!(
+        api_error(&[turn(1), lost.clone()]),
+        Some(named("server_error", Some(529)))
+    );
+    for since in [prompt(3), turn(5)] {
+        assert_eq!(api_error(&[turn(1), lost.clone(), since]), None);
+    }
+    lost["isSidechain"] = true.into();
+    assert_eq!(api_error(&[turn(1), lost]), None);
     // Only Claude writes one.
-    assert!(writes_limit_messages("claude"));
-    assert!(!writes_limit_messages("codex"));
+    assert!(writes_api_errors("claude"));
+    assert!(!writes_api_errors("codex"));
     assert_eq!(
         read_limit_message_roots(&transcripts, "codex", id, None),
         Ok(None)
@@ -2034,6 +2060,65 @@ fn a_newest_read_names_where_newer_records_begin() {
     let read = activity_from_file(file.path(), "claude", "test").unwrap();
     assert_eq!(read.transcript.entries.len(), 3);
     assert_eq!(read.newer_cursor, None);
+}
+
+fn check_split_record(provider: &str, line: &str) {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_owned();
+    let read = |page| activity_page_from_file(&path, provider, "test", page).unwrap();
+    let start = read(ActivityPage::Newest).newer_cursor.unwrap();
+    let split = line.find('한').unwrap() + 1;
+    let bytes = line.as_bytes();
+    // A whole record and the beginning of another in the same append.
+    writeln!(file, "{line}").unwrap();
+    file.write_all(&bytes[..split]).unwrap();
+    let first = read(ActivityPage::After(start));
+    assert_eq!(first.transcript.entries.len(), 1);
+    assert_eq!(first.transcript.entries[0].text, "한");
+    assert_eq!(first.size.unwrap().text_bytes, "한".len());
+    let cursor = first.newer_cursor.unwrap();
+    assert_eq!(cursor.offset, (line.len() + 1) as u64);
+
+    file.write_all(&bytes[split..]).unwrap();
+    let pending = read(ActivityPage::After(cursor.clone()));
+    assert_eq!(pending.newer_cursor.as_ref(), Some(&cursor), "{pending:?}");
+    assert!(pending.transcript.entries.is_empty());
+    assert_eq!(pending.transcript.final_response, None);
+    assert_eq!(pending.size, Some(ActivitySize::default()));
+    // A whole read still shows the last message if the writer died here.
+    assert_eq!(read(ActivityPage::Newest).transcript.entries.len(), 2);
+
+    writeln!(file).unwrap();
+    let next = read(ActivityPage::After(cursor));
+    assert_eq!(next.transcript.entries.len(), 1);
+    assert_eq!(next.transcript.entries[0].text, "한");
+    assert_eq!(offset(&next), Some(2 * (line.len() + 1) as u64));
+    let again = read(ActivityPage::After(next.newer_cursor.unwrap()));
+    assert!(again.transcript.entries.is_empty());
+}
+
+#[test]
+fn claude_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "claude",
+        r#"{"type":"assistant","message":{"content":"한","stop_reason":"end_turn"}}"#,
+    );
+}
+
+#[test]
+fn codex_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "codex",
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"한"}]}}"#,
+    );
+}
+
+#[test]
+fn antigravity_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "antigravity",
+        r#"{"type":"PLANNER_RESPONSE","content":"한","status":"DONE"}"#,
+    );
 }
 
 /// A read's size counts its text in UTF-8 bytes, the unit of its bound.

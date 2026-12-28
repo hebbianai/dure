@@ -74,6 +74,12 @@ export const BACKEND_COMMANDS = Object.freeze({
       unlisted: true,
     },
     {
+      name: "leave-here",
+      usage: ["dure backend leave-here"],
+      summary: ["What Dure's uninstaller on Windows runs before the app goes"],
+      unlisted: true,
+    },
+    {
       name: "prepare",
       usage: ["dure backend prepare [--if-present] [--json]"],
       summary: [
@@ -121,7 +127,7 @@ export const BACKEND_COMMANDS = Object.freeze({
         ...backendReplacementLimits(),
       ].join(" "),
     },
-    { about: ["install"], text: APP_SSH_HOST_ID_SOURCE },
+    { about: ["install", "check"], text: APP_SSH_HOST_ID_SOURCE },
     { about: ["install"], text: providerSignInNext() },
   ],
 });

@@ -195,12 +195,57 @@ export const giveFolderTrust = (
 			});
 };
 
+/** Trusts the projects at `folders` on `server`, for every provider that has a
+ * record there: the person added them. Only the main window may. A server that
+ * goes by the Dure app on another computer refuses, unless `replace`. */
+export const trustServerProjects = (
+	server: string,
+	folders: readonly string[],
+	replace = false,
+) => invoke<void>("server_projects_trust", { profileId: server, folders, replace });
+
+/** What `server` has on record about projects there, by the folders asked about.
+ * One it can't tell, or that may never be trusted, is in neither list. */
+export interface ServerProjectTrust {
+	/** A provider there would still ask about these, each with the folder that
+	 * trusting it means: a worktree's repository. */
+	readonly asked: ReadonlyMap<string, string>;
+	/** Every provider there trusts these. A server that doesn't say so yet names none. */
+	readonly trusted: readonly string[];
+}
+
+/** The most projects a server takes in one request, as many as it can list. */
+export const MAX_SERVER_PROJECTS = 128;
+
+export async function readServerProjectTrust(
+	server: string,
+	folders: readonly string[],
+): Promise<ServerProjectTrust> {
+	const { result } = await requester(server)(
+		"folder_trust.untrusted_projects",
+		{ schemaVersion: 1, folders },
+		{ kind: "complete_selected_snapshot" },
+	);
+	if (result.schemaVersion !== 1 || !Array.isArray(result.projects)) throw invalidResponse();
+	const asked = new Map<string, string>();
+	for (const entry of result.projects) {
+		const { project, folder } = asRecord(entry) ?? {};
+		if (!text(project) || !text(folder)) throw invalidResponse();
+		asked.set(project, folder);
+	}
+	const trusted = Array.isArray(result.trusted) ? result.trusted : [];
+	if (!trusted.every(text)) throw invalidResponse();
+	return { asked, trusted };
+}
+
 /** What the person calls a question's provider, account and asking Agent. */
 export interface FolderQuestionNames {
 	readonly operationId: string;
 	readonly provider: string;
 	readonly account?: string;
 	readonly askedBy?: string;
+	/** The server it waits on, by its backend profile. None: this computer. */
+	readonly server?: { readonly id: string; readonly name: string };
 }
 
 /** Names every question that waits, for the person's own paired phones. The
@@ -215,6 +260,8 @@ export interface FolderTrustedOnPhone {
 	readonly provider: string;
 	/** The phone's name in Dure. */
 	readonly phone: string;
+	/** The backend profile of the server the starts are on. None: this computer. */
+	readonly server?: string;
 	/** The start asked about first. None: it couldn't go on. */
 	readonly receipts: readonly (Record<string, unknown> | undefined)[];
 }
@@ -237,6 +284,7 @@ export const onFolderTrustedOnPhone = (
 				folder: told.folder,
 				provider: told.provider,
 				phone: told.phone,
+				...(text(told.server) ? { server: told.server } : {}),
 				receipts: told.receipts.map(asRecord),
 			});
 	});

@@ -1,12 +1,49 @@
 import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
 import { describe, expect, it } from "vitest";
-import { type PageId, settingsNavigationGroups } from "./settingsNav";
+import type { UsageRecentReport } from "@/lib/ipc";
+import { servedLogin } from "@/test/loginUsageFixture";
+import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { LANGUAGES } from "@/locales/languages";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 
 describe("Settings by subject", () => {
   const nav = settingsNavigationGroups(true, true, true);
+  it.each(LANGUAGES)("takes Settings page names from their titles in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const messages = {
+        "settings.nav.privacy": ["settings.privacy.notice.body"],
+        "settings.nav.phone": [
+          "team.notice.hostingRoute", "team.notice.hostingRouteSettings", "team.notice.hostingHub",
+          "onboarding.firstSteps.phone.body", "onboarding.firstSteps.phone.action",
+        ],
+        "team.flows.settings.title": [
+          "team.notice.foundingUnsettled", "team.notice.hostingOff", "team.notice.personalOff",
+        ],
+        "settings.nav.appearance": ["team.notice.personalOff"],
+        "settings.nav.servers": [
+          "settings.mobile.servers.showInBackends", "agents.nativeChat.error.showBackends",
+          "settings.mobile.answers.serverId", "ipc.dureBackend.stoppedOnTheWay", "workspace.backendRelease.action",
+          "agents.hostBackend.unreachable", "agents.hostBackend.gone", "agents.hostBackend.replaced",
+          "agents.hostBackend.outdated", "agents.hostBackend.moved", "agents.hostBackend.shared",
+        ],
+      };
+      for (const [title, keys] of Object.entries(messages)) {
+        const page = t(title);
+        for (const key of keys) {
+          expect.soft(t(key), key).toContain("{page}");
+          expect.soft(t(key, { page }), key).toContain(page);
+        }
+      }
+    } finally {
+      setLang(previous);
+    }
+  });
+
   it("lists the same destinations in both interface modes", () => {
     expect(nav.map(group => group.items.map(item => item.id))).toEqual([
       ["agents", "terminal", "shortcuts", "notifications"],
@@ -17,7 +54,7 @@ describe("Settings by subject", () => {
 
   it("retains all old deep links and new update checks", () => {
     for (const [route, page] of Object.entries({
-      accounts: "agents", providers: "agents", agentTooling: "agents", usage: "agents",
+      accounts: "agents", providers: "agents", agentTooling: "agents", plugins: "agents", usage: "agents",
       general: "appearance", appearance: "appearance", terminal: "terminal",
       mobile: "mobile", workspaces: "workspaces", environments: "servers", backends: "servers",
       storage: "storage", updates: "storage", privacy: "privacy", macos: "privacy",
@@ -25,17 +62,58 @@ describe("Settings by subject", () => {
     })) expect(settingsPageFor(nav, route as PageId)).toBe(page);
   });
 
-  it("keeps VM cleanup when there are no SSH hosts, and omits unavailable subjects", () => {
+  it.each(LANGUAGES)("finds Settings → Agents plugins by English and localized keywords in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const localizedNav = settingsNavigationGroups(true, true, true);
+      expect(settingsPageFor(localizedNav, "plugins")).toBe("agents");
+      for (const query of [
+        "plugins",
+        "extensions",
+        "catalog",
+        t("common.plugin"),
+        t("settings.nav.keyword.extensions"),
+        t("settings.nav.keyword.pluginCatalog"),
+      ]) {
+        const results = filterSettingsNavigation(localizedNav, query).flatMap((group) => group.items);
+        expect(
+          results.some((item) => item.id === "agents" && item.target === "plugins"),
+          `${id}:${query}`,
+        ).toBe(true);
+      }
+    } finally {
+      setLang(previous);
+    }
+  });
+
+  it("keeps VM cleanup and SSH hosts when Backends is hidden, and omits unavailable subjects", () => {
     const local = settingsNavigationGroups(false, false, false);
     for (const route of ["macos", "backends", "workspaces"] as const)
       expect(settingsPageFor(local, route)).toBeUndefined();
     expect(settingsPageFor(local, "environments")).toBe("servers");
+    for (const query of [
+      "SSH",
+      "port forwarding",
+      t("settings.nav.keyword.portForwarding"),
+      t("common.addSshHost"),
+    ]) {
+      const results = filterSettingsNavigation(local, query).flatMap((g) => g.items);
+      expect(results.some((r) => (r.target ?? r.id) === "servers"), query).toBe(true);
+    }
   });
 
   it("finds every ring that can be shown for these accounts", () => {
-    for (const p of usageProviders([])) {
+    const grokRead = {
+      grokLogins: [servedLogin(null, { capturedAt: 1_000 })],
+    } as unknown as UsageRecentReport;
+    const read = settingsNavigationGroups(true, true, true, false, [], [], grokRead);
+    expect(usageProviders([], grokRead)).toContain("grok");
+    for (const p of usageProviders([], grokRead)) {
       const label = t("settings.appearance.usage.title", { provider: usageProviderName(p) });
-      expect(filterSettingsNavigation(nav, label)[0].items[0].target).toBe("usage");
+      expect(filterSettingsNavigation(read, label)[0].items[0].target).toBe("usage");
+      expect(filterSettingsNavigation(nav, label).length > 0).toBe(p !== "grok");
     }
   });
 
@@ -53,6 +131,85 @@ describe("Settings by subject", () => {
     ]) {
       const results = filterSettingsNavigation(nav, t(label)).flatMap(g => g.items);
       expect(results.some(r => (r.target ?? r.id) === id), label).toBe(true);
+    }
+  });
+});
+
+it("keeps search destinations for the old agent labels and every folded section", () => {
+  setLang("en");
+  try {
+    const nav = settingsNavigationGroups(true, true, true, true, ["claude","codex"]);
+    const expected = {
+      agents: ["New agents", "Default agent", "Auto", "New agents open in", "Default agent pane", "Chat",
+        "Permissions for new agents", "Permission prompts skipped", "Provider rules", "Don't ask", "Skip approvals",
+        "Run Claude Code without permission prompts", "Run Codex without permission prompts", "Code Mode (experimental)", "Folders you trusted"],
+      accounts: ["Active account", "Claude Code", "Codex", "AI provider accounts", "Installed agents", "Installed", "System default", "System login",
+        "Add account", "Remove account", "Rename", "Next start", "Sign in", "Automatic account recovery · Beta", "Continue when the limit resets"],
+      providers: ["CLI", "Raw files", "Agent CLI", "Install another agent", "Other agents", "Completion notification source",
+        "Details", "Wiring", "Version", "Provider", "Update", "notify", "provider"],
+      agentTooling: ["Agent tooling", "Dure CLI", "Installation status", "Checkpoint", "Skills", "Hooks", "hooks", "Install"],
+      plugins: ["Plugins", "Plugin settings", "Extensions", "Plugin catalog"],
+      usage: ["Stats and usage", "Scan period", "Daily Intensity", "Aggregation scope", "Providers", "Claude usage", "Codex usage",
+        "Usage rings", "Agent Work Time", "Agents Started", "PR compose page opened", "Usage Overview", "Token Composition"],
+    };
+    for (const [target, labels] of Object.entries(expected)) {
+      for (const label of labels) {
+        const results = filterSettingsNavigation(nav, label).flatMap(group => group.items);
+        expect(results.some(row => row.id === "agents" && (row.target ?? row.id) === target && row.label === label), label).toBe(true);
+      }
+    }
+  } finally {
+    setLang("ko");
+  }
+});
+
+describe("N7: Beta-only feature recognition in Settings search", () => {
+  it.each(LANGUAGES)("recognizes Automations, Pinpoint, and VM environments as Beta features in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const localizedNav = settingsNavigationGroups(true, true, true);
+      for (const label of [
+        t("settings.appearance.splitter.title"),
+        t("settings.appearance.resourceMonitor.title"),
+        t("settings.appearance.section.statusBar"),
+        t("settings.terminal.finalResponseOnly.title"),
+        t("automations.title"),
+        "Automations",
+        t("settings.shortcuts.group.pinpoint"),
+        "Pinpoint",
+        t("settings.shortcuts.cmd.pinpointSelf"),
+        t("settings.shortcuts.cmd.pinpointBrowser"),
+        t("environments.title"),
+        t("environments.resume"),
+        "VM",
+      ]) {
+        expect(betaSetting(label), `${id}:${label}`).toBe(true);
+      }
+      for (const label of [
+        t("environments.suspend"),
+        t("environments.destroy"),
+        t("settings.recovery.title"),
+      ]) {
+        expect(betaSetting(label), `${id}:${label}`).toBe(false);
+      }
+      for (const [query, expectedTarget] of [
+        [t("automations.title"), "general"],
+        ["Automations", "general"],
+        [t("settings.shortcuts.group.pinpoint"), "shortcuts"],
+        ["Pinpoint", "shortcuts"],
+        [t("environments.title"), "environments"],
+        ["VM", "environments"],
+      ] as const) {
+        const results = filterSettingsNavigation(localizedNav, query).flatMap((g) => g.items);
+        expect(
+          results.some((item) => (item.target ?? item.id) === expectedTarget),
+          `${id}:${query}`,
+        ).toBe(true);
+      }
+    } finally {
+      setLang(previous);
     }
   });
 });

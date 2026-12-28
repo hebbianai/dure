@@ -8,8 +8,10 @@
 //! report ending, and are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
 //! as the last four items below say; nothing else lets them. The one key
-//! they ever lead the Host to write is a brief's Enter the program never read
-//! (`brief_submit`, below). The Host reads them in eleven places:
+//! they ever lead the Host to write is an Enter for a sender: a brief's the
+//! program never read (`brief_submit`, below), or that of a message still on
+//! its line, where any status will do, or none from a program that this
+//! terminal silences (`left_message`). The Host reads them in twelve places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -18,6 +20,8 @@
 //! - before the provider's first report it admits a prompt to the conversation
 //!   the launch named only while the program says `idle` or `done`
 //!   (`TerminalReplay::rests_before_its_first_report`);
+//! - before that report it admits a fenced stop only while the program says
+//!   `idle` (`TerminalReplay::is_stop_boundary`);
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, as does a key the dialog surely took
 //!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting
@@ -71,7 +75,7 @@ use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
 use super::provider_prompt::REPORT_DELAY;
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
+    AgentProvider, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
 use open_review::OpenReviews;
@@ -111,10 +115,14 @@ pub struct ProgramStatusAdapter {
     /// The status says that the program's turn is over, though the provider
     /// may never report its end (`unreported_end`).
     pub ends_turn: ProgramStatusCheck,
+    /// The program reports a status, but this terminal keeps it from doing so,
+    /// so its silence does not set it apart (`left_message`).
+    pub silenced: bool,
 }
 
 pub(super) struct ProgramStatus {
     ends_turn: ProgramStatusCheck,
+    silenced: bool,
     scanner: OscScanner,
     open_reviews: OpenReviews,
     records: ProgramStatusRecords,
@@ -152,6 +160,7 @@ impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
             ends_turn: |_| false,
+            silenced: false,
             scanner: OscScanner::new(FILTERS),
             open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
@@ -192,6 +201,7 @@ impl ProgramStatus {
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
             ends_turn: _,
+            silenced: _,
             scanner,
             open_reviews,
             records,
@@ -307,6 +317,10 @@ impl ProgramStatus {
         self.records.mark_direct_launch();
     }
 
+    pub(super) fn managed_shell(&mut self, provider: AgentProvider) {
+        self.records.mark_managed_shell(provider);
+    }
+
     /// Process inspection found no agent in the terminal. The finding stays
     /// current until `current_until`.
     pub(super) fn seen_without_agent(&mut self, current_until: Instant) {
@@ -317,8 +331,8 @@ impl ProgramStatus {
     /// earlier command may have reported and returns whether any record was
     /// removed. A dialog the agent kept stays dated from its report; one that
     /// was removed is no longer open.
-    pub(super) fn agent_started(&mut self, now: Instant) -> bool {
-        let removed = self.records.keep_for_starting_agent(now);
+    pub(super) fn agent_started(&mut self, now: Instant, observed: Option<AgentProvider>) -> bool {
+        let removed = self.records.keep_for_starting_agent(now, observed);
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
@@ -430,6 +444,13 @@ impl TerminalReplay {
     pub fn read_program_status_with(&mut self, adapter: ProgramStatusAdapter) {
         self.program_status.open_reviews.is_one = adapter.is_open_review;
         self.program_status.ends_turn = adapter.ends_turn;
+        self.program_status.silenced = adapter.silenced;
+    }
+
+    /// Whether the program is one that reports its status: it has, or only
+    /// this terminal keeps it from doing so.
+    pub(super) fn program_speaks_status(&self) -> bool {
+        self.program_status.silenced || self.program_state().is_some()
     }
 
     /// What the program last reported about itself, if anything.
@@ -471,6 +492,17 @@ impl TerminalReplay {
         }
         self.program_reported_past_start();
         self.held_brief_start_moved(now);
+        // A manual /compact may be cancelled without a provider hook.
+        // Use a fresh program report, never an idle record from before it.
+        if self.compacting_since().is_some()
+            && self.program_rests()
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.activity == super::AgentRuntimeActivity::Waiting)
+        {
+            self.finish_compaction();
+        }
         self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the
         // program's records with it.
@@ -791,7 +823,7 @@ mod tests {
         direct.direct_launch();
         direct.ingest(PROBE, opened);
         direct.ingest(BLOCKED, opened);
-        direct.agent_started(started);
+        direct.agent_started(started, None);
         assert_eq!(
             direct.blocked_since(),
             Some(opened),
@@ -805,7 +837,7 @@ mod tests {
         chained.ingest(PROBE, opened);
         chained.ingest(BLOCKED, opened);
         chained.ingest(PROBE, opened);
-        assert!(chained.agent_started(started));
+        assert!(chained.agent_started(started, None));
         assert_eq!(
             chained.blocked_since(),
             None,

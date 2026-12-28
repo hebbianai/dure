@@ -6,6 +6,7 @@ import {
 	type AgentRowPlacement,
 	useAgentRowFacts,
 } from "@/components/agents/useAgentRowFacts";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { StatusCardMessage } from "@/components/common/StatusCardMessage";
@@ -24,9 +25,11 @@ import type { Agent } from "@/types";
  * reports the agent exactly as Next up does: why a person is needed, or a
  * result nobody has looked at yet (focusing the pane clears it). Otherwise
  * it shows the agent's display state alone. */
-function useStatusCardPlacement(agent: Agent): AgentRowPlacement {
+function useStatusCardPlacement(agent: Agent, restarting: boolean): AgentRowPlacement {
+	const { state, ...placement } = useAgentAttentionPlacement(agent.id);
 	return {
-		...useAgentAttentionPlacement(agent.id),
+		...placement,
+		...(restarting && state === "exited" ? {} : { state }),
 		...(agent.branch ? { branch: agent.branch } : {}),
 	};
 }
@@ -59,7 +62,8 @@ export function AgentStatusCard({
 	message?: (usual: ReactNode) => ReactNode;
 	children?: ReactNode;
 }) {
-	const facts = useAgentRowFacts(agent.id, useStatusCardPlacement(agent));
+	const restart = useFinishAgentRestart(agent, paneId);
+	const facts = useAgentRowFacts(agent.id, useStatusCardPlacement(agent, !!restart));
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	const largeView = useAgentLargeViewSource(
 		{ agentId: agent.id, sourceWindowLabel: getCurrentWebviewWindow().label },
@@ -74,7 +78,7 @@ export function AgentStatusCard({
 				)
 		: undefined;
 	const rehosting = usePaneActionPending(paneId, "rehost");
-	const updating = useAgentUpdatingLine(agent.id, paneId);
+	const updating = useAgentUpdatingLine(agent.id, paneId, restart?.text);
 	const replacing = rehosting || updating !== null;
 	const usual = (
 		<div className={cn("flex flex-col items-start gap-1", REACH_OUT)}>
@@ -111,6 +115,18 @@ export function AgentStatusCard({
 				{replacing && (
 					<StatusCardMessage
 						text={updating ?? t("workspace.rehost.progress")}
+						actions={restart?.action && (
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								wrap
+								disabled={restart.busy}
+								onClick={restart.finish}
+							>
+								{restart.action}
+							</Button>
+						)}
 					/>
 				)}
 				{/* Kept while it is refreshed: the message says why when that fails. */}

@@ -2,6 +2,7 @@ import type { AccountChoice } from "../../../cli/lib/contracts/launch-account.mj
 import type { LaunchAccountNotice } from "./launchAccountNotice";
 import type { TeamDraftFile } from "@/lib/team/teamModel";
 import type { CloudPlace } from "./cloudPlace";
+import type { StartPlaceNotice } from "./startPlaceNotice";
 import type { Provider } from "@/types";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
 import type { ComposerDraft } from "@/lib/team/composerDrafts";
@@ -66,9 +67,17 @@ export interface NewAgentChoices {
 	checkouts?: NewAgentCheckouts;
 	hostId: string | null;
 	cloud?: CloudPlace;
+	/** Dure decides at the start: the provider's cloud, or this computer. */
+	cloudIfPossible?: true;
+	/** The repository whose lasting choice, not a pick, is the reason for that;
+	 * empty while only the start learned of the choice. */
+	cloudSetFor?: string;
+	/** The person picked where this start runs, so no lasting choice decides. */
+	placeChosen?: true;
 	provider: Provider;
 	accountId: string | null;
-	/** Only an initial app selection may move. An older saved pick stays fixed. */
+	/** Only the app's own selection may move: the one New opens with, and the one
+	 * another provider or computer brings. An older saved pick stays fixed. */
 	accountChoice?: AccountChoice;
 	model: string | null;
 	effort: string | null;
@@ -94,6 +103,10 @@ export function changeNewAgentChoices(
 					reportsTo: null,
 				}
 			: {}),
+		// That pick is gone, so it no longer stands against a lasting choice.
+		...(moved || (providerChanged && (current.cloudIfPossible || current.cloud))
+			? { placeChosen: undefined }
+			: {}),
 		...(moved || providerChanged
 			? {
 					accountId: null,
@@ -102,7 +115,13 @@ export function changeNewAgentChoices(
 					permission: "inherit" as const,
 				}
 			: {}),
-		...(moved || providerChanged
+		...(moved || providerChanged || patch.cloud
+			? { cloudIfPossible: undefined }
+			: {}),
+		...(moved || providerChanged || patch.cloud || "cloudIfPossible" in patch
+			? { cloudSetFor: undefined }
+			: {}),
+		...(moved || providerChanged || patch.cloudIfPossible
 			? { cloud: undefined }
 			: current.cloud &&
 					((patch.accountId !== undefined &&
@@ -114,9 +133,11 @@ export function changeNewAgentChoices(
 				: {}),
 		...("folderPath" in patch ? { folderIsRepo: undefined } : {}),
 		...patch,
-		...(patch.accountId !== undefined || moved || providerChanged
-			? { accountChoice: "fixed" as const }
-			: {}),
+		...(moved || providerChanged
+			? { accountChoice: "app_selected" as const }
+			: patch.accountId !== undefined
+				? { accountChoice: "fixed" as const }
+				: {}),
 	};
 }
 
@@ -136,5 +157,10 @@ export interface StartedNewAgent {
 	conversation: string;
 	seq: number;
 	place: string;
+	/** Distinct worktree path when the agent launched in a separate copy. */
+	worktreePath?: string;
+	/** True when the agent launched in a cloud destination. */
+	cloud?: true;
 	accountNotice?: LaunchAccountNotice;
+	placeNotice?: StartPlaceNotice;
 }

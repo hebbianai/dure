@@ -67,7 +67,7 @@ pub(super) async fn setup_provider_running(
         let projects = root.path().join(".claude/projects");
         fs::create_dir_all(projects.join("original-project")).unwrap();
         std::os::unix::fs::symlink(
-            fs::canonicalize(projects).unwrap(),
+            dunce::canonicalize(projects).unwrap(),
             profile.join("projects"),
         )
         .unwrap();
@@ -77,7 +77,7 @@ pub(super) async fn setup_provider_running(
         let sessions = root.path().join(".codex/sessions");
         fs::create_dir_all(&sessions).unwrap();
         std::os::unix::fs::symlink(
-            fs::canonicalize(sessions).unwrap(),
+            dunce::canonicalize(sessions).unwrap(),
             profile.join("sessions"),
         )
         .unwrap();
@@ -225,7 +225,7 @@ fn write_provider_inspection(
 }
 
 /// The source session as the fake Host shows it, with what it `observed`.
-fn source_inspection(provider: &str, lifecycle: &str, observed: Option<Value>) -> Value {
+pub(super) fn source_inspection(provider: &str, lifecycle: &str, observed: Option<Value>) -> Value {
     let mut source = json!({"schema_version": 1, "session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
         "session_class": "managed", "provider_id": provider, "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance",
         "channel_epoch": "1", "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "output_seq": "0", "lifecycle": lifecycle,
@@ -1302,5 +1302,7 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
 }
 
 mod chat_move;
+mod occupied_target;
+pub(super) use source_busy::write_restart_inspection_for;
 mod source_busy;
 mod structured;

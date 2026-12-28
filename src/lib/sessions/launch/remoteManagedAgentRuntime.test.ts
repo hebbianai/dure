@@ -42,11 +42,14 @@ vi.mock("@/lib/workspace/dock", async (importOriginal) => ({
 	openAgentPanel: mocks.openAgentPanel,
 }));
 
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { t } from "@/lib/i18n";
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
 import {
 	advanceRemoteManagedAgentRuntime,
 	ensureRemoteManagedAgentRuntime,
 } from "@/lib/sessions/launch/remoteManagedAgentRuntime";
+import * as toast from "@/lib/toast";
 import { useStore } from "@/store";
 import { agentFixture, stopFenceFixture } from "@/test/agentFixtures";
 
@@ -486,6 +489,24 @@ describe("remote managed create commit", () => {
 		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty(
 			"forkSourceConversationId",
 		);
+	});
+
+	it("says when an older server could not keep the model and effort", async () => {
+		const agent = useStore.getState().agents[0];
+		const said = vi.spyOn(toast, "showToast").mockReturnValue(1);
+		mocks.create.mockResolvedValueOnce({
+			state: "current",
+			receipt: { ...receipt(), settingsNotKept: true },
+		});
+
+		// The restart itself goes on as before.
+		await expect(
+			ensureRemoteManagedAgentRuntime(agent, { columns: 100, rows: 40 }),
+		).resolves.toMatchObject({ sessionId: receipt().session.sessionId });
+		expect(said.mock.calls.map(([text]) => text)).toEqual([
+			t("agents.restart.settingsNotKept", { name: agentDisplayName(agent) }),
+		]);
+		said.mockRestore();
 	});
 
 	it("passes the first prompt through the remote managed launch receipt", async () => {

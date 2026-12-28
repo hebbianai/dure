@@ -176,16 +176,18 @@ impl ServerState {
         if rows == 0 || columns == 0 {
             return Err(OperationReceiptReason::InvalidTerminalDimensions.into());
         }
-        if self.provider_exit_observed.load(Ordering::Acquire) {
-            return Err(TerminalSurfaceProposalError::Operation(
-                OperationReceiptReason::HostExiting,
-            ));
-        }
         let mut mutation =
             TerminalSurfaceMutation::begin(&self.terminal_surfaces, &self.viewport_publication)
                 .map_err(|_| {
                     TerminalSurfaceProposalError::Operation(OperationReceiptReason::HostExiting)
                 })?;
+        // Checked under the lock: a resize let in before the exit must not move
+        // the last picture's revision once that picture is taken.
+        if self.provider_exit_observed.load(Ordering::Acquire) {
+            return Err(TerminalSurfaceProposalError::Operation(
+                OperationReceiptReason::HostExiting,
+            ));
+        }
         let surface = mutation.actor_mut().surfaces.entry(client_id).or_default();
         if let Some(generation) = geometry_generation {
             if generation <= surface.geometry_generation {
@@ -323,17 +325,36 @@ impl ServerState {
         Ok(self.spawn_attachment_projection_worker(client_id, projection, active_connection))
     }
 
+    /// Invalidate in-flight work based on a watcher's old anchor before the
+    /// ordinary exit barrier drains and seals the last publication.
+    pub(super) fn prepare_exit_viewports(&self) -> Option<()> {
+        let actor = self.terminal_surfaces.lock().ok()?;
+        let mut changed = false;
+        for surface in actor.surfaces.values() {
+            if let Some(projection) = &surface.projection {
+                projection.with_projection(|view| {
+                    if view.prepare_exit() {
+                        advance_publication_revision(surface).ok()?;
+                        changed = true;
+                    }
+                    Some(())
+                })??;
+            }
+        }
+        (!changed || self.viewport_publication.mark_dirty()).then_some(())
+    }
+
     pub(crate) fn apply_terminal_viewport_intent(
         &self,
         client_id: u64,
         ingress: &DecodedRecord,
         frame_receipt_barrier: Option<String>,
     ) -> Result<ViewportIntentApplication> {
+        let mut mutation =
+            TerminalSurfaceMutation::begin(&self.terminal_surfaces, &self.viewport_publication)?;
         if self.provider_exit_observed.load(Ordering::Acquire) {
             return Err("terminal viewport attachment is exiting".into());
         }
-        let mut mutation =
-            TerminalSurfaceMutation::begin(&self.terminal_surfaces, &self.viewport_publication)?;
         let (wheel_pty_sink, projection, publication_revision) = {
             let surface = mutation
                 .actor_mut()

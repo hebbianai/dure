@@ -13,6 +13,10 @@ import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { parkedCheckWords } from "@/lib/agents/ownLoginCause";
 import { sentences, t } from "@/lib/i18n";
 import { useStore } from "@/store";
+import {
+	type BackgroundProcessesV1,
+	processNames,
+} from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	agent_working: "agents.update.state.working",
@@ -67,6 +71,37 @@ function stoppedText(
 	return stopped;
 }
 
+/** What "Restart anyway" asks: it names the processes the restart stops. With
+ * none to name, a script the agent started may still run; `null` is a list
+ * that couldn't be read, which it says too. It also counts the processes that
+ * it doesn't stop, so that the names don't read as all there are. */
+export function stopBackgroundConfirmText(
+	read: BackgroundProcessesV1 | null,
+): string {
+	if (read?.backgroundProcesses.length) {
+		const more = read.moreBackgroundProcesses;
+		const stops = t("agents.update.stopProcessesConfirm", {
+			processes: processNames(read.backgroundProcesses),
+		});
+		if (more === 0) return stops;
+		return sentences([
+			stops,
+			more === 1
+				? t("agents.update.stopProcessesMore.one")
+				: t("agents.update.stopProcessesMore.other", { n: more }),
+		]);
+	}
+	const mayRun = t("agents.update.stopBackgroundConfirm");
+	return read === null
+		? sentences([mayRun, t("agents.update.stopProcessesUnread")])
+		: mayRun;
+}
+
+/** Whether the update worked and a process it was to stop still runs. */
+export function agentUpdateLeftProcesses(state: AgentUpdateRowState): boolean {
+	return state.kind === "updated" && Boolean(state.agreed?.stillRunning.length);
+}
+
 /** A row's state, in full: states wrap and are never cut. */
 export function agentUpdateRowText(
 	state: AgentUpdateRowState,
@@ -81,12 +116,18 @@ export function agentUpdateRowText(
 			);
 		case "updating":
 			return t("agents.update.state.updating");
-		case "updated":
+		case "updated": {
+			const running = state.agreed?.stillRunning ?? [];
+			if (running.length > 0)
+				return t("agents.update.state.stillRuns", {
+					processes: processNames(running),
+				});
 			return t(
 				state.untold
 					? "agents.update.state.updatedUntold"
 					: "agents.update.state.updated",
 			);
+		}
 		case "waiting":
 			return state.reason
 				? t(WAIT_TEXT[state.reason])
@@ -148,19 +189,21 @@ export function agentRestartText(
 
 /** What an agent's pane says of its row in the Update agents run, in the
  * list's words. One that waits for its current work to end also names
- * Refresh, which restarts it now and stops that work; Refresh is no way past
- * the other reasons. While the run stops at another agent, `stoppedAt`, it
+ * Refresh, which restarts it now and stops that work. The large window
+ * has no Refresh action. While the run stops at another agent, `stoppedAt`, it
  * asks nothing, and says so. */
 export function agentUpdatePaneText(
 	state: AgentUpdateRowState,
 	versions: { from: string; to: string },
 	stoppedAt?: string,
+	surface: "pane" | "large_window" = "pane",
 ): string {
 	if (stoppedAt !== undefined) {
 		return t("agents.update.stoppedLine", { name: stoppedAt });
 	}
 	const text = agentUpdateRowText(state, versions);
-	return state.kind === "waiting" &&
+	return surface === "pane" &&
+		state.kind === "waiting" &&
 		(state.reason === "agent_working" ||
 			state.reason === "agent_background_work" ||
 			state.reason === "asked_to_finish")
@@ -173,6 +216,7 @@ export function agentPaneRowText(
 	candidate: AgentUpdateCandidate,
 	state: AgentUpdateRowState,
 	stoppedAt?: string,
+	surface: "pane" | "large_window" = "pane",
 ): string {
 	return candidate.restart
 		? agentRestartText(candidate, state, stoppedAt)
@@ -180,6 +224,7 @@ export function agentPaneRowText(
 				state,
 				{ from: candidate.fromVersion, to: candidate.toVersion },
 				stoppedAt,
+				surface,
 			);
 }
 

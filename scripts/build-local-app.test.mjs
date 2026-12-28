@@ -58,16 +58,23 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
   }
 });
 
-test("the macOS build stages the CLI after the sidecars it carries, then the frontend, beside the programs for SSH hosts", () => {
+test("the macOS build stages the CLI after the sidecars it carries, then the dictation helper and the frontend, beside the programs for SSH hosts", () => {
   const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   // The frontend follows the CLI rather than running in a lane of its own:
   // its typecheck needs about 2 GB, which the 7 GB hosted Mac then shares
   // with one compiler, not two.
   expect(scripts["build:implementation"]).toBe([
     "node scripts/side-by-side.mjs",
-    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && pnpm typecheck && pnpm build:frontend'",
+    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && node scripts/stage-dictation-helper.mjs && pnpm typecheck && pnpm build:frontend'",
     "--lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
   ].join(" "));
+});
+
+test("the macOS app is built for macOS 11, the first on Apple silicon", () => {
+  // Tauri builds native code for this version, 10.13 when none is given, and
+  // whisper.cpp needs 10.15. CI's own Cargo builds are for 11.0 either way.
+  const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url), "utf8"));
+  expect(config.bundle.macOS.minimumSystemVersion).toBe("11.0");
 });
 
 test("the macOS package links the Hmux programs to the one copy in its CLI payload (#4117)", () => {
@@ -77,7 +84,7 @@ test("the macOS package links the Hmux programs to the one copy in its CLI paylo
   // Tauri copies a sidecar over a link of its name, so the two never meet.
   expect(overlay.externalBin).toEqual([]);
   expect(Object.keys(overlay.macOS.files)).toEqual(["MacOS"]);
-  const [payload] = Object.keys(read("tauri.macos.conf.json").macOS.files);
+  const payload = Object.keys(read("tauri.macos.conf.json").macOS.files).find((path) => posix.basename(path) === "dure-cli");
   const programs = read("tauri.conf.json").externalBin.map((program) => posix.basename(program)).sort();
   // Read from Git, which has the links also where a checkout can't make them.
   const links = execFileSync("git", ["ls-files", "--stage", "--", overlay.macOS.files.MacOS], { cwd: tauriRoot, encoding: "utf8" })

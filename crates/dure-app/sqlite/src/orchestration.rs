@@ -56,6 +56,10 @@ pub const MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS: usize = 32;
 /// unread backlog (#2429).
 pub const SESSION_REBOUND_WAKE_REASON: &str = "session_rebound";
 
+/// A Work prompt whose provider record must be checked before replay.
+pub const WORK_REBOUND_WAKE_REASON: &str = "work_rebound";
+pub const WORK_CHECK_AT_REST: &str = "work_check_at_rest";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationDispatchContextRequestV1 {
@@ -2136,8 +2140,9 @@ fn rebind_worker_session_state(
     state: &mut StoreState,
     target: &InteractionTarget,
     session_identity: SessionIdentityRef,
+    queues_input: bool,
     rebound_at_ms: i64,
-) -> Result<Option<DeliveryReceiptId>, StoreError> {
+) -> Result<Vec<DeliveryReceiptId>, StoreError> {
     state.validate()?;
     let dispatch = state
         .dispatches
@@ -2175,8 +2180,29 @@ fn rebind_worker_session_state(
         }
     }
 
-    let mut reannounced = None;
+    let mut reannounced = Vec::new();
     if moved_session && endpoint.wake_capability.is_some() {
+        // A prompt accepted by the terminal may survive an exit or be
+        // lost. Reopen each original receipt in cursor order in this move.
+        // The sender checks the resumed conversation before replay.
+        let mut work = BTreeSet::new();
+        if queues_input {
+            let ids: BTreeSet<_> = state
+                .interactions
+                .iter()
+                .filter(|item| wake_messages::owner_work_message(item))
+                .map(|item| &item.common().id)
+                .collect();
+            for event in &state.events {
+                if event.target == *target
+                    && let EventKind::InteractionOpened { interaction_id } = &event.kind
+                    && ids.contains(interaction_id)
+                {
+                    work.insert(event.cursor);
+                }
+            }
+        }
+        let settled = state.settled_message_cursors();
         let mut has_primary_wake = matched.iter().any(|&index| {
             let receipt = &state.deliveries[index].receipt;
             receipt.state == DeliveryState::Queued
@@ -2184,6 +2210,10 @@ fn rebind_worker_session_state(
                     wake.state == DeliveryWakeState::QueuedUntilNextTurn
                         && !wake.superseded()
                         && !wake.rides_with_earlier_wake()
+                        && !wake.reason_code.as_ref().is_some_and(|reason| {
+                            reason.as_str()
+                                == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+                        })
                 })
         });
         let rebound_reason = WakeReasonCode::new(SESSION_REBOUND_WAKE_REASON)
@@ -2196,26 +2226,46 @@ fn rebind_worker_session_state(
             if receipt.state != DeliveryState::Queued {
                 continue;
             }
+            if settled.contains(&receipt.event_cursor) {
+                receipt.supersede_wake(rebound_at_ms);
+                continue;
+            }
             let Some(wake) = receipt.wake.as_mut() else {
                 continue;
             };
-            if !matches!(
-                wake.state,
-                DeliveryWakeState::Triggered
-                    | DeliveryWakeState::Uncertain
-                    | DeliveryWakeState::Pending
-            ) {
+            // The earlier wake may belong to a settled request. Promote the
+            // first remaining rider so the move opens its retry window too.
+            let promote = !has_primary_wake && wake.rides_with_earlier_wake();
+            if !promote
+                && !matches!(
+                    wake.state,
+                    DeliveryWakeState::Triggered
+                        | DeliveryWakeState::Uncertain
+                        | DeliveryWakeState::Pending
+                )
+            {
                 continue;
             }
             let updated_at_ms = rebound_at_ms.max(wake.updated_at_ms);
-            if !has_primary_wake {
+            if work.contains(&receipt.event_cursor) {
+                *wake = DeliveryWakeReceipt {
+                    state: DeliveryWakeState::QueuedUntilNextTurn,
+                    effect_ref: None,
+                    reason_code: Some(
+                        WakeReasonCode::new(WORK_REBOUND_WAKE_REASON)
+                            .expect("static Work rebound wake reason is valid"),
+                    ),
+                    updated_at_ms,
+                };
+                reannounced.push(receipt.receipt_id.clone());
+            } else if !has_primary_wake {
                 *wake = DeliveryWakeReceipt {
                     state: DeliveryWakeState::QueuedUntilNextTurn,
                     effect_ref: None,
                     reason_code: Some(rebound_reason.clone()),
                     updated_at_ms,
                 };
-                reannounced = Some(receipt.receipt_id.clone());
+                reannounced.push(receipt.receipt_id.clone());
                 has_primary_wake = true;
             } else {
                 *wake = DeliveryWakeReceipt {
@@ -2351,13 +2401,17 @@ async fn move_dispatch_session(
             &mut snapshot.state,
             &source.target,
             session_identity(&request.target)?,
+            dure_provider_hooks::program_status::queued_message_key(
+                request.target.provider_id.as_str(),
+            )
+            .is_some(),
             request.rebound_at_ms,
         )
         .map_err(|error| map_orchestration_store("rebind worker Session", error))?;
         persist_state(connection, &source.target.authority, &snapshot)
             .await
             .map_err(|error| map_orchestration_store("persist rebind state", error))?;
-        if let Some(receipt_id) = reannounced {
+        for receipt_id in reannounced {
             let key = authority_key(&source.target.authority)
                 .map_err(|error| map_orchestration_store("reopen rebound wake window", error))?;
             sqlx::query(
@@ -2896,6 +2950,7 @@ pub(crate) async fn run_authority_for_exact_session(
           ON authority.agent_id = binding.agent_id
         JOIN agents AS agent ON agent.agent_id = binding.agent_id
         WHERE binding.session_id = ?1
+          AND binding.agent_id IN (SELECT agent_id FROM agent_runtime_session_history WHERE session_id=?1 AND runtime_workspace_id=?2)
           AND authority.session_id = ?1
           AND authority.runtime_workspace_id = ?2
           AND authority.runner_principal = ?3
@@ -3207,9 +3262,21 @@ pub(crate) async fn load_state(
         let prompt_delivery_state: Option<String> = row
             .try_get("prompt_delivery_state")
             .map_err(|_| corrupt())?;
+        let dispatch_id = DispatchId::new(
+            row.try_get::<String, _>("dispatch_id")
+                .map_err(|_| corrupt())?,
+        )
+        .map_err(|_| corrupt())?;
         let delivery_is_ready = delivery_mode == "durable_inbox"
             || (delivery_mode == "pty_prompt"
-                && prompt_delivery_state.as_deref() == Some("written_to_pty"));
+                && match prompt_delivery_state.as_deref() {
+                    Some("written_to_pty") => true,
+                    // Completion checks the exact worker and its capability. A second
+                    // send can reach it without changing the first delivery record.
+                    Some("uncertain" | "failed") => matches!(scope, Scope::Complete(request)
+                        if request.target.dispatch_id == dispatch_id),
+                    _ => false,
+                });
         let state = if dispatch_state == "completed" {
             DispatchState::Completed
         } else if blocked_by.is_some() && delivery_is_ready {
@@ -3240,11 +3307,7 @@ pub(crate) async fn load_state(
                     .map_err(|_| corrupt())?,
                 task_id: TaskId::new(row.try_get::<String, _>("task_id").map_err(|_| corrupt())?)
                     .map_err(|_| corrupt())?,
-                dispatch_id: DispatchId::new(
-                    row.try_get::<String, _>("dispatch_id")
-                        .map_err(|_| corrupt())?,
-                )
-                .map_err(|_| corrupt())?,
+                dispatch_id,
                 generation: Generation::new(u64::try_from(generation).map_err(|_| corrupt())?)
                     .map_err(|_| corrupt())?,
             },

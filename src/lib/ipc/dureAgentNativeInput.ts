@@ -1,9 +1,11 @@
 import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "./dureBackendRoute";
 import { t } from "@/lib/i18n";
+import { REDUCE_CONTEXT } from "./dureAgentContext";
 import { createDureAgentRuntimeClient } from "./dureAgentRuntime";
 import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
+	dureBackendCapabilityMissing,
 	DureBackendRequestError,
 } from "./dureBackend";
 import {
@@ -98,25 +100,32 @@ export async function sendNativeAgentPrompt(
 		requestFailedCode: "agent_runtime_native_input_failed",
 		requestFailedMessage: "agents.nativeChat.error.refused",
 	});
-	const response = await request(
-		"agent_runtime.native.input",
-		{
-			schemaVersion: 1,
-			agentId: target.agentId,
-			expectedSelectionRevision: projection.selectionRevision,
-			expectedTerminalEpoch: target.expectedTerminalEpoch,
-			...(typeof input === "string"
-				? { text: input }
-				: { retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }),
-		},
-		{ kind: "exact", authority: projection.routeAuthority },
-	);
+	const send = (content: Record<string, unknown>) =>
+		request(
+			"agent_runtime.native.input",
+			{
+				schemaVersion: 1,
+				agentId: target.agentId,
+				expectedSelectionRevision: projection.selectionRevision,
+				expectedTerminalEpoch: target.expectedTerminalEpoch,
+				...content,
+			},
+			{ kind: "exact", authority: projection.routeAuthority },
+		);
+	const response = await (typeof input === "string"
+		? // Says that this app reads `kept_in_inbox`. A backend without
+			// handovers refuses the field before anything is written.
+			send({ text: input, keepDuringHandover: true }).catch((error) => {
+				if (!dureBackendCapabilityMissing(error, REDUCE_CONTEXT)) throw error;
+				return send({ text: input });
+			})
+		: send({ retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }));
 	const result = record(response.result);
 	const receipt = record(result?.receipt);
 	if (
 		result?.schemaVersion !== 1 ||
 		receipt?.terminalEpoch !== target.expectedTerminalEpoch ||
-		receipt.state !== "written_to_pty"
+		(receipt.state !== "written_to_pty" && receipt.state !== "kept_in_inbox")
 	) {
 		throw refused(
 			"agent_runtime_native_input_unconfirmed",
@@ -194,6 +203,33 @@ export async function answerNativeAgentQuestion(
 	);
 }
 
+/** The person's answer to one question of an ask. */
+export interface NativeAgentQuestionAnswer {
+	readonly question: string;
+	readonly labels: readonly string[];
+	readonly ownWords?: string;
+}
+
+/** Answers all questions the native agent asks at once through
+ * `agent_runtime.native.answer_questions`, one entry per question: the Host
+ * hands them to the agent as they are, and types nothing. It takes one set
+ * per question, and only while it says that it takes them. A backend that
+ * predates it refuses before anything is sent. */
+export async function answerNativeAgentQuestions(
+	target: NativeAgentPromptTargetV1,
+	attentionId: string,
+	answers: readonly NativeAgentQuestionAnswer[],
+	options?: { invokeCommand?: DureBackendInvoke },
+): Promise<NativeAgentAnswerReceiptV1> {
+	return sendNativeAgentAnswer(
+		target,
+		attentionId,
+		"agent_runtime.native.answer_questions",
+		answers.length > 0 ? { answers } : undefined,
+		options?.invokeCommand,
+	);
+}
+
 /** Sends one answer to the attention `attentionId` names through
  * `operation`, with `answer`, the fields that say what it picks (none when
  * the caller found them malformed). The exact selection revision is read
@@ -204,8 +240,9 @@ async function sendNativeAgentAnswer(
 	attentionId: string,
 	operation:
 		| "agent_runtime.native.answer"
-		| "agent_runtime.native.answer_question",
-	answer: Record<string, string> | undefined,
+		| "agent_runtime.native.answer_question"
+		| "agent_runtime.native.answer_questions",
+	answer: Record<string, unknown> | undefined,
 	invokeCommand: DureBackendInvoke | undefined,
 ): Promise<NativeAgentAnswerReceiptV1> {
 	if (
@@ -262,7 +299,10 @@ async function sendNativeAgentAnswer(
 		result?.schemaVersion !== 1 ||
 		receipt?.terminalEpoch !== target.expectedTerminalEpoch ||
 		receipt.attentionId !== attentionId ||
-		receipt.state !== "written_to_pty"
+		receipt.state !==
+			(operation === "agent_runtime.native.answer_questions"
+				? "handed_over"
+				: "written_to_pty")
 	) {
 		throw refused(
 			"agent_runtime_native_answer_unconfirmed",

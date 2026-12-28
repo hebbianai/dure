@@ -83,12 +83,6 @@ updates:
       cargo-across-workspaces:
         group-by: dependency-name
     ignore:
-      # Hmux keeps its Rust 1.85 baseline (rust-version in hmux/Cargo.toml;
-      # the Ghostty VT proof and the Windows Hmux clippy gate build with
-      # 1.85.0). uuid 1.27 and later require Rust 1.89.
-      - dependency-name: uuid
-        versions:
-          - ">= 1.27"
       # sha2 0.11 and hmac 0.13 move to digest 0.11, whose hash outputs no
       # longer format with `{:x}`; ~180 call sites need a hand migration.
       - dependency-name: sha2

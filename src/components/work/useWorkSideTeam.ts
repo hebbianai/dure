@@ -13,16 +13,20 @@ import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { unmanagedServerAgents } from "@/lib/agents/relations/agentManagerOptions";
+import { readTeamAgentRun } from "@/lib/ipc/dureRunLaunch";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	readWorkClaims,
 	workClaimUnsupported,
 	type WorkClaimRecordV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
+import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { waitsForPerson } from "@/lib/team/recentConversations";
+import { readerMessageUnconfirmed, waitsForPerson } from "@/lib/team/recentConversations";
+import { sessionOfState, unconfirmedWaits } from "@/lib/work/conversationList";
 import {
 	buildWorkTeamJobs,
 	collectTeamGithubTargets,
@@ -114,8 +118,12 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	const [claimsByProfile, setClaimsByProfile] = useState<
 		Readonly<Record<string, readonly WorkClaimRecordV1[]>>
 	>({});
+	const [localClaimsFailed, setLocalClaimsFailed] = useState(false);
+	const [reads, setReads] = useState(0);
+	useReadAtBackendStart(LOCAL_BACKEND_PROFILE, localClaimsFailed, () => setReads((read) => read + 1));
 
 	useEffect(() => {
+		setLocalClaimsFailed(false);
 		if (!profileKey) {
 			setClaimsByProfile({});
 			return;
@@ -128,7 +136,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 					const result = await readWorkClaims(profile);
 					return [profile, result.claims] as const;
 				} catch (error) {
-					if (workClaimUnsupported(error)) return [profile, []] as const;
+					if (!cancelled && profile === LOCAL_BACKEND_PROFILE && !workClaimUnsupported(error)) setLocalClaimsFailed(true);
 					return [profile, []] as const;
 				}
 			}),
@@ -141,7 +149,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return () => {
 			cancelled = true;
 		};
-	}, [profileKey, managedIds.length]);
+	}, [profileKey, managedIds.length, reads]);
 
 	const allClaims = useMemo(
 		() => Object.values(claimsByProfile).flat(),
@@ -173,13 +181,18 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			const question = pendingQuestion(runtime);
 			const approval = pendingApproval(runtime);
 			const convWaits = conversation !== undefined && waitsForPerson(conversation);
-			const waits = needsPerson.has(agent.id) || convWaits;
+			// Nobody knows whether it has the person's message (#4301): the panel
+			// says so, and it waits as its row in Work's list does, which a stopped
+			// one's doesn't.
+			const unconfirmed = conversation !== undefined && readerMessageUnconfirmed(conversation);
+			const waits = needsPerson.has(agent.id) || convWaits
+				|| unconfirmedWaits({ session: sessionOfState(displayStates[agent.id]) }, conversation);
 			const waitingWords =
 				question?.request.questions[0]?.question ??
 				(approval
 					? (approval.request.summary ?? approval.request.toolName)
 					: undefined) ??
-				(convWaits ? conversation.newest.text : undefined);
+				(convWaits && !unconfirmed ? conversation.newest.text : undefined);
 			const atMs =
 				conversation?.newest.atMs ?? activityTimes.get(agent);
 			const localRepoPath =
@@ -199,6 +212,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 				displayState: displayStates[agent.id],
 				waits,
 				...(waitingWords ? { waitingWords } : {}),
+				...(unconfirmed ? { unconfirmed: true as const } : {}),
 				...(atMs === undefined ? {} : { atMs }),
 				...(runsOn ? { runsOn } : {}),
 			};
@@ -222,6 +236,9 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	}, [allClaims, agentFacts]);
 
 	const [refreshTick, setRefreshTick] = useState(0);
+	const [failedChecks, setFailedChecks] = useState<ReadonlySet<string>>(new Set());
+	// Joining or leaving a job reuses this interval's answers, including pending reads.
+	const checkReads = useMemo(() => new Map<string, Promise<boolean>>(), [refreshTick]);
 
 	// Poll at most every 5 minutes while the Team tab is mounted and visible;
 	// nothing runs when the tab is hidden or unmounted.
@@ -239,17 +256,42 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	}, []);
 
 	useEffect(() => {
-		void refreshTick;
 		const targets = JSON.parse(githubTargetsKey) as ReturnType<
 			typeof collectTeamGithubTargets
 		>;
 		for (const group of targets.issuesByRepo) {
 			void workTeamGithubCache.ensureIssues(group.repoPath, group.numbers);
 		}
-		for (const target of targets.branches) {
-			void workTeamGithubCache.ensurePullRequest(target.repoPath, target.branch);
-		}
-	}, [githubTargetsKey, refreshTick]);
+		let current = true;
+		const limit = createKeyedConcurrencyLimit(2);
+		const failed = new Set<string>();
+		const cleared = new Set<string>();
+		void Promise.all(targets.branches.map(async ({ repoPath, branch, profile, id, repository }) => {
+			const pr = await workTeamGithubCache.ensurePullRequest(repoPath, branch);
+			if (!current || pr?.state !== "open" || !pr.url) return;
+			const { url } = pr;
+			if (pr.checks?.failed === 0) {
+				cleared.add(url);
+				return;
+			}
+			const key = JSON.stringify([profile, id, repository, url]);
+			let read = checkReads.get(key);
+			if (!read) {
+				read = limit(profile, async () => {
+					const run = await readTeamAgentRun(id, profile, repository).catch(() => undefined);
+					return run?.failedChecks?.includes(url) ?? false;
+				});
+				checkReads.set(key, read);
+			}
+			if (await read) failed.add(url);
+		})).then(() => {
+			for (const url of cleared) failed.delete(url);
+			if (current) setFailedChecks(failed);
+		});
+		return () => {
+			current = false;
+		};
+	}, [githubTargetsKey, checkReads]);
 
 	const githubVersion = useSyncExternalStore(
 		workTeamGithubCache.subscribe,
@@ -263,6 +305,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return buildWorkTeamJobs({
 			agents: agentFacts,
 			claims: allClaims,
+			failedChecks,
 			github: {
 				issue: (repoPath, number) =>
 					workTeamGithubCache.peekIssue(repoPath, number),
@@ -271,5 +314,5 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			},
 			nowMs: Date.now(),
 		});
-	}, [agentFacts, allClaims, githubVersion, dayStart]);
+	}, [agentFacts, allClaims, githubVersion, dayStart, failedChecks]);
 }

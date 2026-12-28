@@ -1,8 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { useAppAgentNow } from "@/components/team/useAgentNow";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
 import { hostWaitOf, waitsInTerminal } from "@/lib/agents/inputReason";
+import { terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { agentNow } from "@/lib/work/agentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -43,11 +45,15 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 	const resolved = useAgentAttention((store) =>
 		agent ? store.displayStates[agent.id] : undefined,
 	);
+	const limitReached = useAgentAttention((store) =>
+		agent ? store.recoveryLimits[agent.id] : undefined,
+	);
 	const observed = useStore((store) => agent && hasSessionAgentRuntimeObservation(
 		store.sessionAgentRuntimeState[agent.sessionId], store.sessionAgentRuntimeObservers[agent.sessionId],
 	));
 	const wait = observed && runtime?.attention === "input_required" ? hostWaitOf(runtime) : undefined;
 	const inTerminal = waitsInTerminal(wait);
+	const limitDialog = inTerminal && terminalTurnFailure(runtime, limitReached) !== undefined;
 	const display = inTerminal ? "input" : presentedAgentDisplayState(resolved, activity);
 	const routeFor = useCallback(
 		(candidateDisplay: AgentDisplayState): WorkAttentionRoute =>
@@ -60,12 +66,17 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 	);
 	const currentRoute = useMemo(() => routeFor(display), [routeFor, display]);
 	// A Host keeps the attention id through output revisions until this question ends.
-	const dialog = inTerminal && agent && runtime?.attentionId && currentRoute.kind === "terminal"
-		? JSON.stringify([agent.sessionId, runtime.terminalEpoch, runtime.attentionId])
-		: undefined;
+	// A limit dialog is answered by the limit card in the conversation rather
+	// than by forcing the terminal pane open over the person's layout (#4592).
+	const dialog =
+		inTerminal && !limitDialog && agent && runtime?.attentionId && currentRoute.kind === "terminal"
+			? JSON.stringify([agent.sessionId, runtime.terminalEpoch, runtime.attentionId])
+			: undefined;
 	// Also from what was last seen of a session no Host reports on any more.
 	const ended = (resolved ?? activity) === "exited";
-	return { currentRoute, routeFor, dialog, ended, now: agentNow(display, { runtime, observed }) };
+	const own = useAppAgentNow(agent?.id, undefined);
+	const now = inTerminal ? agentNow("input", { runtime, observed }) : (own ?? undefined);
+	return { currentRoute, routeFor, dialog, ended, now };
 }
 
 /** Store and runtime wiring for the Work side panel's Work tab (#2651):

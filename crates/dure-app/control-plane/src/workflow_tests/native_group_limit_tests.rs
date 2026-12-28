@@ -15,6 +15,9 @@ use dure_app::{
 };
 use serde_json::{Value, json};
 
+use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of, session_row};
+use super::child_limit_stop_tests::limited_turn;
+use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_recovery::{self, AgentRecoveryHoldV1};
 use crate::host_pass::tests::{FakeHosts, resting};
@@ -308,7 +311,7 @@ async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
     assert_eq!(
         waits["limitsReached"],
         json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "attention-3",
-            "resetsAtMs": resets_s * 1000}])
+            "models": "Gemini Models", "resetsAtMs": resets_s * 1000}])
     );
     // Shown, never acted on: nothing waits, moves or types.
     assert_eq!(waits["waits"], json!([]));
@@ -374,6 +377,98 @@ async fn a_groups_limit_is_told_with_its_reset_and_what_recovery_does() {
     assert_eq!(
         agy.limit().await,
         stop(LimitRecovery::ContinuesAt(resume_at_ms))
+    );
+}
+
+/// A Chat's row names the group beside the reset, by the same reading (#4621).
+#[tokio::test]
+async fn a_chat_row_names_the_group_whose_limit_stopped_it() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let mut agy = agy("gemini-4-neon").await;
+    agy.read_usage(
+        now_s - 60,
+        &[
+            ("Gemini Models", "5h", 10.0, Some(resets_s)),
+            ("Claude and GPT models", "5h", 100.0, Some(resets_s)),
+        ],
+    );
+    let provider = ProviderIdV1::new(AGY).unwrap();
+    let agent = AgentIdV1::new("chat").unwrap();
+    agy.state()
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider.clone(),
+            display_name: "chat".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_as(
+        agy.state(),
+        agent,
+        provider,
+        Some("conversation-chat"),
+        Some("claude-opus-4-6"),
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: agy.login.reference_id.clone(),
+            credential_generation: Some(agy.login.credential_generation.clone()),
+        },
+        "interaction-chat",
+    )
+    .await;
+    let relay = relay_of(&binding);
+    host_chat_runtime(
+        &mut agy.hosts.state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let failed = limited_turn(&chat, "1", "usage_limit", None);
+    chat.commit(agy.state(), failed).await;
+    let mut rows = vec![session_row(&relay, "healthy")];
+    crate::session_chat_runtime::attach(agy.state(), &mut rows).await;
+    let row = &rows[0]["chatRuntime"];
+    assert_eq!(row["limitModels"], "Claude and GPT models", "{row}");
+    assert_eq!(row["limitResetsAtMs"], json!(resets_s * 1000), "{row}");
+
+    // A name no client can show is left out, not replaced by words.
+    agy.read_usage(
+        now_s - 30,
+        &[("Claude/GPT models", "5h", 100.0, Some(resets_s))],
+    );
+    crate::session_chat_runtime::attach(agy.state(), &mut rows).await;
+    let row = &rows[0]["chatRuntime"];
+    assert_eq!(row.get("limitModels"), None, "{row}");
+    assert_eq!(row["limitResetsAtMs"], json!(resets_s * 1000), "{row}");
+}
+
+/// A terminal's limit is listed with its reset also when the group's name
+/// can't be shown, and then without a name (#4621).
+#[tokio::test]
+async fn a_groups_limit_is_listed_without_a_name_that_cannot_be_shown() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let mut agy = agy("gemini-4-neon").await;
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini/Flash models", "5h", 100.0, Some(resets_s))],
+    );
+    agy.show(error_without_a_reason("attention-3"));
+    assert_eq!(agy.scan(&mut BTreeSet::new()).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(
+        agy.waits().await["limitsReached"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "attention-3",
+            "resetsAtMs": resets_s * 1000}])
     );
 }
 
@@ -620,4 +715,161 @@ async fn a_groups_passed_reset_continues_the_same_conversation_once() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
+    use super::managed_rehost_sweep_tests::{reserve, start};
+    use crate::managed_rehost_recovery::{
+        CompletedRehosts, PendingRehostResumer, ResumeFailure, sweep,
+    };
+    struct Refused;
+    impl PendingRehostResumer for Refused {
+        fn resume(
+            &self,
+            _: &hmux_client::recovery_journal::PendingManagedRehostOperation,
+        ) -> Result<(), ResumeFailure> {
+            Err(ResumeFailure {
+                code: "hmux_managed_rehost_unavailable".into(),
+                message: "source gone".into(),
+            })
+        }
+    }
+
+    enum Outcome {
+        Expired,
+        Finished,
+        ReadableAgain,
+        LostSweep,
+    }
+    for outcome in [
+        Outcome::Expired,
+        Outcome::Finished,
+        Outcome::ReadableAgain,
+        Outcome::LostSweep,
+    ] {
+        let mut agy = agy("gemini-4-neon").await;
+        let (now, reset) = now_and_an_hour();
+        agy.read_usage(now - 60, &[("Gemini Models", "weekly", 100.0, Some(reset))]);
+        agy.recover(true, true).await;
+        agy.show(error_without_a_reason("attention-3"));
+        let state = agy.state();
+        let root = &state.hmux_identity.discovery_root;
+        let source = ("g-session", "g-workspace");
+        let mut damaged = None;
+        let finish = match outcome {
+            Outcome::Expired => {
+                drop(reserve(root, source));
+                None
+            }
+            Outcome::Finished | Outcome::LostSweep => Some(start(root, source, "g-replacement")),
+            Outcome::ReadableAgain => {
+                // A different source has one corrupt journal record.
+                drop(reserve(root, ("other-session", "other-workspace")));
+                let record = fs::read_dir(root.join(".recovery"))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+                    .unwrap();
+                damaged = Some((record.clone(), fs::read(&record).unwrap()));
+                fs::write(record, "broken").unwrap();
+                None
+            }
+        };
+        let mut sent = BTreeSet::new();
+        assert_eq!(agy.scan(&mut sent).await, ["g"]);
+        if let Some((path, bytes)) = damaged {
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            fs::write(path, bytes).unwrap();
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            continue;
+        }
+        assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+        assert!(agy.attempts().await.is_empty());
+        assert_eq!(agy.scan(&mut sent).await, NOBODY);
+
+        if matches!(outcome, Outcome::LostSweep) {
+            // No sweep has answered since the failure. A Host pass wakes
+            // only this wait, and the owner checks the journal again.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            assert_eq!(agy.scan(&mut sent).await, ["g"]);
+            assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+            assert!(agy.attempts().await.is_empty());
+            assert_eq!(agy.scan(&mut sent).await, NOBODY);
+            let done = finish.unwrap()();
+            drop(reserve(root, ("other-session", "other-workspace")));
+            let other = fs::read_dir(root.join(".recovery"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path != &done
+                        && path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("operation_")
+                        && path.extension().is_some_and(|ext| ext == "json")
+                })
+                .unwrap();
+            fs::write(other, "broken").unwrap();
+            // A damaged B must not park A even before the next failed scan returns.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            assert_eq!(agy.scan(&mut sent).await, ["g"]);
+            for _ in 0..2 {
+                assert!(
+                    sweep(
+                        root.clone(),
+                        Arc::new(Refused),
+                        state.store.as_ref(),
+                        state,
+                        &mut CompletedRehosts::default(),
+                        Duration::ZERO
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            continue;
+        }
+        if let Some(finish) = finish {
+            finish();
+        }
+        let report = sweep(
+            root.clone(),
+            Arc::new(Refused),
+            state.store.as_ref(),
+            state,
+            &mut CompletedRehosts::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        if matches!(outcome, Outcome::Expired) {
+            assert_eq!(report.expired, 1);
+        }
+        // The failure is unchanged. No new turn or manual request wakes it.
+        assert_eq!(agy.scan(&mut sent).await, ["g"]);
+        assert!(matches!(
+            agy.advance().await,
+            Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+        ));
+        assert_eq!(agy.attempts().await.len(), 1);
+    }
 }

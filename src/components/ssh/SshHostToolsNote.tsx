@@ -23,8 +23,7 @@ export function SshHostToolsNote({ host, hosts }: { host: SshHostConfig; hosts: 
 		}
 	};
 	return (
-		// 30px is the row's padding, its glyph and the gap: under the name.
-		<div className="flex flex-col items-start gap-1 pr-2 pb-2 pl-[30px] text-meta text-sidebar-foreground/70">
+		<div className="flex flex-col items-start gap-1.5 pt-1.5 text-xs text-muted-foreground">
 			<p role={note.failed ? "status" : undefined} className="break-words tabular-nums">
 				{note.text}
 			</p>

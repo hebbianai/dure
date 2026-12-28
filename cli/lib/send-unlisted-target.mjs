@@ -1,9 +1,12 @@
+import { recordedSendDelivery } from "./send-delivery.mjs";
+import { askingFirstPrompt, firstPromptLines, supportsFirstPrompt } from "./run-first-prompt.mjs";
+import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { locateAgent } from "./agent-current-session.mjs";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { conversationRequest, inspectConversation, sendChatInput } from "./chat-input.mjs";
+import { conversationRequest, inspectChatInput, inspectConversation, sendChatInput, supportsInputWait } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
 import { queuedReceiptNotice, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
 import { toClientRoutes } from "./client-outbox-send.mjs";
@@ -60,8 +63,19 @@ const unreadable = (target, error) => new SendFailure("dure_send_target_unreadab
 /** A send to a target that names several Agents, whether the app's list or
  * the backend's records name them (`ambiguity`, the selection's refusal):
  * nothing was sent, and each is listed with the send that selects only it. */
-export const ambiguousSendTarget = (ambiguity) =>
+const ambiguousSendTarget = (ambiguity) =>
   new SendFailure("dure_send_target_ambiguous", ambiguousSelectionText(ambiguity, "Nothing was sent."));
+
+/** The registered Agent a send names (chooseLiveAgent), or the name itself
+ * as one its backend may know, or an exact Session ID. A name Agents in
+ * several projects share means the sending Agent's own; one several running
+ * Agents still share selects none. */
+export async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
+  const { agent, error } = await chooseLiveAgent({ selector: query, registry,
+    callerSessionId: environment.HMUX_SESSION_ID, retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend });
+  if (error) throw ambiguousSendTarget(error);
+  return agent ?? query;
+}
 
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
  * with its runtime observation and the name of its project. When the target
@@ -168,6 +182,15 @@ export function restingTerminal(agent, observation) {
   const dormant = agentRuntimeWakeTarget(observation);
   return dormant && runtimeRoute(observation) === "terminal" ? { ...agent, dormant } : null;
 }
+
+export const RESTING_AGENT_HELP = `An agent that hibernated, in a terminal or in a chat, is woken by its backend for the
+message, with or without --track. An account at its usage limit
+wakes no terminal agent: the error says until when. Neither does an older backend, a
+Cursor terminal, a provider command such as /compact, or a message with
+--no-enter, --window-label or --idempotency-key. If the agent is not woken, nothing is
+sent and the error names why and what to do next. A stopped Agent is refused. A repeated
+send with the same --idempotency-key is not delivered twice.
+For a held first message, follow the printed dure wait command (diagnostic.follow in JSON).`;
 
 /** The refusal of a send that can't wake the resting `agent`: one in a form
  * only a running terminal takes, or one whose backend or provider doesn't wake
@@ -339,17 +362,49 @@ const MAY_HAVE_GIVEN = new Set(["backend_request_deadline_exceeded", "backend_re
  * receipt, or to null when no message wakes this agent and nothing was sent.
  * Rejects with what else kept the message from it: the agent's usage limit,
  * a start that failed, or an answer that was lost. */
-export async function sendToRestingAgent(agent, { title, text, track }, {
+export async function sendToRestingAgent(agent, { title, text, track, followPrompt }, {
   backend, requestBackend = performBackendProfileRequest,
 }) {
   const name = qualifiedAgentName(agent);
-  let session;
+  let session, awake;
+  const asking = askingFirstPrompt(requestBackend);
   let failure = { code: "runtime_response_invalid" };
   try {
-    session = agentRuntimeTerminalSession(await wakeAgentRuntime({ agentId: agent.id, ...agent.dormant,
-      message: track ? { kind: "follows" } : { kind: "given", title, text }, backend, requestBackend }));
+    awake = await wakeAgentRuntime({ agentId: agent.id, ...agent.dormant,
+      message: track ? { kind: "follows" } : { kind: "given", title, text }, backend,
+      requestBackend: track && !followPrompt ? requestBackend : asking.requestBackend });
+    session = agentRuntimeTerminalSession(awake);
   } catch (error) {
+    // The inbox check refused before waking it or giving it any text.
+    if (track && followPrompt && supportsFirstPrompt(backend.profile) && error.remoteCode === "agent_runtime_wake_first_prompt_only") {
+      if (await recordedSendDelivery({ agentIds: [agent.id], backend, requestBackend }) === "inbox") {
+        throw sendTargetUnavailable(`${name} needs an inbox to take this message. Nothing was sent.`);
+      }
+      return sendToRestingAgent(agent, { title, text, followPrompt }, { backend, requestBackend });
+    }
     failure = error;
+  }
+  let firstPrompt = asking.answer();
+  if (session && !track && followPrompt && !firstPrompt) {
+    throw sendTargetUnavailable(`The backend woke ${name} but did not report delivery. Check the terminal before sending again.`,
+      { deliveryState: OUTCOME_UNKNOWN });
+  }
+  if (session && !track && firstPrompt) {
+    const { sessionId, workspaceId } = session;
+    const epoch = awake.receipt.authority.authority.terminalEpoch;
+    const backendId = backend.profile.id;
+    const args = [sessionId, "--workspace", workspaceId, "--first-prompt", epoch, "--backend", backendId];
+    let exitCode = firstPrompt.state === "let_go" ? 1 : firstPrompt.state === "unknown" ? 2 : 0;
+    if (followPrompt && firstPrompt.state === "held") {
+      const { collectWait, parseWaitArguments } = await import("./wait-command.mjs");
+      const end = await collectWait(parseWaitArguments(args), { backend, requestBackend });
+      firstPrompt = end.firstPrompt ?? firstPrompt;
+      exitCode = end.exitCode;
+    }
+    const message = firstPromptLines(firstPrompt, { name, selector: agent.id, backendId }).join("\n");
+    const follow = firstPrompt.state === "held" ? dureCommandLine(["wait", ...args]) : undefined;
+    return { ...session, receipt: { kind: "resting_agent", delivery: "sent" }, firstPrompt, exitCode,
+      diagnostic: { message, follow } };
   }
   if (session) return track ? track(session) : { ...session, receipt: { kind: "resting_agent", delivery: "sent" } };
   if (wakesForNoMessage(failure)) return null;
@@ -391,26 +446,32 @@ async function dormantCommandRefusal(agentId, text, scope) {
   return conversation && chatCommandRefusal(text, conversation);
 }
 
-/** How long a receipt waits to learn what its queued message waits on. */
+/** How long a receipt waits, in all, to learn what its message waits for. */
 const QUEUE_WAIT_READ_MS = 5_000;
 
 /** What the message `input` waits on when its backend queued it because the
  * agent's provider isn't running: the notice `dure wait --message` gives for
  * it (chat-queue-wait.mjs). The message is queued either way: a read that
- * fails, or that outlasts the time the two reads share, says nothing and
- * never holds the receipt. */
-async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backend, requestBackend }, listSessions) {
-  const signal = AbortSignal.timeout(QUEUE_WAIT_READ_MS);
+ * fails, or that outlasts `signal`, says nothing and never holds the receipt. */
+async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backend, requestBackend }, listSessions, signal) {
   const wait = await readQueueWait({ agentId, interactionSessionId }, { backend, requestBackend, listSessions, signal });
   return queueWaitNotice(wait, { agentId, backendId: backend.profile.id });
 }
 
-/** What the receipt of the queued message `input` says, as its diagnostic. */
-async function queuedDiagnostic(input, scope, listSessions) {
+/** The send already succeeded. A failed inspection can't undo it, and a
+ * provider may hold even a message delivered straight into a turn. */
+async function chatDiagnostic(input, scope, listSessions) {
   const { agentId, providerGone, dispatched, receipt } = input;
+  const signal = AbortSignal.timeout(QUEUE_WAIT_READ_MS);
+  const wait = providerGone ? await queueWaitOf(input, scope, listSessions, signal) : undefined;
+  if (!wait && supportsInputWait(scope.backend)) {
+    const call = conversationRequest({ ...scope, signal });
+    const inspected = await inspectChatInput(call, scope.backend, input.sessionId, receipt.inputId).catch(() => undefined);
+    if (inspected?.wait) receipt.wait = inspected.wait;
+  }
+  if (receipt.delivery !== "queued" && !receipt.wait) return undefined;
   return queuedReceiptNotice({
-    agentId, providerGone, dispatched,
-    wait: providerGone ? await queueWaitOf(input, scope, listSessions) : undefined,
+    agentId, providerGone, dispatched, wait, inputWait: receipt.wait,
     follow: receipt.receiptPath
       ? dureCommandLine(["wait", "--message", receipt.receiptPath, "--json"])
       : commandOn(["transcript", agentId], scope.backend),
@@ -448,8 +509,7 @@ async function sendToChatAgent(agent, text, opts, { environment, listSessions, .
     const input = opts.track
       ? await sendTrackedChatInput({ ...conversation, environment })
       : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey });
-    const diagnostic = input.receipt.delivery === "queued"
-      ? await queuedDiagnostic(input, scope, listSessions) : undefined;
+    const diagnostic = await chatDiagnostic(input, scope, listSessions);
     const receipt = wake.woke ? { ...input.receipt, woke: true } : input.receipt;
     return { agent, input: { ...input, receipt, ...(diagnostic ? { diagnostic } : {}) } };
   } catch (error) {

@@ -20,6 +20,11 @@
 //! backend's service allow: no task limit, and a build the kernel ends for
 //! memory ends only itself. Without a user systemd that gives such a scope,
 //! and on other systems, the process starts where its caller runs.
+//!
+//! Windows has jobs instead of scopes: a program that starts another in a job
+//! can end everything in it, also what that one left running. A rerun leaves
+//! the job there, where its owner allows that, and gets a new process ID. It also
+//! gets a console without a window where the first run had none.
 
 use std::ffi::OsStr;
 use std::io;
@@ -43,7 +48,9 @@ pub fn command(program: &Path, args: &[&OsStr]) -> Command {
 /// scope of the user's systemd where [`command`] would start it in one. The
 /// run it starts there stays: it moves once, out of whatever unit started it,
 /// a service, an app's scope or an agent's included. Returns only when the
-/// process stays where it is, with the error when a move could not start.
+/// process stays where it is, with the error when a move could not start. On
+/// Windows, which can't replace a running program, the run that stayed ends
+/// with the other one's status, or with success once that one runs for a while.
 ///
 /// # Safety
 ///
@@ -289,7 +296,109 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod platform {
+    use std::ffi::OsStr;
+    use std::io;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentProcess,
+    };
+
+    /// Set for the second run, which removes it: a program moves once. It holds
+    /// the error for which the second run is still in the job, or nothing.
+    const RERUN_MARK: &str = "HMUX_USER_SCOPE_RERUN";
+    /// How long the run that stayed passes on how the other one ended. Whoever
+    /// starts a backend waits 15 seconds for its first answer.
+    const PASSED_ON: Duration = Duration::from_secs(20);
+
+    pub(super) fn scoped(_program: &Path, _args: &[&OsStr]) -> Option<Command> {
+        None
+    }
+
+    fn in_a_job() -> io::Result<bool> {
+        let mut inside = 0;
+        // SAFETY: the pseudo handle needs no closing, and `inside` outlives
+        // the call.
+        if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &raw mut inside) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(inside != 0)
+    }
+
+    /// Whether this process has a console, with a window or without one. What it
+    /// starts shares that. Without one, Windows opens a console window for each
+    /// console program it starts, and closing that window ends the program.
+    fn has_a_console() -> bool {
+        let mut first = 0;
+        // SAFETY: `first` is writable for the one entry named.
+        unsafe { GetConsoleProcessList(&raw mut first, 1) != 0 }
+    }
+
+    fn second_run(refused: Option<i32>, flags: u32) -> io::Result<Child> {
+        Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1))
+            .env(
+                RERUN_MARK,
+                refused.map(|code| code.to_string()).unwrap_or_default(),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .creation_flags(flags | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            .spawn()
+    }
+
+    /// # Safety
+    ///
+    /// No other thread may run in this process yet.
+    pub(super) unsafe fn rerun() -> io::Result<()> {
+        if let Some(mark) = std::env::var_os(RERUN_MARK) {
+            // SAFETY: no other thread runs yet, by this function's contract.
+            unsafe { std::env::remove_var(RERUN_MARK) };
+            return match mark.to_str().and_then(|code| code.parse().ok()) {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => Ok(()),
+            };
+        }
+        let (in_a_job, has_a_console) = (in_a_job()?, has_a_console());
+        if !in_a_job && has_a_console {
+            return Ok(());
+        }
+        // Whoever reads this program's output must not wait for the run that
+        // stays. Standard error is still passed on, since a start that fails
+        // says why there.
+        crate::standard_handles::keep_from_children()?;
+        let mut moved = if in_a_job {
+            match second_run(None, CREATE_BREAKAWAY_FROM_JOB) {
+                Err(refused) if !has_a_console => second_run(refused.raw_os_error(), 0)?,
+                moved => moved?,
+            }
+        } else {
+            second_run(None, 0)?
+        };
+        let deadline = Instant::now() + PASSED_ON;
+        // From here on this run only ever ends: the other one is the program now.
+        while Instant::now() < deadline {
+            match moved.try_wait() {
+                Ok(Some(status)) => std::process::exit(status.code().unwrap_or(1)),
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        std::process::exit(0)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod platform {
     use std::ffi::OsStr;
     use std::io;

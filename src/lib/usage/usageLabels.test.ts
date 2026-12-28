@@ -9,7 +9,7 @@ import {
 	codexCreditsLabel,
 	codexResetCreditsLabel,
 	uncheckedUsageNote,
-	withInlineReset,
+	usageResetsInLabel,
 } from "./usageLabels";
 
 describe("Codex credit labels", () => {
@@ -110,27 +110,25 @@ describe("Codex credit labels", () => {
 	});
 });
 
-describe("a reset said after a line", () => {
-	it("says the time until the reset in the reader's language", () => {
+describe("a reset for a glance", () => {
+	it("says only the largest unit, in the reader's language", () => {
 		// Each test leaves the language as it found it: the suites around this
 		// one set theirs once, when the file is read.
 		const shown = currentLang();
 		try {
 			setLang("ko");
-			expect(withInlineReset("x", "1d 2h")).toBe(
-				`x ${t("usage.reset.inlineDotted", { reset: "1일 2시간" })}`,
-			);
+			expect(usageResetsInLabel("23h 27m")).toBe("23시간 후");
 			setLang("en");
-			expect(withInlineReset("x", "1d 2h")).toBe(
-				`x ${t("usage.reset.inlineDotted", { reset: "1 day 2 hr" })}`,
-			);
+			expect(usageResetsInLabel("23h 27m")).toBe("in 23 hr");
+			expect(usageResetsInLabel("3d 4h")).toBe("in 3 days");
+			expect(usageResetsInLabel("27m")).toBe("in 27 min");
 		} finally {
 			setLang(shown);
 		}
 	});
 
-	it("leaves the line as it is with no reset", () => {
-		expect(withInlineReset("x", null)).toBe("x");
+	it("says nothing with no reset", () => {
+		expect(usageResetsInLabel(null)).toBeNull();
 	});
 });
 
@@ -179,12 +177,13 @@ describe("account limit lines after a reset", () => {
 		expect(accountLimitLines(together, "Another limit", nowSec, "en")).toEqual({
 			generalReset: {
 				id: "seven_day seven_day_fable_5_1",
-				label: `Weekly limits reset ${at(nowSec - 3_600)}`,
+				label: `Weekly limits reset at ${at(nowSec - 3_600)}`,
+				whole: [at(nowSec - 3_600)],
 				pct: null,
 			},
 			separate: [
-				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2 days", pct: 30 },
-				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null },
+				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2 days", pct: 30, whole: ["2 days"] },
+				{ id: "seven_day_lantern", label: `Another limit · reset at ${at(nowSec - 86_400)}`, pct: null, whole: [at(nowSec - 86_400)] },
 			],
 		});
 		// Windows of different periods that reset together say "Limits".
@@ -195,7 +194,7 @@ describe("account limit lines after a reset", () => {
 			],
 		});
 		expect(accountLimitLines(mixed, "Another limit", nowSec, "en").generalReset?.label).toBe(
-			`Limits reset ${at(nowSec - 60)}`,
+			`Limits reset at ${at(nowSec - 60)}`,
 		);
 		// A current window Dure does not know reads as another limit too.
 		const unknown = meter({
@@ -211,7 +210,7 @@ describe("account limit lines after a reset", () => {
 			],
 		});
 		expect(accountLimitLines(unknown, "Another limit", nowSec, "en").separate).toEqual([
-			{ id: "seven_day_lantern", label: "Another limit · resets in 2 days", pct: 30 },
+			{ id: "seven_day_lantern", label: "Another limit · resets in 2 days", pct: 30, whole: ["2 days"] },
 		]);
 		// One window alone keeps its own name.
 		const alone = meter({
@@ -220,14 +219,14 @@ describe("account limit lines after a reset", () => {
 		expect(accountLimitLines(alone, "Another limit", nowSec, "en")).toEqual({
 			generalReset: null,
 			separate: [
-				{ id: "seven_day_fable_5_1", label: `Weekly · Fable 5.1 · reset ${at(nowSec - 7_200)}`, pct: null },
+				{ id: "seven_day_fable_5_1", label: `Weekly · Fable 5.1 · reset at ${at(nowSec - 7_200)}`, pct: null, whole: [at(nowSec - 7_200)] },
 			],
 		});
 		const fiveHour = meter({
 			resetWindows: [reset("five_hour", true, null, "5h", nowSec - 60)],
 		});
 		expect(accountLimitLines(fiveHour, "Another limit", nowSec, "en").generalReset?.label).toBe(
-			`5-hour limit · reset ${at(nowSec - 60)}`,
+			`5-hour limit · reset at ${at(nowSec - 60)}`,
 		);
 	});
 
@@ -236,6 +235,7 @@ describe("account limit lines after a reset", () => {
 			"While Dure is open, it tries every few hours to have Claude Code renew this login. Using the account on this computer renews it at once.";
 		expect(uncheckedUsageNote({ since: nowSec - 3 * 86_400 }, nowSec, "en")).toEqual({
 			label: `Not checked since ${at(nowSec - 3 * 86_400)}`,
+			time: at(nowSec - 3 * 86_400),
 			hint,
 		});
 		expect(uncheckedUsageNote({ since: null }, nowSec, "en")).toEqual({

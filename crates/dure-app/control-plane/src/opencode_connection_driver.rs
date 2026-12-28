@@ -130,12 +130,15 @@ pub async fn run_from_arguments(
             _ = child.wait() => break Err(OpenCodeConnectionDriverError("upstream_exited")),
             _ = &mut policy => break Err(OpenCodeConnectionDriverError("policy_disconnected")),
             accepted = listener.accept() => {
-                let (mut stream, _) = match accepted {
-                    Ok(accepted) => accepted,
+                let client = match accepted {
+                    Ok(client) => client,
                     Err(_) => break Err(OpenCodeConnectionDriverError("endpoint_accept_failed")),
                 };
                 // A disconnected reader does not own the provider lifetime.
-                let _ = tokio::time::timeout(Duration::from_secs(1), stream.write_all(&receipt)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                    client.check().await?.write_all(&receipt).await
+                })
+                .await;
             }
         }
     };

@@ -4,6 +4,7 @@ import {
 	agentSessionWindowLabel,
 	holdsPanes,
 	popoutWindowLabel,
+	popoutWindowSpaceId,
 	presentingWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
 	spaceWindowAccepts,
@@ -15,6 +16,17 @@ describe("workspace window labels", () => {
 		expect(popoutWindowLabel("space-1")).toBe(
 			`${SECONDARY_WINDOW_LABEL_PREFIX}popout-space-1`,
 		);
+	});
+
+	it("reads the Space back from a popout window's label, and from no other", () => {
+		expect(popoutWindowSpaceId(popoutWindowLabel("space-1"))).toBe("space-1");
+		for (const label of [
+			"main",
+			"win-1798222615771-1",
+			agentSessionWindowLabel("space-1"),
+			"popout-space-1",
+		])
+			expect(popoutWindowSpaceId(label)).toBeUndefined();
 	});
 
 	it("knows the windows that show agents' panes, as the desktop does", () => {

@@ -31,6 +31,11 @@ crates/dure-app/control-plane/build.rs
 crates/dure-app/control-plane/Cargo.toml
 crates/dure-app/control-plane/resources/Info.plist
 crates/dure-app/control-plane/src
+crates/dure-app/code-signature/Cargo.toml
+crates/dure-app/code-signature/src
+crates/dure-app/dictation/Cargo.toml
+crates/dure-app/dictation/helper
+crates/dure-app/dictation/src
 crates/dure-app/git-checkout/Cargo.toml
 crates/dure-app/git-checkout/src
 crates/dure-app/hub-conversation/Cargo.toml
@@ -61,6 +66,8 @@ crates/hebbian-process-sampler/Cargo.toml
 crates/hebbian-process-sampler/src
 hmux/Cargo.toml
 hmux/Cargo.lock
+cli/lib/first-prompt-words.json
+hmux/crates/hmux-cli/src/first_prompt_words.rs
 hmux/crates/hmux-client/Cargo.toml
 hmux/crates/hmux-client/src
 hmux/crates/hmux-host/Cargo.toml

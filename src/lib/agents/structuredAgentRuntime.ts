@@ -7,6 +7,7 @@
 //
 // Pure: no store, i18n or React.
 
+import { shallow } from "zustand/shallow";
 import type { AgentTierInputs, HmuxStateInput } from "@/lib/agents/agentStateModel";
 import type {
 	DureAgentActivityV1,
@@ -69,8 +70,44 @@ export function structuredAgentHmuxState(
 		...(activity.attentionSinceUnixMs === undefined
 			? {}
 			: { attentionSinceUnixMs: activity.attentionSinceUnixMs }),
+		...(activity.turnFailure === undefined
+			? {}
+			: { turnFailure: activity.turnFailure.reason }),
+		...(activity.compactingSinceUnixMs !== undefined && { compactingSinceUnixMs: activity.compactingSinceUnixMs }),
 		source: "provider_event",
 		turnCompletedCount: activity.turnCompletedSequence,
+	};
+}
+
+/** What its backend's reading says of a chat Agent's conversation: undefined
+ * without one, for a reading of another conversation, and for an Agent on a
+ * terminal. */
+export function structuredAgentActivity(
+	agent: Pick<Agent, "id" | "interactionProfile">,
+	tiers: StructuredAgentRuntimeTiers,
+): DureAgentActivityV1 | undefined {
+	const profile = agent.interactionProfile;
+	if (profile?.kind !== "structured_protocol") return undefined;
+	const activity = tiers[profile.backendProfileId]?.[agent.id];
+	return activity?.interactionSessionId === profile.interactionSessionId
+		? activity
+		: undefined;
+}
+
+/** Keep sidebar rows stable across feed updates that leave compaction times unchanged. */
+export function createChatCompactionTimes() {
+	let previous = new Map<string, number>();
+	return (
+		agents: readonly Pick<Agent, "id" | "interactionProfile">[],
+		tiers: StructuredAgentRuntimeTiers,
+	): ReadonlyMap<string, number> => {
+		const next = new Map<string, number>();
+		for (const agent of agents) {
+			const since = structuredAgentActivity(agent, tiers)?.compactingSinceUnixMs;
+			if (since !== undefined) next.set(agent.id, since);
+		}
+		if (!shallow(previous, next)) previous = next;
+		return previous;
 	};
 }
 
@@ -87,10 +124,9 @@ export function structuredAgentTierInputs(
 	/** The presentation lifecycle an open pane publishes, if any. */
 	heuristic: AgentActivity | undefined,
 ): Pick<AgentTierInputs, "hmux" | "hmuxObserved"> | undefined {
-	const profile = agent.interactionProfile;
-	if (profile?.kind !== "structured_protocol") return undefined;
-	const activity = tiers[profile.backendProfileId]?.[agent.id];
-	if (activity?.interactionSessionId === profile.interactionSessionId) {
+	if (agent.interactionProfile?.kind !== "structured_protocol") return undefined;
+	const activity = structuredAgentActivity(agent, tiers);
+	if (activity) {
 		return { hmux: structuredAgentHmuxState(activity), hmuxObserved: true };
 	}
 	return { hmuxObserved: heuristic === undefined ? false : undefined };
@@ -111,12 +147,8 @@ export function structuredAgentWait(
 	agent: Pick<Agent, "id" | "interactionProfile">,
 	tiers: StructuredAgentRuntimeTiers,
 ): StructuredAgentWait | undefined {
-	const profile = agent.interactionProfile;
-	if (profile?.kind !== "structured_protocol") return undefined;
-	const activity = tiers[profile.backendProfileId]?.[agent.id];
-	return activity?.wait &&
-		activity.attentionId !== undefined &&
-		activity.interactionSessionId === profile.interactionSessionId
+	const activity = structuredAgentActivity(agent, tiers);
+	return activity?.wait && activity.attentionId !== undefined
 		? { ...activity.wait, attentionId: activity.attentionId }
 		: undefined;
 }

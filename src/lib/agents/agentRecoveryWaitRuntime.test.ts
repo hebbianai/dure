@@ -255,7 +255,7 @@ describe("recovery waits", () => {
 				],
 			]),
 		);
-		expect(facts.limitsReached).toEqual({ agy: 70 });
+		expect(facts.limitsReached).toEqual({ agy: limit });
 		// Recovery never moves it, so there is nothing to turn on or off.
 		expect(facts.kept).toEqual({ a: false });
 	});
@@ -291,8 +291,60 @@ describe("recovery waits", () => {
 			waits: {},
 			signedOutSwitches: {},
 			unknown: {},
-			limitsReached: { a: 50 },
+			limitsReached: { a: limit("a", 50) },
 		});
+	});
+
+	it("keeps a Chat Agent's limit apart, only from the Agent's own backend", () => {
+		const limit = (agentId: string, resetsAtMs: number) => ({
+			agentId,
+			terminalEpoch: `timeline-${agentId}`,
+			attentionId: "failed-1",
+			resetsAtMs,
+		});
+		const state = { agents: [chat("a", "local"), chat("b", "team")], projects: [project] };
+		const chatLimitsReached = [limit("a", 50), limit("b", 60)];
+		const reports = new Map([
+			["local", report({ ...lists([]), chatLimitsReached }, ["a"])],
+			["team", report(lists([]), ["b"])],
+		]);
+		const facts = mergeRecoveryWaits(state, reports);
+		// With the failure it is of, which alone may say its time (#4740).
+		expect(facts.chatLimits).toEqual({ a: limit("a", 50) });
+		expect(facts).not.toHaveProperty("limitsReached");
+	});
+
+	it("says which wait follows a passing fault, and which error is over (#4529)", () => {
+		const fault = { agentId: "a", attemptId: "attempt-1", cause: "overloaded" as const };
+		const over = { agentId: "b", terminalEpoch: "terminal-b", attentionId: "cut-1", outcome: "lasts" as const };
+		const state = {
+			agents: [terminal("a"), terminal("b"), chat("d", "local"), terminal("c", "team")],
+			projects: [project],
+		};
+		const facts = mergeRecoveryWaits(
+			state,
+			new Map([
+				[
+					"local",
+					report(
+						{
+							...lists([]),
+							waits: [{ agentId: "a", attemptId: "attempt-1", resumeAtMs: 9 }],
+							faults: [fault],
+							faultsOver: [over],
+							faultProviders: ["claude"],
+						},
+						["a", "b", "d"],
+					),
+				],
+				// This backend goes on after no fault.
+				["team", report(lists([]), ["c"])],
+			]),
+		);
+		expect(facts).toMatchObject({ waits: { a: 9 }, faults: { a: fault } });
+		// Chat Agents settle passing faults in their own backend activity stream,
+		// so terminal `faultProviders` never holds a Chat Agent's `provider_error`.
+		expect(facts.faultsOver).toEqual({ a: null, b: over });
 	});
 
 	it("knows nothing yet for an Agent its backend has not answered for", () => {
@@ -337,7 +389,9 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		const refreshes = new Set<(profileId: string) => void>();
 		const published: AgentRecoveryFacts[] = [];
 		const readWaits = vi.fn<(profileId: string) => Promise<RecoveryWaits>>();
+		const awaited = new Set<string>();
 		const deps: AgentRecoveryWaitRuntimeDependencies = {
+			awaited: (profileId) => awaited.has(profileId),
 			readState: () => state,
 			subscribe: (listener) => {
 				listeners.add(listener);
@@ -354,6 +408,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		};
 		return {
 			deps,
+			awaited,
 			readWaits,
 			published,
 			change(next: typeof initial) {
@@ -442,6 +497,22 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		stop();
 	});
 
+	it("does not count reads asked for between two refreshes as failures in a row", async () => {
+		vi.useFakeTimers();
+		const run = harness({ agents: [terminal("a")], projects: [project] });
+		run.readWaits.mockResolvedValueOnce(lists([wait("a", 10)]));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		await settle();
+		run.readWaits.mockRejectedValue(new Error("reconnecting"));
+		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT + 2; read += 1) {
+			run.refresh("local");
+			await settle();
+		}
+		expect(run.readWaits).toHaveBeenCalledTimes(RECOVERY_FAILED_READS_KEPT + 3);
+		expect(last(run.published)?.waits).toEqual({ a: 10 });
+		stop();
+	});
+
 	/** #976 review: a backend still starting fails its first reads; its
 	 * Agents stay unknown meanwhile, and one that never answers says nothing
 	 * after as many failures as a known list would outlive. */
@@ -464,6 +535,25 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		run.readWaits.mockResolvedValue(lists([], [move("a")]));
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
 		expect(last(run.published)?.signedOutSwitches).toEqual({ a: move("a") });
+		stop();
+	});
+
+	/** #4418: an Agent that rests has ended its session, and only its backend
+	 * says that it rests. */
+	it("knows nothing from a backend that isn't there yet, however often it is asked", async () => {
+		vi.useFakeTimers();
+		const run = harness({ agents: [terminal("a")], projects: [project] });
+		run.awaited.add("local");
+		run.readWaits.mockRejectedValue(new Error("not started yet"));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT + 3; read += 1) {
+			await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+			expect(last(run.published)?.unknown).toEqual({ a: true });
+		}
+		// It is there now, and keeps failing all the same: as before.
+		run.awaited.clear();
+		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+		expect(last(run.published)?.unknown).toEqual({});
 		stop();
 	});
 

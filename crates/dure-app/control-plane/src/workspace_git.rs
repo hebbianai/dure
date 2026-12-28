@@ -7,14 +7,15 @@ use dure_app::{
     AgentSpawnBranchModeV1, AgentSpawnStageDispositionV1, AgentSpawnWorkspaceLeaseV1,
     AgentSpawnWorktreePolicyV1, GitCheckoutRegistrationV1, OperationIdV1, WorkspaceIdV1,
 };
-use hebbian_bounded_process::UnixDirectoryAnchor;
 use sha2::{Digest, Sha256};
 
 mod checkout;
+mod cloud_branch;
 mod destination;
 mod existing_checkout;
 mod process;
 use checkout::{acquire_workspace, resolve_workspace, restore_workspace};
+pub(crate) use cloud_branch::bring_branch;
 #[cfg(test)]
 use destination::dedicated_path;
 use destination::{
@@ -28,7 +29,7 @@ pub(crate) use existing_checkout::{
 use process::checkout_limit;
 #[cfg(test)]
 pub(crate) use process::slow_reads;
-use process::{GitRead, git_output, git_output_bound, git_read};
+use process::{Anchor, GitRead, git_output, git_output_bound, git_read};
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorkspaceAcquireRequest {
@@ -297,7 +298,7 @@ fn canonical_project_root(request: &WorkspaceAcquireRequest) -> Result<PathBuf, 
     {
         return Err(WorkspaceFailure::new("workspace_project_root_invalid"));
     }
-    std::fs::canonicalize(&request.project_root)
+    dunce::canonicalize(&request.project_root)
         .map_err(|_| WorkspaceFailure::new("workspace_project_root_invalid"))
 }
 
@@ -323,7 +324,7 @@ fn is_exact_directory(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|metadata| {
         metadata.is_dir()
             && !metadata.file_type().is_symlink()
-            && std::fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
+            && dunce::canonicalize(path).is_ok_and(|canonical| canonical == path)
     })
 }
 
@@ -371,7 +372,7 @@ async fn create_ownership_refs(
     branch_ref: &str,
     base_commit_sha: &str,
     branch_mode: AgentSpawnBranchModeV1,
-    anchors: &[UnixDirectoryAnchor<'_>],
+    anchors: &[Anchor<'_>],
 ) -> Result<(), WorkspaceFailure> {
     let branch_action = match branch_mode {
         AgentSpawnBranchModeV1::Create => "create",
@@ -476,6 +477,7 @@ pub(crate) mod tests {
         );
     }
 
+    mod cloud_branch_tests;
     mod creation_recovery_tests;
     mod destination_tests;
     mod existing_branch_tests;

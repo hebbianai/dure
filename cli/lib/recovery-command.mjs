@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
@@ -83,19 +84,31 @@ registered account the list leaves out stays on it (status shows held
 While recovery switches accounts, get marks each account the list leaves out
 "not on the recovery list", and dure runs switch-account says so when it
 moves an agent to one.
-Recovery keeps an agent's work inside its organization. It moves an agent only
-to an account whose provider reports the same organization as the agent's own
+Recovery keeps an agent's work inside its boundary. A recovery group is a
+closed boundary first: an account named in any group shares agents only with
+accounts it stands in a group with, whatever their organizations or plans (so
+grouping A and B keeps A off C and C off A and B, even when both are on
+personal plans or in the same organization). Accounts in no group move only to
+an account whose provider reports the same organization as the agent's own
 account (Claude's organization, Codex's ChatGPT workspace), or between two
 accounts on personal plans (Claude Free, Pro or Max; ChatGPT Free, Go, Plus or
 Pro), which no company owns. An account on a team, enterprise, business or
-education plan moves only within its own organization. An organization or plan
-the provider does not report counts as another organization. get shows each
-account's organization and plan. To allow moves across organizations, name the
-accounts in a group: --groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
+education plan moves only within its own organization, and an organization or
+plan the provider does not report counts as another organization. get shows
+each account's organization and plan. Name groups with:
+--groups '[{"name": "Both jobs", "accounts": ["ID", "default"]}]'
 (each put states the groups; omitted means none; default is the provider's own
-login). A move recovery refuses leaves the agent on its account; status then
-shows held "other_organization". dure run --no-recovery, or dure runs recovery
-NAME off later, keeps one agent on its account: status shows held "pinned".
+login). put warns when a group names an account that is not on --accounts.
+Known limit: groups match logins by account ID (and aliases registered for the
+same profile folder), not by provider account identity. An agent on the
+provider's default login ("default") or on a separate registered profile folder
+signed in to the same provider account is not treated as a member of the group
+unless that login is also named in it.
+A move recovery refuses leaves the agent on its account; status then shows
+held "outside_group" (with heldDetail naming refused accounts and what each
+account in the agent's group needs) or held "other_organization". dure run
+--no-recovery, or dure runs recovery NAME off later, keeps one agent on its
+account: status shows held "pinned".
 Whatever holds it, the agent waits for its limit to reset when
 --continue-after-reset is on, and otherwise stops at the limit.
 --continue-after-reset true (off unless given, so each put states it): when no
@@ -106,9 +119,11 @@ uses the reset its login's usage meter last recorded and gets one prompt to
 continue in the same terminal. If the limit still applies, recovery stops.
 status then shows wait {agentId, attemptId, resumeAtMs} for a Chat or terminal
 agent while it waits, and a Chat agent's recovery.resumeAtMs. waits lists every
-agent on the backend that waits for a reset this way, with the same fields;
-the app shows "Continues at ..." on these agents' rows and leaves them out of
-Needs you, and dure ls shows it in CONTINUES. A person's input before then
+agent on the backend that waits for a reset this way, with the same fields, and
+every Claude terminal agent whose answer a lost connection or a provider error
+cut off, which goes on by itself whatever --continue-after-reset says. The app
+shows "Continues at ..." on these agents' rows and leaves them out of Needs
+you, and dure ls shows it in CONTINUES. A person's input before then
 takes over and ends the wait.
 Joining a workspace does not register or offer personal accounts. Unknown usage
 is eligible; optional observations contain {profile, usedPercent, observedAtMs}.
@@ -117,10 +132,12 @@ account the same way, with no reset to wait for: with no account to move to,
 recovery stops and the agent waits for someone to sign it in.
 A terminal agent moved to another account gets one prompt to continue, which
 names the account and organization it left and the ones it runs on now. It
-also says that the move ended what its previous session still ran in the
-background (background commands, subagents, workflows), a wakeup it had set
-and the settings switched on for that session alone, that prompts it had
-scheduled may have come back, and that its transcripts stay at the same paths.
+also says that what its previous session still ran in the background
+(background commands, subagents, workflows), a wakeup it had set and the
+settings switched on for that session alone did not carry over, that prompts it
+had scheduled may have come back, and that its transcripts stay at the same
+paths. A script among that work may run on by itself: the move stops none, and
+the prompt names each process that still runs, or says that Dure could not check.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
 (or past its time limit), a login an agent found signed out since its last
@@ -130,8 +147,11 @@ account as the agent's current login, and a target that fails to start, then
 tries the next allowed account; each account is tried at most once per attempt.
 Recovery tries logins with fresh readings before those with unknown usage.
 Within each group it prefers an account the lead isn’t using, if another agent
-started this Run. It then picks the login with the most headroom, breaking ties
-by prior use by an agent and then policy order.
+started this Run and that account has real room. A login where another model's
+own weekly limit is used up comes first for an agent whose model has none. It
+then picks the login whose week ends soonest for what is left, and spreads
+agents that move together; a login with little left comes later. Without weekly limits it picks the login
+with the most headroom. Ties go by prior use by an agent and then policy order.
 A failed or uncertain attempt is retained. Reading status never resends work.
 For a manual same-conversation account change (Claude or Codex), use
 dure runs switch-account <name-or-id> --account ACCOUNT; see dure runs --help.
@@ -170,7 +190,8 @@ export function parseRecoveryCommand(args) {
     }
     if (!allowed.includes(flag) || Object.hasOwn(options, flag) ||
         rest[index + 1] === undefined) throw new Error(RECOVERY_HELP);
-    options[flag] = rest[index + 1];
+    const value = rest[index + 1];
+    options[flag] = flag === "--idempotency-key" ? checkedIdempotencyKey(value.startsWith("--") ? "" : value) : value;
   }
   if (action === "get") return { action, providerId: target, backend: options["--backend"], json };
   let body;
@@ -212,11 +233,38 @@ export function parseRecoveryCommand(args) {
   };
 }
 
+/** Warnings for accounts named in recovery groups that are not on the
+ * recovery list (`default` is never on a recovery list and is excluded). */
+function unlistedGroupAccountWarnings(accounts, groups) {
+  if (!Array.isArray(groups) || groups.length === 0) return [];
+  const listed = new Set(
+    (Array.isArray(accounts) ? accounts : [])
+      .map((entry) => entry?.profile?.referenceId)
+      .filter((id) => typeof id === "string"),
+  );
+  const byAccount = new Map();
+  for (const group of groups) {
+    const groupName = typeof group?.name === "string" ? group.name : "";
+    for (const id of Array.isArray(group?.accounts) ? group.accounts : []) {
+      if (typeof id !== "string" || id === "default" || listed.has(id)) continue;
+      const names = byAccount.get(id) ?? [];
+      if (groupName && !names.includes(groupName)) names.push(groupName);
+      byAccount.set(id, names);
+    }
+  }
+  return [...byAccount.entries()].map(([id, names]) => {
+    const label = names.map((name) => `"${name}"`).join(", ");
+    return `Account ${id} in recovery group ${label} is not on the recovery list; automatic ` +
+      "recovery won't move agents to it until it is added to --accounts.";
+  });
+}
+
 export async function runRecoveryCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
   loadRegistry = () => ({ state: "absent", agents: [] }),
   output = (text) => process.stdout.write(`${text}\n`),
+  warn = (text) => process.stderr.write(`${text}\n`),
   environment = process.env,
   homeDirectory = homedir(),
   now = Date.now,
@@ -247,7 +295,25 @@ export async function runRecoveryCommand(args, {
         operation: command.operation, body,
         requiredCapabilities: command.requiredCapabilities,
       }, backend.transportOptions);
-      output(JSON.stringify(response.result));
+      let result = response.result;
+      if (command.action === "put") {
+        const backendChecked = Array.isArray(result?.warnings);
+        const warnings = backendChecked
+          ? result.warnings
+          : unlistedGroupAccountWarnings(body.accounts, body.groups);
+        if (warnings.length > 0) {
+          const withWarnings = backendChecked ? result : { ...result, warnings };
+          for (const line of warnings) warn(`Warning: ${line}`);
+          output(JSON.stringify(withWarnings));
+          return true;
+        }
+        if (backendChecked) {
+          const { warnings: _empty, ...clean } = result;
+          output(JSON.stringify(clean));
+          return true;
+        }
+      }
+      output(JSON.stringify(result));
       return true;
     }
     const listing = await readRegisteredAccounts({ providerId: command.providerId, backend,

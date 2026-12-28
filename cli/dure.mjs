@@ -21,15 +21,16 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
+import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { checkHome } from "./lib/home-check.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
@@ -40,6 +41,7 @@ import { runIntegrationLaunchCommand } from "./lib/orchestration-launch-integrat
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
+  cliScriptIdentity,
   createDiagnosticReport,
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
@@ -54,7 +56,7 @@ import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { sessionPairOptions } from "./lib/session-pair.mjs";
 import { shortId } from "./lib/short-id.mjs";
 import { wholeProjectId } from "./lib/project-selector.mjs";
-import { inspectHubRuns } from "./lib/hub-run-records.mjs";
+import { inspectLocalHub } from "./lib/local-hub-inspection.mjs";
 import {
   inspectRuntimeIdentity,
   readProcessTable,
@@ -115,6 +117,7 @@ import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./
 import {
   installSkill,
   inspectSkills,
+  refreshSkills,
   providerTargets,
   removeSkill,
 } from "./lib/skill-install.mjs";
@@ -173,6 +176,7 @@ function prepareInvocation() {
   ) {
     fail("DURE_APP_CHANNEL may contain only lowercase letters, digits, and hyphens.");
   }
+  checkHome(invocationArguments, fail);
 }
 
 // Callers take a name's one match as the Agent: a registry read in part is none.
@@ -216,7 +220,8 @@ function groupSubcommand(group, args, runs, literalStart) {
 async function resolveLogsAgent(reg, query) {
   if (!query) fail("An agent name is required.");
   const { callerScopedAgent } = await import("./lib/live-agent-choice.mjs");
-  const agent = await callerScopedAgent(reg, query, "logs", fail, { listedOnly: true });
+  const agent = await callerScopedAgent(reg, query, "logs", fail,
+    { listedOnly: true, backendOf: recordedAgentBackend, requestBackend: requestWithin({ deadlineMs: 2500 }) });
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -502,7 +507,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", "leave-here": "runBackendLeaveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
   const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
@@ -636,29 +641,17 @@ function managedReadCompatibilityMessage(inspection) {
   );
 }
 
-function currentCliIdentity() {
-  return inspectCliIdentity({
-    scriptPath: CLI_SCRIPT_PATH,
-    invocationPath: process.argv[1],
-    invokedAs: invokedCommand || CLI_COMMAND,
-  });
-}
+const cliInvocation = {
+  scriptPath: CLI_SCRIPT_PATH,
+  invocationPath: process.argv[1],
+  invokedAs: invokedCommand || CLI_COMMAND,
+};
 
 function cmdVersion(opts) {
-  const identity = currentCliIdentity();
+  const identity = cliScriptIdentity(cliInvocation);
   process.stdout.write(
     (opts.json ? JSON.stringify(versionReport(identity)) : formatVersion(identity)) + "\n",
   );
-}
-
-/** Reads the local hub's run records; never starts or contacts the hub. */
-async function inspectLocalHub() {
-  try {
-    const { localBackendRoot } = await import("./lib/local-backend.mjs");
-    return inspectHubRuns({ backendRoot: localBackendRoot() });
-  } catch {
-    return { state: "unavailable" };
-  }
 }
 
 async function cmdDiagnostics(opts) {
@@ -673,10 +666,10 @@ async function cmdDiagnostics(opts) {
       fail(error instanceof Error ? error.message : String(error));
     }
   }
-  const identity = currentCliIdentity();
+  const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
-  const hub = await inspectLocalHub();
+  const { hub, refusals } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
@@ -691,6 +684,7 @@ async function cmdDiagnostics(opts) {
     runtimeIdentity,
     selectedChannel: APP_CHANNEL,
     hub,
+    refusals,
     hmux: {
       command: hmuxInspection.command,
       version: hmuxInspection.version ?? null,
@@ -918,7 +912,7 @@ async function sendExactSession(sessionId, text, opts) {
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
   const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
-  return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
+  return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
 
 /** Input to a registered Agent, terminal or chat, as `dure send` and
@@ -1305,14 +1299,11 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const { listedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
-  // --backend says where the Agent runs, so a same-named Agent the app places
-  // elsewhere is not the one it names.
-  const { agent, error } = listedTranscriptAgent(
-    loadRegistryOptional() ?? { agents: [] },
-    query,
-    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json },
-  );
+  const { resolveListedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
+  const { agent, error } = await resolveListedTranscriptAgent(loadRegistryOptional() ?? { agents: [] }, query, {
+    workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json,
+    ...(opts.backendSpecified ? { backend: await backendProfileQueryContext(opts) } : {}),
+  });
   if (error) fail(error);
   if (agent && agent.interactionProfile?.kind !== "structured_protocol") {
     await writeNativeTranscript(agent, opts);
@@ -1594,11 +1585,8 @@ async function cmdProviderLaunchDefaults(opts) {
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
     ...command,
-    idempotencyKey:
-      command.action === "get"
-        ? undefined
-        : opts.idempotencyKey ||
-          `provider-defaults:${randomUUID().replaceAll("-", "")}`,
+    idempotencyKey: command.action === "get" ? undefined
+      : opts.idempotencyKey ?? `provider-defaults:${randomUUID().replaceAll("-", "")}`,
     backend,
   });
   process.stdout.write(
@@ -1863,8 +1851,6 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 }
 
 async function cmdRun(opts, { legacySpawn = false } = {}) {
-  if (opts.listEnvironments && !opts.cloud) fail("--list-environments requires --cloud.", 2);
-  if (opts.environmentId !== undefined && !opts.cloud) fail("--env requires --cloud.", 2);
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
   const requestedProviderId = legacySpawn
@@ -1879,11 +1865,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
-  if (opts.cloud) {
-    const { cloudRunProblem } = await import("./lib/agent-start-query.mjs");
-    const problem = cloudRunProblem(providerId, opts);
-    if (problem) fail(problem, 2);
-  }
+  const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
+  const problem = cloudRunProblem(providerId, opts);
+  if (problem) fail(problem, 2);
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
       ? await import("./lib/lead-run-prompt.mjs")
@@ -1943,10 +1927,11 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   // --lead: the prompt is the goal; the Run carries the bundled
   // lead brief in front of it. Composed here, after validation, so an empty
   // goal is refused by the usage check above like any missing prompt.
+  const task = cloudTask(prompt, opts.push);
   const runPrompt =
     opts.lead === true
-      ? leadRun.leadRunPrompt(prompt, { mergePolicy: opts.mergePolicy })
-      : prompt || undefined;
+      ? leadRun.leadRunPrompt(task, { mergePolicy: opts.mergePolicy })
+      : task || undefined;
   const { failedRunPresentation, hasPresentableAgentRuntime, presentAgentRunRuntime, registerAgentRunInBackground, resolveRunSpaceTarget, runCommandExitCode, runReceiptSummary } = await import("./lib/run-presentation.mjs");
   const { isCallerAgent } = await import("./lib/caller-agent.mjs");
   const clientRegistry = loadClientProjection();
@@ -1988,16 +1973,15 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
     return;
   }
-  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
   const deadlineMs =
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
-  let runInterface;
-  let executionProfile;
+  let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
+    if (!legacySpawn && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2015,9 +1999,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
+  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
@@ -2026,7 +2011,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
-    worktree,
+    worktree, placeChoice: place,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
@@ -2805,56 +2790,26 @@ async function terminalLaunchIntegrationDependency() {
 }
 
 async function cmdEnvironmentDoctor(opts) {
-  // Every shipped skill (cli/skills/<name>) on every present provider, via
-  // the same inspectSkills() cmdSkills' `status` uses. dure-orchestration is
-  // deliberately excluded: inspectSkills reports it in `external`, but this
-  // report already carries it under the orchestration-integration dependency
-  // above, with richer per-provider evidence — reporting it twice here would
-  // give one fact two owners that can disagree.
-  const skillsInspection = inspectSkills({ home: homedir() });
-  const skillDetails = skillsInspection.skills.map((skill) => ({
-    provider: skill.provider,
-    name: skill.name,
-    state: skill.state,
-    target: skill.target,
-    // Task 5's settings-page parser (src/lib/agents/agentEnvironment.ts)
-    // compares these verbatim — `--global --provider <p>` in that exact
-    // order — and silently drops the whole dependency if a single detail's
-    // command does not match. Never reorder or reword these.
-    fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
-    updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
-  }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
-    import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
-    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
+  const { reportEnvironment } = await import("./lib/environment-doctor-lines.mjs");
+  await reportEnvironment(environmentDependencies, opts);
+}
+
+async function environmentDependencies() {
+  const [{ backendReleaseDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { skillsDependency }] = await Promise.all([
+    import("./lib/backend-release.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/skills-dependency.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
-  const report = {
-    schemaVersion: 1,
-    cli: { path: process.argv[1] ?? null },
-    dependencies: [
-      await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
-      await terminalLaunchIntegrationDependency(),
-      claudeChatRuntime.claudeChatRuntimeDependency(
-        await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
-      ),
-      {
-        id: "dure-skills",
-        label: "Dure skills",
-        ok: skillDetails.every((detail) => detail.state === "current"),
-        fixCommand: "dure skills install --global",
-        updateCommand: "dure skills update --all --global",
-        details: skillDetails,
-      },
-      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
-      lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
-    ],
-  };
-  if (opts.json) {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return;
-  }
-  for (const line of environmentDoctorLines(report)) process.stdout.write(`${line}\n`);
+  return [
+    await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
+    await terminalLaunchIntegrationDependency(),
+    claudeChatRuntime.claudeChatRuntimeDependency(
+      await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
+    ),
+    skillsDependency({ home: homedir() }),
+    await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
+    lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
+  ];
 }
 
 async function cmdIntegration(_sub, opts) {
@@ -3003,10 +2958,10 @@ function formatSkillsStatusLines(inspection) {
 }
 
 function cmdSkills(opts) {
-  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "refresh", "remove"]);
   if (!sub) return;
   const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
-  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
+  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3031,10 +2986,9 @@ function cmdSkills(opts) {
       skillUsageError(`Bundled guide '${name}' is unreadable. Update this Dure CLI installation.`);
       return;
     }
-    const { packageVersion, buildId } = currentCliIdentity();
-    process.stdout.write(opts.json
-      ? `${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`
-      : markdown);
+    if (!opts.json) return process.stdout.write(markdown);
+    const { packageVersion, buildId } = cliScriptIdentity(cliInvocation);
+    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`);
     return;
   }
   if (sub === "list") {
@@ -3142,8 +3096,12 @@ function cmdSkills(opts) {
       }
       for (const name of names) {
         try {
-          const { target } = installSkill({ name, provider, createProviderHome: resolved.explicit });
-          process.stdout.write(`\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`);
+          const { target, keptFrom } = installSkill({ name, provider, createProviderHome: resolved.explicit });
+          process.stdout.write(
+            keptFrom
+              ? `  ${provider}: kept '${name}' from the newer Dure ${keptFrom}\n`
+              : `\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`,
+          );
         } catch (error) {
           failed = true;
           process.stderr.write(`  ${provider}: install '${name}' failed — ${skillErrorMessage(error)}\n`);
@@ -3223,6 +3181,18 @@ function cmdSkills(opts) {
       }
     }
     if (failed) process.exitCode = 1;
+    return;
+  }
+  if (sub === "refresh") {
+    if (!opts.global || opts.all || opts.provider) return skillUsageError(usage);
+    for (const { name, provider, state, reason } of refreshSkills()) {
+      if (state === "failed") {
+        process.exitCode = 1;
+        process.stderr.write(`${name} (${provider}): refresh failed — ${reason}\n`);
+      } else {
+        process.stdout.write(`\x1b[32m✓\x1b[0m ${name} (${provider}): refreshed\n`);
+      }
+    }
     return;
   }
   if (sub === "remove") {
@@ -3463,8 +3433,8 @@ ${CLIENT_COMMANDS_HELP}
 ${formatGroupRows(PROJECTS_COMMANDS)}
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts <add|login|list|register|forget|remove> [provider] [options]
-                                      Sign Codex in on this computer or manage provider logins on a backend host
+  dure accounts <add|login|list|usage|register|forget|remove> [provider] [options]
+                                      Sign Codex in locally, manage backend logins or show calls and tokens per agent
 ${formatGroupRows(PROVIDER_DEFAULTS_COMMANDS)}
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe
@@ -3479,7 +3449,7 @@ ${formatGroupRows(SPACES_COMMANDS)}
   dure jev evaluate <request.json|-> [--json]
                                       Evaluate typed questions with TypeSafe Jev
 ${BACKEND_COMMANDS_HELP}
-  dure diagnostics [--json] [--check] [--require app,hmux,path,cli]
+  dure diagnostics [--since DATE] [--json] [--check] [--require app,hmux,path,cli]
                                       Check CLI/app compatibility; show channel and session-preserving recovery
                                       Live backend/session health requires the reported read-only checks
 ${PROFILES_COMMANDS_HELP}
@@ -3502,7 +3472,7 @@ use dure read <session-id> --workspace <workspace-id> --json instead.`;
 const DIAGNOSTICS_HELP = `dure diagnostics — inspect the selected CLI and app channel
 
 Usage:
-  dure diagnostics [--json]
+  dure diagnostics [--since DATE] [--json]
   dure diagnostics --check [--require app,hmux,path,cli] [--json]
 
 The default check requires app,hmux,path. Add cli to require a known CLI package
@@ -3513,6 +3483,10 @@ app.webviewDiagnostics; --json includes all retained rows. Older apps report una
 The hub section reads the local hub's run records without contacting it: current
 uptime, why it was launched, and how the previous hub ended (shutdown, signal,
 error, panic, or ended without an exit record).
+The refusals section counts the starts, messages, account moves and restarts of the
+last 30 days, or from --since on (2026-12-28, or with a time: 2026-12-28T09:30), that a
+check stopped here, by first reason, and whether the next try got through. It reads this
+computer's own records, sends nothing and names what isn't counted, and why.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */
@@ -3536,19 +3510,15 @@ async function cmdDoctor(opts) {
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
   const commands = await import("./lib/backend-setup-command.mjs");
-  const context = { fail, channel: APP_CHANNEL, cliScriptPath: CLI_SCRIPT_PATH, loadServer, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
+  const loadRegistry = () => loadSessionClientProjection({ registryPath: REG });
+  const context = { fail, channel: APP_CHANNEL, cliScriptPath: CLI_SCRIPT_PATH, loadServer, loadRegistry, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
   return await commands[command](opts, context);
 }
 
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
 async function cmdProfiles(opts) {
-  const {
-    backendProfilesErrorReport,
-    formatBackendProfilesReport,
-    loadBackendProfiles,
-    selectBackendProfile,
-  } = await import("./lib/backend-profiles.mjs");
-  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }, { listedBackendProfile }] = await Promise.all([
+  const { backendProfilesErrorReport, formatBackendProfilesReport, loadBackendProfiles, selectBackendProfile } = await import("./lib/backend-profiles.mjs");
+  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }, { listedBackendProfile, listedBackendProfiles }] = await Promise.all([
     import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs"), import("./lib/backend-profile-files.mjs")]);
   const action = groupSubcommand(PROFILES_COMMANDS, opts.rest, ["add", "remove", "messages", "list", "show", "resolve", "test"]);
   if (action === undefined) return;
@@ -3580,12 +3550,13 @@ async function cmdProfiles(opts) {
             cliScriptPath: CLI_SCRIPT_PATH,
           });
     let report;
+    const sshHosts = action === "test" ? [] : loadSessionClientProjection({ registryPath: REG }).sshHosts;
     if (action === "list") {
       report = {
         schemaVersion: 1,
         apiVersion: "dure.backend-profiles/v1",
         kind: "dure.backend_profiles.list",
-        profiles: catalog.profiles.map((profile) => listedBackendProfile(profile)),
+        profiles: listedBackendProfiles(catalog, process.env, { sshHosts }),
       };
     } else {
       const selection = selectBackendProfile(catalog, {
@@ -3615,7 +3586,7 @@ async function cmdProfiles(opts) {
             source: selection.source,
             id: selection.profile.id,
           },
-          profile: listedBackendProfile(selection.profile),
+          profile: listedBackendProfile(selection.profile, process.env, { catalog, sshHosts }),
         };
       }
     }
@@ -3810,7 +3781,10 @@ async function main() {
       return;
     }
     const opts = parseOpts(rest);
-    try { assertNoConversationProjectOptions(opts); } catch (error) {
+    try {
+      checkedIdempotencyKey(opts.idempotencyKey);
+      assertNoConversationProjectOptions(opts);
+    } catch (error) {
       writeCliActionError(error, opts, "dure.agent-runtime/v1", "dure.agent_runtime.error");
       return;
     }
@@ -3823,7 +3797,7 @@ async function main() {
       operationId: opts.operationId,
       conversationId: opts.conversationId, provider: opts.provider,
       account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional, loadAgentList: loadClientProjection,
-      expectedOperationId: opts.expectedOperationId,
+      expectedOperationId: opts.expectedOperationId, model: opts.model, effort: opts.effort,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
@@ -3950,6 +3924,7 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
+  if (runOptions || cmd === "workflow" || cmd === "provider-defaults") checkedIdempotencyKey(opts.idempotencyKey, fail);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
@@ -3977,9 +3952,7 @@ async function main() {
   if (cmd === "auto" || cmd === "automations") {
     fail("dure auto has been retired. Use dure schedule instead of file-based automations.json.");
   }
-  if (cmd === "provider-defaults") {
-    return await cmdProviderLaunchDefaults(opts);
-  }
+  if (cmd === "provider-defaults") return await cmdProviderLaunchDefaults(opts);
   // Resolve the shorthand once. A literal dash or a dash read from a file is text.
   if (runOptions && !opts.promptSpecified && opts.promptFile === undefined &&
       opts.literalStart !== 0 && opts.rest.length === 1 && opts.rest[0] === "-") {

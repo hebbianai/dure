@@ -1,5 +1,9 @@
+mod compaction;
+mod endings;
+mod late_inputs;
 mod login_wait;
 mod stops;
+mod terminal_requests;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
 use super::client_outbox_tests::{COMPUTER, outbox_request, read_body_accepting};
@@ -182,7 +186,7 @@ fn report_child_at(
 
 /// The Host pass reads the child's Host through the fixture's probe batch:
 /// what the Host reports now, or nothing when its Host does not answer.
-async fn host_pass_reads_child(
+pub(super) async fn host_pass_reads_child(
     state: &ServiceState,
     pass: &mut HostPass,
     authority: &AgentCheckpointBindingAuthorityV1,
@@ -1487,8 +1491,20 @@ pub(super) async fn chat_agent(
     conversation: &str,
     interaction: &str,
 ) -> (ChatConversation, Arc<RecordingCommands>) {
+    chat_agent_of(state, "codex", agent, name, conversation, interaction).await
+}
+
+/// [`chat_agent`] of another provider.
+pub(super) async fn chat_agent_of(
+    state: &ServiceState,
+    provider: &str,
+    agent: &str,
+    name: &str,
+    conversation: &str,
+    interaction: &str,
+) -> (ChatConversation, Arc<RecordingCommands>) {
     let agent = AgentIdV1::new(agent).unwrap();
-    let provider = ProviderIdV1::new("codex").unwrap();
+    let provider = ProviderIdV1::new(provider).unwrap();
     state
         .store
         .upsert_agent(&AgentRecordV1 {
@@ -2213,7 +2229,7 @@ async fn spawn_child_with_failed_prompt(
 }
 
 /// What the Host of a Claude child shows.
-fn report_claude_child(
+pub(super) fn report_claude_child(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     revision: &str,
@@ -3001,7 +3017,7 @@ pub(super) struct BusyLead {
     pub(super) lead: ChatConversation,
     pub(super) provider: Arc<RecordingCommands>,
     pub(super) children: Vec<AgentCheckpointBindingAuthorityV1>,
-    runs: Vec<AgentSpawnJournalReceiptV1>,
+    pub(super) runs: Vec<AgentSpawnJournalReceiptV1>,
     _repository: TempDir,
 }
 
@@ -3704,7 +3720,7 @@ async fn subscribe_over_test_connection(
         "connection": { "mode": "persistent_v1" }
     });
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
-    let handled = tokio::spawn(handle_connection(state, server));
+    let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut client = BufReader::new(client);
     let mut source = serde_json::to_vec(&request).unwrap();
     source.push(b'\n');
@@ -4225,4 +4241,951 @@ async fn a_terminal_child_with_an_archived_host_absence_reports_exited_and_stops
         .await
         .unwrap();
     assert_eq!(lead.provider.steered().len(), 1);
+}
+
+#[tokio::test]
+async fn a_held_first_prompt_is_listed_and_only_loss_tells_the_parent_even_after_restart() {
+    for said in [
+        json!({"state":"let_go", "reason":"write_failed"}),
+        json!({"state":"written"}),
+        json!({"state":"unknown"}),
+        Value::Null,
+    ] {
+        let (_root, mut state, _, prompts) = fixture_with_delivery(
+            vec![LaunchOutcome::Succeed],
+            vec![
+                DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+                DeliveryOutcome::Succeed,
+            ],
+        )
+        .await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        let parent = AgentSpawnParentV1 {
+            session_id: PARENT_SESSION.into(),
+            workspace_id: PARENT_WORKSPACE.into(),
+        };
+        let (child, authority, _repository) =
+            spawn_child_with_failed_prompt(&mut state, json!({"parent":parent})).await;
+        report_claude_child(&state, &authority, "3", ("none", None), "0");
+        if said["state"] == "unknown" {
+            crate::first_prompt::settle_all(&state, crate::first_prompt::FirstPrompt::Unknown)
+                .await;
+        } else {
+            super::first_prompt_tests::host_says(&state, &child.plan.agent_id, said.clone()).await;
+        }
+        let page = crate::agent_spawn_children::list(
+            &state,
+            &json!({"schemaVersion":1, "parent":parent}),
+            true,
+        )
+        .await
+        .unwrap();
+        let listed = &page["runs"][0];
+        assert_eq!(listed["launchState"], "prompt_delivery_uncertain");
+        assert_eq!(listed["firstPrompt"], said);
+        let before = prompts.requests().len();
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        for _ in 0..2 {
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+        }
+        let lost = said["state"] == "let_go";
+        assert_eq!(prompts.requests().len(), before + usize::from(lost));
+        if lost {
+            let id = child_result_delivery::interaction_id(
+                &child.operation_id,
+                &ChildParent::Session(parent),
+                &format!("first_prompt:{}:write_failed", authority.terminal_epoch),
+            );
+            let message = parent_message(&state, &context, &id).await;
+            let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+            assert!(
+                body.contains("Dure couldn't type it") && body.contains("dure send"),
+                "{body}"
+            );
+            assert!(!body.contains("stopped on an error"), "{body}");
+            state.phone_hub.shutdown().await;
+            state.store.close().await;
+            let (next, _, wakes, _) = reopen_fixture_service_state_with_prompt_observation(
+                &state,
+                state.store.database_path(),
+            )
+            .await;
+            child_result_delivery::tick(&next, &mut ChildResultDeliveries::new(&next))
+                .await
+                .unwrap();
+            assert!(wakes.requests().is_empty());
+            parent_reads_inbox(&next, &context, "read-loss").await;
+            next.host_absences.record(&authority);
+            child_result_delivery::tick(&next, &mut ChildResultDeliveries::new(&next))
+                .await
+                .unwrap();
+            assert_eq!(
+                wakes.requests().len(),
+                1,
+                "a write failure never reported the exit"
+            );
+        }
+        if !said.is_null() {
+            assert_eq!(
+                listed["settlement"]["state"],
+                if lost {
+                    "launch_failed"
+                } else if said["state"] == "unknown" {
+                    "unobservable"
+                } else {
+                    "working"
+                },
+                "{listed}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn after_a_lost_first_prompt_the_parent_hears_the_question_answer_and_exit() {
+    after_a_second_send(true).await;
+}
+
+#[tokio::test]
+async fn a_first_prompt_loss_already_followed_by_a_turn_is_told_once_before_the_turn() {
+    after_a_second_send(false).await;
+}
+
+async fn after_a_second_send(question: bool) {
+    let (_root, mut state, _, prompts) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let parent = AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    };
+    let (child, authority, _repository) =
+        spawn_child_with_failed_prompt(&mut state, json!({"parent":parent})).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let mut pass = HostPass::default();
+    let lost = crate::first_prompt::FirstPrompt::LetGo(
+        hmux_session_protocol::FreshPromptLetGoReason::WriteFailed,
+    );
+    crate::first_prompt::settle_all(&state, lost).await;
+    let before = prompts.requests().len();
+    for (index, (revision, attention, turns)) in [
+        ("3", ("none", None), "0"),
+        ("4", ("input_required", Some("question-1")), "0"),
+        ("5", ("none", None), "1"),
+    ]
+    .into_iter()
+    .filter(|(revision, _, _)| question || *revision == "5")
+    .enumerate()
+    {
+        report_claude_child(&state, &authority, revision, attention, turns);
+        super::first_prompt_tests::host_says(&state, &child.plan.agent_id, lost.wire().unwrap())
+            .await;
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(prompts.requests().len(), before + index + 1, "{revision}");
+        parent_reads_inbox(&state, &context, &format!("read-{revision}")).await;
+        assert!(
+            state.child_hosts.reader().widens(&state),
+            "keep inspection {revision}"
+        );
+    }
+    if !question {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(
+            prompts.requests().len(),
+            before + 2,
+            "the finished turn follows the loss"
+        );
+        parent_reads_inbox(&state, &context, "read-turn").await;
+    }
+    state.host_absences.record(&authority);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(
+        prompts.requests().len(),
+        before + if question { 4 } else { 3 }
+    );
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &ChildParent::Session(parent),
+        &format!("exited:{}", authority.terminal_epoch),
+    );
+    parent_message(&state, &context, &id).await;
+}
+
+#[tokio::test]
+async fn a_silent_first_prompt_host_does_not_delay_its_sibling() {
+    let (_root, mut state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Fail(
+            workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+            true,
+        )],
+    )
+    .await;
+    let parent = json!({"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE});
+    let (_, _slow, _repository) =
+        spawn_child_with_failed_prompt(&mut state, json!({"parent":parent})).await;
+    let other = spawn_registered_child(
+        &state,
+        json!({"parent":parent, "providerId":"claude",
+        "agentName":"other","idempotencyKey":"other"}),
+    )
+    .await;
+    // The test lock silences all terminal Hosts. A Chat sibling can answer independently.
+    let binding = move_child_to_chat(&state, &other.plan.agent_id).await;
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message("answer-1", AgentTimelineMessageRoleV1::Assistant, "Fixed"),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    let _silent = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+    let request = json!({"schemaVersion":1,"parent":parent});
+    let page = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        child_result_delivery::with_settlement_timeout(
+            std::time::Duration::from_millis(1500),
+            crate::agent_spawn_children::list(&state, &request, true),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let runs = page["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(
+        runs.iter()
+            .any(|run| run["settlement"]["state"] == "turn_completed"),
+        "{page}"
+    );
+    assert!(
+        runs.iter().any(|run| run["firstPrompt"]["state"] == "held"
+            && run["settlement"]["errorCode"] == "child_settlement_timeout"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_parent_hears_one_first_prompt_loss_then_a_request_turn_and_exit() {
+    second_send_sequence(true, "approval_required").await;
+    second_send_sequence(true, "input_required").await;
+}
+
+#[tokio::test]
+async fn an_inbox_parent_hears_one_first_prompt_loss_then_approval_turn_and_exit_after_restart() {
+    second_send_sequence(false, "approval_required").await;
+}
+
+async fn second_send_sequence(chat: bool, request: &str) {
+    let (_root, mut state, _, prompts) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    let mut inbox = None;
+    let mut lead = None;
+    let parent = if chat {
+        let (mut agent, provider) = chat_coordinator(&state).await;
+        agent
+            .commit(
+                &state,
+                vec![
+                    agent.message("lead-user", AgentTimelineMessageRoleV1::User, "Fix"),
+                    agent.lifecycle("lead-start", AgentTimelineLifecycleStateV1::TurnStarted),
+                ],
+            )
+            .await;
+        let id = agent.binding.agent_id.clone();
+        lead = Some((id.clone(), provider));
+        json!({"parentAgent":{"agentId":id}})
+    } else {
+        inbox = Some(prepare_exact_session_run(&state).await.0);
+        json!({"parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}})
+    };
+    let (child, authority, _repository) =
+        spawn_child_with_failed_prompt(&mut state, parent.clone()).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let mut pass = HostPass::default();
+    let before = prompts.requests().len();
+    for (revision, activity, attention, turns, expected) in [
+        ("3", "waiting", ("none", None), "0", 1),
+        ("4", "working", ("none", None), "0", 1),
+        ("5", "working", (request, Some("ask")), "0", 2),
+        ("6", "working", ("none", None), "0", 2),
+        ("7", "waiting", ("none", None), "1", 3),
+    ] {
+        report_claude_child(&state, &authority, revision, attention, turns);
+        let path = state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", authority.binding.session_id));
+        let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        session["agentRuntimeState"]["activity"] = json!(activity);
+        session["agentRuntimeState"]["fresh_prompt"] =
+            json!({"state":"let_go","reason":"write_failed"});
+        fs::write(path, session.to_string()).unwrap();
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        let mut status = json!({});
+        crate::agent_spawn_children::attach(&state, &child, &mut status, true, false).await;
+        let expected_state = match revision {
+            "3" => "launch_failed",
+            "5" => request,
+            "7" => "turn_completed",
+            _ => "working",
+        };
+        assert_eq!(status["firstPrompt"]["state"], "let_go");
+        assert!(status.get("settlement").is_none());
+        assert_eq!(
+            status["firstPrompt"]["settlement"]["state"], expected_state,
+            "{revision}"
+        );
+        if let Some((id, provider)) = &lead {
+            assert_eq!(provider.steered().len(), expected, "{revision}");
+            if matches!(revision, "5" | "7") {
+                deliveries = ChildResultDeliveries::new(&state);
+                delivery_pass(&state, &mut deliveries).await;
+                assert_eq!(provider.steered().len(), expected, "restart at {revision}");
+            }
+            if revision == "6" {
+                assert!(
+                    crate::run_links::waits_for_a_child(&state, id)
+                        .await
+                        .unwrap()
+                );
+            }
+        } else {
+            assert_eq!(prompts.requests().len(), before + expected, "{revision}");
+            parent_reads_inbox(&state, inbox.as_ref().unwrap(), &format!("read-{revision}")).await;
+            if revision == "4" || revision == "6" {
+                assert!(
+                    !state.run_links.is_settled(&child.operation_id),
+                    "{revision}"
+                );
+            }
+        }
+    }
+    if let Some((_, provider)) = lead {
+        state.host_absences.record(&authority);
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(provider.steered().len(), 4);
+        assert_eq!(
+            provider
+                .steered()
+                .iter()
+                .filter(|s| s.contains("couldn't type"))
+                .count(),
+            1
+        );
+    } else {
+        state.phone_hub.shutdown().await;
+        state.store.close().await;
+        let (next, _, wakes, _) = reopen_fixture_service_state_with_prompt_observation(
+            &state,
+            state.store.database_path(),
+        )
+        .await;
+        next.host_absences.record(&authority);
+        child_result_delivery::tick(&next, &mut ChildResultDeliveries::new(&next))
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 1);
+        let id = child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Session(serde_json::from_value(parent["parent"].clone()).unwrap()),
+            &format!("exited:{}", authority.terminal_epoch),
+        );
+        parent_message(&next, inbox.as_ref().unwrap(), &id).await;
+    }
+}
+
+#[tokio::test]
+async fn a_first_prompt_loss_precedes_work_a_question_or_an_answer_already_seen() {
+    for (activity, attention, turns, second) in [
+        ("working", ("none", None), "0", false),
+        ("waiting", ("input_required", Some("question")), "0", true),
+        ("working", ("approval_required", Some("approve")), "0", true),
+        ("waiting", ("none", None), "1", true),
+    ] {
+        let (_root, mut state, _, prompts) = fixture_with_delivery(
+            vec![LaunchOutcome::Succeed],
+            vec![
+                DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+                DeliveryOutcome::Succeed,
+                DeliveryOutcome::Succeed,
+            ],
+        )
+        .await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        let parent = AgentSpawnParentV1 {
+            session_id: PARENT_SESSION.into(),
+            workspace_id: PARENT_WORKSPACE.into(),
+        };
+        let (child, authority, _repo) =
+            spawn_child_with_failed_prompt(&mut state, json!({"parent":parent})).await;
+        report_claude_child(&state, &authority, "3", attention, turns);
+        let path = state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", authority.binding.session_id));
+        let mut host: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        host["agentRuntimeState"]["activity"] = json!(activity);
+        host["agentRuntimeState"]["fresh_prompt"] =
+            json!({"state":"let_go","reason":"person_prompt"});
+        fs::write(&path, host.to_string()).unwrap();
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        let before = prompts.requests().len();
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(prompts.requests().len(), before + 1);
+        if !second {
+            assert!(
+                !state.run_links.is_settled(&child.operation_id),
+                "the loss is history while the child works"
+            );
+        }
+        let id = child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Session(parent),
+            &format!("first_prompt:{}:person_prompt", authority.terminal_epoch),
+        );
+        let message = parent_message(&state, &context, &id).await;
+        let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+        assert!(body.contains("something was typed"), "{body}");
+        assert!(
+            !body.contains("dure send") && !body.contains("Send it again"),
+            "{body}"
+        );
+        parent_reads_inbox(&state, &context, "read-loss").await;
+        for _ in 0..2 {
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+        }
+        assert_eq!(prompts.requests().len(), before + 1 + usize::from(second));
+        if !second {
+            assert!(!state.run_links.is_settled(&child.operation_id));
+        }
+        if attention.1.is_some() {
+            report_claude_child(&state, &authority, "4", ("none", None), "0");
+            super::first_prompt_tests::host_says(
+                &state,
+                &child.plan.agent_id,
+                json!({"state":"let_go","reason":"person_prompt"}),
+            )
+            .await;
+            host_pass_reads_child(&state, &mut HostPass::default(), &authority, true).await;
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+            assert!(state.run_links.is_settled(&child.operation_id));
+            let unread = state.store.unread_child_requests().await.unwrap();
+            assert_eq!(unread.len(), 1);
+            assert!(unread[0].0.is_settled_message());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_first_prompt_loss_only_reports_the_exit_if_the_agent_ended_before_delivery() {
+    for (reason, restart) in [
+        ("write_failed", false),
+        ("write_failed", true),
+        ("agent_exited", false),
+    ] {
+        let (_root, mut state, _, prompts) = fixture_with_delivery(
+            vec![LaunchOutcome::Succeed],
+            vec![
+                DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+                DeliveryOutcome::Succeed,
+                DeliveryOutcome::Succeed,
+            ],
+        )
+        .await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        let parent = AgentSpawnParentV1 {
+            session_id: PARENT_SESSION.into(),
+            workspace_id: PARENT_WORKSPACE.into(),
+        };
+        let (child, authority, _repo) =
+            spawn_child_with_failed_prompt(&mut state, json!({"parent":parent})).await;
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        let before = prompts.requests().len();
+        let mut pass = HostPass::default();
+        for (revision, activity, ended) in [
+            ("3", "waiting", false),
+            ("4", "working", false),
+            ("5", "waiting", true),
+        ] {
+            if reason == "agent_exited" && !ended {
+                continue;
+            }
+            if restart && ended {
+                deliveries = ChildResultDeliveries::new(&state);
+            }
+            report_child_at(
+                &state,
+                &authority,
+                revision,
+                if ended { "exited" } else { "ready" },
+                activity,
+                ("none", None),
+                "0",
+            );
+            let path = state
+                .hmux_identity
+                .discovery_root
+                .join(format!("session-{}.json", authority.binding.session_id));
+            let mut host: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            host["provider_id"] = json!("claude");
+            host["agentRuntimeState"]["fresh_prompt"] = json!({"state":"let_go","reason":reason});
+            fs::write(&path, host.to_string()).unwrap();
+            host_pass_reads_child(&state, &mut pass, &authority, true).await;
+            for _ in 0..2 {
+                child_result_delivery::tick(&state, &mut deliveries)
+                    .await
+                    .unwrap();
+            }
+            parent_reads_inbox(&state, &context, &format!("read-{revision}")).await;
+        }
+        assert_eq!(
+            prompts.requests().len(),
+            before + if reason == "agent_exited" { 1 } else { 2 },
+            "{reason}"
+        );
+        let mut shown = json!({});
+        crate::agent_spawn_children::attach(&state, &child, &mut shown, true, true).await;
+        assert_eq!(
+            shown["settlement"]["state"],
+            if reason == "agent_exited" {
+                "launch_failed"
+            } else {
+                "exited"
+            }
+        );
+        state.phone_hub.shutdown().await;
+        state.store.close().await;
+        let (next, _, wakes, _) = reopen_fixture_service_state_with_prompt_observation(
+            &state,
+            state.store.database_path(),
+        )
+        .await;
+        next.host_absences.record(&authority);
+        child_result_delivery::tick(&next, &mut ChildResultDeliveries::new(&next))
+            .await
+            .unwrap();
+        assert!(wakes.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_unread_first_prompt_after_restart_and_a_resumed_child_keep_their_settlements() {
+    let (_root, mut state, _, _) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Fail(
+            workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+            true,
+        )],
+    )
+    .await;
+    let (child, mut authority, _repo) = spawn_child_with_failed_prompt(
+        &mut state,
+        json!({"parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}}),
+    )
+    .await;
+    state.phone_hub.shutdown().await;
+    state.store.close().await;
+    let (next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    let mut listed = json!({});
+    {
+        let _silent = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+        child_result_delivery::with_settlement_timeout(
+            std::time::Duration::from_millis(100),
+            crate::agent_spawn_children::attach(&next, &child, &mut listed, true, true),
+        )
+        .await;
+    }
+    assert_eq!(listed["settlement"]["state"], "unavailable", "{listed}");
+    super::first_prompt_tests::runs_elsewhere_now(&next, &child.plan.agent_id).await;
+    authority.terminal_epoch = "the-next-terminal".into();
+    for (pending, turns, expected) in [
+        (true, "0", "working"),
+        (false, "0", "unobservable"),
+        (false, "1", "turn_completed"),
+    ] {
+        report_claude_child(&next, &authority, "5", ("none", None), turns);
+        let path = next
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", authority.binding.session_id));
+        let mut host: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        host["controllerInputPending"] = json!(pending);
+        fs::write(&path, host.to_string()).unwrap();
+        let mut status = json!({});
+        crate::agent_spawn_children::attach(&next, &child, &mut status, true, false).await;
+        assert!(status.get("settlement").is_none());
+        assert_eq!(status["firstPrompt"]["state"], "unknown", "{status}");
+        assert_eq!(
+            status["firstPrompt"]["settlement"]["state"], expected,
+            "{status}"
+        );
+    }
+}
+
+async fn held_child_fixture() -> (TempDir, ServiceState, FakePromptDeliverer) {
+    let (root, state, _, prompts) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+            DeliveryOutcome::Succeed,
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    (root, state, prompts)
+}
+
+async fn report_after_loss(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    child: &AgentSpawnJournalReceiptV1,
+    revision: &str,
+    approval: bool,
+    turns: &str,
+) {
+    let attention = if approval {
+        ("approval_required", Some("approve"))
+    } else {
+        ("none", None)
+    };
+    let lost = json!({"state":"let_go","reason":"write_failed"});
+    report_with_prompt(state, authority, child, revision, attention, turns, lost).await;
+}
+
+async fn report_with_prompt(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    child: &AgentSpawnJournalReceiptV1,
+    revision: &str,
+    attention: (&str, Option<&str>),
+    turns: &str,
+    prompt: Value,
+) {
+    report_claude_child(state, authority, revision, attention, turns);
+    super::first_prompt_tests::host_says(state, &child.plan.agent_id, prompt).await;
+    host_pass_reads_child(state, &mut HostPass::default(), authority, true).await;
+}
+
+async fn delivery_pass(state: &ServiceState, deliveries: &mut ChildResultDeliveries) {
+    child_result_delivery::tick(state, deliveries)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_kept_held_reading_does_not_hide_the_first_prompt_loss_at_exit() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+    let (_root, mut state, prompts) = held_child_fixture().await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let parent = AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    };
+    let (child, authority, _repo) =
+        spawn_child_with_failed_prompt(&mut state, json!({"parent":parent})).await;
+    report_claude_child(&state, &authority, "3", ("none", None), "0");
+    super::first_prompt_tests::host_says(&state, &child.plan.agent_id, json!({"state":"held"}))
+        .await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let before = prompts.requests().len();
+    delivery_pass(&state, &mut deliveries).await;
+    assert_eq!(prompts.requests().len(), before);
+    assert_eq!(settle_all(&state, FirstPrompt::LetGo(AgentExited)).await, 1);
+    state.host_absences.record(&authority);
+    delivery_pass(&state, &mut deliveries).await;
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &ChildParent::Session(parent),
+        &format!("first_prompt:{}:agent_exited", authority.terminal_epoch),
+    );
+    let message = parent_message(&state, &context, &id).await;
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.contains("dure runs resume") && body.contains("keeps no copy"),
+        "{body}"
+    );
+    parent_reads_inbox(&state, &context, "read-exit").await;
+    delivery_pass(&state, &mut deliveries).await;
+    assert_eq!(prompts.requests().len(), before + 1);
+}
+
+#[tokio::test]
+async fn an_unread_approval_survives_a_first_prompt_loss_on_restart() {
+    for policy in ["all", "none"] {
+        let (_root, mut state, _) = held_child_fixture().await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        let (child, authority, _repo) = spawn_child_with_failed_prompt(
+            &mut state,
+            json!({"parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}}),
+        )
+        .await;
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        report_after_loss(&state, &authority, &child, "3", false, "0").await;
+        delivery_pass(&state, &mut deliveries).await;
+        parent_reads_inbox(&state, &context, "read-loss").await;
+        report_after_loss(&state, &authority, &child, "4", true, "0").await;
+        delivery_pass(&state, &mut deliveries).await;
+        let original = state.store.unread_child_requests().await.unwrap();
+        assert_eq!(original.len(), 1);
+        assert!(!original[0].0.is_settled_message());
+        super::child_result_policy_tests::set_policy(&state, &child, policy).await;
+        let mut restarted = ChildResultDeliveries::new(&state);
+        for _ in 0..2 {
+            delivery_pass(&state, &mut restarted).await;
+            let unread = state.store.unread_child_requests().await.unwrap();
+            assert_eq!(unread.len(), 1);
+            assert!(!unread[0].0.is_settled_message(), "{policy}");
+            assert_eq!(unread[0].0.common().id, original[0].0.common().id);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_lead_loses_the_queued_approval_when_only_the_told_loss_remains() {
+    let (_root, mut state, _) = held_child_fixture().await;
+    let (mut lead, provider) = chat_coordinator(&state).await;
+    lead.commit(
+        &state,
+        vec![
+            lead.message("lead-user", AgentTimelineMessageRoleV1::User, "Fix"),
+            lead.lifecycle("lead-start", AgentTimelineLifecycleStateV1::TurnStarted),
+        ],
+    )
+    .await;
+    let (child, authority, _repo) = spawn_child_with_failed_prompt(
+        &mut state,
+        json!({"parentAgent":{"agentId":lead.binding.agent_id}}),
+    )
+    .await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    report_after_loss(&state, &authority, &child, "3", false, "0").await;
+    delivery_pass(&state, &mut deliveries).await;
+    assert_eq!(provider.steered().len(), 1);
+    provider.lack_steering();
+    report_after_loss(&state, &authority, &child, "4", true, "0").await;
+    delivery_pass(&state, &mut deliveries).await;
+    let queue = || {
+        state
+            .store
+            .read_queued_agent_turns(&lead.binding.interaction_session_id, 0)
+    };
+    let waiting = queue().await.unwrap().inputs;
+    assert_eq!(waiting.len(), 1);
+    let mut restarted = ChildResultDeliveries::new(&state);
+    delivery_pass(&state, &mut restarted).await;
+    assert_eq!(queue().await.unwrap().inputs, waiting);
+    report_after_loss(&state, &authority, &child, "5", false, "0").await;
+    delivery_pass(&state, &mut restarted).await;
+    assert!(queue().await.unwrap().inputs.is_empty());
+    assert!(state.run_links.is_settled(&child.operation_id));
+}
+
+/// An agent also asks while it starts, with its first prompt still held.
+#[tokio::test]
+async fn a_chat_lead_hears_the_loss_after_a_question_from_the_start() {
+    for (restart, queued) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (_root, mut state, _) = held_child_fixture().await;
+        let (mut lead, provider) = chat_coordinator(&state).await;
+        lead.commit(
+            &state,
+            vec![
+                lead.message("lead-user", AgentTimelineMessageRoleV1::User, "Fix"),
+                lead.lifecycle("lead-start", AgentTimelineLifecycleStateV1::TurnStarted),
+            ],
+        )
+        .await;
+        let (child, authority, _repo) = spawn_child_with_failed_prompt(
+            &mut state,
+            json!({"parentAgent":{"agentId":lead.binding.agent_id}}),
+        )
+        .await;
+        if queued {
+            provider.lack_steering();
+        }
+        let ask = ("input_required", Some("ask"));
+        let lost = json!({"state":"let_go","reason":"person_prompt"});
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        let held = json!({"state":"held"});
+        report_with_prompt(&state, &authority, &child, "3", ask, "0", held).await;
+        delivery_pass(&state, &mut deliveries).await;
+        let heard = async || {
+            let queue = state
+                .store
+                .read_queued_agent_turns(&lead.binding.interaction_session_id, 0)
+                .await
+                .unwrap()
+                .inputs;
+            (provider.steered().len(), queue)
+        };
+        let question = heard().await;
+        assert_eq!(question.0 + question.1.len(), 1, "queued={queued}");
+        if restart {
+            deliveries = ChildResultDeliveries::new(&state);
+        }
+        if queued {
+            // The question still waits for its lead, and the loss behind it.
+            report_with_prompt(&state, &authority, &child, "4", ask, "0", lost.clone()).await;
+            delivery_pass(&state, &mut deliveries).await;
+            assert_eq!(heard().await, question, "restart={restart}");
+        }
+        report_with_prompt(&state, &authority, &child, "5", ("none", None), "0", lost).await;
+        for _ in 0..2 {
+            delivery_pass(&state, &mut deliveries).await;
+            let told = heard().await;
+            assert_ne!(told, question, "restart={restart} queued={queued}");
+            assert_eq!(told.0 + told.1.len(), if queued { 1 } else { 2 });
+        }
+    }
+}
+
+/// A Run has one entry waiting for its lead's computer, which may sleep.
+#[tokio::test]
+async fn a_sleeping_computer_loses_neither_the_question_nor_the_loss_behind_it() {
+    let (_root, mut state, _) = held_child_fixture().await;
+    let next = async |state: &ServiceState, settle: bool| {
+        let read = read_body_accepting(0, &["child_result"]);
+        let page = outbox_request(state, "client_outbox.read", read)
+            .await
+            .unwrap();
+        let entries = page["entries"].as_array().unwrap();
+        assert!(entries.len() <= 1, "{page}");
+        let entry = entries.first().cloned().unwrap_or_default();
+        if settle {
+            let settlement = json!({
+                "schemaVersion": 1, "clientId": COMPUTER,
+                "settlements": [{ "entryId": entry["entryId"], "outcome": "delivered" }]
+            });
+            outbox_request(state, "client_outbox.settle", settlement)
+                .await
+                .unwrap();
+        }
+        entry["content"]["outcome"].clone()
+    };
+    next(&state, false).await;
+    let (child, authority, _repo) = spawn_child_with_failed_prompt(
+        &mut state,
+        json!({"parentClient":{"clientId":COMPUTER,"agentId":"remote-lead"}}),
+    )
+    .await;
+    let ask = ("input_required", Some("ask"));
+    let none = ("none", None);
+    let lost = json!({"state":"let_go","reason":"person_prompt"});
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for (revision, attention, turns, prompt, settle, expected) in [
+        (
+            "3",
+            ask,
+            "0",
+            json!({"state":"held"}),
+            false,
+            "input_required",
+        ),
+        ("4", ask, "0", lost.clone(), true, "input_required"),
+        ("5", none, "0", lost.clone(), false, "error"),
+        ("6", none, "1", lost.clone(), true, "error"),
+        ("7", none, "1", lost, true, "turn_completed"),
+    ] {
+        report_with_prompt(
+            &state, &authority, &child, revision, attention, turns, prompt,
+        )
+        .await;
+        for _ in 0..2 {
+            delivery_pass(&state, &mut deliveries).await;
+        }
+        assert_eq!(next(&state, settle).await, expected, "{revision}");
+    }
+    delivery_pass(&state, &mut deliveries).await;
+    assert_eq!(next(&state, false).await, Value::Null);
+}
+
+#[tokio::test]
+async fn old_first_prompt_loss_and_the_turn_or_exit_behind_it_are_old_news() {
+    let here = json!({"parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}});
+    let computer = json!({"parentClient":{"clientId":COMPUTER,"agentId":"remote-lead"}});
+    for (archived, parent) in [
+        (false, &here),
+        (true, &here),
+        (false, &computer),
+        (true, &computer),
+    ] {
+        let (_root, mut state, prompts) = held_child_fixture().await;
+        prepare_exact_session_run(&state).await;
+        let (child, authority, _repo) =
+            spawn_child_with_failed_prompt(&mut state, parent.clone()).await;
+        report_after_loss(&state, &authority, &child, "3", false, "1").await;
+        if archived {
+            use crate::first_prompt::{FirstPrompt, settle_all};
+            use hmux_session_protocol::FreshPromptLetGoReason::WriteFailed;
+            settle_all(&state, FirstPrompt::LetGo(WriteFailed)).await;
+            state.host_absences.record(&authority);
+        }
+        let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+        let before = prompts.requests().len();
+        let heard = async || {
+            let read = read_body_accepting(0, &["child_result"]);
+            let page = outbox_request(&state, "client_outbox.read", read)
+                .await
+                .unwrap();
+            prompts.requests().len() - before + page["entries"].as_array().unwrap().len()
+        };
+        // This reading also links the computer.
+        assert_eq!(heard().await, 0);
+        for _ in 0..3 {
+            delivery_pass(&state, &mut deliveries).await;
+            assert_eq!(heard().await, 0, "archived={archived} {parent}");
+        }
+        if !archived {
+            report_after_loss(&state, &authority, &child, "4", false, "2").await;
+            delivery_pass(&state, &mut deliveries).await;
+            assert_eq!(heard().await, 1, "{parent}");
+        }
+    }
 }

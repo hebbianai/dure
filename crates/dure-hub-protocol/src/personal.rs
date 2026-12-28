@@ -58,6 +58,7 @@ pub struct FailedStart {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StartStage {
+    FolderNotTrusted,
     Interrupted,
     Worktree,
     RuntimeLaunch,
@@ -145,6 +146,15 @@ pub struct HubPersonal {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub secret_until_v1: bool,
+    /// A phone may ask which message is a newer version of which
+    /// ([`PersonalQuery::Timeline`]'s `reads`, #4573). A computer from before
+    /// refuses a question that names it.
+    #[serde(
+        default,
+        rename = "messagesReplaceV1",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub messages_replace_v1: bool,
 }
 
 impl HubPersonal {
@@ -154,6 +164,7 @@ impl HubPersonal {
         answers: true,
         secret_v1: false,
         secret_until_v1: false,
+        messages_replace_v1: true,
     };
 
     /// Whether a phone of this build reads what it serves.
@@ -186,6 +197,10 @@ pub enum PersonalQuery {
         conversation: String,
         range: PersonalRange,
         limit: u32,
+        /// What the phone reads of a message beyond what every backend sends,
+        /// by the names the backend lists. The hub reads nothing in it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reads: Vec<String>,
     },
     /// The bytes of a file that the message `seq` carries, from `offset` on.
     File {
@@ -495,6 +510,13 @@ mod tests {
     use crate::frame::MAX_HELLO_BYTES;
     use crate::hello::{HubRequest, encode_hello_for, read_hello};
     use serde_json::json;
+
+    #[test]
+    fn a_declined_folder_has_its_own_stage_and_no_reason() {
+        let wire = json!({"stage":"folder_not_trusted","startFailedAtMs":123});
+        let start: FailedStart = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(start).unwrap(), wire);
+    }
 
     #[test]
     fn failed_start_is_optional_on_one_recent_item_and_never_contains_evidence() {

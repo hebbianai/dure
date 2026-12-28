@@ -265,6 +265,23 @@ async fn exact_codex_recovery_rotates_one_dead_runtime_generation() {
     );
 }
 
+#[tokio::test]
+async fn a_chat_projection_needs_no_native_restart_journal() {
+    let (_root, state, binding, _) =
+        selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+    std::fs::write(
+        state.hmux_identity.discovery_root.join(".recovery"),
+        "broken",
+    )
+    .unwrap();
+    let mut inspect = recovery_request(&state, &binding);
+    inspect.operation = "agent_runtime.projection.inspect".into();
+    inspect.body = json!({ "schemaVersion": 1, "agentId": binding.agent_id });
+    let observed = dispatch(&state, &inspect).await.unwrap();
+    assert_eq!(observed["state"], "stable");
+    assert!(observed.get("pendingNativeRehost").is_none());
+}
+
 /// `dure runs resume` sends the binding the runtime projection reported as
 /// recover's exact fence, and requires the capability saying that recover
 /// relaunches a provider that ended.
@@ -1427,6 +1444,7 @@ async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
             wake_after_stop: true,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: None,
         },
@@ -1707,7 +1725,7 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
         inputs,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-          runtime, and commands that turn started have ended. Check what already happened \
+          runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
           before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -1944,7 +1962,7 @@ async fn a_message_its_provider_was_killed_before_reading_is_given_again_once() 
         [
             "what is left to do?",
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -2416,6 +2434,47 @@ async fn a_stop_asked_of_a_provider_that_has_none_keeps_nothing_from_its_turn() 
     assert_eq!(steered, ["do the docs instead"]);
 }
 
+/// A client reads whether the running turn can be stopped from the provider's
+/// own answer, beside the page: only a provider without a Stop is told of
+/// (#4082).
+#[tokio::test]
+async fn a_read_says_when_the_provider_has_no_stop() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    provider_takes_a_message(&state, &binding, true).await;
+    let read = async || {
+        crate::child_result_notices::serve(
+            &state,
+            crate::agent_conversation_api::READ_OPERATION,
+            &json!({
+                "schemaVersion": 1,
+                "interactionSessionId": binding.interaction_session_id,
+                "direction": "tail",
+                "cursor": null,
+                "limit": 1,
+            }),
+            crate::agent_conversation_api::ReadForm::V10,
+            None,
+        )
+        .await
+        .expect("a read is the conversation's to answer")
+        .expect("reads")
+    };
+
+    let with_a_stop = read().await;
+    runtime.commands.cannot_stop.store(true, Ordering::SeqCst);
+    let without = read().await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert_eq!(with_a_stop.get("stops"), None);
+    assert_eq!(without["stops"], json!(false));
+    assert_eq!(
+        without["read"]["page"]["activeTurn"]["turnId"],
+        "turn-taken"
+    );
+}
+
 /// A Resume whose launch fails has replaced the runtime all the same, and
 /// that replacement queued the message again. It waits there through the
 /// failed launches, and the Resume that holds gives it to the provider:
@@ -2490,7 +2549,7 @@ async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
 #[tokio::test]
 async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once() {
     const NOTICE: &str = "Your last turn was cut off before it finished: Dure restarted this \
-        conversation's runtime, and commands that turn started have ended. Check what already \
+        conversation's runtime, which lost the commands that turn started; a script may still run on by itself. Check what already \
         happened before you repeat a step that changes something. Continue where you left off.";
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let heard = || runtime.commands.inputs.lock().unwrap().clone();
@@ -2692,7 +2751,7 @@ async fn a_cut_message_is_not_given_again(cut: NotUnread) {
         heard,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -2864,7 +2923,7 @@ async fn a_turn_with_a_message_its_provider_never_acknowledged_is_told_of_in_the
         told.heard,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -3217,6 +3276,7 @@ pub(super) async fn hibernate_and_stay_asleep(
                 wake_after_stop: false,
                 scheduled_work_holds: false,
                 stop_background_work: false,
+                stop_processes: Vec::new(),
                 ended_conversation: None,
                 expected_idle: None,
             },

@@ -86,6 +86,7 @@ fn no_agent_comes_into_a_team() {
         client_id: team.client_id(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let refused = team.host.run(&policy, &as_agent, &post);
@@ -128,6 +129,7 @@ fn what_a_host_does_not_offer_is_refused_by_its_name() {
         client_id: team.client_id(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let commands = [
@@ -155,6 +157,7 @@ fn what_a_host_does_not_offer_is_refused_by_its_name() {
         (
             Query::Search {
                 text: "x".to_string(),
+                kinds: Vec::new(),
                 conversation: None,
                 before: None,
                 limit: 1,
@@ -195,6 +198,7 @@ fn what_is_signed_relies_on_a_host_that_checks_it() {
         client_id: team.client_id(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let before = post(&mut team, "before");

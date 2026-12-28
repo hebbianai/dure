@@ -14,6 +14,8 @@ import {
   type ResolvedExistingWorktreeHandle,
 } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import { showErrorToast } from "@/lib/toast";
 import { nanoid } from "nanoid";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
@@ -291,7 +293,7 @@ async function runSpawnSagaInner(
       } else {
         const intent =
           priorWorktreeIntent ??
-          resolveWorktreeIntent(project.path, agentName, request.worktreePlan);
+          resolveWorktreeIntent(agentName, request.worktreePlan);
         const interruptedCreation =
           priorWorktreeIntent !== undefined &&
           prior.steps.some(
@@ -324,7 +326,7 @@ async function runSpawnSagaInner(
             },
             value: materialized.worktree,
           };
-        }, { intent });
+        }, intent && { intent });
       }
     } else {
       await skip("worktree");
@@ -379,6 +381,10 @@ async function runSpawnSagaInner(
         error: { code: "saga_internal", message: String(error) },
       });
     }
+    // Nobody watches this start, and its pane goes with it: the app says why
+    // until the person closes that.
+    const signIn = serverSignInNeeded(error);
+    if (signIn) showErrorToast(signIn);
     // ownership-aware compensation: 이번 실행이 만든 산출물만 역순 정리.
     if (owned.length === 0) {
       await journal({ event: "saga_finished", state: "failed" });
@@ -427,7 +433,7 @@ async function runSpawnSagaInner(
   }
 }
 
-function defaultAgentName(
+export function defaultAgentName(
   agents: Agent[],
   project: Project,
   provider: Provider,

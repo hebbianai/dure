@@ -23,57 +23,45 @@ enum RetirementKind {
 }
 
 fn claim(root: &Path, id: &BrowserProfileIdV1) -> Result<LockedFile, BrowserEngineError> {
-    let error = |_| BrowserEngineError::before("browser_profile_storage_unavailable");
     let path = root.join("native-claim.json");
     let expected = RetirementClaim {
         schema_version: 1,
         kind: RetirementKind::StorageRetirement,
         profile_id: id.clone(),
     };
-    let mut staged = tempfile::NamedTempFile::new_in(root).map_err(error)?;
+    let mut staged = stage_file(root).map_err(storage_unavailable)?;
     staged
-        .write_all(
-            &serde_json::to_vec(&expected)
-                .map_err(|_| BrowserEngineError::before("browser_profile_storage_unavailable"))?,
-        )
-        .map_err(error)?;
-    staged.as_file().sync_all().map_err(error)?;
+        .write_all(&serde_json::to_vec(&expected).map_err(storage_unavailable)?)
+        .map_err(storage_unavailable)?;
+    staged.as_file().sync_all().map_err(storage_unavailable)?;
     evidence::lock(staged.as_file(), RETIREMENT_BUSY)?;
     let file = match staged.persist_noclobber(&path) {
         Ok(file) => LockedFile::held(file),
         Err(failure) if failure.error.kind() == std::io::ErrorKind::AlreadyExists => {
             drop(failure);
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(&path)
-                .map_err(error)?;
+            let file = open_without_following(&path, OpenOptions::new().read(true).write(true))
+                .map_err(storage_unavailable)?;
             LockedFile::acquire(file, RETIREMENT_BUSY)?
         }
-        Err(_) => {
-            return Err(BrowserEngineError::before(
-                "browser_profile_storage_unavailable",
-            ));
-        }
+        Err(failure) => return Err(storage_unavailable(failure)),
     };
-    let metadata = file.metadata().map_err(error)?;
-    let current = fs::symlink_metadata(&path).map_err(error)?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-        || !current.is_file()
-        || metadata.dev() != current.dev()
-        || metadata.ino() != current.ino()
+    if !evidence::named_file(&file, &path)
+        .map_err(storage_unavailable)?
+        .owner_only()
     {
         return Err(BrowserEngineError::before(
             "browser_profile_storage_unavailable",
         ));
     }
     let mut reader: &File = &file;
-    reader.seek(SeekFrom::Start(0)).map_err(error)?;
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(storage_unavailable)?;
     let mut bytes = Vec::new();
-    reader.take(4097).read_to_end(&mut bytes).map_err(error)?;
+    reader
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(storage_unavailable)?;
     if bytes.len() > 4096
         || serde_json::from_slice::<RetirementClaim>(&bytes)
             .ok()
@@ -85,9 +73,7 @@ fn claim(root: &Path, id: &BrowserProfileIdV1) -> Result<LockedFile, BrowserEngi
             "browser_profile_exit_unconfirmed",
         ));
     }
-    File::open(root)
-        .and_then(|root| root.sync_all())
-        .map_err(error)?;
+    sync_directory(root).map_err(storage_unavailable)?;
     Ok(file)
 }
 
@@ -96,7 +82,9 @@ fn claim(root: &Path, id: &BrowserProfileIdV1) -> Result<LockedFile, BrowserEngi
 pub fn retire_storage(directory: &Path, id: &BrowserProfileIdV1) -> Result<(), BrowserEngineError> {
     let root = storage_root(directory, id)?;
     let retained = claim(&root, id)?;
-    let error = |_| BrowserEngineError::after("browser_profile_storage_retirement_unconfirmed");
+    fn error(_: impl std::fmt::Debug) -> BrowserEngineError {
+        BrowserEngineError::after("browser_profile_storage_retirement_unconfirmed")
+    }
     for entry in fs::read_dir(&root).map_err(error)? {
         let entry = entry.map_err(error)?;
         if entry.file_name() == "native-claim.json" {
@@ -109,17 +97,8 @@ pub fn retire_storage(directory: &Path, id: &BrowserProfileIdV1) -> Result<(), B
             fs::remove_file(entry.path()).map_err(error)?;
         }
     }
-    let owned = retained.metadata().map_err(error)?;
-    let current = fs::symlink_metadata(root.join("native-claim.json")).map_err(error)?;
-    if !current.is_file() || owned.dev() != current.dev() || owned.ino() != current.ino() {
-        return Err(BrowserEngineError::after(
-            "browser_profile_storage_retirement_unconfirmed",
-        ));
-    }
-    File::open(&root)
-        .and_then(|root| root.sync_all())
-        .map_err(error)?;
-    Ok(())
+    evidence::named_file(&retained, &root.join("native-claim.json")).map_err(error)?;
+    sync_directory(&root).map_err(error)
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 mod input;
 mod inspection;
+mod question_answers;
 
 use crate::local_discovery::{LifetimeLock, SessionDiscovery};
 use crate::local_protocol::{
@@ -377,6 +378,21 @@ impl SessionHost {
         Ok(())
     }
 
+    pub fn observe_managed_shell_launch(
+        &mut self,
+        expected_fence: &SessionFence,
+        provider: crate::local_protocol::AgentProvider,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.observe_managed_shell_launch(provider);
+        Ok(())
+    }
+
     /// How to read what this terminal's program reports of itself; see
     /// `TerminalReplay::read_program_status_with`.
     pub fn read_program_status_with(
@@ -570,9 +586,7 @@ impl SessionHost {
                 expected_fence
                     .ensure_matches(replay.fence())
                     .map_err(|_| SessionHostError::FenceMismatch)?;
-                replay
-                    .apply_agent_state_report_with_identity(report, conversation_identity)
-                    .map_err(SessionHostError::from)
+                Ok(replay.apply_agent_state_report_with_identity(report, conversation_identity)?)
             }
             ProviderEpoch::Exited(completed) => {
                 expected_fence
@@ -1458,6 +1472,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         assert!(matches!(
             host.apply_agent_state_report(&current, report.clone())

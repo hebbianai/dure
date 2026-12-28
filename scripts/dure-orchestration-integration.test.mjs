@@ -1,6 +1,8 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
+import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +33,11 @@ import {
   resumeDurableInbox,
 } from "../cli/lib/orchestration-client.mjs";
 import { requestOrchestrationThroughBackendProfile } from "../cli/lib/orchestration-backend-transport.mjs";
-import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import {
+  address, gatewayEnvironment, localEndpoint, nodeProgram, program, windows,
+} from "./lib/dure-cli-local-backend-fixture.mjs";
+import { BackendTransportError, performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
+import { runRemoteOrchestrationIntegration } from "../cli/lib/orchestration-integration-remote.mjs";
 import {
   parseOrchestrationInvoke,
   runOrchestrationInvokeFromCli,
@@ -57,9 +63,17 @@ afterEach(() => {
 });
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-orchestration-integration-"));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "dure-orch-")));
   roots.push(root);
   return root;
+}
+
+function homeEnvironment(root) {
+  return {
+    HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, ".codex"),
+    DURE_HOME: path.join(root, ".dure"), HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
+    ...(windows && { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: path.join(root, "AppData", "Local") }),
+  };
 }
 
 function currentMcpContextFixture(root) {
@@ -245,9 +259,9 @@ function idleWorkerCliFixture(root, buildId, channel = "test", sourceDigest = un
   const bin = path.dirname(installed.cli);
   const versionRoot = path.dirname(bin);
   fs.cpSync(path.join(path.dirname(CLI), "skills"), path.join(bin, "skills"), { recursive: true });
-  const controlPlaneCommand = process.platform === "win32" ? "dure-control-plane.exe" : "dure-control-plane";
+  const controlPlaneCommand = program("dure-control-plane");
   const executable = path.join(bin, controlPlaneCommand);
-  fs.writeFileSync(executable, "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  fs.writeFileSync(executable, "fixture control plane", { mode: 0o755 });
   const catalogue = spawnSync(process.execPath, [path.join(bin, "lib/orchestration-mcp-server.mjs"), "--catalogue"], {
     env: {}, encoding: "utf8", timeout: 10_000,
   });
@@ -276,6 +290,60 @@ function idleWorkerCliFixture(root, buildId, channel = "test", sourceDigest = un
   return { ...installed, cli: fs.realpathSync(installed.cli), executable: fs.realpathSync(executable) };
 }
 
+function localProfile(root, { generation = "generation-local", capabilities = [] } = {}) {
+  return {
+    id: "local", default: true,
+    transport: { kind: "local", endpoint: localEndpoint(path.join(root, "local.sock")) },
+    auth: { kind: "peer" }, trust: { kind: "local_peer" },
+    expected: {
+      backendId: "dure-local", generation,
+      protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+      capabilities: ["orchestration.invoke", ...capabilities],
+    },
+  };
+}
+
+function backendReply({ backendId, generation, capabilities }, error) {
+  return {
+    schemaVersion: 1,
+    apiVersion: "dure.backend-transport/v1",
+    kind: error ? "dure.backend.error" : "dure.backend.response",
+    backend: { id: backendId, generation, protocol: { major: 1, minor: 0 }, capabilities },
+    ...(error ? { error } : { result: { schemaVersion: 1, status: "ready" } }),
+  };
+}
+
+async function invokeRejectedLocally(root, args, error) {
+  const profile = localProfile(root);
+  fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
+    schemaVersion: 1, kind: "dure.backend_profiles", profiles: [profile],
+  }), { mode: 0o600 });
+  const server = createServer((socket) => {
+    let input = "";
+    socket.setEncoding("utf8").on("data", (chunk) => {
+      input += chunk;
+      if (!input.includes("\n")) return;
+      const reply = backendReply(profile.expected, error);
+      reply.requestId = JSON.parse(input).requestId;
+      reply.backend.observedAtMs = Date.now();
+      socket.end(JSON.stringify(reply));
+    });
+  });
+  server.listen(address(profile));
+  await once(server, "listening");
+  try {
+    if (!windows) fs.chmodSync(address(profile), 0o600);
+    const env = { ...homeEnvironment(root), DURE_HOME: root, ...gatewayEnvironment(root) };
+    // The server shares this event loop with the CLI test.
+    return await new Promise((resolve) => {
+      execFile(process.execPath, args, { cwd: root, env, timeout: 10_000 }, (failure, stdout, stderr) =>
+        resolve({ status: failure?.code ?? 0, stdout, stderr }));
+    });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 function sshWorkerFixture(
   root,
   {
@@ -296,9 +364,9 @@ function sshWorkerFixture(
   fs.mkdirSync(localHome, { recursive: true });
   fs.mkdirSync(remoteHome, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(
-    path.join(bin, "ssh"),
-    `#!/usr/bin/env node
+  const reply = backendReply({ backendId: "dure-remote", generation: observedGeneration, capabilities }, remoteError);
+  // A real SSH delivery feeds the bootstrap to the worker's POSIX shell.
+  if (!windows) nodeProgram(path.join(bin, "ssh"), `
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
 appendFileSync(process.env.DURE_TEST_SSH_LOG, JSON.stringify(process.argv.slice(2)) + "\\n");
@@ -311,20 +379,10 @@ const input = readFileSync(0);
 const source = input.toString("utf8");
 if (source.trimStart().startsWith("{")) {
   const request = JSON.parse(source);
-  process.stdout.write(JSON.stringify({
-    schemaVersion: 1,
-    apiVersion: "dure.backend-transport/v1",
-    kind: ${JSON.stringify(remoteError ? "dure.backend.error" : "dure.backend.response")},
-    requestId: request.requestId,
-    backend: {
-      id: "dure-remote",
-      generation: ${JSON.stringify(observedGeneration)},
-      protocol: { major: 1, minor: 0 },
-      capabilities: ${JSON.stringify(capabilities)},
-      observedAtMs: Date.now(),
-    },
-    ...${JSON.stringify(remoteError ? { error: remoteError } : { result: { schemaVersion: 1, status: "ready" } })},
-  }));
+  const reply = ${JSON.stringify(reply)};
+  reply.requestId = request.requestId;
+  reply.backend.observedAtMs = Date.now();
+  writeFileSync(1, JSON.stringify(reply));
   process.exit(0);
 }
 let bootstrapSource = ${deliveryFileDelta} === 0 ? source : source.replace(
@@ -352,9 +410,7 @@ if (!existsSync(process.env.DURE_TEST_DISCONNECT_MARKER)) {
   process.exit(41);
 }
 process.stdout.write(result.stdout);
-`,
-    { mode: 0o755 },
-  );
+`, {});
   fs.writeFileSync(
     knownHostsFile,
     "worker.example.test ssh-ed25519 fixture\n",
@@ -405,12 +461,13 @@ process.stdout.write(result.stdout);
   );
   return {
     disconnectMarker,
+    reply,
     localHome,
     remoteHome,
     environment: {
       ...process.env,
-      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      HOME: localHome,
+      PATH: windows ? bin : `${bin}${path.delimiter}${process.env.PATH}`,
+      HOME: localHome, USERPROFILE: localHome,
       DURE_HOME: root,
       DURE_APP_CHANNEL: "stable",
       DURE_BACKEND_SSH_REFERENCE_PROFILE: "ssh-worker",
@@ -423,6 +480,45 @@ process.stdout.write(result.stdout);
     remoteLog,
     sshLog,
   };
+}
+
+async function expectRemoteStatusRefusal(root, remote, cliScriptPath, message) {
+  const result = spawnSync(process.execPath, [
+    cliScriptPath, "integration", "status", "--remote", "--backend", "ssh-worker",
+    "--global", "--provider", "codex", "--json",
+  ], { cwd: root, encoding: "utf8", env: remote.environment });
+  expect(result.status).not.toBe(0);
+  if (windows) {
+    expect(result.stderr).toContain("the backend transport reference could not be resolved");
+    expect(fs.existsSync(remote.sshLog)).toBe(false);
+  } else {
+    expect(result.stderr).toContain(message);
+  }
+
+  // Windows refuses SSH material before negotiation. Exercise the same
+  // pre-delivery checks on every OS with a pinned fixture and a ping reply.
+  const exchange = vi.fn();
+  await expect(runRemoteOrchestrationIntegration({
+    action: "status", backend: "ssh-worker", channel: "stable", cliScriptPath, global: true, provider: "codex",
+  }, {
+    environment: remote.environment,
+    resolveSshReferences: () => ({
+      pin: () => ({ knownHostsFile: remote.environment.DURE_BACKEND_KNOWN_HOSTS_FILE, dispose() {} }),
+    }),
+    requestBackend: (profile, request, options) => performBackendProfileRequest(profile, request, {
+      ...options,
+      sshExchange: async (_argv, input) => ({
+        kind: "success",
+        stdout: Buffer.from(JSON.stringify({
+          ...remote.reply,
+          requestId: JSON.parse(input).requestId,
+          backend: { ...remote.reply.backend, observedAtMs: Date.now() },
+        })),
+      }),
+    }),
+    exchange,
+  })).rejects.toThrow(message);
+  expect(exchange).not.toHaveBeenCalled();
 }
 
 describe("immutable generic orchestration integration", () => {
@@ -467,9 +563,7 @@ describe("immutable generic orchestration integration", () => {
       ...(action === "update" ? ["--approve-global-config"] : []), "--json"], {
       cwd: root, encoding: "utf8", timeout: 10_000,
       env: {
-        PATH: process.env.PATH, HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, ".codex"),
-        DURE_HOME: path.join(root, ".dure"), DURE_APP_CHANNEL: "stable",
-        HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
+        PATH: process.env.PATH, ...homeEnvironment(root), DURE_APP_CHANNEL: "stable",
       },
     });
     expect(result.status, result.stderr).toBe(0);
@@ -505,30 +599,43 @@ describe("immutable generic orchestration integration", () => {
     if (layout === "later-start-group") expect(remaining.hooks.SessionStart).toEqual([{ hooks: [userHook] }]);
   });
 
+  function selectBuild(install, build) {
+    const current = path.join(install, "current");
+    const version = path.join("versions", build);
+    fs.rmSync(current, { force: true });
+    if (windows) fs.symlinkSync(path.join(install, version), current, "junction");
+    else fs.symlinkSync(version, current);
+  }
+
   it("names the selected CLI build's Node through the install's current pointer", () => {
-    const install = fs.realpathSync(fixture());
-    const nodeOf = (build) => path.join(install, "versions", build, "bin", "node");
+    const install = fixture();
+    const nodeOf = (build) => path.join(install, "versions", build, "bin", program("node"));
     for (const build of ["0.2.62+previous", "0.2.63+selected"]) {
       fs.mkdirSync(path.dirname(nodeOf(build)), { recursive: true });
       fs.writeFileSync(nodeOf(build), "");
     }
     // Without a current pointer there is no stable name for the build.
     expect(lifecycleRuntimeExecutable(nodeOf("0.2.63+selected"))).toBe(nodeOf("0.2.63+selected"));
-    fs.symlinkSync(path.join("versions", "0.2.63+selected"), path.join(install, "current"));
+    selectBuild(install, "0.2.63+selected");
     expect(lifecycleRuntimeExecutable(nodeOf("0.2.63+selected")))
-      .toBe(path.join(install, "current", "bin", "node"));
+      .toBe(path.join(install, "current", "bin", program("node")));
     // A build the pointer does not select keeps naming itself.
     expect(lifecycleRuntimeExecutable(nodeOf("0.2.62+previous"))).toBe(nodeOf("0.2.62+previous"));
-    const unversioned = path.join(install, "bin", "node");
+    const unversioned = path.join(install, "bin", program("node"));
     expect(lifecycleRuntimeExecutable(unversioned)).toBe(unversioned);
   });
 
   it.each(["codex", "claude"])("keeps the %s lifecycle hook unchanged when the CLI updates to another build", (provider) => {
     const root = fixture();
-    const install = path.join(fs.realpathSync(root), "cli");
+    const install = path.join(root, "cli");
     const node = (build) => {
       const binary = path.join(install, "versions", build, "bin", path.basename(process.execPath));
       fs.mkdirSync(path.dirname(binary), { recursive: true });
+      // A hard link to the running Node can stay locked through cleanup on Windows.
+      if (windows) {
+        fs.copyFileSync(process.execPath, binary);
+        return binary;
+      }
       try {
         fs.linkSync(process.execPath, binary);
       } catch {
@@ -537,22 +644,16 @@ describe("immutable generic orchestration integration", () => {
       }
       return binary;
     };
-    const select = (build) => {
-      fs.rmSync(path.join(install, "current"), { force: true });
-      fs.symlinkSync(path.join("versions", build), path.join(install, "current"));
-    };
     const integrate = (executable) => spawnSync(executable, [CLI, "integration", "update", "--global",
       "--provider", provider, "--approve-global-config", "--json"], {
       cwd: root, encoding: "utf8", timeout: 20_000,
       env: {
-        PATH: process.env.PATH, HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, ".codex"),
-        DURE_HOME: path.join(root, ".dure"), DURE_APP_CHANNEL: "stable",
-        HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
+        PATH: process.env.PATH, ...homeEnvironment(root), DURE_APP_CHANNEL: "stable",
       },
     });
     const previous = node("0.2.62+previous");
     const next = node("0.2.63+next");
-    select("0.2.62+previous");
+    selectBuild(install, "0.2.62+previous");
     const installed = integrate(previous);
     expect(installed.status, installed.stderr).toBe(0);
     const [receipt] = JSON.parse(installed.stdout).receipts;
@@ -563,7 +664,7 @@ describe("immutable generic orchestration integration", () => {
 
     // Codex trusts a hook by its command text. Updating the CLI moves the
     // current pointer; the hook must not change, or Codex asks for review again.
-    select("0.2.63+next");
+    selectBuild(install, "0.2.63+next");
     const updated = integrate(next);
     expect(updated.status, updated.stderr).toBe(0);
     expect(JSON.parse(updated.stdout).receipts[0].status).toBe("current");
@@ -650,7 +751,7 @@ describe("immutable generic orchestration integration", () => {
     ]);
   });
 
-  it.skipIf(process.platform === "win32")("records the project folder an install writes into, with its release, until it is uninstalled", () => {
+  it.skipIf(windows)("records the project folder an install writes into, with its release, until it is uninstalled (Unix folder records)", () => {
     const root = fs.realpathSync(fixture());
     const dureHome = path.join(root, ".dure");
     const workspaceRoot = path.join(root, "project");
@@ -950,8 +1051,8 @@ with open(lock_path, "a+") as lock:
       expect(servers["dure-orchestration"]).toBeDefined();
     });
 
-    it.skipIf(process.platform === "win32").each(["install", "uninstall"])(
-      "waits for the sync's lock during %s and keeps what the sync wrote under it",
+    it.skipIf(windows).each(["install", "uninstall"])(
+      "waits for the sync's lock during %s and keeps what the sync wrote under it (requires fcntl)",
       async (action) => {
         const { configPath, lockPath, options, readServers } = sharedClaudeHome();
         if (action === "uninstall") mutateOrchestrationIntegrations({ ...options, action: "install" });
@@ -967,7 +1068,7 @@ with open(lock_path, "a+") as lock:
       20_000,
     );
 
-    it.skipIf(process.platform === "win32")("fails without touching the config when the sync keeps its lock", async () => {
+    it.skipIf(windows)("fails without touching the config when the sync keeps its lock (requires fcntl)", async () => {
       const { configPath, lockPath, options } = sharedClaudeHome();
       const sync = await holdSyncLock(lockPath, configPath, 3);
       const before = fs.readFileSync(configPath);
@@ -977,6 +1078,79 @@ with open(lock_path, "a+") as lock:
       expect(inspectOrchestrationIntegrations(options)[0].status).toBe("missing");
       expect(await sync.exited).toBe(0);
     }, 20_000);
+
+    // Claude has read its file under its own lock and writes that copy back.
+    const CLAUDE_STAND_IN = `
+const fs = require("node:fs");
+const [file, hold] = process.argv.slice(1);
+fs.mkdirSync(file + ".lock");
+const config = JSON.parse(fs.readFileSync(file, "utf8"));
+console.log("locked");
+setTimeout(() => {
+  config.mcpServers.claudes = { command: "claudes" };
+  fs.writeFileSync(file + ".tmp", JSON.stringify(config));
+  fs.renameSync(file + ".tmp", file);
+  fs.rmdirSync(file + ".lock");
+}, Number(hold));
+`;
+
+    async function holdClaudesLock(configPath, milliseconds) {
+      const holder = spawn(process.execPath, ["-e", CLAUDE_STAND_IN, configPath, String(milliseconds)], {
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const exited = new Promise((resolve) => holder.once("exit", resolve));
+      await new Promise((resolve, reject) => {
+        holder.stdout.once("data", resolve);
+        holder.once("error", reject);
+      });
+      return { exited };
+    }
+
+    it.each(["install", "uninstall"])("waits for Claude's own lock during %s and keeps what Claude wrote", async (action) => {
+      const { configPath, options, readServers } = sharedClaudeHome();
+      if (action === "uninstall") mutateOrchestrationIntegrations({ ...options, action: "install" });
+      const claude = await holdClaudesLock(configPath, 500);
+      mutateOrchestrationIntegrations({ ...options, action });
+      expect(await claude.exited).toBe(0);
+      const servers = readServers();
+      expect(servers.claudes).toEqual({ command: "claudes" });
+      expect(servers.keep).toEqual({ command: "keep" });
+      expect("dure-orchestration" in servers).toBe(action === "install");
+      expect(fs.existsSync(`${configPath}.lock`)).toBe(false);
+    }, 20_000);
+
+    it("installs nothing when Claude keeps its lock, and leaves the lock", () => {
+      const { configPath, options } = sharedClaudeHome();
+      fs.mkdirSync(`${configPath}.lock`);
+      const before = fs.readFileSync(configPath);
+      expect(() => mutateOrchestrationIntegrations({ ...options, action: "install", sharedStateLockTimeoutMs: 200 }))
+        .toThrow(/Claude's settings file is busy/);
+      expect(fs.readFileSync(configPath)).toEqual(before);
+      expect(fs.existsSync(`${configPath}.lock`)).toBe(true);
+      expect(inspectOrchestrationIntegrations(options)[0].status).toBe("missing");
+    });
+
+    it.each(["install", "uninstall"])("puts the config back under Claude's lock when %s fails", (action) => {
+      const { configPath, options } = sharedClaudeHome();
+      if (action === "uninstall") mutateOrchestrationIntegrations({ ...options, action: "install" });
+      const before = fs.readFileSync(configPath);
+      const hookPath = path.join(options.homeDirectory, ".claude", "settings.json");
+      const locked = [];
+      const renameSync = fs.renameSync;
+      const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (to === hookPath) throw new Error("no room");
+        if (to === configPath) locked.push(fs.existsSync(`${configPath}.lock`));
+        return renameSync(from, to);
+      });
+      try {
+        expect(() => mutateOrchestrationIntegrations({ ...options, action })).toThrow("no room");
+      } finally {
+        rename.mockRestore();
+      }
+      expect(locked).toEqual([true, true]);
+      expect(fs.readFileSync(configPath)).toEqual(before);
+      expect(fs.existsSync(`${configPath}.lock`)).toBe(false);
+    });
   });
 
   it("keeps managed Session enrollment identity stable across app and payload clients", () => {
@@ -1022,8 +1196,7 @@ with open(lock_path, "a+") as lock:
       encoding: "utf8",
       env: {
         ...process.env,
-        HOME: root,
-        DURE_HOME: path.join(root, ".dure"),
+        ...homeEnvironment(root),
         DURE_APP_CHANNEL: "test",
       },
     });
@@ -1087,8 +1260,7 @@ with open(lock_path, "a+") as lock:
     const installedCli = idleWorkerCliFixture(root, undefined, "stable");
     const environment = {
       ...process.env,
-      HOME: root,
-      DURE_HOME: path.join(root, ".dure"),
+      ...homeEnvironment(root),
       DURE_APP_CHANNEL: "stable",
     };
     const installed = spawnSync(
@@ -1161,8 +1333,7 @@ with open(lock_path, "a+") as lock:
     const installedCli = idleWorkerCliFixture(root);
     const environment = {
       ...process.env,
-      HOME: root,
-      DURE_HOME: path.join(root, ".dure"),
+      ...homeEnvironment(root),
       DURE_APP_CHANNEL: "test",
     };
     const installed = spawnSync(
@@ -1393,12 +1564,8 @@ with open(lock_path, "a+") as lock:
     for (const receipt of receipts) {
       const environment = {
         PATH: process.env.PATH,
-        HOME: root,
-        USERPROFILE: root,
-        CODEX_HOME: path.join(root, ".codex"),
-        DURE_HOME: path.join(root, ".dure"),
+        ...homeEnvironment(root),
         DURE_APP_CHANNEL: "test",
-        HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
         DURE_ORCHESTRATION_PARTICIPANT: "participant-fixture",
         DURE_ORCHESTRATION_ENDPOINT_REF: "endpoint-fixture",
         DURE_ORCHESTRATION_SESSION_IDENTITY: "session-fixture",
@@ -1588,16 +1755,7 @@ with open(lock_path, "a+") as lock:
   it("routes managed goal tools to the executing backend and preserves an explicit CLI target", async () => {
     const home = fixture();
     const ambientHome = fixture();
-    const local = {
-      id: "local", default: false,
-      transport: { kind: "local", endpoint: { kind: "unix_socket", path: path.join(home, "local.sock") } },
-      auth: { kind: "peer" }, trust: { kind: "local_peer" },
-      expected: {
-        backendId: "dure-local", generation: "generation-local",
-        protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
-        capabilities: ["orchestration.invoke"],
-      },
-    };
+    const local = { ...localProfile(home), default: false };
     const unrelated = { ...local, id: "unrelated", default: true };
     for (const [root, profiles] of [[home, [local, unrelated]], [ambientHome, [unrelated]]]) {
       fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
@@ -1654,29 +1812,7 @@ with open(lock_path, "a+") as lock:
         schemaVersion: 1,
         kind: "dure.backend_profiles",
         profiles: [
-          {
-            id: "local",
-            default: true,
-            transport: {
-              kind: "local",
-              endpoint: {
-                kind: "unix_socket",
-                path: path.join(root, "control-plane.sock"),
-              },
-            },
-            auth: { kind: "peer" },
-            trust: { kind: "local_peer" },
-            expected: {
-              backendId: "dure-local",
-              generation: "local-generation-1",
-              protocol: {
-                minimum: { major: 1, minor: 0 },
-                maximum: { major: 1, minor: 0 },
-              },
-              capabilities: ["orchestration.invoke"],
-            },
-            deadlineMs: 1_000,
-          },
+          { ...localProfile(root, { generation: "local-generation-1" }), deadlineMs: 1_000 },
           {
             id: "ssh-worker",
             default: false,
@@ -1753,16 +1889,9 @@ with open(lock_path, "a+") as lock:
   it("sends an orchestration request again while the backend refuses it at admission, and nothing else (#3152)", async () => {
     const root = fixture();
     fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
-      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
-        id: "local", default: true,
-        transport: { kind: "local", endpoint: { kind: "unix_socket", path: path.join(root, "control-plane.sock") } },
-        auth: { kind: "peer" }, trust: { kind: "local_peer" },
-        expected: {
-          backendId: "dure-local", generation: "local-generation-1",
-          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
-          capabilities: ["orchestration.invoke"],
-        },
-      }],
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [
+        localProfile(root, { generation: "local-generation-1" }),
+      ],
     }), { mode: 0o600 });
     const semantic = createOrchestrationRequest({
       method: "events.read",
@@ -1886,23 +2015,26 @@ with open(lock_path, "a+") as lock:
     ]);
   });
 
-  it("prints sanitized backend rejection reasons from the real orchestration CLI", () => {
+  it.each(windows ? ["local"] : ["local", "ssh-worker"])("prints sanitized backend rejection reasons from the real orchestration CLI over %s", async (backend) => {
     const root = fixture();
-    const remote = sshWorkerFixture(root, {
-      remoteError: {
-        code: "orchestration_state_conflict",
-        message: "private backend diagnostic must not escape",
-        details: {
-          reasonCode: "dispatch_completed",
-          disposition: "terminal",
-          credential: "private-credential-fixture",
-        },
+    const remoteError = {
+      code: "orchestration_state_conflict",
+      message: "private backend diagnostic must not escape",
+      details: {
+        reasonCode: "dispatch_completed",
+        disposition: "terminal",
+        credential: "private-credential-fixture",
       },
-    });
-    const result = spawnSync(process.execPath, [
+    };
+    const args = [
       CLI, "orchestration", "invoke", "interaction.message.open.exact-session", "{}",
-      "--backend", "ssh-worker", "--json",
-    ], { cwd: root, encoding: "utf8", env: remote.environment });
+      "--backend", backend, "--json",
+    ];
+    const result = backend === "local"
+      ? await invokeRejectedLocally(root, args, remoteError)
+      : spawnSync(process.execPath, args, {
+          cwd: root, encoding: "utf8", env: sshWorkerFixture(root, { remoteError }).environment,
+        });
     expect(result.status).toBe(2);
     expect(JSON.parse(result.stderr).error).toEqual({
       code: "backend_transport_remote_error",
@@ -1985,7 +2117,7 @@ with open(lock_path, "a+") as lock:
     }
   });
 
-  it.each([-1, 1])("rejects a delivery file-count mismatch before installing: %s", (deliveryFileDelta) => {
+  it.skipIf(windows).each([-1, 1])("rejects a delivery file-count mismatch before installing: %s (requires an SSH worker's POSIX shell)", (deliveryFileDelta) => {
     const root = fixture();
     const remote = sshWorkerFixture(root, { deliveryFileDelta });
     const installed = idleWorkerCliFixture(root);
@@ -1997,7 +2129,7 @@ with open(lock_path, "a+") as lock:
     expect(fs.existsSync(path.join(remote.remoteHome, ".codex", "dure", "orchestration"))).toBe(false);
   });
 
-  it.each([-1, 1])("rejects a delivery content-size mismatch before installing: %s", (deliveryContentDelta) => {
+  it.skipIf(windows).each([-1, 1])("rejects a delivery content-size mismatch before installing: %s (requires an SSH worker's POSIX shell)", (deliveryContentDelta) => {
     const root = fixture();
     const remote = sshWorkerFixture(root, { deliveryContentDelta });
     const installed = idleWorkerCliFixture(root);
@@ -2009,7 +2141,7 @@ with open(lock_path, "a+") as lock:
     expect(fs.existsSync(path.join(remote.remoteHome, ".codex", "dure", "orchestration"))).toBe(false);
   });
 
-  it("refuses an oversized decoded archive before delivering it to an SSH worker", () => {
+  it("refuses an oversized decoded archive before delivering it to an SSH worker", async () => {
     const root = fixture();
     const remote = sshWorkerFixture(root);
     const installed = idleWorkerCliFixture(root);
@@ -2020,16 +2152,12 @@ with open(lock_path, "a+") as lock:
     metadata.bundle.orchestration = orchestrationPayloadIdentity(installed.cli);
     metadata.bundle.artifactDigest = artifactDigest(versionRoot);
     fs.writeFileSync(metadataPath, JSON.stringify(metadata));
-    const result = spawnSync(process.execPath, [installed.cli, "integration", "status", "--remote", "--backend", "ssh-worker", "--global", "--provider", "codex", "--json"], {
-      cwd: root, encoding: "utf8", env: remote.environment,
-    });
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("the SSH worker integration request is invalid");
+    await expectRemoteStatusRefusal(root, remote, installed.cli, "the SSH worker integration request is invalid");
     expect(fs.existsSync(remote.remoteLog)).toBe(false);
     expect(fs.existsSync(path.join(remote.remoteHome, ".codex"))).toBe(false);
   });
 
-  it("retries an authenticated SSH worker install after losing the applied receipt", () => {
+  it.skipIf(windows)("retries an authenticated SSH worker install after losing the applied receipt (requires an SSH worker's POSIX shell)", () => {
     const root = fixture();
     const remote = sshWorkerFixture(root);
     const installedCli = idleWorkerCliFixture(root);
@@ -2206,29 +2334,12 @@ with open(lock_path, "a+") as lock:
     expect(fs.existsSync(path.join(remote.remoteHome, ".codex"))).toBe(false);
   });
 
-  it("rejects a stale SSH worker generation before staging the payload", () => {
+  it("rejects a stale SSH worker generation before staging the payload", async () => {
     const root = fixture();
     const remote = sshWorkerFixture(root, {
       observedGeneration: "remote-generation-2",
     });
-    const result = spawnSync(
-      process.execPath,
-      [
-        CLI,
-        "integration",
-        "status",
-        "--remote",
-        "--backend",
-        "ssh-worker",
-        "--global",
-        "--provider",
-        "codex",
-        "--json",
-      ],
-      { cwd: root, encoding: "utf8", env: remote.environment },
-    );
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain(
+    await expectRemoteStatusRefusal(root, remote, CLI,
       "the backend this profile pins was replaced on its host. Run `dure backend repin ssh-worker`",
     );
     expect(fs.existsSync(remote.remoteLog)).toBe(false);
@@ -2258,7 +2369,7 @@ with open(lock_path, "a+") as lock:
     return JSON.parse(result.stdout).receipts[0];
   }
 
-  it.each(["codex", "claude"])("reads the %s integration a server's own build of the same release installed as current (#3093)", (provider) => {
+  it.skipIf(windows).each(["codex", "claude"])("reads the %s integration a server's own build of the same release installed as current (#3093) (requires an SSH worker's POSIX shell)", (provider) => {
     const root = fixture();
     const remote = sshWorkerFixture(root);
     const server = idleWorkerCliFixture(root, "0.1.4+linux-build", "stable", "c".repeat(64));
@@ -2277,7 +2388,7 @@ with open(lock_path, "a+") as lock:
     });
   });
 
-  it("still reads a server's own install of an older payload as outdated", () => {
+  it.skipIf(windows)("still reads a server's own install of an older payload as outdated (requires an SSH worker's POSIX shell)", () => {
     const root = fixture();
     const remote = sshWorkerFixture(root);
     const server = idleWorkerCliFixture(root, "0.1.3+linux-build", "stable", "c".repeat(64));
@@ -2895,7 +3006,7 @@ with open(lock_path, "a+") as lock:
     ], {
       cwd: root, encoding: "utf8",
       env: {
-        PATH: process.env.PATH, HOME: path.join(root, "home"),
+        PATH: process.env.PATH, ...homeEnvironment(path.join(root, "home")),
         DURE_HOME: path.join(root, "dure-home"), HMUX_DISCOVERY_ROOT: path.join(root, "hmux-discovery"),
       },
     });
@@ -2977,16 +3088,7 @@ with open(lock_path, "a+") as lock:
     const root = fixture();
     const { environment, context, receiptPath } = currentMcpContextFixture(root);
     const writeProfile = (capabilities) => fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
-      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
-        id: "local", default: true,
-        transport: { kind: "local", endpoint: { kind: "unix_socket", path: path.join(root, "local.sock") } },
-        auth: { kind: "peer" }, trust: { kind: "local_peer" },
-        expected: {
-          backendId: "dure-local", generation: "generation-local",
-          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
-          capabilities: ["orchestration.invoke", ...capabilities],
-        },
-      }],
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [localProfile(root, { capabilities })],
     }), { mode: 0o600 });
     const sent = [];
     const request = (endpoint, semantic, options) => requestOrchestrationThroughBackendProfile(endpoint, semantic, {
@@ -3116,7 +3218,7 @@ with open(lock_path, "a+") as lock:
     ], {
       cwd: root, encoding: "utf8",
       env: {
-        PATH: process.env.PATH, HOME: path.join(root, "home"),
+        PATH: process.env.PATH, ...homeEnvironment(path.join(root, "home")),
         DURE_HOME: path.join(root, "dure-home"), HMUX_DISCOVERY_ROOT: path.join(root, "hmux-discovery"),
       },
     });
@@ -3134,11 +3236,11 @@ with open(lock_path, "a+") as lock:
     const root = fixture();
     const { receiptPath, environment, context } = currentMcpContextFixture(root);
     const probe = path.join(root, "beads-called");
-    fs.writeFileSync(
-      path.join(root, "bd"),
-      '#!/bin/sh\nprintf called > "$BEADS_TEST_PROBE"\nprintf "[]"\n',
-      { mode: 0o755 },
-    );
+    nodeProgram(path.join(root, program("bd")), `
+      require("node:fs").writeFileSync(process.env.BEADS_TEST_PROBE, "called");
+      require("node:fs").writeFileSync(1, "[]\\n");
+      process.exit(0);
+    `, environment);
     const methods = [];
     // Permit the old successor path so an implicit tracker query is observed
     // at the process boundary instead of being masked by a transport rejection.
@@ -3161,6 +3263,7 @@ with open(lock_path, "a+") as lock:
       return { apiVersion: "dure.orchestration/v1", method: operation.method, receipt };
     };
     vi.stubEnv("PATH", `${root}${path.delimiter}${process.env.PATH ?? ""}`);
+    if (windows) vi.stubEnv("NODE_OPTIONS", environment.NODE_OPTIONS);
     vi.stubEnv("BEADS_TEST_PROBE", probe);
     try {
       const result = await handleMcpRequest(
@@ -4586,7 +4689,7 @@ describe.each(["antigravity", "cursor"])("the %s integration a Dure launch deliv
 
   it("is printed by dure integration launch for the provider's launcher, and only for such a provider", () => {
     const root = fixture();
-    const env = { ...process.env, DURE_APP_CHANNEL: "dev-agy", DURE_HOME: root, HOME: root };
+    const env = { ...process.env, ...homeEnvironment(root), DURE_APP_CHANNEL: "dev-agy", DURE_HOME: root };
     const launched = spawnSync(process.execPath, [CLI, "integration", "launch", "--provider", provider],
       { cwd: root, encoding: "utf8", env });
     expect(launched.status, launched.stderr).toBe(0);
@@ -4629,10 +4732,10 @@ describe.each(["antigravity", "cursor"])("the %s integration a Dure launch deliv
 
     // The command itself reads that receipt; outside a managed Session it opens nothing.
     const outside = spawnSync(launch.lifecycle.command, launch.lifecycle.args,
-      { encoding: "utf8", env: { HOME: fixture(), DURE_HOME: fixture() } });
+      { encoding: "utf8", env: homeEnvironment(fixture()) });
     expect([outside.status, outside.stdout]).toEqual([0, "{}\n"]);
     const damaged = spawnSync(launch.lifecycle.command, [...launch.lifecycle.args.slice(0, -1), "{}"],
-      { encoding: "utf8", env: { HOME: fixture(), DURE_HOME: fixture() } });
+      { encoding: "utf8", env: homeEnvironment(fixture()) });
     expect(damaged.status).not.toBe(0);
     expect(damaged.stderr).toContain("orchestration integration receipt is invalid");
   });

@@ -221,6 +221,7 @@ fn query(
         assert_eq!(
             hello.request,
             hello::HubRequest::Attach {
+                attach_outcome: false,
                 writable: false,
                 box_id: selected_box
             }

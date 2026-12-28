@@ -22,6 +22,7 @@ fn a_command_keeps_its_shape() {
         client_id: ClientId::new("c-1").expect("valid"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let document = json!({
@@ -129,6 +130,7 @@ fn a_field_a_newer_peer_adds_is_ignored_and_one_it_omits_takes_its_default() {
             client_id: ClientId::new("c-1").expect("valid"),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         }
     );
@@ -650,6 +652,7 @@ fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
         client_id: ClientId::new("c-1").expect("valid"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let document = json!({
@@ -872,6 +875,7 @@ fn a_search_keeps_its_shape() {
     };
     let search = Query::Search {
         text: "plan".to_string(),
+        kinds: Vec::new(),
         conversation: Some(conversation("general")),
         before: Some(cursor),
         limit: 20,
@@ -892,11 +896,16 @@ fn a_search_keeps_its_shape() {
             .expect("decodes"),
         Query::Search {
             text: "plan".to_string(),
+            kinds: Vec::new(),
             conversation: None,
             before: None,
             limit: 20,
         }
     );
+    // In direct conversations alone.
+    let direct = json!({"read": "search", "text": "plan", "kinds": ["dm"], "limit": 20});
+    let asked: Query = serde_json::from_value(direct.clone()).expect("decodes");
+    assert_eq!(serde_json::to_value(&asked).expect("encodes"), direct);
 }
 
 #[test]

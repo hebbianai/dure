@@ -47,17 +47,21 @@
 //! once.
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentNoticeV1, AgentQueuedInputRouteV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
+    AgentTurnEffectStateV1, AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
 
+use super::super::Admission;
 use super::Stalled;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_conversation_api::AgentConversationApiErrorV1;
+use crate::agent_conversation_outcome::lost_turn;
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, input_intent};
 use crate::agent_runtime_transition_apply::newest_step;
 use crate::{ServiceState, now_ms};
 
@@ -66,6 +70,11 @@ use crate::{ServiceState, now_ms};
 const TAIL_ROWS: usize = 64;
 /// How long after its cut a turn is told of.
 const TOLD_WITHIN_MS: i64 = 60 * 60 * 1000;
+/// How long after a lost cloud turn Dure asks for its answer.
+const ASKED_WITHIN_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// How soon the loop looks whether the last try came to anything.
+const LAST_TRY_RECHECK_MS: i64 = 60 * 1000;
 /// The last step's line, in characters.
 const STEP_CHARS: usize = 200;
 /// What the input that tells a cut turn starts with, its turn's ID too.
@@ -127,7 +136,10 @@ pub(super) async fn tell(
     let Some(cut) = cut_to_tell(&state.store, binding, now).await? else {
         return Ok(false);
     };
+    // Given with the messages of the turn, it shows as those.
+    let plain = cut.input_id.clone();
     let (input_id, markdown) = cut.input();
+    let chat_notice = (input_id == plain).then(AgentNoticeV1::cut_turn);
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -140,13 +152,96 @@ pub(super) async fn tell(
                 markdown,
                 from: None,
                 hearing: Hearing::NextStep,
-                chat_notice: None,
+                chat_notice,
             },
         )
         .await
         .map_err(|_| Stalled::owed("agent_cut_turn_tell_failed"))?;
     Ok(true)
 }
+
+/// Asks a cloud thread for the answer of a turn whose client ended while the
+/// cloud worked on: Dure restarted, or the connection was lost (#4436). The
+/// Codex CLI reads a thread's answer only by continuing the thread, and the
+/// cloud refuses that while the turn still runs, so the question waits in the
+/// conversation's queue, which tries until the thread is free, ahead of the
+/// messages that were sent behind the lost turn. It goes there also while no
+/// provider runs: the queue starts one, and shows what holds it. A question
+/// that still waits a day after the loss gets one last try, for the computer
+/// can have slept that day. When that is refused, or no provider can run, it
+/// is withdrawn, which reports the loss. `Some` is when to look again.
+pub(crate) async fn ask_for_lost_answer(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    now_ms: i64,
+) -> Result<Option<i64>, Stalled> {
+    let failed = || Stalled::owed("agent_cloud_answer_ask_failed");
+    let store = &state.store;
+    if binding.provider_id.as_str() != "codex"
+        // A closed conversation takes no input.
+        || matches!(
+            state.agent_conversation_runtimes.resolve(binding),
+            Err(AgentConversationApiErrorV1::NotFound)
+        )
+        || !store
+            .agent_runs_in_cloud(&binding.agent_id)
+            .await
+            .map_err(|_| failed())?
+    {
+        return Ok(None);
+    }
+    let Some(page) = tail_between_turns(store, binding, TAIL_ROWS).await? else {
+        return Ok(None);
+    };
+    let Some(lost) = lost_turn(binding, &page.rows).filter(|lost| lost.awaits_answer) else {
+        return Ok(None);
+    };
+    let until = lost.exit.created_at_ms.saturating_add(ASKED_WITHIN_MS);
+    if let Some(question) = lost.question {
+        if now_ms < until {
+            return Ok(Some(until));
+        }
+        let tried = match state.agent_conversation_runtimes.resolve(binding) {
+            Ok(provider) => provider
+                .admission(None)
+                .is_none_or(Admission::refused_last_try),
+            Err(_) => state.stable_runtime_requests.left_without_provider(binding),
+        };
+        if !tried {
+            return Ok(Some(now_ms.saturating_add(LAST_TRY_RECHECK_MS)));
+        }
+        let request = AgentCancelQueuedTurnV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            client_message_id: question.clone(),
+            notice_revision: None,
+        };
+        let withdrawn = state.agent_conversations.cancel_queued(&request).await;
+        return withdrawn.map(|()| None).map_err(|_| failed());
+    }
+    let id = format!(
+        "{CODEX_CLOUD_ANSWER_INPUT_PREFIX}{}",
+        lost.exit.item_id.as_str()
+    );
+    let intent = input_intent(binding, id, MISSED_ANSWER.into()).map_err(|_| failed())?;
+    state
+        .agent_conversations
+        .service()
+        .enqueue_turn(
+            &intent,
+            None,
+            AgentQueuedInputRouteV1::First(&AgentNoticeV1::lost_answer()),
+        )
+        .await
+        .map_err(|_| failed())?;
+    Ok(Some(until))
+}
+
+/// What the agent is asked after Dure missed its answer.
+const MISSED_ANSWER: &str = "Dure lost its connection to your last turn, so your answer did not \
+    arrive here. Repeat your final answer of that turn word for word, with the line that names \
+    your pushed commit if it had one. Do no new work. If that turn did not finish, say briefly \
+    what is done and what is left.";
 
 /// The turn of `binding`'s conversation that its runtime's recovery cut off
 /// and that is still to be told of as of `now_ms`, when there is one.
@@ -192,18 +287,12 @@ pub(crate) async fn cut_to_tell(
     // person or the agent chose, which this never undoes. Only a turn its
     // recovery cut is told of.
     let (transitions, partial) = store
-        .recent_agent_runtime_transitions()
+        .recent_agent_runtime_transition_times()
         .await
         .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
     let transitions: Vec<_> = transitions
         .iter()
-        .map(|record| {
-            (
-                &record.intent.source.agent_id,
-                record.created_at_ms,
-                record.updated_at_ms,
-            )
-        })
+        .map(|(agent, admitted, moved)| (agent, *admitted, *moved))
         .collect();
     Ok((!transitioned(&transitions, partial, &binding.agent_id, cut.since_ms)).then_some(cut))
 }
@@ -211,6 +300,16 @@ pub(crate) async fn cut_to_tell(
 /// The newest `limit` rows of the conversation, while no turn runs and
 /// nothing waits in its queue.
 async fn tail(
+    store: &SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+    limit: usize,
+) -> Result<Option<Box<AgentTimelinePageV1>>, Stalled> {
+    let page = tail_between_turns(store, binding, limit).await?;
+    Ok(page.filter(|page| page.queued_inputs.inputs.is_empty()))
+}
+
+/// The newest `limit` rows of the conversation, while no turn runs.
+async fn tail_between_turns(
     store: &SqliteDomainStore,
     binding: &AgentInteractionBindingV1,
     limit: usize,
@@ -226,11 +325,7 @@ async fn tail(
         .await
         .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
     Ok(match read {
-        AgentTimelineReadV1::Page { page }
-            if page.active_turn.is_none() && page.queued_inputs.inputs.is_empty() =>
-        {
-            Some(page)
-        }
+        AgentTimelineReadV1::Page { page } if page.active_turn.is_none() => Some(page),
         _ => None,
     })
 }
@@ -450,7 +545,7 @@ fn turn_boundary(body: &AgentTimelineItemBodyV1) -> bool {
 fn text(step: Option<&(&'static str, String)>) -> String {
     let mut text = String::from(
         "Your last turn was cut off before it finished: Dure restarted this conversation's \
-         runtime, and commands that turn started have ended. Check what already happened \
+         runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
          before you repeat a step that changes something.",
     );
     if let Some((status, summary)) = step {
@@ -624,14 +719,14 @@ mod tests {
         assert_eq!(
             text(cut.step.as_ref()),
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Its last step: Bash: cargo test \
              --workspace (no result). Continue where you left off."
         );
         assert_eq!(
             text(None),
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         );
     }

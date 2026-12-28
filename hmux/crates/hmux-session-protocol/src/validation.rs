@@ -398,11 +398,10 @@ fn validate_body(
             )?;
             validate_managed_provider_stop_receipt(frame)
         }
-        FrameBody::ManagedAuthorizationGrantRequest(frame) => bounded_text(
+        FrameBody::ManagedAuthorizationGrantRequest(frame) => request_id(
             "managed_authorization_grant_request.request_id",
             &frame.request_id,
-            limits.max_identifier_bytes,
-            false,
+            limits,
         ),
         FrameBody::ManagedAuthorizationGrantReceipt(frame) => {
             bounded_text(
@@ -420,11 +419,10 @@ fn validate_body(
         }
         FrameBody::AgentStateReport(frame) => validate_agent_state_report(frame, limits),
         FrameBody::AgentStateReportReceipt(frame) => {
-            bounded_text(
+            request_id(
                 "agent_state_report_receipt.request_id",
                 &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
+                limits,
             )?;
             if let Some(projection) = &frame.provider_conversation_identity {
                 validate_provider_conversation_identity_projection(
@@ -436,33 +434,29 @@ fn validate_body(
             }
             Ok(())
         }
-        FrameBody::ControlRequest(frame) => bounded_text(
-            "control_request.request_id",
+        FrameBody::AgentQuestionWait(frame) => {
+            request_id("agent_question_wait.request_id", &frame.request_id, limits)
+        }
+        FrameBody::AgentQuestionWaitResult(frame) => request_id(
+            "agent_question_wait_result.request_id",
             &frame.request_id,
-            limits.max_identifier_bytes,
-            false,
+            limits,
         ),
-        FrameBody::ControlRelease(frame) => bounded_text(
-            "control_release.request_id",
-            &frame.request_id,
-            limits.max_identifier_bytes,
-            false,
-        ),
+        FrameBody::ControlRequest(frame) => {
+            request_id("control_request.request_id", &frame.request_id, limits)
+        }
+        FrameBody::ControlRelease(frame) => {
+            request_id("control_release.request_id", &frame.request_id, limits)
+        }
         FrameBody::ControlReceipt(frame) => {
-            bounded_text(
-                "control_receipt.request_id",
-                &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
-            )?;
+            request_id("control_receipt.request_id", &frame.request_id, limits)?;
             validate_control_receipt(frame)
         }
         FrameBody::SessionRetirementRequest(frame) => {
-            bounded_text(
+            request_id(
                 "session_retirement_request.request_id",
                 &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
+                limits,
             )?;
             validate_fence(&frame.expected_fence, limits)?;
             if let super::SessionRetirementAction::Configure {
@@ -476,11 +470,10 @@ fn validate_body(
             Ok(())
         }
         FrameBody::SessionRetirementReceipt(frame) => {
-            bounded_text(
+            request_id(
                 "session_retirement_receipt.request_id",
                 &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
+                limits,
             )?;
             if frame.policy.is_some_and(|policy| !policy.is_valid()) {
                 return Err(out_of_range("session_retirement_receipt.policy"));
@@ -647,6 +640,11 @@ fn validate_agent_runtime_state_projection(
             false,
         )?,
     }
+    if projection.compacting_since_unix_ms.is_some()
+        && projection.lifecycle != AgentRuntimeLifecycle::Running
+    {
+        return Err(inconsistent("agent_runtime_state.compacting_since_unix_ms"));
+    }
     if projection.attention_since_unix_ms.is_some() && projection.attention_id.is_none() {
         return Err(inconsistent("agent_runtime_state.attention_since_unix_ms"));
     }
@@ -743,6 +741,17 @@ fn validate_agent_state_report(
         AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentRuntimeActivity, AgentRuntimeAttention,
     };
 
+    if frame.compaction.is_some()
+        && (frame.compaction == Some(super::AgentCompaction::Pending)
+            && frame.activity != AgentRuntimeActivity::Waiting
+            || frame.turn_completed
+            || frame.identity_only
+            || frame.background_work
+            || frame.attention != AgentRuntimeAttention::None
+            || frame.resolved_startup_gate.is_some())
+    {
+        return Err(inconsistent("agent_state_report.compaction"));
+    }
     if frame.progress.as_ref().is_some_and(|p| !p.is_valid())
         || (frame.identity_only && frame.progress.is_some())
     {
@@ -892,7 +901,6 @@ fn validate_agent_state_report(
             if !safe_opaque_identity(previous)
                 || previous == &identity.conversation_id
                 || identity.expected_fence.is_none()
-                || frame.causality.is_none()
                 || frame.identity_only
             {
                 return Err(inconsistent("agent_state_report.conversation_continuation"));
@@ -1242,6 +1250,14 @@ pub(crate) fn validate_process_proof(
         limits.max_identifier_bytes,
         false,
     )
+}
+
+fn request_id(
+    field: &'static str,
+    value: &str,
+    limits: &FrameLimits,
+) -> Result<(), FrameValidationError> {
+    bounded_text(field, value, limits.max_identifier_bytes, false)
 }
 
 pub(crate) fn bounded_text(
@@ -2023,6 +2039,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2039,6 +2056,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let sender = |agent_id: Option<&str>, label: Option<&str>, messages| HeldMessageSender {
             agent_id: agent_id.map(str::to_owned),
@@ -2126,6 +2144,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2142,6 +2161,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let draft = |revision: u64, preview: String| HeldDraftProjection { revision, preview };
         let longest = format!("{}…", "x".repeat(MAX_HELD_DRAFT_PREVIEW_CHARS));
@@ -2220,6 +2240,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::ApprovalRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2230,9 +2251,29 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let state = frame(FrameBody::AgentRuntimeState(valid.clone()));
         assert!(state.validate(&FrameLimits::default()).is_ok());
+        // A later Host may keep the display clock beside attention or background work.
+        let codec = FrameCodec::new(FrameLimits::default());
+        let compacting = AgentRuntimeStateProjection {
+            compacting_since_unix_ms: Some(42),
+            ..valid.clone()
+        };
+        for projection in [
+            compacting.clone(),
+            AgentRuntimeStateProjection {
+                activity: AgentRuntimeActivity::Working,
+                attention: AgentRuntimeAttention::None,
+                attention_id: None,
+                background_work: true,
+                ..compacting.clone()
+            },
+        ] {
+            let wire = frame(FrameBody::AgentRuntimeState(projection));
+            assert_eq!(codec.decode(&codec.encode(&wire).unwrap()).unwrap(), wire);
+        }
         let held = AgentRuntimeStateProjection {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 3,
@@ -2271,6 +2312,15 @@ mod tests {
         );
 
         for (projection, field) in [
+            (
+                AgentRuntimeStateProjection {
+                    lifecycle: AgentRuntimeLifecycle::Exited,
+                    attention: AgentRuntimeAttention::None,
+                    attention_id: None,
+                    ..compacting
+                },
+                "agent_runtime_state.compacting_since_unix_ms",
+            ),
             (
                 AgentRuntimeStateProjection {
                     attention: AgentRuntimeAttention::InputRequired,
@@ -2402,6 +2452,7 @@ mod tests {
                 activity: AgentRuntimeActivity::Waiting,
                 attention: AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
+                compacting_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 1,
@@ -2412,6 +2463,7 @@ mod tests {
                 turn_failure: None,
                 startup_gate: None,
                 input_reason: None,
+                fresh_prompt: None,
             }),
             provider_conversation_identity: None,
             process_load: None,
@@ -2465,7 +2517,7 @@ mod tests {
     }
 
     #[test]
-    fn conversation_continuations_require_causality_and_an_exact_fence() {
+    fn conversation_continuations_require_an_exact_fence() {
         let report = crate::AgentStateReport {
             approval_request: None,
             question_request: None,
@@ -2493,22 +2545,28 @@ mod tests {
             }),
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
         assert_eq!(codec.decode(&codec.encode(&wire).unwrap()).unwrap(), wire);
-        for invalid in 0..4 {
+        // agy's hooks carry no order.
+        let mut unordered = report.clone();
+        unordered.causality = None;
+        frame(FrameBody::AgentStateReport(unordered))
+            .validate(&FrameLimits::default())
+            .unwrap();
+        for invalid in 0..3 {
             let mut changed = report.clone();
             match invalid {
-                0 => changed.causality = None,
-                1 => {
+                0 => {
                     changed
                         .conversation_identity
                         .as_mut()
                         .unwrap()
                         .expected_fence = None
                 }
-                2 => {
+                1 => {
                     changed
                         .conversation_identity
                         .as_mut()
@@ -2552,6 +2610,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2612,6 +2671,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2622,6 +2682,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(busy.clone()))
@@ -2725,6 +2786,7 @@ mod tests {
             startup_gate: Some(AgentStartupGate::Login),
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2782,9 +2844,7 @@ mod tests {
                 multi_select: false,
                 other_answer: true,
             }],
-            dialog: None,
-            drawing: None,
-            dialog_name: None,
+            ..Default::default()
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
@@ -2806,6 +2866,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2852,6 +2913,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2864,6 +2926,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(projection.clone()))
@@ -2923,6 +2986,7 @@ mod tests {
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2999,6 +3063,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::Error,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3009,6 +3074,7 @@ mod tests {
             turn_failure: Some(AgentTurnFailure::UsageLimit),
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(failed.clone()))
@@ -3099,6 +3165,7 @@ mod tests {
             question_request: None,
             turn_failure: None,
             resolved_startup_gate: Some(AgentStartupGate::Login),
+            compaction: None,
         };
         assert!(
             frame(FrameBody::AgentStateReport(resolved.clone()))
@@ -3142,6 +3209,7 @@ mod tests {
         );
         let plain = AgentStateReport {
             resolved_startup_gate: None,
+            compaction: None,
             ..resolved
         };
         assert!(
@@ -3167,6 +3235,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-3".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 4,
@@ -3177,6 +3246,7 @@ mod tests {
             turn_failure: None,
             input_reason: None,
             startup_gate: Some(AgentStartupGate::Login),
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(signed_out.clone()))
@@ -3285,6 +3355,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3295,6 +3366,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: Some(AgentInputReason::TerminalDialog),
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(dialog.clone()))
@@ -3362,6 +3434,124 @@ mod tests {
         }
     }
 
+    fn state_with_fresh_prompt(fresh_prompt: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "terminal_epoch": "terminal-1",
+            "revision": "2",
+            "observed_through_output_seq": "4",
+            "lifecycle": "exited",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "process_lifecycle",
+            "fresh_prompt": fresh_prompt,
+        })
+    }
+
+    #[test]
+    fn a_fresh_prompt_reads_the_same_in_every_state_and_is_left_out_when_absent() {
+        use crate::{FreshPromptLetGoReason, FreshPromptProjection};
+
+        for (projection, wire) in [
+            (
+                FreshPromptProjection::HELD,
+                serde_json::json!({"state": "held"}),
+            ),
+            (
+                FreshPromptProjection::WRITTEN,
+                serde_json::json!({"state": "written"}),
+            ),
+            (
+                FreshPromptProjection::let_go(FreshPromptLetGoReason::PersonPrompt),
+                serde_json::json!({"state": "let_go", "reason": "person_prompt"}),
+            ),
+            (
+                FreshPromptProjection::let_go(FreshPromptLetGoReason::AgentExited),
+                serde_json::json!({"state": "let_go", "reason": "agent_exited"}),
+            ),
+            (
+                FreshPromptProjection::let_go(FreshPromptLetGoReason::WriteFailed),
+                serde_json::json!({"state": "let_go", "reason": "write_failed"}),
+            ),
+        ] {
+            let state: AgentRuntimeStateProjection =
+                serde_json::from_value(state_with_fresh_prompt(wire.clone())).unwrap();
+            assert_eq!(state.fresh_prompt, Some(projection));
+            assert_eq!(serde_json::to_value(&state).unwrap()["fresh_prompt"], wire);
+            assert_eq!(
+                state.fresh_prompt.unwrap().let_go_reason(),
+                projection.reason
+            );
+            assert!(
+                frame(FrameBody::AgentRuntimeState(state))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
+        }
+
+        // An older Host never sends it, and its frame reads as before.
+        let mut older = state_with_fresh_prompt(serde_json::Value::Null);
+        older.as_object_mut().unwrap().remove("fresh_prompt");
+        let older: AgentRuntimeStateProjection = serde_json::from_value(older).unwrap();
+        assert_eq!(older.fresh_prompt, None);
+        assert!(
+            serde_json::to_value(&older)
+                .unwrap()
+                .get("fresh_prompt")
+                .is_none()
+        );
+    }
+
+    /// What a newer Host says in words this build does not know is "not
+    /// known": the frame stays valid, and no reason is made up.
+    #[test]
+    fn an_unknown_fresh_prompt_state_or_reason_reads_as_not_known() {
+        for (wire, state) in [
+            (
+                serde_json::json!({"state": "parked", "reason": "person_prompt"}),
+                crate::FreshPromptState::Unknown,
+            ),
+            (
+                serde_json::json!({"state": "let_go", "reason": "sun_spot"}),
+                crate::FreshPromptState::LetGo,
+            ),
+            (
+                serde_json::json!({"state": "let_go"}),
+                crate::FreshPromptState::LetGo,
+            ),
+            (
+                serde_json::json!({"state": "held", "reason": "write_failed", "since": 7}),
+                crate::FreshPromptState::Held,
+            ),
+        ] {
+            let read: AgentRuntimeStateProjection =
+                serde_json::from_value(state_with_fresh_prompt(wire)).unwrap();
+            let fresh_prompt = read.fresh_prompt.unwrap();
+            assert_eq!(fresh_prompt.state, state);
+            assert_eq!(fresh_prompt.let_go_reason(), None);
+            assert!(
+                frame(FrameBody::AgentRuntimeState(read))
+                    .validate(&FrameLimits::default())
+                    .is_ok()
+            );
+        }
+    }
+
+    /// A reader released before the field ignores it.
+    #[test]
+    fn a_reader_that_predates_the_fresh_prompt_reads_the_rest_of_the_state() {
+        #[derive(serde::Deserialize)]
+        struct ReleasedAgentRuntimeState {
+            terminal_epoch: String,
+            lifecycle: AgentRuntimeLifecycle,
+        }
+        let read: ReleasedAgentRuntimeState = serde_json::from_value(state_with_fresh_prompt(
+            serde_json::json!({"state": "let_go", "reason": "write_failed"}),
+        ))
+        .unwrap();
+        assert_eq!(read.terminal_epoch, "terminal-1");
+        assert_eq!(read.lifecycle, AgentRuntimeLifecycle::Exited);
+    }
+
     #[test]
     fn a_held_prompts_wait_rides_only_beside_the_prompts_it_counts() {
         use crate::{AgentInputReason, HeldAgentPromptsProjection};
@@ -3377,6 +3567,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3393,6 +3584,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: Some(AgentInputReason::HeldPrompts),
+            fresh_prompt: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(held.clone()))
@@ -3570,6 +3762,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -3690,6 +3883,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         for report in [
             valid.clone(),

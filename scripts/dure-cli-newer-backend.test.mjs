@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { localEndpoint, nodeProgram, program, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
 import {
+  appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,8 +16,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
@@ -26,6 +31,7 @@ import {
   resolveHmuxToolchainIdentity,
   selectBackendProfileForRequest,
 } from "../cli/lib/local-backend.mjs";
+import { processExists } from "../cli/lib/process-exists.mjs";
 import { localBackendErrorReport } from "../cli/lib/local-backend-error.mjs";
 import { GENERATION_RUNNING_STATUS } from "../cli/lib/local-backend-service-wait.mjs";
 import { selectLauncherVersion, writeLauncherVersion } from "./lib/dure-cli-launcher-test-fixture.mjs";
@@ -57,8 +63,11 @@ function versionBin(root, name, installed) {
 }
 
 /** Where the backend in folder `backend` serves `generation`. */
-const socketPathOf = (backend, generation) =>
-  join(backend, `cp.${createHash("sha256").update(generation).digest("hex").slice(0, 32)}.sock`);
+function socketPathOf(backend, generation) {
+  const { name, path } = localEndpoint(join(backend, "cp." + createHash("sha256").update(generation)
+    .digest("hex").slice(0, 32) + ".sock"));
+  return name ?? path;
+}
 
 async function fixture({
   capabilities = [...CONTROL_PLANE_CAPABILITIES, "future.operation"],
@@ -79,17 +88,19 @@ async function fixture({
   // Whether a process holds the generation's lock, until `endOwner()`.
   generationRuns = false,
 } = {}) {
-  const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(join(windows ? tmpdir() : "/tmp", "dure-bc-")));
+  // Windows holds a program for a moment after its process ended. Node 24's
+  // `rmSync` retries without waiting.
+  cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
   const backend = join(root, "backend");
   const discovery = join(root, "discovery");
   mkdirSync(backend, { mode: 0o700 });
   mkdirSync(discovery, { mode: 0o700 });
-  const hmux = join(root, "hmux");
-  writeFileSync(hmux, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const hmux = join(root, program("hmux"));
+  writeFileSync(hmux, "fixture hmux", { mode: 0o700 });
   // With `releases`, each control plane is installed in a version of that
   // release, `recorded` for the running one and `client` for this CLI's.
-  const controlPlane = join(versionBin(root, "recorded", releases?.recorded), "control-plane");
+  const controlPlane = join(versionBin(root, "recorded", releases?.recorded), program("control-plane"));
   const environment = {
     HOME: root,
     DURE_HOME: root,
@@ -97,19 +108,23 @@ async function fixture({
     DURE_HMUX_BIN: hmux,
     DURE_HMUX_RUNTIME_BIN: hmux,
     DURE_CONTROL_PLANE_BIN: controlPlane,
-    PATH: "/usr/bin:/bin",
-    SHELL: "/bin/sh",
+    ...(windows ? { USERPROFILE: root, TEMP: root, SystemRoot: process.env.SystemRoot }
+      : { PATH: "/usr/bin:/bin", SHELL: "/bin/sh" }),
   };
   const hmuxIdentity = resolveHmuxToolchainIdentity(environment);
   const log = join(root, "commands.jsonl");
   writeFileSync(log, "");
+  const servePid = join(root, "serve-pid");
   const serveExit = join(root, "serve-exited");
   const generationHeld = join(root, "generation-held");
   if (generationRuns) writeFileSync(generationHeld, "");
-  writeFileSync(
+  nodeProgram(
     controlPlane,
-    `#!${process.execPath}
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    `
+const { appendFileSync, existsSync, writeFileSync } = require("node:fs");
+const serveMs = ${JSON.stringify(serveMs ?? null)};
+const serving = process.argv[2] === "serve" && serveMs;
+if (serving) writeFileSync(${JSON.stringify(servePid)}, String(process.pid));
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const receipts = ${JSON.stringify({
       identity: {
@@ -127,24 +142,34 @@ const receipts = ${JSON.stringify({
         hmuxIdentity,
       },
     })};
-const serveMs = ${JSON.stringify(serveMs ?? null)};
-if (process.argv[2] === 'serve' && serveMs) {
+if (serving) {
   // A service that runs without answering, as one opening a slow store does.
-  setTimeout(() => {
-    try { writeFileSync(${JSON.stringify(serveExit)}, ''); } catch {}
-    process.exit(0);
-  }, serveMs);
+  const until = Date.now() + serveMs;
+  while (Date.now() < until && !existsSync(${JSON.stringify(join(root, "finish"))})) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+  }
+  writeFileSync(${JSON.stringify(serveExit)}, '');
+  process.exit(0);
 } else if (process.argv[2] === 'await-generation-stopped') {
   process.exit(existsSync(${JSON.stringify(generationHeld)}) ? ${GENERATION_RUNNING_STATUS} : 0);
 } else {
-  console.log(JSON.stringify(receipts[process.argv[2]]));
-  process.exit(receipts[process.argv[2]] ? 0 : 9);
+  const receipt = receipts[process.argv[2]];
+  if (!receipt) process.exit(9);
+  // The Windows preload exits before Node looks for a main script. Flush
+  // the whole identity or preflight receipt before that exit.
+  writeFileSync(1, JSON.stringify(receipt));
+  process.exit(0);
 }
 `,
-    { mode: 0o700 },
+    environment,
   );
-  // Node treats the executable without an extension as ESM through this fixture's package.
-  writeFileSync(join(root, "package.json"), '{"type":"module"}');
+  if (serveMs) cleanups.push(async () => {
+    writeFileSync(join(root, "finish"), "");
+    if (!existsSync(servePid)) return;
+    const pid = Number(readFileSync(servePid, "utf8"));
+    await waitUntil(() => !processExists(pid));
+    expect(existsSync(serveExit)).toBe(true);
+  });
   const controlPlaneIdentity = Object.fromEntries(
     Object.entries(
       resolveHmuxToolchainIdentity({
@@ -156,7 +181,7 @@ if (process.argv[2] === 'serve' && serveMs) {
   const generation = "local-v1-11111111111111111111111111111111";
   const socketPath = socketPathOf(backend, generation);
   const descriptor = {
-    schemaVersion: 4,
+    schemaVersion: windows ? 5 : 4,
     backendId: "dure-local",
     buildId: sameBuild ? CONTROL_PLANE_BUILD_ID : CONTROL_PLANE_BUILD_ID.replace(
       /\/v(\d+)-/,
@@ -225,18 +250,15 @@ if (process.argv[2] === 'serve' && serveMs) {
         resolve();
       });
     });
-    chmodSync(socketPath, 0o600);
+    if (!windows) chmodSync(socketPath, 0o600);
   };
   await listen();
   cleanups.push(() => new Promise((resolve) => server.close(resolve)));
   if (differentClientExecutable) {
-    environment.DURE_CONTROL_PLANE_BIN = join(versionBin(root, "client", releases?.client), "client-control-plane");
-    writeFileSync(
-      environment.DURE_CONTROL_PLANE_BIN,
-      readFileSync(controlPlane, "utf8") +
-        (identicalClientExecutable ? "" : "\n// Another verified bundle's payload.\n"),
-      { mode: 0o700 },
-    );
+    const client = join(versionBin(root, "client", releases?.client), program("client-control-plane"));
+    environment.DURE_CONTROL_PLANE_BIN = client;
+    copyFileSync(controlPlane, client);
+    if (!identicalClientExecutable) appendFileSync(client, "\n// Another verified bundle's payload.\n");
   }
   return {
     root,
@@ -343,7 +365,7 @@ describe("older CLI joining a newer local backend", () => {
     const refusal = await selectBackendProfileForRequest({
       cliScriptPath: pinned.scriptPath, environment: state.environment,
     }).catch((error) => error);
-    const currentCli = realpathSync(launcher);
+    const currentCli = realpathSync.native(launcher);
     expect(refusal).toMatchObject({ code: "cli_older_than_backend", currentCli });
     expect(refusal.message).toBe("this dure CLI is older than the running Dure backend, which no longer " +
       `serves it; run the current Dure CLI instead: ${currentCli}`);
@@ -418,11 +440,11 @@ describe("older CLI joining a newer local backend", () => {
     state.descriptor.schemaVersion = 3;
     delete state.descriptor.controlPlaneIdentity;
     state.writeDescriptor();
-    await expect(state.select()).rejects.toMatchObject({ code: "cli_update_required" });
+    await expect(state.select()).rejects.toMatchObject({ code: windows ? "local_backend_descriptor_invalid" : "cli_update_required" });
     expect(state.requests).toEqual([]);
   });
 
-  it("refuses a descriptor that is not owner-only", async () => {
+  it.skipIf(windows)("refuses a descriptor that is not owner-only (Unix mode bits)", async () => {
     const state = await fixture();
     chmodSync(state.descriptorPath, 0o644);
     await expect(state.select()).rejects.toMatchObject({
@@ -542,7 +564,7 @@ describe("compatible same-build backend reuse", () => {
     expect(existsSync(join(state.root, "backend", "replacement-intents"))).toBe(false);
   });
 
-  it("does not accept a shared socket just because the build is compatible", async () => {
+  it.skipIf(windows)("does not accept a shared socket just because the build is compatible (Unix mode bits)", async () => {
     const state = await fixture({ sameBuild: true, differentClientExecutable: true });
     chmodSync(state.descriptor.socketPath, 0o660);
     await expect(state.select()).rejects.toMatchObject({ code: "backend_transport_peer_untrusted" });
@@ -674,10 +696,38 @@ describe("compatible same-build backend reuse", () => {
     10_000,
   );
 
+  // Each release pins its Node, and its Claude driver runs on no other.
+  it.skipIf(windows)("restarts an older release on the Node that release carries", async () => {
+    const state = await fixture({
+      sameBuild: true,
+      differentClientExecutable: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+    });
+    const bin = dirname(state.descriptor.controlPlaneIdentity.executablePath);
+    const driver = join(bin, "provider-drivers", "claude");
+    const sdk = join(driver, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+    mkdirSync(sdk, { recursive: true });
+    for (const name of ["dure.mjs", "node", "dure-claude-process-relay"]) {
+      writeFileSync(join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+    }
+    writeFileSync(join(driver, "shared-sdk-host-entrypoint.mjs"), "export {};\n", { mode: 0o600 });
+    writeFileSync(join(driver, "package.json"), JSON.stringify({
+      engines: { node: "24.1.2" },
+      dependencies: { "@anthropic-ai/claude-agent-sdk": "0.3.234" },
+    }));
+    writeFileSync(join(sdk, "package.json"), JSON.stringify({ version: "0.3.234", claudeCodeVersion: "2.1.234" }));
+    await state.closeBackend();
+    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+    const launches = state.serveLaunches();
+    expect(launches).toHaveLength(1);
+    expect(optionValue(launches[0], "--claude-node-bin")).toBe(realpathSync(join(bin, "node")));
+  }, 10_000);
+
   it("joins a restarted owner that answered before this CLI read its new descriptor", async () => {
     let published;
     const state = await fixture({
       sameBuild: true,
+      serveMs: windows ? 14_000 : undefined,
       capabilities: CONTROL_PLANE_CAPABILITIES,
       // A restarted service publishes its descriptor before its first answer.
       onRequest: ({ descriptor, writeDescriptor }) => {
@@ -701,6 +751,7 @@ describe("compatible same-build backend reuse", () => {
   it("joins a slow owner once it answers instead of replacing it", async () => {
     const state = await fixture({
       sameBuild: true,
+      serveMs: windows ? 14_000 : undefined,
       differentClientExecutable: true,
       capabilities: CONTROL_PLANE_CAPABILITIES,
     });

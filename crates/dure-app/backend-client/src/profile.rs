@@ -3,14 +3,15 @@
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::Read as _;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
+use dure_private_files::{Entry, open_without_following};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::kept_file::{FileState, owner_only_regular};
 use crate::{
     DureBackendTransportError, PERSISTENT_CAPABILITY, SSH_GATEWAY_CAPABILITY, host_links,
     route_authority, ssh_references,
@@ -155,12 +156,52 @@ pub enum ProfileTransport {
     },
 }
 
+impl ProfileTransport {
+    /// Where a backend on this computer listens
+    /// ([`ProfileEndpoint::local_address`]). Nothing for a server's.
+    #[must_use]
+    pub fn local_address(&self) -> Option<&Path> {
+        match self {
+            Self::Local { endpoint } => endpoint.local_address(),
+            Self::Ssh { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProfileEndpoint {
     UnixSocket { path: PathBuf },
     WindowsNamedPipe { name: String },
     Tcp { host: String, port: u16 },
+}
+
+impl ProfileEndpoint {
+    /// Where a backend on this computer listens: the path of its socket, and
+    /// on Windows the name of its pipe. Nothing for an endpoint that no
+    /// backend has on this system.
+    #[must_use]
+    pub fn local_address(&self) -> Option<&Path> {
+        #[cfg(unix)]
+        return match self {
+            Self::UnixSocket { path } => Some(path.as_path()).filter(|path| is_socket_path(path)),
+            Self::WindowsNamedPipe { .. } | Self::Tcp { .. } => None,
+        };
+        #[cfg(windows)]
+        match self {
+            Self::WindowsNamedPipe { name } => {
+                Some(Path::new(name)).filter(|name| crate::local_stream::is_pipe_of_a_backend(name))
+            }
+            Self::UnixSocket { .. } | Self::Tcp { .. } => None,
+        }
+    }
+}
+
+/// Whether `path` can be a socket on a macOS or Linux computer, whichever
+/// system asks.
+fn is_socket_path(path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    path.starts_with('/') && path.len() <= 1_024 && !path.chars().any(char::is_control)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -215,13 +256,7 @@ pub struct ProtocolVersion {
 pub struct FileIdentity {
     pub path: PathBuf,
     pub digest: [u8; 32],
-    pub device: u64,
-    pub inode: u64,
-    pub size: u64,
-    pub modified_seconds: i64,
-    pub modified_nanoseconds: i64,
-    pub changed_seconds: i64,
-    pub changed_nanoseconds: i64,
+    pub state: FileState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -395,15 +430,8 @@ pub fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTrans
         ));
     }
     match (&profile.transport, &profile.auth, &profile.trust) {
-        (
-            ProfileTransport::Local {
-                endpoint: ProfileEndpoint::UnixSocket { path },
-            },
-            ProfileAuth::Peer,
-            ProfileTrust::LocalPeer,
-        ) if path.is_absolute()
-            && path.to_string_lossy().len() <= 1_024
-            && !path.to_string_lossy().chars().any(char::is_control) =>
+        (ProfileTransport::Local { endpoint }, ProfileAuth::Peer, ProfileTrust::LocalPeer)
+            if endpoint.local_address().is_some() =>
         {
             Ok(())
         }
@@ -453,9 +481,7 @@ pub fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTrans
         ) if valid_ssh_host(host)
             && *port > 0
             && valid_ssh_user(user)
-            && path.is_absolute()
-            && path.to_string_lossy().len() <= 1_024
-            && !path.to_string_lossy().chars().any(char::is_control)
+            && is_socket_path(path)
             && profile
                 .expected
                 .capabilities
@@ -490,42 +516,35 @@ fn unreadable() -> DureBackendTransportError {
 }
 
 pub fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|error| match error.kind() {
+    // Whatever is wrong with it is told by opening it.
+    let _ = Entry::kept_at(path);
+    let mut file =
+        open_without_following(path, OpenOptions::new().read(true)).map_err(|error| match error
+            .kind()
+        {
             std::io::ErrorKind::NotFound => DureBackendTransportError::new(
                 "backend_transport_profile_unavailable",
                 "the backend profile catalog is unavailable",
             ),
             _ => unreadable(),
         })?;
-    let before = file.metadata().map_err(|_| unreadable())?;
-    if !before.is_file()
-        || before.uid() != unsafe { libc::geteuid() }
-        || before.mode() & 0o077 != 0
-        || before.len() == 0
-        || before.len() > MAX_PROFILE_CATALOG_BYTES
-    {
+    let before = Entry::of(&file).map_err(|_| unreadable())?;
+    if !owner_only_regular(&before, MAX_PROFILE_CATALOG_BYTES) {
         return Err(DureBackendTransportError::new(
             "backend_transport_profile_untrusted",
-            "the backend profile catalog is not an owner-only regular file",
+            before
+                .way_out()
+                .unwrap_or("the backend profile catalog is not an owner-only regular file"),
         ));
     }
-    let mut source = Vec::with_capacity(before.len() as usize);
+    let before = FileState::of(&before);
+    let mut source = Vec::with_capacity(before.size as usize);
     (&mut file)
         .take(MAX_PROFILE_CATALOG_BYTES + 1)
         .read_to_end(&mut source)
         .map_err(|_| unreadable())?;
-    let after = file.metadata().map_err(|_| unreadable())?;
-    if source.len() as u64 != before.len()
-        || after.dev() != before.dev()
-        || after.ino() != before.ino()
-        || after.len() != before.len()
-        || after.mtime() != before.mtime()
-        || after.mtime_nsec() != before.mtime_nsec()
-    {
+    let after = Entry::of(&file).map_err(|_| unreadable())?;
+    if source.len() as u64 != before.size || !before.same_content(&FileState::of(&after)) {
         return Err(DureBackendTransportError::new(
             "backend_transport_profile_changed",
             "the backend profile catalog changed while it was read",
@@ -596,17 +615,11 @@ pub fn read_catalog(root: &Path) -> Result<BackendCatalog, DureBackendTransportE
     Ok(catalog)
 }
 
-pub fn selected_profile(
-    root: &Path,
+fn selected_entry<'a>(
+    catalog: &'a BackendCatalog,
     config: &RuntimeConfig,
     explicit_selector: Option<&str>,
-) -> Result<SelectedProfile, DureBackendTransportError> {
-    let catalog = read_catalog(root)?;
-    let ids = catalog
-        .profiles
-        .iter()
-        .map(|profile| profile.id.clone())
-        .collect();
+) -> Result<&'a BackendProfile, DureBackendTransportError> {
     let defaults: Vec<_> = catalog
         .profiles
         .iter()
@@ -634,7 +647,7 @@ pub fn selected_profile(
             ));
         }
     };
-    let profile = catalog
+    catalog
         .profiles
         .iter()
         .find(|profile| profile.id == selected_id)
@@ -643,7 +656,31 @@ pub fn selected_profile(
                 "backend_transport_profile_unavailable",
                 "the selected backend profile does not exist",
             )
-        })?;
+        })
+}
+
+/// Whether `explicit_selector` selects a server. The catalog alone says it: a
+/// server whose key was withdrawn is one all the same. Until this computer's
+/// backend has started there may be no catalog, and then it is not one.
+pub fn names_server(root: &Path, config: &RuntimeConfig, explicit_selector: Option<&str>) -> bool {
+    read_catalog(root).is_ok_and(|catalog| {
+        selected_entry(&catalog, config, explicit_selector)
+            .is_ok_and(|profile| matches!(profile.transport, ProfileTransport::Ssh { .. }))
+    })
+}
+
+pub fn selected_profile(
+    root: &Path,
+    config: &RuntimeConfig,
+    explicit_selector: Option<&str>,
+) -> Result<SelectedProfile, DureBackendTransportError> {
+    let catalog = read_catalog(root)?;
+    let ids = catalog
+        .profiles
+        .iter()
+        .map(|profile| profile.id.clone())
+        .collect();
+    let profile = selected_entry(&catalog, config, explicit_selector)?;
     let ssh_references = match (&profile.transport, profile.ssh.as_deref()) {
         (ProfileTransport::Local { .. }, _) => None,
         (ProfileTransport::Ssh { .. }, Some(ssh)) => Some(ssh_references::from_paths(
@@ -678,7 +715,7 @@ pub fn selected_profile(
         ProfileTransport::Ssh { .. } => host_links::profile_links(root, &catalog.profiles)
             .0
             .into_iter()
-            .find(|link| link.profile_id == selected_id)
+            .find(|link| link.profile_id == profile.id)
             .map(|link| link.host_id),
     };
     Ok(SelectedProfile {

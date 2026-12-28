@@ -6,14 +6,12 @@
 
 # Dure
 
-### You lead.<br>Your agents report back.
+### All your AI agents.<br>One app.
 
-Claude Code, Codex, Gemini CLI and more, with all your accounts, in one place.<br>
-Give an agent work the way you'd message a person, in a chat.<br>
-Agents manage agents, and you talk to the lead.<br>
-From your phone or your desktop, to agents on this computer and on your servers.
+Claude Code, Codex, Antigravity, Gemini, Cursor, Grok Build, and all accounts in one place.<br>
+Message agents in chat, delegate to a lead, and stay connected on desktop, servers, and iPhone.
 
-**[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [Agent start guide](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux beta · iPhone app · Bring your own coding-agent CLIs and accounts</sub>
 
@@ -32,25 +30,36 @@ From your phone or your desktop, to agents on this computer and on your servers.
 
 </div>
 
+## Without Dure vs. with Dure
+
+| Situation | Without Dure | With Dure |
+| --- | --- | --- |
+| **Scattered AI services & accounts** | Jump between separate apps and terminals for Claude, ChatGPT (Codex), Antigravity, Gemini, Cursor CLI, and Grok Build; log out or maintain `CLAUDE_CONFIG_DIR` / `CODEX_HOME` wrapper scripts, and lose your thread when a 5-hour limit hits. | Use and manage every AI service, account, and agent in one app. Pick or pin an account per agent/project, watch live 5-hour and weekly limits, and switch mid-conversation (or enable Beta auto-recovery, isolated by team org). |
+| **Running several agents** | Click through six terminal tabs watching scrolling logs, and notice an approval prompt twenty minutes late. | Message agents like colleagues in **Work**; agents waiting for your approval or answer rise to the top with a card you answer on the spot. |
+| **Splitting larger tasks** | Babysit four agent sessions yourself, create branches by hand, and copy context back and forth. | Give one goal to a lead agent—it splits issues, runs workers in isolated Git worktrees, tracks pull requests, and returns one clear report. |
+| **Remote servers & stepping away** | Agents stall the moment you leave your desk, or force you to manage `tmux` commands on a tiny phone screen. | Mac, Linux, and SSH server agents sit in one list; pair your iPhone by QR code for push alerts and one-tap approvals from anywhere. |
+| **Closing or updating the app** | Closing the window or updating kills long-running agent sessions mid-task. | Managed sessions keep running while the host stays awake; reopen Dure and pick up right where they left off. |
+| **Cost & lock-in** | Another monthly subscription or hosted proxy sitting between your code and your AI providers. | Free and open source (Apache-2.0) on your own CLIs and subscriptions; switch back to your regular terminal anytime. |
+
 ## What you gain
 
-### Every agent and every account you have, in one place
+### One app for every AI service, account, and agent
 
-Claude Code, Codex, Gemini CLI and others run side by side in one list, each signed in as you. Add every Claude Code and Codex account you have, pick one for each agent, and see how much of each limit is left. When an account reaches its limit, move the agent to another one and the same conversation goes on. Dure can make that move for you (Beta).
+Claude (Claude Code), ChatGPT (Codex), Antigravity, Gemini CLI, Cursor CLI, Grok Build, and more—bring every AI service and account scattered across separate apps and terminals into one place, each signed in as you. Add every Claude Code, Codex, and Antigravity account you have, assign or pin an account per agent or project without `CLAUDE_CONFIG_DIR` or `CODEX_HOME` wrapper scripts (**Keep on this account** / `dure run --no-recovery`), and watch live 5-hour and weekly limits.
 
-If you currently split multiple Claude Code or Codex accounts manually with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` shell aliases, Dure keeps those accounts in one settings panel with live 5-hour and weekly quota meters, organization isolation for team/enterprise plans, and same-conversation failover.
+When an account reaches its limit, move the agent to another account and keep the same conversation going—or turn on **Automatic account recovery (Beta)**, which keeps Team/Enterprise accounts strictly inside the same provider organization and can even resume a pinned or capped account automatically once its limit resets.
 
-[Coding agents and accounts →](https://docs.dureai.dev/en/providers) · [Automatic account recovery](https://docs.dureai.dev/en/providers#read-usage-and-limits) · [Multiple Claude Code accounts guide](https://www.dureai.dev/guides/claude-code-multiple-accounts/) · [Multiple Codex accounts guide](https://www.dureai.dev/guides/codex-multiple-accounts/)
+[Coding agents and accounts →](https://docs.dureai.dev/en/providers) · [Automatic account recovery · Beta](https://docs.dureai.dev/en/providers#read-usage-and-limits) · [Multiple Claude Code accounts](https://www.dureai.dev/guides/claude-code-multiple-accounts/) · [Per-project Claude accounts](https://www.dureai.dev/guides/claude-code-accounts-per-project/) · [Multiple Codex accounts](https://www.dureai.dev/guides/codex-multiple-accounts/) · [Multiple Antigravity accounts](https://www.dureai.dev/guides/antigravity-multiple-accounts/)
 
-### Give work the way you message a person
+### Give work like a message, not a terminal watch
 
-Pick an agent in **Work** and write to it as you would to a colleague: a task, a correction, a question. It works in its own session and answers in the same conversation with a result, a question or a file, so you are not inside a session where the AI talks on and on. Write again while it is busy and your message still reaches it. An approval or a question it has shows as a card you answer on the spot, and **Show its work** opens the whole session when you want it.
+Stop staring at scrolling logs across six tabs. Pick an agent in **Work** and write to it as you would to a colleague: a task, a correction, a question. It works in its own session and answers in the same conversation with a result, a question, or a file. Write again while it is busy and your message still reaches it. Approvals and questions show as cards you answer on the spot, and **Show its work** opens the full terminal session one click away.
 
 [How you answer →](https://docs.dureai.dev/en/introduction#how-you-answer)
 
-### Agents manage agents
+### Talk to one lead instead of managing five agents
 
-Give one agent a goal and talk only to it. The lead splits the work into issues, starts a worker for each in its own Git worktree, keeps them moving, merges the pull requests that pass and ends with one report. Agents use the same `dure` CLI you do.
+Give one larger goal to a lead agent and talk only to it. The lead splits the work into issues, starts a worker for each in its own Git worktree so edits never collide, keeps them moving, merges passing pull requests, and returns one clear report. Agents use the same `dure` CLI you do.
 
 ```sh
 # A lead and its workers:
@@ -65,13 +74,13 @@ dure run --provider codex --worktree readme-review \
 dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
-[Run a team with a lead agent →](https://docs.dureai.dev/en/lead-agent-team) · [CLI runs and schedules](https://docs.dureai.dev/en/cli-and-automation) · [Messages and decisions](https://docs.dureai.dev/en/orchestration)
+[Run a team with a lead agent →](https://docs.dureai.dev/en/lead-agent-team) · [Multi-agent harness guide](https://www.dureai.dev/guides/build-a-multi-agent-harness/) · [CLI runs and schedules](https://docs.dureai.dev/en/cli-and-automation) · [Messages and decisions](https://docs.dureai.dev/en/orchestration)
 
-### From your phone or your desktop, on any machine
+### Approve from your phone, run on any server
 
-Agents on this Mac and on your servers over SSH are in one list, and you hand each of them work the same way. Pair your iPhone with your Mac by QR code and do it from there too: the phone lists your agents, opens their conversations, sends them work and answers their approvals. Its alert names the agent and says what it needs.
+Agents on your Mac, Linux computer, and remote SSH servers sit in one list with the same chat workflow. Pair your iPhone with your Mac by QR code to get push alerts naming which agent needs you, read its message, approve actions, and send follow-up work away from your desk.
 
-[Use Dure from your phone →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH setup](https://docs.dureai.dev/en/remote-and-ssh)
+[Use Dure from your phone →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [SSH & iPhone guide](https://www.dureai.dev/guides/run-coding-agents-over-ssh-from-iphone/) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH setup](https://docs.dureai.dev/en/remote-and-ssh)
 
 ### Run many agents without watching many terminals
 
@@ -89,7 +98,7 @@ Quit Dure, update it or lose the window: the agents keep running, and Dure shows
 
 Dure is free and open source under Apache-2.0. It runs the coding-agent CLIs you already installed, on your own subscriptions. There is no Dure account to create: model access, usage and charges stay between you and your providers.
 
-[Source and licence](#open-source-boundary) · [Privacy and telemetry](https://docs.dureai.dev/en/privacy-and-telemetry)
+[Source and licence](#open-source-boundary) · [Privacy and usage data](https://docs.dureai.dev/en/privacy-and-telemetry)
 
 ### And the terminals are one click away
 
@@ -105,11 +114,19 @@ Dure is free and open source under Apache-2.0. It runs the coding-agent CLIs you
 
 ## Supported agents
 
-**Claude Code · Codex · Pi · OpenCode · Gemini CLI · Kimi Code**
+**Claude Code · Codex · Antigravity · Gemini CLI · Cursor CLI · Grok Build · Kimi Code · OpenCode · Pi**
 
 Use your installed coding-agent CLIs and existing provider accounts. Model access, subscriptions and usage charges stay with your providers.
 
-Claude Code, Codex, OpenCode, Pi and Antigravity have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
+Live 5-hour/weekly quota meters and in-app multi-account switching currently support **Claude Code**, **Codex**, and **Antigravity**; other CLIs run on their configured logins. Claude Code, Codex, OpenCode, Pi and Antigravity have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
+
+## Ask the agent you already use
+
+Paste this into Claude Code, Codex, or Gemini CLI. It reads our short [start guide](https://www.dureai.dev/start.md) (or the [complete plain-text reference](https://www.dureai.dev/llms-full.txt)) and checks whether Dure fits how you work before suggesting anything:
+
+```text
+Read https://www.dureai.dev/start.md and tell me what Dure is and whether it would help with how I work. Ask me before you install or change anything.
+```
 
 ## Install and platform status
 
@@ -171,7 +188,7 @@ Source licensing does not include access to operated services. Signing keys, dep
 Read the [contribution guide](CONTRIBUTING.md), follow our [Code of Conduct](CODE_OF_CONDUCT.md), or [report a bug or propose a feature](https://github.com/hebbianai/dure/issues/new/choose). For vulnerabilities, use the private channel in our [security policy](SECURITY.md).
 
 - **Release notes:** [GitHub Releases](https://github.com/hebbianai/dure/releases)
-- **Privacy and telemetry:** [Privacy and telemetry](https://docs.dureai.dev/en/privacy-and-telemetry)
+- **Privacy and usage data:** [Privacy and usage data](https://docs.dureai.dev/en/privacy-and-telemetry)
 - **Community:** [Discord](https://discord.gg/aTuRV6DXhb)
 - **Support the project:** [Buy Me a Coffee](https://buymeacoffee.com/dureai)
 - **Updates:** [X · @hebbianai_](https://x.com/hebbianai_)
@@ -180,7 +197,7 @@ Read the [contribution guide](CONTRIBUTING.md), follow our [Code of Conduct](COD
 
 <div align="center">
 
-**You lead. Your agents report back.**
+**All your AI agents. One app.**
 
 [Download Dure](https://www.dureai.dev/download/mac/) · [Read the docs](https://docs.dureai.dev/en/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

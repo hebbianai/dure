@@ -283,6 +283,16 @@ impl AgentInteractionBindingV1 {
             }
             _ => return Ok(self.timeline_epoch.clone()),
         };
+        self.new_timeline_epoch(target, conversation)
+    }
+
+    /// A fresh Chat has no provider conversation ID yet. Its new runtime
+    /// still identifies its empty timeline across a replay.
+    pub fn new_timeline_epoch(
+        &self,
+        target: &AgentProviderRuntimeFenceV1,
+        conversation: &str,
+    ) -> Result<AgentTimelineEpochV1, DomainStoreErrorV1> {
         let mut digest = Sha256::new();
         for field in [
             "agent-timeline-conversation-epoch/v1",
@@ -413,6 +423,13 @@ pub use input_shown_once::{InputShownOnce, input_shown_once, input_shown_once_on
 mod cut_notice_message;
 pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
 
+mod cloud_result;
+pub use cloud_result::{
+    AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1, AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1,
+    AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, AgentCloudChangesWaitingV1, AgentCloudPushRequestV1,
+    AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
+};
+
 mod conversation_summary;
 pub use conversation_summary::{
     AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,
@@ -427,8 +444,8 @@ pub use skipped_hooks::{
 
 mod turn_failure_cause;
 pub use turn_failure_cause::{
-    AGENT_PROVIDER_ERROR_CODE_V1, AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1,
-    AgentTurnFailureCauseV1,
+    AGENT_MODEL_QUOTA_CAUSE_V1, AGENT_PROVIDER_ERROR_CODE_V1,
+    AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1, AgentPassingFaultCauseV1, AgentTurnFailureCauseV1,
 };
 
 mod turn_stop_asked;
@@ -907,34 +924,66 @@ pub struct CodexCloudContactLostV1 {
     kind: String,
     pub reason: String,
     pub cause: String,
+    /// Which cause of Dure's own it is, for a reader to say in the person's
+    /// language. What Codex reported has none, nor has an older record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause_code: Option<String>,
     /// Whether the cloud thread's ID is known, so that a message continues it.
     pub resumable: bool,
+    /// Whether Dure asks the thread for the missed answer by itself, once the
+    /// cloud is done with the turn (#4436). A record of an older Dure has
+    /// none: nobody asks for a turn it lost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
 }
 
+/// What the ID of the input starts with that asks a cloud thread for the
+/// answer Dure missed. A turn this input started is not asked for again.
+pub const CODEX_CLOUD_ANSWER_INPUT_PREFIX: &str = "cloud-answer-";
+
 impl CodexCloudContactLostV1 {
+    pub const RESTARTED: &str = "Dure restarted while the turn was running.";
+    pub const UNRECORDED: &str = "Dure could not record the output of Codex CLI.";
+    pub const UNCONFIRMED: &str = "Codex Cloud did not confirm the turn.";
+
     #[must_use]
     pub fn new(cause: &str, resumable: bool) -> Self {
-        let next = Self::next(resumable);
+        let next = if resumable {
+            "Check the thread in Codex before asking again."
+        } else {
+            "Dure can't continue this thread. Start a new agent to go on."
+        };
         Self {
             kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
             reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
             cause: cause.into(),
+            cause_code: match cause {
+                Self::RESTARTED => Some("restarted".into()),
+                Self::UNRECORDED => Some("unrecorded".into()),
+                Self::UNCONFIRMED => Some("unconfirmed".into()),
+                _ => None,
+            },
             resumable,
+            followed: false,
         }
     }
 
-    /// What the person can do now.
+    /// The loss of a turn the cloud took, whose answer Dure asks for. Its
+    /// words stay true whatever comes of that: Dure's question and the
+    /// answer say it in rows of their own.
     #[must_use]
-    pub fn next_step(&self) -> &'static str {
-        Self::next(self.resumable)
+    pub fn followed(cause: &str) -> Self {
+        Self {
+            reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause}"),
+            followed: true,
+            ..Self::new(cause, true)
+        }
     }
 
-    fn next(resumable: bool) -> &'static str {
-        if resumable {
-            "Check the thread in Codex before asking again."
-        } else {
-            "Dure can't continue this thread. Start a new agent to go on."
-        }
+    /// The loss in a line, without its cause.
+    #[must_use]
+    pub fn line(&self) -> String {
+        self.reason.replacen(&format!(" {}", self.cause), "", 1)
     }
 }
 
@@ -1124,6 +1173,15 @@ pub enum AgentTimelineMutationV1 {
     SettleHistory {
         settled_at_ms: i64,
     },
+    /// The provider's own event stream recorded that it accepted
+    /// `client_message_id` on this runtime (such as local Claude's
+    /// `user_message_accepted`, #4301). Settles a matching non-accepted turn
+    /// effect on this runtime as accepted and takes back any still-waiting
+    /// fallback copy (`<id>-queued`).
+    AcceptInput {
+        client_message_id: AgentClientMessageIdV1,
+        accepted_at_ms: i64,
+    },
 }
 
 impl AgentTimelineMutationV1 {
@@ -1189,6 +1247,7 @@ impl AgentTimelineMutationV1 {
                 timestamp("canceledAtMs", *canceled_at_ms)
             }
             Self::SettleHistory { settled_at_ms } => timestamp("settledAtMs", *settled_at_ms),
+            Self::AcceptInput { accepted_at_ms, .. } => timestamp("acceptedAtMs", *accepted_at_ms),
         }
     }
 }
@@ -1512,10 +1571,34 @@ pub struct AgentTurnEffectReceiptV1 {
 /// This receipt never authorizes an automatic retry, regardless of provider.
 pub const AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = "agent_conversation_turn_unconfirmed";
 
+/// What a conversation says under a message whose delivery could not be
+/// confirmed and whose sender no longer waits for the answer (#4301): the
+/// sentence the desktop's composer has for the same state, in English. A
+/// client that knows the code says it in its own language.
+pub const AGENT_INPUT_UNCONFIRMED_WORDS: &str =
+    "Message delivery could not be confirmed. Check the conversation before sending again.";
+
+/// The code of a steer that left Dure and got no answer, before who sent it
+/// decides whether it is unconfirmed or given again.
+pub const AGENT_STEER_UNANSWERED_ERROR_CODE: &str = "steer_unanswered";
+
+fn receipt_error_code(provider_receipt: Option<&Value>) -> Option<&str> {
+    provider_receipt?.get("errorCode")?.as_str()
+}
+
 pub fn agent_input_is_unconfirmed(provider_receipt: Option<&Value>) -> bool {
-    provider_receipt.is_some_and(|receipt| {
-        receipt.get("errorCode").and_then(Value::as_str) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-    })
+    receipt_error_code(provider_receipt) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+}
+
+/// Whether the receipt says that no answer came, so the provider may have
+/// taken the input: the one list of the codes that say so. Any other code is
+/// an answer, a refusal or a failure (#4797). Only the driver that sent the
+/// input knows which it was, so it gives a lost answer one of these codes.
+pub fn agent_input_is_unanswered(provider_receipt: Option<&Value>) -> bool {
+    matches!(
+        receipt_error_code(provider_receipt),
+        Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE | AGENT_STEER_UNANSWERED_ERROR_CODE)
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1698,9 +1781,31 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
-    /// The person's message that opened the turn; none when Dure's own notice
-    /// did, such as a move's, which nobody sends again.
+    /// The message the turn answered: the one the failure's row names, or
+    /// the newest given to its turn since where that row names the turn. A
+    /// message its provider refused was never taken by the turn, and is not
+    /// it. None when Dure's own notice opened the turn, such as a move's,
+    /// which nobody sends again.
     pub user_input: Option<String>,
+    /// Until when the failure is no news, because Dure repairs it or is about
+    /// to (#4529). Only a page read sets it, and only this backend reads it.
+    #[serde(skip)]
+    pub held_until_ms: Option<i64>,
+}
+
+impl AgentTimelineFailureV1 {
+    /// Whether this failure, read now, is the one a recovery holds as
+    /// `held`: the same row. Its message is not compared, because it can be
+    /// another by now. A follow-up still on its way to the provider when the
+    /// turn failed reads as the turn's message until that provider refuses
+    /// it, so a recovery reads the message again when it prepares its turn
+    /// (#4399).
+    #[must_use]
+    pub fn is_still(&self, held: &Self) -> bool {
+        self.item_id == held.item_id
+            && self.created_at_ms == held.created_at_ms
+            && self.reason == held.reason
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1895,6 +2000,14 @@ pub trait AgentTimelineStore: Send + Sync {
         notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
+    /// Resolve commands a previous backend left open before admitting new input.
+    fn recover_agent_turn_effects<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        at_ms: i64,
+        queues_steers: bool,
+    ) -> DomainStoreFuture<'a, ()>;
+
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
@@ -1902,11 +2015,21 @@ pub trait AgentTimelineStore: Send + Sync {
         self.complete_agent_turn_effect_with_admission(completion, None)
     }
 
+    /// A background steer can outlive its sender. The store owns its
+    /// fallback on refusal, even if the input never waited in the queue.
+    fn complete_agent_background_steer<'a>(
+        &'a self,
+        completion: &'a AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
     fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
         deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
+    /// Whether the agent's conversation runs in its provider's cloud.
+    fn agent_runs_in_cloud<'a>(&'a self, agent_id: &'a AgentIdV1) -> DomainStoreFuture<'a, bool>;
 
     /// Keeps the person's Stop of the turn `request` names, while that turn
     /// runs on the request's runtime
@@ -2036,6 +2159,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lost_cloud_turn_names_a_cause_of_dures_own_by_code() {
+        let restarted = CodexCloudContactLostV1::followed(CodexCloudContactLostV1::RESTARTED);
+        assert_eq!(restarted.cause_code.as_deref(), Some("restarted"));
+        let mut stored = serde_json::to_value(&restarted).unwrap();
+        assert_eq!(stored["cause"], CodexCloudContactLostV1::RESTARTED);
+        // What Codex reported stays in its own words, as in an older record.
+        let reported = CodexCloudContactLostV1::new("Codex CLI ended with exit status: 1.", true);
+        assert_eq!(reported.cause_code, None);
+        stored.as_object_mut().unwrap().remove("cause_code");
+        let older: CodexCloudContactLostV1 = serde_json::from_value(stored).unwrap();
+        assert_eq!(older.cause_code, None);
+        assert_eq!(older.reason, restarted.reason);
+    }
+
+    #[test]
     fn lost_acknowledgements_are_classified_by_error_code_only() {
         for receipt in [
             serde_json::json!({"errorCode": "agent_conversation_turn_unconfirmed"}),
@@ -2052,6 +2190,33 @@ mod tests {
             assert!(!agent_input_is_unconfirmed(Some(&receipt)));
         }
         assert!(!agent_input_is_unconfirmed(None));
+    }
+
+    /// A provider's refusal or failure is an answer, whatever its code
+    /// (#4797).
+    #[test]
+    fn only_a_code_of_a_lost_answer_is_unanswered() {
+        for code in ["agent_conversation_turn_unconfirmed", "steer_unanswered"] {
+            assert!(
+                agent_input_is_unanswered(Some(&serde_json::json!({ "errorCode": code }))),
+                "{code}"
+            );
+        }
+        for code in [
+            "claude_dch1",
+            "turn_busy",
+            "steer_unsupported",
+            "provider_failed",
+        ] {
+            assert!(
+                !agent_input_is_unanswered(Some(&serde_json::json!({ "errorCode": code }))),
+                "{code}"
+            );
+        }
+        assert!(!agent_input_is_unanswered(Some(
+            &serde_json::json!({ "acceptedEventSequence": 1 })
+        )));
+        assert!(!agent_input_is_unanswered(None));
     }
 
     /// A provider that says no more than the HTTP status: 402 is the

@@ -3,23 +3,24 @@
 //!
 //! Claude saves `/model` and `/effort` only to the running account's settings,
 //! and keeps `/effort max` in the session alone. Codex saves `/model` to the
-//! running account's config. Dure syncs each account's settings from the
+//! running account's config, and agy both to its own settings. Dure syncs each account's settings from the
 //! canonical ones before every launch, so a successor that inherits the
 //! selection would otherwise run at the defaults instead of the settings the
-//! conversation last used. Both providers record those settings on each turn.
+//! conversation last used. All three record those settings on each turn.
 
 use std::path::{Path, PathBuf};
 
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
-    AgentExecutionProfileV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
+    AgentExecutionProfileV1, AgentInteractionProfileV1, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
     AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, ProviderIdV1,
 };
 use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
-    LimitMessage, ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
-    read_limit_message_roots, read_session_model_roots, read_session_settings_roots,
+    ApiError, LimitMessage, ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
+    read_api_error_roots, read_limit_message_roots, read_session_model_roots,
+    read_session_settings_roots,
 };
 
 use super::ServiceState;
@@ -61,6 +62,42 @@ pub(super) async fn successor_launch_selection(
     .and_then(Result::ok)
     .unwrap_or_default();
     carry_session_settings(&intent.source.provider_id, inherited, observed)
+}
+
+/// `intent` with the selection its Chat starts with, where it moves a terminal
+/// into Chat and inherits the model and effort: those the conversation last
+/// ran on there. A Chat runs what its journal names, unlike a terminal, whose
+/// start reads them itself ([`successor_launch_selection`]), so they are read
+/// as the move is admitted.
+pub(super) async fn with_recorded_chat_selection(
+    state: &ServiceState,
+    intent: AgentRuntimeTransitionIntentV1,
+) -> AgentRuntimeTransitionIntentV1 {
+    if !enters_chat(&intent) || intent.target_launch_selection.is_some() {
+        return intent;
+    }
+    let source = &intent.source;
+    let home = provider_home(state, &source.provider_id, &source.execution_profile).await;
+    let relaunched_at_ms = relaunched_at_ms(state, source).await;
+    recorded_chat_selection(intent, home, relaunched_at_ms).await
+}
+
+async fn recorded_chat_selection(
+    mut intent: AgentRuntimeTransitionIntentV1,
+    provider_home: Option<PathBuf>,
+    relaunched_at_ms: Option<u64>,
+) -> AgentRuntimeTransitionIntentV1 {
+    let recorded = successor_launch_selection(&intent, provider_home, relaunched_at_ms).await;
+    if recorded != intent.effective_launch_selection() {
+        intent.target_launch_selection = Some(recorded);
+    }
+    intent
+}
+
+/// Whether `intent` moves a terminal into Chat.
+pub(super) fn enters_chat(intent: &AgentRuntimeTransitionIntentV1) -> bool {
+    intent.source.interaction_profile == AgentInteractionProfileV1::NativeCli
+        && intent.target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol
 }
 
 /// Starts a Claude conversation that has no transcript under its own ID.
@@ -214,7 +251,7 @@ pub(super) async fn relaunched_at_ms(
 }
 
 /// The folder in which the provider keeps the state of this account.
-pub(super) async fn provider_home(
+pub(crate) async fn provider_home(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
     execution_profile: &AgentExecutionProfileV1,
@@ -271,6 +308,18 @@ pub(crate) async fn limit_message(
         .flatten()
 }
 
+/// Claude's message that an API error ended `conversation`'s latest turn,
+/// where nothing ran since, read as [`limit_message`] is (#4529).
+pub(crate) async fn api_error(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<ApiError> {
+    recorded_since_relaunch(state, source, conversation, read_api_error_roots)
+        .await
+        .flatten()
+}
+
 /// What `read` finds in `conversation`'s records on `source`'s account,
 /// counting only those since Dure last relaunched it ([`relaunched_at_ms`]).
 /// `None` where they cannot be read.
@@ -303,9 +352,9 @@ mod tests {
     use dure_app::{
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-        AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
-        AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, AgentSpawnEffortSelectionV1,
-        OperationIdV1, ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
+        AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+        AgentRuntimeSourceStopPolicyV1, AgentSpawnEffortSelectionV1, OperationIdV1,
+        ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
     };
 
     const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000287";
@@ -415,6 +464,61 @@ mod tests {
                 selection(Some("claude-sonnet-5-5"), Some("low"))
             );
         }
+    }
+
+    /// agy names the model and the level in one ID on each reply (#1925).
+    #[tokio::test]
+    async fn account_switch_keeps_the_model_and_level_picked_inside_antigravity() {
+        let home = tempfile::tempdir().unwrap();
+        let logs = home
+            .path()
+            .join("antigravity-cli/brain")
+            .join(CONVERSATION)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("transcript_full.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "PLANNER_RESPONSE", "source": "MODEL",
+                    "status": "DONE", "created_at": "2026-12-28T02:01:01Z",
+                    "model": "gemini-4-carbon-xhigh", "content": "ok"})
+            ),
+        )
+        .unwrap();
+        for launched in [
+            selection(None, None),
+            selection(Some("gemini-4-neon"), Some("medium")),
+        ] {
+            let intent = account_switch("antigravity", launched);
+            assert_eq!(
+                successor_launch_selection(&intent, Some(home.path().into()), None).await,
+                selection(Some("gemini-4-carbon"), Some("xhigh"))
+            );
+        }
+    }
+
+    /// A Chat starts with what the terminal's conversation last ran on, which
+    /// its journal then names; a pick made with the move wins (#1925).
+    #[tokio::test]
+    async fn a_move_into_chat_takes_the_settings_of_the_latest_terminal_turn() {
+        let home = tempfile::tempdir().unwrap();
+        write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
+        let mut intent = account_switch("claude", selection(Some("opus"), Some("high")));
+        intent.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        assert!(enters_chat(&intent));
+        let moved = recorded_chat_selection(intent.clone(), Some(home.path().into()), None).await;
+        moved.validate().unwrap();
+        assert_eq!(
+            moved.target_launch_selection,
+            Some(selection(Some("claude-sonnet-5-5"), Some("low")))
+        );
+        // Without a recorded turn the move stays as it was asked.
+        let unread = recorded_chat_selection(intent.clone(), None, None).await;
+        assert_eq!(unread, intent);
+        intent.target_launch_selection = Some(selection(Some("haiku"), Some("high")));
+        let picked = recorded_chat_selection(intent.clone(), Some(home.path().into()), None).await;
+        assert_eq!(picked, intent);
     }
 
     /// Turns from before Dure relaunched the conversation with a selection of

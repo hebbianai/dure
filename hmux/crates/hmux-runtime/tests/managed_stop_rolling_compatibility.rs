@@ -78,7 +78,7 @@ fn old_host_exact_some_local_fixture() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -211,7 +211,7 @@ fn create_old_host(
                 "codex",
                 PermissionMode::Default,
                 cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -347,6 +347,7 @@ fn report_activity(
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
             )
             .unwrap(),

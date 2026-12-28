@@ -5,8 +5,7 @@ fn interrupted_replacement(shared_writer: bool, fault: Option<&str>, launches: P
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = state.path().canonicalize().unwrap();
-    let hold = cwd.join("hold-open");
-    fs::write(&hold, b"1").unwrap();
+    let programs = HeldPrograms::new(&cwd);
     let mut request = ManagedCreateRequest::new(
         "replacement-recovery-create",
         "replacement-recovery-session",
@@ -117,7 +116,7 @@ fn interrupted_replacement(shared_writer: bool, fault: Option<&str>, launches: P
         matches!(&retried, Ok(ManagedCreateAdvanceResolution::Advanced(target))
             if target.receipt().generation_fence() == expected.as_ref())
     });
-    fs::remove_file(hold).unwrap();
+    programs.let_go();
     if let Ok(ManagedCreateAdvanceResolution::Advanced(target)) = &retried {
         wait_for_exited(
             &discovery_root,

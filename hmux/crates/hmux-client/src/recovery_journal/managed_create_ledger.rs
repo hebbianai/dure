@@ -28,6 +28,8 @@ mod conversation_writer_exit;
 #[cfg(test)]
 mod launch_colour_resolution_tests;
 mod predecessor_locator;
+#[cfg(any(feature = "local-runtime", test))]
+mod recorded_launch;
 mod request_admission;
 mod reservation;
 mod retirement;
@@ -38,8 +40,8 @@ mod tests;
 use cleanup::close_successor_slot;
 #[cfg(any(feature = "local-runtime", test))]
 pub use cleanup::{
-    close_abandoned_create, close_exact_create, close_retired_create, closed_retired_chain,
-    closed_retired_chain_receipt, resolve_create_origin,
+    abandoned_chain_is_closed, close_abandoned_create, close_exact_create, close_retired_create,
+    closed_retired_chain, closed_retired_chain_receipt, resolve_create_origin,
 };
 pub use conversation_continuation::{
     ConversationContinuationClaim, claim_continued_conversation, claim_first_observed_conversation,
@@ -52,6 +54,10 @@ pub use conversation_handoff::{
     release_conversation_writer_handoff,
 };
 use conversation_writer_exit::completed_conversation_writer_has_exited;
+#[cfg(any(feature = "local-runtime", test))]
+pub use recorded_launch::{
+    ManagedRecordedLaunch, conversation_recorded_launch, session_recorded_launch,
+};
 use request_admission::decode_canonical_rehost_recipe;
 pub use request_admission::{
     ManagedCreateLineageAdmission, prepare_root_request, reserve, reserve_request,
@@ -6117,23 +6123,8 @@ pub fn conversation_writer_after(
     if !source_claimed_it {
         return Ok(None);
     }
-    let admission = begin_conversation_writer_admission(&directory, identity)?;
-    let writer = if let Some(claim) = admission.claim() {
-        if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
-            conversation_writer_successor_owner(&directory, claim)?
-                .unwrap_or_else(|| claim.owner.clone())
-        } else {
-            claim.owner.clone()
-        }
-    } else {
-        // When a fresh session took over `identity` and later stopped (or
-        // switched away), its live observed claim was pruned to keep the
-        // observed file bounded. Create records retain the observation and
-        // its monotonic order so older records stay ordered against it (#3427).
-        let Some(latest) = latest_observed_conversation_writer(&directory, identity)? else {
-            return Ok(None);
-        };
-        latest
+    let Some(writer) = last_conversation_writer(discovery_root, &directory, identity)? else {
+        return Ok(None);
     };
     if writer.workspace_id == source_workspace_id && writer.session_id == source_session_id {
         return Ok(None);
@@ -6145,6 +6136,28 @@ pub fn conversation_writer_after(
     )
     .map(Some)
     .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
+}
+
+/// The session that wrote `identity` last, also once it exited.
+fn last_conversation_writer(
+    discovery_root: &Path,
+    directory: &Path,
+    identity: &ProviderConversationIdentitySeed,
+) -> Result<Option<ManagedConversationWriterOwner>, String> {
+    let admission = begin_conversation_writer_admission(directory, identity)?;
+    let Some(claim) = admission.claim() else {
+        // When a fresh session took over `identity` and later stopped (or
+        // switched away), its live observed claim was pruned to keep the
+        // observed file bounded. Create records retain the observation and
+        // its monotonic order so older records stay ordered against it (#3427).
+        return latest_observed_conversation_writer(directory, identity);
+    };
+    let successor = if conversation_writer_owner_is_released(discovery_root, directory, claim)? {
+        conversation_writer_successor_owner(directory, claim)?
+    } else {
+        None
+    };
+    Ok(Some(successor.unwrap_or_else(|| claim.owner.clone())))
 }
 
 /// The most recent fresh session whose create record observed `identity`.

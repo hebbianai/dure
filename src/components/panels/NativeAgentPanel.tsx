@@ -1,3 +1,4 @@
+import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type ComponentProps, useEffect, useState } from "react";
@@ -20,6 +21,7 @@ import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRu
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import type { AgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
+import { askServerSignIn } from "@/components/agents/ServerSignInQuestion";
 import { ContinuedConversationNote } from "@/components/sessions/ContinuedConversationNote";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { AgentConversationHistoryControl } from "@/components/agents/AgentConversationHistoryControl";
@@ -38,7 +40,7 @@ import {
 } from "@/lib/agents/providers";
 import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
-import { isRemoteCredentialUnavailable } from "@/lib/agents/remoteAccountOverlay";
+import { serverSignInTarget } from "@/lib/agents/serverSignIn";
 import {
   applyWaitingChangeNow,
   removeFromWaitingChange,
@@ -70,7 +72,7 @@ import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutatio
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
-import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
+import { openConversationInWorkImporter } from "@/lib/sessions/sessionsPaneTarget";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -82,6 +84,7 @@ import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
 import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
+import { usePaneRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { DelegateTaskControl } from "@/components/agents/DelegateTaskControl";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -153,7 +156,6 @@ export function NativeAgentPanel({
     sessionId: agent.sessionId,
     conversationId: recoveryConversationId,
   });
-  useDetachedTerminalPane(paneId, isHmux ? paneContext : undefined);
   // TerminalView does the same for the pane while it presents the terminal.
   useHmuxPaneHealthLifetime(
     statusCard ? hmuxPaneHealthId(paneDesktopId, paneId) : undefined,
@@ -179,8 +181,13 @@ export function NativeAgentPanel({
   const resuming = ownedResuming ?? false;
   useHoldLaunchPicks(agent, resuming);
   const chatHandoverInFlight = useChatHandoverInFlight(agentId);
+  const restart = useNativeRehostApplying(agent);
   const runtimeTransitioning =
     resuming || launchSelection.switching || chatHandoverInFlight;
+  const inputDisabled = runtimeTransitioning || activity === "exited";
+  useDetachedTerminalPane(paneId, paneContext, isHmux ? binding : undefined, inputDisabled);
+  // A reserved restart can still have a live, interactive source Host.
+  const recoveryBusy = restart || runtimeTransitioning;
   useNamedPaneAction(
     props.api.id,
     "switch_runtime:chat",
@@ -213,6 +220,7 @@ export function NativeAgentPanel({
     busy: runtimeTransitioning,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
+  const rehost = usePaneRehost(agent, paneId);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
   const [conversationFailure, setConversationFailure] =
     useRuntimeOwnedValue<string>(runtimeOwnerKey);
@@ -229,7 +237,7 @@ export function NativeAgentPanel({
     terminalEnv: agent?.terminalEnv,
     desktopId: paneDesktopId ?? undefined,
     recoveryAvailable: staleManagedRecoveryVisible,
-    disabled: runtimeTransitioning,
+    disabled: recoveryBusy,
     onTransitioningChange: setResuming,
     onError: reportConversationError,
   });
@@ -367,24 +375,17 @@ export function NativeAgentPanel({
         }
       : undefined;
 
-  // A start that finds no credential in the Host's account profile opens its
-  // sign-in. That is not a successful create: the same action starts the
-  // Agent once the person has signed in there.
-  const signInOnMissingCredential = async (cause: unknown): Promise<never> => {
-    if (remoteAgentHost && currentAccount && isRemoteCredentialUnavailable(cause)) {
-      await openRemoteLogin(currentAccount);
-    }
-    throw cause;
-  };
+  const serverSignIn = serverSignInTarget(agent, project, sshHosts, accounts);
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
-    transitioning: runtimeTransitioning,
+    transitioning: recoveryBusy,
     intent: recoveryConversationId ? "resume" : "start_fresh",
     remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
+    ...(serverSignIn ? { askServerSignIn: askServerSignIn(serverSignIn) } : {}),
     ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
     checkingContinuation: continuation.state === "checking",
     heldElsewhere: continuation.state === "held",
@@ -398,7 +399,7 @@ export function NativeAgentPanel({
           openHeldSession: () => {
             const holder = continuation.holder;
             if (!holder) return;
-            void openConversationInSessions({
+            void openConversationInWorkImporter({
               provider: agent.provider,
               conversationId: recoveryConversationId,
               sessionId: holder.sessionId,
@@ -445,8 +446,6 @@ export function NativeAgentPanel({
         setActiveConvId(conversationId);
         setAgentActivity(agent.id, "connecting");
         return conversationId;
-      } catch (cause) {
-        return await signInOnMissingCredential(cause);
       } finally {
         setResuming(false);
       }
@@ -455,9 +454,7 @@ export function NativeAgentPanel({
     ...(managedAgentAwaitsFirstStart(agent)
       ? {
           startSession: () =>
-            startAgentFirstSessionInPane(agent.id, props.api.id).catch(
-              signInOnMissingCredential,
-            ),
+            startAgentFirstSessionInPane(agent.id, props.api.id),
         }
       : {}),
     context: paneContext,
@@ -527,7 +524,7 @@ export function NativeAgentPanel({
     authoritativeExit: terminalFallback.authoritativeExit,
     attachRecovery,
     onOpenShell: terminalFallback.onOpenShell,
-    resuming: runtimeTransitioning,
+    resuming: recoveryBusy,
     structuredAttachRecoveryVisible,
     signInRequired: exitedAtSignIn,
     recoveryRequest,
@@ -615,7 +612,7 @@ export function NativeAgentPanel({
               agent={agent}
               disabled={responseViewDisabled}
               shown={paneVisible}
-              paneId={paneId}
+              rehost={rehost}
               launchSelection={launchControls}
               setView={viewPort.setView}
             >
@@ -629,7 +626,7 @@ export function NativeAgentPanel({
                 }}
                 kind={terminalKind}
                 binding={binding}
-                inputDisabled={runtimeTransitioning || activity === "exited"}
+                inputDisabled={inputDisabled}
                 onFirstPaint={() => workspacePerformance.markPaneReady(paneId)}
                 runtimeWorkingDirectory={agent.worktreePath}
                 paneApi={props.api}

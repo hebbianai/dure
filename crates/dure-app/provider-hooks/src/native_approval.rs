@@ -18,7 +18,7 @@ use hmux_session_protocol::{
 };
 use serde_json::{Map, Value};
 
-use crate::native_question::claude_question_request;
+use crate::native_question::{CLAUDE_QUESTION_TOOL, claude_question_request};
 
 /// What one Claude `PermissionRequest` hook event asks.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -388,7 +388,7 @@ pub fn claude_permission_prompt(
         .get("tool_name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if tool_name == "AskUserQuestion" {
+    if tool_name == CLAUDE_QUESTION_TOOL {
         return ClaudePermissionPrompt::Question(claude_question_request(event));
     }
     if tool_name == CLAUDE_PLAN_TOOL {

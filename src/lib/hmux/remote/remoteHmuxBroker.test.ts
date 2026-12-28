@@ -170,6 +170,16 @@ describe("remote Hmux broker boundary", () => {
 		).toThrow("remote_hmux_session_exited");
 	});
 
+	it("checks the class before accepting an exited session", () => {
+		const catalog = receipt();
+		expect(() => selectRemoteHmuxSession({
+			...catalog,
+			sessions: [{ ...catalog.sessions[0], lifecycle: "exited" }],
+		}, {
+			hostId: "host-1", sessionId: "session-1", workspaceId: "workspace-1", sessionClass: "managed",
+		})).toThrow("remote_hmux_session_class_mismatch");
+	});
+
 	it("says an ended Agent session is over by the code a pane ends on", () => {
 		const catalog = receipt();
 		const refusal = (sessionClass: "managed" | "standalone"): unknown => {
@@ -196,7 +206,7 @@ describe("remote Hmux broker boundary", () => {
 			retryDirective: "never",
 			message: "remote_hmux_session_exited",
 		});
-		// A shell has no other way back than to connect again.
+		// A caller that did not identify a standalone pane still gets the generic refusal.
 		expect(refusal("standalone")).toEqual(
 			new Error("remote_hmux_session_exited"),
 		);
@@ -318,6 +328,13 @@ describe("remote Hmux broker boundary", () => {
 				session: { sessionId: expected.sessionId },
 			},
 		});
+		const older = {
+			...current,
+			receipt: { ...current.receipt, settingsNotKept: true },
+		};
+		expect(
+			parseRemoteHmuxManagedCreateAdvanceResolutionV1(older, expected),
+		).toMatchObject({ receipt: { settingsNotKept: true } });
 		const advanced = {
 			state: "advanced",
 			receipt: {
@@ -454,6 +471,14 @@ describe("remote Hmux broker boundary", () => {
 		expect(isRemoteHmuxManagedRehostReceiptV1(rehostReceipt, expected)).toBe(
 			true,
 		);
+		for (const settingsNotKept of [true, "yes"]) {
+			expect(
+				isRemoteHmuxManagedRehostReceiptV1(
+					{ ...rehostReceipt, settingsNotKept },
+					expected,
+				),
+			).toBe(settingsNotKept === true);
+		}
 		expect(
 			isRemoteHmuxManagedRehostReceiptV1(
 				{ ...rehostReceipt, launchReference: "../other" },

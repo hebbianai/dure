@@ -1,9 +1,12 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
-import { inboxCommandRefusal, providerCommandName, terminalCommandRefusal } from "./provider-command.mjs";
+import {
+  commandRunsInEveryTerminal, inboxCommandRefusal, promptProvider, providerCommandName, terminalCommandRefusal, terminalCommandTextRefusal,
+} from "./provider-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
@@ -11,7 +14,6 @@ import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavail
 import { followingSuccessor } from "./send-successor.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
-import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -19,20 +21,20 @@ import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesF
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { sendTargetDelivery } from "./send-delivery.mjs";
 import {
-  extractToClient, formatMessageStatus, formatToClient, messageStatus, sendToClient as sendToClientOutbox, sendToLinkedComputer,
+  extractToClient, formatMessageStatus, formatToClient, messageStatus, PARENT_PLACEMENT, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
-  ambiguousSendTarget, commandOn, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
+  sendTargetAgent, commandOn, RESTING_AGENT_HELP, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
 } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
-const SEND_OPTIONS = {
+const MESSAGE_OPTIONS = {
   "--file": 1, "--stdin": 0, "--workspace": 1, "--no-enter": 0, "--draft-wait": 1,
   "--ignore-draft": 0, "--track": 0, "--from": 1, "--replaces": 1, "--backend": 1,
-  "--json": 0, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1,
-  "--window-label": 1, "--idempotency-key": 1, "--help": 0, "-h": 0,
+  "--json": 0, "--window-label": 1, "--idempotency-key": 1, "--help": 0, "-h": 0,
 };
+const SEND_OPTIONS = { ...MESSAGE_OPTIONS, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1 };
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -56,8 +58,8 @@ Options:
   --ignore-draft         Write over unsubmitted user input (Enter sends it with the text); a current
                          local session still holds it for an open question, prompt or dialog,
                          or what the user's Enter opened
-  --track                Send through the durable inbox, or a Chat agent's conversation; retain
-                         a private message tracking file
+  --track                Send through the inbox or Chat and keep a private tracking file.
+                         For a waking terminal without an inbox, wait for the first prompt.
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
@@ -96,13 +98,7 @@ list entry lacks its backend or conversation is read once by its Agent ID on the
 the list places it on (the app's own when it names none), and a submitted message goes
 there only if that backend runs it in a chat; a conversation the entry names must still
 be its current one.
-An agent that hibernated, in a terminal or in a chat, is woken by its backend for the
-message, with or without --track, and has it once it runs. An account at its usage limit
-wakes no terminal agent: the error says until when. Neither does an older backend, a
-Cursor terminal, a provider command such as /compact, or a message with
---no-enter, --window-label or --idempotency-key. If the agent is not woken, nothing is
-sent and the error names why and what to do next. A stopped Agent is refused. A repeated
-send with the same --idempotency-key is not delivered twice.
+${RESTING_AGENT_HELP}
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent or --backend.
@@ -126,7 +122,11 @@ Enter are one Host transaction, written only while the target has no such draft.
 waits up to --draft-wait for the draft to clear; if it remains the send fails with
 hmux_input_draft_pending and nothing written. The draft clears when the user submits it or
 erases every typed character with Backspace; input Dure cannot count (completion, history
-recall, a word erase) stays a draft until Enter. The guard also holds while the agent
+recall, a word erase) stays a draft until Enter. The message sent before yours holds the
+guard as well, until the agent has taken it: mostly at once, at most some seconds. If the
+agent dropped its Enter, as Claude Code does while it reads pictures the message names, a
+current session presses Enter for it again. A message that stands there even then shows in
+dure ls as waiting, and after five minutes the agent's lead hears of it. The guard also holds while the agent
 reports a question or approval prompt it has not moved past, shows a dialog its program
 reports open or a first-run question it asks before it starts, has not got past its start
 (as when its account is not signed in), or has not taken the brief it was started with, so a message never becomes the answer only the user should give and
@@ -163,11 +163,16 @@ One that would not run is refused with nothing sent (dure_send_target_unavailabl
 durable inbox (--track, --to-client, or --backend to a terminal agent), to a Chat of a
 provider other than Claude Code, or to such a provider's terminal while a turn runs there,
 which may drop it; send it again when the turn ends. With --idempotency-key a running turn
-is not checked. Claude Code runs one sent during a turn by itself.
+is not checked. Claude Code runs one sent during a turn by itself. A terminal takes a long
+command for pasted text, a message: one over 800 characters (a tab counts as 4) or 3 lines
+to Claude Code, or over 1,000 characters to Codex, is refused with nothing sent
+(dure_send_command_too_long), also with --no-enter. Claude Code takes fewer lines in a
+terminal of under 12 rows, which is not checked. So is text after a Codex command that takes
+none, such as /compact. Shorten it, or send the details first as a message.
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
-Tracked messages require a managed Session or a Chat agent, and support
+Inbox and Chat messages sent with --track require a managed Session or a Chat agent, and support
 'dure wait --message <receiptPath>'. A tracked message to a Chat agent is its conversation
 input, headed as without --track and sent through the backend it runs on, which the app's
 list names for an Agent it lists; nothing is sent when that backend cannot be reached or
@@ -238,7 +243,8 @@ The receipt of --to-client says, when others wait too, how many messages wait in
 for the agent as you named it and how old the oldest is, and gives the command that looks the message up:
 --to-client --status ENTRY_ID says whether it is waiting, was delivered, or was not. Inside
 the agent that sent it, the first 6 or more characters of the ID do. It never says why: that
-is the computer's to know. A settled message is forgotten within 7 days. A send refused
+is the computer's to know. For one that was not delivered it lists the sends to try instead,
+the same whatever the reason (nextStep with --json). A settled message is forgotten within 7 days. A send refused
 because too many wait says which limit that is, what waits there and when that computer last read.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
@@ -339,14 +345,10 @@ function extractSender(args) {
  * no draft or app window. */
 const TERMINAL_ONLY_OPTIONS = [
   ["--no-enter", (opts) => !opts.enter],
+  ["--deadline-ms", (opts) => Object.hasOwn(opts, "deadlineMs")],
   ["--idempotency-key", (opts) => opts.idempotencyKey !== undefined],
   ["--window-label", (opts) => opts.windowLabel !== undefined],
 ];
-
-function terminalOnlyOptions(opts, guard) {
-  return [...TERMINAL_ONLY_OPTIONS.filter(([, used]) => used(opts)).map(([flag]) => flag),
-    ...guard.flags];
-}
 
 /** A send to an Agent that takes dure send only through its durable inbox,
  * in a form only terminal input has. */
@@ -395,9 +397,10 @@ export function formatDelivery(agent, input, opts) {
   const diagnostic = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : input?.diagnostic;
   if (opts.json) {
     return `${JSON.stringify({
-      apiVersion: "dure.send/v1", ok: true,
+      apiVersion: "dure.send/v1", ok: !input.exitCode || (input.exitCode === 124 && input.firstPrompt?.state === "held"),
       target: { agentId: agent.id, sessionId: input.sessionId, workspaceId: input.workspaceId },
       receipt: input.receipt,
+      ...(input.firstPrompt ? { firstPrompt: input.firstPrompt } : {}),
       ...(diagnostic ? { diagnostic } : {}),
     })}\n`;
   }
@@ -411,6 +414,7 @@ export function formatDelivery(agent, input, opts) {
       : diagnostic?.follow ? `Track: ${diagnostic.follow}\n` : "";
     return `\x1b[32m✓\x1b[0m ${receiptName(agent)} chat · ${input.receipt.delivery}${woke}\n${diagnostic ? `${diagnostic.message}\n` : ""}${track}`;
   }
+  if (input?.firstPrompt) return `${diagnostic.message}\n${diagnostic.follow ? `Track: ${diagnostic.follow}\n` : ""}`;
   if (input?.receipt?.kind === "resting_agent") {
     return `\x1b[32m✓\x1b[0m ${receiptName(agent)} was resting · woken with your message${
       opts.trackable ? "; use --track to learn when it is read" : ""}\n`;
@@ -424,7 +428,10 @@ export function formatDelivery(agent, input, opts) {
 
 function printDelivery(agent, input, opts) {
   warnUnguarded("dure send", agent, input, opts.draftGuard);
+  if (opts.enter && input?.backgroundWork) process.stderr.write(
+    "Dure marks this agent busy with background work. It may read your message later. Use dure run for a separate task.\n");
   process.stdout.write(formatDelivery(agent, input, opts));
+  if (input?.exitCode) process.exitCode = input.exitCode;
 }
 
 /** Whether a send goes through the durable inbox: an explicit --track, or a
@@ -482,17 +489,6 @@ async function listedSendTarget(listed, { enter, findListed }) {
     : { refusal: sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Nothing was sent.`) };
 }
 
-/** The registered Agent a send names (chooseLiveAgent), or the name itself
- * as one its backend may know, or an exact Session ID. A name Agents in
- * several projects share means the sending Agent's own; one several running
- * Agents still share selects none. */
-async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
-  const { agent, error } = await chooseLiveAgent({ selector: query, registry,
-    callerSessionId: environment.HMUX_SESSION_ID, retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend });
-  if (error) throw ambiguousSendTarget(error);
-  return agent ?? query;
-}
-
 /** The value `read()` returns; what it throws is the caller's input at fault. */
 async function fromInput(read) {
   try {
@@ -513,18 +509,24 @@ async function senderName(scope) {
 const printSendHelp = () => void process.stdout.write(SEND_HELP);
 
 export async function runSendCommand(args, dependencies) {
+  let missing;
   try {
     if (args[0] === "--to-client" && args[1] === "--status") return await runMessageStatus(args.slice(2), dependencies);
     const asked = checkMessageArgs(args, {
       leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1, help: true,
     });
     if (asked === "help") return printSendHelp();
-    return await sendCommand(args, dependencies);
+    return await sendCommand(args, dependencies, (scope) => { missing = scope; });
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
     // receipt, also when the send failed before its own options were read:
     // for a message to a computer, from what follows its own flags, which
     // the shared parser would read otherwise (`--parent` takes a value there).
+    if (missing && error?.deliveryState === "not_sent" &&
+        ["dure_send_target_unavailable", "dure_send_target_not_found"].includes(error.code)) {
+      const { missingTargetHint } = await import("./handoff.mjs");
+      error.message += await missingTargetHint(missing);
+    }
     const json = Boolean(dependencies.parseOptions(ownOptions(args)).json);
     const fail = error?.exitCode === 2 ? (message) => dependencies.fail(message, 2) : dependencies.fail;
     return reportSendFailure(error, { json, fail });
@@ -542,7 +544,7 @@ function checkMessageArgs(args, settings) {
 
 /** Whether the words the option parser left ask for the usage instead of
  * being a message. Words that can't be sent as one are refused. */
-function asksForUsage(opts, source, leadingPositionals) {
+function asksForUsage(opts, source, leadingPositionals, args) {
   checkMessageArgs(opts.rest, { literal: true, leadingPositionals });
   const flag = flagTakenAsMessage(opts, 0, Object.keys(SEND_OPTIONS));
   if (isHelpFlag(flag)) return true;
@@ -556,6 +558,12 @@ function asksForUsage(opts, source, leadingPositionals) {
     }
     throw misusedOption(`${flag} reads as an option, not a message. To send it as the message, put it after --. Nothing was sent.`);
   }
+  // The shared parser also consumes other commands' flags and their values.
+  // Client routing is already removed. Exact Session lookup takes --deadline-ms before --.
+  const options = { ...MESSAGE_OPTIONS, "--deadline-ms": 1 };
+  const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
+  if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
+  if (outcome === "unknown") throw misusedOption(unknownMessageFlag(token, Object.keys(options), "message"));
   return false;
 }
 
@@ -588,7 +596,7 @@ async function sendCommand(args, {
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
   identify = identifyCaller, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
   ownBackend = appBackendContext,
-}) {
+}, onMissing) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
   const { sender, replaceKey, remaining: unattributed } = await fromInput(() => extractSender(target.remaining));
@@ -598,9 +606,11 @@ async function sendCommand(args, {
   const terminator = remaining.indexOf("--");
   const track = remaining.some((arg, index) => arg === "--track" && (terminator < 0 || index < terminator));
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
-  if (asksForUsage(opts, source, 1)) return printSendHelp();
+  if (asksForUsage(opts, source, 1, remaining)) return printSendHelp();
+  // Removing --from or --draft-wait can put a message word next to a key with no value.
+  checkedIdempotencyKey(parseOptions(args).idempotencyKey, (message) => { throw misusedOption(message); });
   opts.draftGuard = guard.draftGuard;
-  const terminalOnly = terminalOnlyOptions(opts, guard);
+  const terminalOnly = [...TERMINAL_ONLY_OPTIONS.filter(([, used]) => used(opts)).map(([flag]) => flag), ...guard.flags];
   // --backend names the backend whose Agent takes a tracked message.
   const tracked = track || opts.backendSpecified;
   if (tracked && terminalOnly.length) {
@@ -641,6 +651,10 @@ async function sendCommand(args, {
       backend: lookupBackend, pickBackend: () => repickBackend(listed),
       onBackend: (next) => { lookupBackend = next; }, requestBackend, environment: caller,
     });
+    if (!opts.workspace && (found.notAgent || found.refusal?.code === "dure_send_target_not_found")) {
+      onMissing({ backend: lookupBackend, requestBackend, environment: caller, registry,
+        backendSpecified: opts.backendSpecified, target: listed, source });
+    }
     // An Agent ID or its beginning that names nothing here may name the agent
     // of the computer whose message came here, as its answer line does (#2924).
     const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !terminalOnly.length;
@@ -655,6 +669,9 @@ async function sendCommand(args, {
     }) });
   if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
+  if (terminalOnly.includes("--deadline-ms") && typeof agent !== "string") {
+    throw misusedOption("--deadline-ms applies only to exact Session lookup. To send it as text, put it after --.");
+  }
   // What a failed Session lookup says of a target that names no Agent.
   opts.notAgent = found?.notAgent;
   // A Chat agent its backend found was looked up with --workspace, if given,
@@ -738,7 +755,7 @@ async function sendCommand(args, {
   const resting = async (asleep, asleepOn) => {
     if (!wakes) return null;
     requireInputSize(inbox ? message : `${header} ${message}`);
-    const input = await sendToRestingAgent(asleep, { title: header, text: message,
+    const input = await sendToRestingAgent(asleep, { title: header, text: message, followPrompt: track && !replaceKey,
       ...(inbox ? { track: ({ sessionId, workspaceId }) =>
         sendTracked(sessionId, message, { ...opts, workspace: workspaceId }, backend) } : {}) }, { backend: asleepOn, requestBackend });
     if (input && inbox) process.stderr.write(`${agentDisplayName(asleep)} was resting; Dure woke it for this message.\n`);
@@ -766,15 +783,19 @@ async function sendCommand(args, {
   // counts toward the bound a Host enforces on one paste.
   if (!command) text = `${header} ${text}`;
   requireInputSize(text);
-  // A command its provider would drop now is refused before it is written
-  // (provider-command.mjs). One left at the prompt (--no-enter) runs later,
-  // and with a key the app may hold the receipt of an earlier send, whose
-  // command can be the turn that runs now.
+  // A command its provider would read as text, or drop now, is refused before
+  // it is written (provider-command.mjs). The turn doesn't matter to one left
+  // at the prompt (--no-enter), which runs later, and with a key the app may
+  // hold the receipt of an earlier send, whose command can be the turn that
+  // runs now.
   const commandMayRun = async (binding) => {
-    if (!command || !opts.enter || !binding || opts.idempotencyKey !== undefined) return;
+    if (!command || !binding) return;
+    const now = opts.enter && opts.idempotencyKey === undefined;
+    if (!now && agent.provider === undefined && commandRunsInEveryTerminal(text)) return;
     const runsOn = remote ? backend : null;
-    const refusal = terminalCommandRefusal(command, await readSession(binding, runsOn),
-      (sessionId) => commandOn(["wait", sessionId], runsOn));
+    const session = await readSession(binding, runsOn);
+    const refusal = terminalCommandTextRefusal(text, promptProvider(session) ?? agent.provider) ??
+      (now ? terminalCommandRefusal(command, session, (sessionId) => commandOn(["wait", sessionId], runsOn)) : undefined);
     if (refusal) throw refusal;
   };
   const sendToSession = async (sessionId, input, options) => {
@@ -794,7 +815,8 @@ async function sendCommand(args, {
   }
   const input = await followingSuccessor(agent, {
     first: async () => {
-      await commandMayRun(agent.runtimeBinding);
+      // A Chat's draft is edited in the app, not pasted into a terminal.
+      if (!agent.chat) await commandMayRun(agent.runtimeBinding);
       return send(registry, agent, text, opts.enter, opts.windowLabel, opts.idempotencyKey, opts.draftGuard);
     },
     // The exact-Session path derives the input fence from the successor
@@ -835,7 +857,7 @@ function elsewhere(backend) {
 /** Flags a message to a computer has no use for: it is always durable, its
  * sender is the agent this runs in, and no terminal is involved. */
 const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
-  "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
+  "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key", "--deadline-ms"];
 
 /** `dure send --to-client --status ENTRY_ID [--json]`: reads, and sends nothing. */
 async function runMessageStatus(args, { targetBackend, fail, readStatus = messageStatus }) {
@@ -867,7 +889,7 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
     throw invalidSendArguments(`--to-client takes no ${unsupported.join(", ")}: the message is always kept for the computer, from the agent this runs in. Nothing was sent.`);
   }
   const opts = parseOptions(parsed.remaining);
-  if (asksForUsage(opts, parsed.source, 0)) return printSendHelp();
+  if (asksForUsage(opts, parsed.source, 0, parsed.remaining)) return printSendHelp();
   const text = await inputText(parsed.source, opts.rest);
   if (!text) throw invalidSendArguments("Input text must not be empty");
   // The outbox is this host's own backend's, where a target with no runtime

@@ -7,6 +7,7 @@ import {
   verifyMacosDistribution,
   verifyReleaseEntitlements,
 } from "./lib/macos-distribution-verification.mjs";
+import { buildsDictationHelper, verifyDictationHelper } from "./lib/macos-dictation-helper.mjs";
 import { readEntitlements } from "./lib/macos-provisioning.mjs";
 
 const usage =
@@ -38,6 +39,8 @@ try {
     assets,
     profile ? { entitlements: readEntitlements(entitlements), profilePath: profile } : null,
   );
+  // The release builds in the source it was asked for, which is also here.
+  verifyDictationHelper(assets.app, { expected: buildsDictationHelper(process.cwd()) });
   fs.appendFileSync(
     githubOutput,
     [`dmg=${assets.dmg}`, `tarball=${assets.tarball}`, `sig=${assets.signature}`].join(

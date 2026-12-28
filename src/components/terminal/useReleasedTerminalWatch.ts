@@ -3,6 +3,7 @@ import { applySemanticProjectionRecord } from "@/components/terminal/structured/
 import { useStructuredTerminalEvents } from "@/components/terminal/structured/useStructuredTerminalEvents";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
 import type { SessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import { publishHmuxPaneHealthObservation } from "@/lib/terminal/hmuxPaneHealthStore";
 import { watchReleasedTerminal } from "@/lib/terminal/releasedTerminalWatch";
 import { observeStructuredPaneClose } from "@/lib/terminal/structuredPaneCloseLifetime";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
@@ -21,6 +22,7 @@ export type ReleasedTerminalWatchProps = Pick<
 	readonly binding: HmuxPaneBindingV1;
 	readonly surfaceId: string;
 	readonly desktopId?: string;
+	readonly paneHealthId?: string;
 };
 
 /** Stands for a free terminal while its view is released, so that a program in
@@ -66,7 +68,17 @@ export function useReleasedTerminalWatch(
 			onEvent: (event) => latest.current.onEvent(event),
 			onTitle: (title) =>
 				useStore.getState().setSessionTitle(watchedSession, title),
-			onExit: (receipt) => latest.current.onHmuxSessionExit?.(receipt),
+			onExit: (receipt) => {
+				const { paneHealthId, onHmuxSessionExit } = latest.current;
+				// The tab of a pane behind another one says it too.
+				if (paneHealthId) {
+					publishHmuxPaneHealthObservation(paneHealthId, {
+						kind: "connection",
+						state: "ended",
+					});
+				}
+				onHmuxSessionExit?.(receipt);
+			},
 			onFact: (record, terminalEpoch) => {
 				const store = useStore.getState();
 				if (record.kind === "provider_conversation_identity") {

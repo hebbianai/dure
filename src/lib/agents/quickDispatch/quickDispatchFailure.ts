@@ -72,7 +72,7 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 	if (dureBackendReachFailure({ code: last }) === "unreachable") {
 		return hostName === null
 			? t("agents.quickDispatch.unreachableHere")
-			: t("agents.hostBackend.unreachable", { host: hostName });
+			: t("agents.hostBackend.unreachable", { host: hostName, page: t("settings.nav.servers") });
 	}
 	const step = startStepFailure(cause);
 	if (step) return startStepSentence(step, hostName, t);

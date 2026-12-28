@@ -1,9 +1,13 @@
 // How many things wait for the person: the agents a human is blocking, the
 // count the Next up chip leads with, and the team space's unread direct
 // messages and mentions; an agent of both counts once, as unread (#2970).
+// So does an agent of whom nobody knows whether it has the person's message
+// (#4301): its row waits in Work's list, and the number and the list agree.
+// A stopped one's row only says so, and the number leaves it out, where the
+// list pairs the conversation with that agent.
 // The app icon's badge and the menu bar item (#3098) show this one number.
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -11,12 +15,12 @@ import { directConversations, watchDirectConversations } from "@/lib/team/direct
 import { conversationKey, type ConversationKey, conversationOf } from "@/lib/team/teamModel";
 import { needYouOnly, sameTeamUnread, type TeamUnread } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
-import { agentKey, partyAgentId } from "@/lib/work/conversationList";
+import { agentKey, partyAgentId, sessionOfState, unconfirmedWaits } from "@/lib/work/conversationList";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { needsPersonOnWork, waitingStarts } from "@/lib/work/workNeedsPerson";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
-import { hiddenAt, rowChoices, type WorkListChoices } from "@/lib/work/workSections";
+import { hiddenAt, hiddenMessage, rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 
 type Snapshot = { inputs: readonly unknown[]; counted: TeamUnread };
@@ -54,7 +58,9 @@ export function readWorkUnread(): TeamUnread {
 	const { agents } = useStore.getState();
 	const { starts, waits } = useFailedStarts.getState();
 	const choices = useWorkListChoices.getState();
-	const inputs = [team, rows, sources, agents, starts, waits, choices.hidden, readWorkNeedsPerson()];
+	// The states Work's list reads its agents' sessions from.
+	const states = listedDisplayStates(useAgentAttention.getState());
+	const inputs = [team, rows, sources, agents, starts, waits, choices.hidden, readWorkNeedsPerson(), states];
 	if (last && inputs.every((input, index) => input === last?.inputs[index])) return last.counted;
 
 	const here = rows.length ? list.workspaceOf(LOCAL_BACKEND_PROFILE)?.organization : undefined;
@@ -108,7 +114,41 @@ export function readWorkUnread(): TeamUnread {
 			if (told.has(key)) unreadFrom.push(agentId);
 		}
 	}
-	const now = { channels: team.channels, agents: unread, unreadFrom };
+	// Nobody knows whether these agents have the person's message (#4301).
+	// Such a row waits in Work's list and can't be hidden, on this computer
+	// or a server, unless its agent is stopped (`unconfirmedWaits`). One whose
+	// own words wait unread counts as unread.
+	const lost = new Map<ConversationKey, string | undefined>();
+	const unreadToo = new Set<ConversationKey>();
+	for (const row of rows) {
+		const { profile } = row.source;
+		const workspace = list.workspaceOf(profile)?.organization;
+		// Two entries can reach one conversation, as above: it counts once.
+		const conversation = conversationKey(workspace ?? profile, row.conversation);
+		const id = partyAgentId(row);
+		// This computer's unread words count through the team store, which leaves
+		// out a muted conversation and can be ahead of the list: ask what it told.
+		const local = profile === LOCAL_BACKEND_PROFILE || (workspace !== undefined && workspace === here);
+		if (local ? id !== undefined && told.has(agentKey(LOCAL_BACKEND_PROFILE, id)) : row.unread > 0) unreadToo.add(conversation);
+		// An agent the app lists, through either entry, counts under its id: once
+		// with what it needs and what it told. It can run through an entry the
+		// list doesn't read. Any other counts by its conversation, so two
+		// servers' agents of one id count twice.
+		const runs = id === undefined ? [] : agents.filter((agent) => agent.id === id);
+		// Work's list pairs a conversation with the agent its own entry lists, and
+		// only that row knows of a stop: read through another entry the row
+		// waits as before, and the number with it.
+		const own = runs.find((agent) => agentBackendProfileId(agent) === profile);
+		if (!unconfirmedWaits(own && { session: sessionOfState(states[own.id]) }, row)) continue;
+		const app = own !== undefined || runs.some((agent) => !listed.has(agentBackendProfileId(agent)));
+		if (app || !lost.has(conversation)) lost.set(conversation, app ? id : undefined);
+	}
+	const unconfirmedFrom = [
+		...new Set(
+			[...lost].filter(([conversation]) => !unreadToo.has(conversation)).map(([conversation, id]) => id ?? String(conversation)),
+		),
+	].sort();
+	const now = { channels: team.channels, agents: unread, unreadFrom, ...(unconfirmedFrom.length > 0 && { unconfirmedFrom }) };
 	// The list changes with every delivery; a count that stays keeps its object.
 	last = { inputs, counted: last && sameTeamUnread(last.counted, now) ? last.counted : now };
 	return last.counted;
@@ -128,7 +168,7 @@ function visibleLocalUnread(
 	const marks = new Set<string>();
 	for (const [row, mark] of Object.entries(hidden)) {
 		if (!row.startsWith(agentKey(LOCAL_BACKEND_PROFILE, "")) && !row.startsWith(`${LOCAL_BACKEND_PROFILE} `)) continue;
-		if (!attention.has(row)) marks.add(mark);
+		if (!attention.has(row)) marks.add(hiddenMessage(mark));
 	}
 	if (!marks.size) return team;
 	let agents = team.agents;
@@ -171,7 +211,11 @@ export function followLocalUnread(changed: () => void): () => void {
 			state.waitingSince !== previous.waitingSince ||
 			state.recoveryWaits !== previous.recoveryWaits ||
 			state.waitsForLead !== previous.waitsForLead ||
-			state.restingAfterFailure !== previous.restingAfterFailure
+			state.restingAfterFailure !== previous.restingAfterFailure ||
+			// Whether an agent that isn't running is stopped, at rest, or nobody
+			// knows: a stopped one's unconfirmed message isn't counted.
+			state.restingSince !== previous.restingSince ||
+			state.recoveryUnknown !== previous.recoveryUnknown
 		) {
 			changed();
 		}

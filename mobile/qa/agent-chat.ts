@@ -4,6 +4,7 @@
  * a failed turn as a computer sends it:
  * - `overloaded` (default) and `connection`: a cause that may pass, which
  *   offers Try again;
+ * - `usage-limit`: the account's limit, in the colour of what waits (#4493);
  * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
  * - `cloud_sign_in`, `cloud_environment_unavailable`, `cloud_turn_failed`,
  *   `cloud_not_resumable`, `cloud_cli_missing`, `cloud_cli_old`: Dure's detail
@@ -33,6 +34,11 @@
  * - `queued`: while a turn runs, the person's own queued message, then one
  *   from an agent on another backend (#2340). `&long`: that one is one long
  *   paragraph.
+ * - `cut-off`: Dure goes on by itself after a fault that passes (#4529), in
+ *   `&minutes=` that many. `&state=soon`: its computer listed no wait yet;
+ *   `&state=unreached`: the provider can't be reached; `&state=not-reached`: a
+ *   press that did not reach the computer; `&state=went`: it went on;
+ *   `&state=gave-up`: Dure gave up.
  * `&limit=<minutes>` with any: the agent's usage limit resets in that many
  * minutes (#2170).
  * `&remove` with any: the computer lets this phone remove the agent (#3587).
@@ -43,8 +49,13 @@
  *   computer queued it again (#3633): it shows once, among the queued ones.
  *   `&withdrawn`: its person took it back out of the queue, so the turn that
  *   was cut shows again, with its failure.
+ * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
+ * - `unconfirmed`: a message that joined the running turn, whose delivery could
+ *   not be confirmed, with later rows of the turn before that was known (#4513).
+ *   `&from=agent`: an agent on another backend sent it. `&older`: the message
+ *   is on the page before. `&open=older`: that page was loaded.
  */
 import "../src/styles.css";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
@@ -53,8 +64,9 @@ import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { allowRefusals } from "../src/allowRefusals";
-import { limitedPlace } from "../src/chatOnlyScreen";
+import { goesOn } from "../src/goesOn";
 import { watchTextSize } from "../src/textSize";
+import { chatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
 import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 
@@ -79,6 +91,11 @@ const FAILURES: Record<string, Failure> = {
     reason: "provider_error",
     cause: { error: "server_error" },
     words: "API Error: Connection error. (ECONNRESET)",
+  },
+  "usage-limit": {
+    reason: "usage_limit",
+    cause: { error: "rate_limit" },
+    words: "You've hit your weekly limit · resets Dec 29 at 6pm",
   },
   runtime: {
     reason: "provider_error",
@@ -259,13 +276,13 @@ const RECONNECT: AgentChatPending = {
   url: "https://chatgpt.com/apps/github/connector_1",
 };
 
-const shown = query.get("case") ?? "overloaded";
+const shown = query.has("diff") ? "diff" : query.get("case") ?? "overloaded";
 const cloud = cloudTurnFailures.find(({ code }) => code === shown);
 const items: AgentChatItem[] = shown === "notices" ? notices() : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
     "It waits on a fixed timeout. I'll switch it to wait for the session cookie."),
 ];
-if (shown === "notices") {
+if (shown === "notices" || shown === "diff") {
   // Its rows are all above.
 } else if (shown === "history") {
   items.push(
@@ -297,6 +314,37 @@ if (shown === "notices") {
   };
   // While the message waits again, the computer sends the session's end alone.
   items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
+} else if (shown === "unconfirmed") {
+  items.push(
+    said("user", "Run the login suite now.", "prompt-2"),
+    ...ran("Bash"),
+    query.get("from") === "agent"
+      ? { kind: "message", sequence: ++sequence, role: "user", text: remoteText(), client_message_id: "steered", notice: REMOTE_NOTICE }
+      : said("user", "Also run the signup suite.", "steered"),
+    said("agent", "The login suite passes. I'm looking at the slowest test."),
+    ...ran("Read", "Read"),
+    {
+      kind: "error",
+      sequence: ++sequence,
+      code: "agent_conversation_turn_unconfirmed",
+      message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+      client_message_id: "steered",
+    },
+    said("agent", "All 42 login tests pass."),
+  );
+} else if (shown === "cut-off") {
+  items.push(...turn("prompt-2", "Run the login suite now.", FAILURES.connection));
+  if (query.get("state") === "went") {
+    items.push({
+      kind: "message",
+      sequence: ++sequence,
+      role: "user",
+      text: "Your last answer was cut off. Check what a command you had started has done, then go on.",
+      notice: { kind: "other", summary: "Dure tells the agent that its last turn was cut off." },
+    }, said("agent", "The suite had finished. All 42 login tests pass."));
+  }
+} else if (shown === "running") {
+  items.push(said("user", "Run the login suite now.", "prompt-2"));
 } else if (shown === "stopped") {
   items.push(
     said("user", "Run the login suite now.", "prompt-2"),
@@ -316,21 +364,25 @@ if (shown === "hooks") {
   if (query.get("list") === "new") items.length = 0;
   items.unshift({ kind: "skipped_hooks", sequence: 0, count: query.get("list") === "long" ? 23 : 2, hooks });
 }
-const last = [...items].reverse().find((item) => item.kind === "status");
+const wentOn = shown === "cut-off" && query.get("state") === "went";
+const last = wentOn ? undefined : [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
-  provider_id: cloud ? "codex" : "claude",
+  provider_id: cloud || shown === "diff" ? "codex" : "claude",
   items,
   older: null,
   history_complete: true,
   latest: sequence,
-  turn: shown === "queued" ? { turn_id: "turn-2" } : null,
+  turn:
+    shown === "queued" || shown === "running"
+      ? { turn_id: "turn-2", ...(query.has("cannot-stop") ? { cannot_stop: true } : {}) }
+      : null,
   latest_failure:
     last?.kind === "status" && last.reason
       ? { sequence: last.sequence, user_input: opened?.kind === "message" ? opened.text : null }
       : null,
   live_text: null,
-  pending: shown === "files" ? [fileRequest(query.get("list"))] : shown === "reconnect" ? [RECONNECT] : [],
+  pending: shown === "diff" ? [chatDiff(query)] : shown === "files" ? [fileRequest(query.get("list"))] : shown === "reconnect" ? [RECONNECT] : [],
   queued:
     shown === "unread" && !query.has("withdrawn")
       ? [{ preview: "Run the login suite now." }]
@@ -342,22 +394,43 @@ const timeline: AgentChatTimeline = {
       : [],
 };
 
+/** With `&older`, what the newest page leaves out: up to the message `steered`. */
+const split = query.has("older")
+  ? items.findIndex((item) => item.kind === "message" && item.client_message_id === "steered") + 1
+  : 0;
+const newest: AgentChatTimeline = split > 0
+  ? { ...timeline, items: items.slice(split), older: split, history_complete: false }
+  : timeline;
+
 const limited = query.has("limit")
   ? { displayState: "error" as const, limitResetsAtMs: Date.now() + Number(query.get("limit")) * 60_000 }
   : undefined;
 const chat = createAgentChatView({
   refusals: allowRefusals({ hubId: "laptop", agentId: "qa", terminalEpoch: "qa" }),
-  fetch: async () => ({ outcome: "timeline", timeline }),
+  fetch: async (before) => ({
+    outcome: "timeline",
+    timeline: before === undefined ? newest : { ...timeline, items: items.slice(0, split) },
+  }),
   act: async () => ({ state: "done", delivery: "started" }),
   copyText: async () => true,
   openLink: () => {},
+  limitResetsAtMs: () => limited?.limitResetsAtMs,
+  repairs: () => {
+    const state = query.get("state");
+    if (shown !== "cut-off" || state === "gave-up") return undefined;
+    if (state === "soon") return {};
+    const now = Date.now();
+    const atMs = state === "unreached" ? undefined : now + Number(query.get("minutes") ?? 1) * 60_000;
+    const wait = { cause: "connection_lost", attemptId: "attempt-1", ...(atMs === undefined ? {} : { atMs }) };
+    return { goesOn: goesOn(wait, now, "laptop", { of: () => (state === "not-reached" ? "not_reached" : undefined), choose: async () => {} }) };
+  },
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(
     {
       title: query.has("long-title") ? "login-session-renewal-integration-tests" : shown === "notices" ? "release-lead" : "login-flake",
-      machine: limitedPlace("MacBook Pro", limited, Date.now()),
+      machine: "MacBook Pro",
     },
     { back: () => {}, chat: (container) => chat.mount(container) },
   ),
@@ -367,6 +440,9 @@ if (shown === "reconnect" && query.has("open")) {
   const page = () => document.querySelector<HTMLButtonElement>(".agent-chat__card-actions .pair-button--solid");
   // Once the new card takes a press.
   setTimeout(() => page()?.click(), 900);
+} else if (query.get("open") === "older") {
+  // Once the newest page is drawn.
+  setTimeout(() => document.querySelector<HTMLButtonElement>(".agent-chat__older")?.click(), 300);
 } else if (query.has("open")) {
   // Once the chat has drawn its rows, and a cut line made its row openable.
   const kind = ({ message: "remote_message", move: "account_move" } as Record<string, string>)[query.get("open") ?? ""] ??

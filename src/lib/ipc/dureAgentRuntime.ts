@@ -405,11 +405,19 @@ export interface DureAgentRuntimeClient
 	 * declares `agent_runtime.transition.at_rest.v1`. */
 	transitionAtRest(
 		request: DureAgentRuntimeTransitionRequestV1 & {
-			readonly atRest: { readonly replaces?: string };
+			/** `goesOn` only for one that declares
+			 * `agent_runtime.transition.at_rest.goes_on.v1`. */
+			readonly atRest: { readonly replaces?: string; readonly goesOn?: true };
 		},
 	): Promise<DureAgentRuntimeAtRestAnswerV1>;
 	reconcileNativeRehost(
-		request: DureAgentRuntimeNativeRehostRequestV1,
+		request: DureAgentRuntimeNativeRehostRequestV1 | {
+			readonly agentId: string;
+			readonly operationId: string;
+			readonly sourceSessionId: string;
+			readonly sourceWorkspaceId: string;
+			readonly routeAuthority: DureBackendRouteAuthorityV1;
+		},
 	): Promise<DureAgentRuntimeTransitionResultV1>;
 	publishNativeResume(
 		request: DureAgentRuntimeNativeResumeRequestV1,
@@ -801,12 +809,10 @@ function parseInspectResult(
 			routeAuthority,
 			false,
 		);
-		const stable = {
+		return {
 			state: "stable",
 			...receipt,
-		} as const;
-		return {
-			...stable,
+			...(result.pendingNativeRehost && { pendingNativeRehost: result.pendingNativeRehost }),
 			projectionContext: parseProjectionContext(result.projectionContext),
 			...atRestOf(result),
 		};
@@ -1110,7 +1116,7 @@ export function createDureAgentRuntimeClient(options?: {
 			shareConversations,
 			routeAuthority,
 		}: DureAgentRuntimeTransitionRequestV1,
-		atRest?: { readonly replaces?: string },
+		atRest?: { readonly replaces?: string; readonly goesOn?: true },
 	) {
 		if (
 			(targetProviderId !== undefined && !provider(targetProviderId)) ||
@@ -1249,12 +1255,16 @@ export function createDureAgentRuntimeClient(options?: {
 			};
 		},
 		async reconcileNativeRehost(request) {
+			// A completed operation carries its own target in the Hmux journal.
+			const named = "sourceSessionId" in request;
 			if (
 				!isDureDomainIdV1(request.agentId) ||
 				!isDureDomainIdV1(request.operationId) ||
 				request.routeAuthority.profileId !== backendProfileId ||
-				(request.targetCredential.kind === "credential_reference" &&
-					!isAgentCredentialReferenceV1(request.targetCredential.referenceId))
+				(named
+					? !isDureDomainIdV1(request.sourceSessionId) || !isDureDomainIdV1(request.sourceWorkspaceId)
+					: request.targetCredential.kind === "credential_reference" &&
+						!isAgentCredentialReferenceV1(request.targetCredential.referenceId))
 			) {
 				throw contractError();
 			}
@@ -1264,10 +1274,17 @@ export function createDureAgentRuntimeClient(options?: {
 					schemaVersion: 1,
 					agentId: request.agentId,
 					operationId: request.operationId,
-					providerId: request.providerId,
-					targetCredential: request.targetCredential,
-					source: request.source,
-					target: request.target,
+					...(named
+						? {
+								sourceSessionId: request.sourceSessionId,
+								sourceWorkspaceId: request.sourceWorkspaceId,
+							}
+						: {
+								providerId: request.providerId,
+								targetCredential: request.targetCredential,
+								source: request.source,
+								target: request.target,
+							}),
 				},
 				{ kind: "exact", authority: request.routeAuthority },
 			);

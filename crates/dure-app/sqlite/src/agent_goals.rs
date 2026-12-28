@@ -1,6 +1,7 @@
 use dure_app::{
-    AgentGoalPutRequestV1, AgentGoalRecordV1, AgentGoalStatusV1, AgentGoalStore,
-    AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1, AgentInteractionBindingV1,
+    AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL, AgentGoalPutRequestV1, AgentGoalRecordV1,
+    AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1, AgentGoalWriter, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentRuntimeSelectionV1,
     AgentTurnEffectReceiptV1, DomainStoreErrorV1, DomainStoreFuture,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -88,6 +89,23 @@ async fn save_on(
     Ok(())
 }
 
+/// Only a handover continues the same work on an empty timeline. Move the
+/// active goal's boundary with it in the transaction that opens that epoch.
+pub(crate) async fn continue_handover_on(
+    connection: &mut SqliteConnection,
+    source: &AgentInteractionBindingV1,
+    target: &AgentInteractionBindingV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if let Some(mut goal) = read_on(connection, &source.agent_id).await?
+        && goal.status == AgentGoalStatusV1::Active
+        && goal.activation_cursor.epoch == source.timeline_epoch
+    {
+        goal.activation_cursor = timeline_cursor_on(connection, target).await?;
+        save_on(connection, &goal).await?;
+    }
+    Ok(())
+}
+
 async fn put_on(
     connection: &mut SqliteConnection,
     request: &AgentGoalPutRequestV1,
@@ -119,6 +137,18 @@ async fn put_on(
         );
     }
     let current = read_on(connection, &request.agent_id).await?;
+    // Goals continue only in Chat (`structured_protocol`). In a terminal
+    // (`native_cli`), starting a first goal or setting one active is refused,
+    // while an existing goal can still be marked complete or paused.
+    if runs_in_terminal_on(connection, &request.agent_id).await?
+        && (current.is_none() || request.status == AgentGoalStatusV1::Active)
+    {
+        return Err(DomainStoreErrorV1::Unavailable {
+            entity: "agent_goal_interaction_profile",
+            id: request.agent_id.to_string(),
+            reason: "native_cli".into(),
+        });
+    }
     if current.as_ref().map_or(0, |goal| goal.revision) != request.expected_revision {
         return Err(conflict(&request.agent_id, "goal revision changed"));
     }
@@ -433,6 +463,60 @@ async fn settle_if_stopped_on(
         .map(Some)
 }
 
+async fn runs_in_terminal_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    Ok(
+        crate::agent_runtime_transition::selection_on(connection, agent_id)
+            .await?
+            .is_some_and(|selection| {
+                selection.interaction_profile == AgentInteractionProfileV1::NativeCli
+            }),
+    )
+}
+
+async fn pause_in_terminal_on(
+    connection: &mut SqliteConnection,
+    goal: AgentGoalRecordV1,
+    observed_at_ms: i64,
+) -> Result<AgentGoalRecordV1, DomainStoreErrorV1> {
+    let paused = settle_on(
+        connection,
+        goal,
+        AgentGoalStatusV1::Paused,
+        AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL,
+        observed_at_ms,
+    )
+    .await?;
+    // Nobody's pause: after switching back to Chat, both a person's Resume and
+    // the agent's own update can lift it.
+    record_pauser_on(connection, &paused, None).await?;
+    Ok(paused)
+}
+
+/// Pauses an active goal when its agent commits a runtime selection in a
+/// native CLI terminal, where automatic goal continuation does not run. Leaves
+/// paused, complete, or failed goals untouched.
+pub(crate) async fn settle_for_selection_on(
+    connection: &mut SqliteConnection,
+    selection: &AgentRuntimeSelectionV1,
+    observed_at_ms: i64,
+) -> Result<Option<AgentGoalRecordV1>, DomainStoreErrorV1> {
+    if selection.interaction_profile != AgentInteractionProfileV1::NativeCli {
+        return Ok(None);
+    }
+    let Some(goal) = read_on(connection, &selection.agent_id).await? else {
+        return Ok(None);
+    };
+    if goal.status != AgentGoalStatusV1::Active {
+        return Ok(None);
+    }
+    pause_in_terminal_on(connection, goal, observed_at_ms)
+        .await
+        .map(Some)
+}
+
 async fn prepare_on(
     connection: &mut SqliteConnection,
     request: &AgentGoalTurnRequestV1,
@@ -441,6 +525,10 @@ async fn prepare_on(
     else {
         return Ok(None);
     };
+    if runs_in_terminal_on(connection, &request.agent_id).await? {
+        pause_in_terminal_on(connection, goal, request.intent.requested_at_ms).await?;
+        return Ok(None);
+    }
     let binding = binding_for_agent_on(connection, &request.agent_id)
         .await?
         .ok_or_else(|| DomainStoreErrorV1::NotFound {
@@ -479,6 +567,11 @@ async fn settle_stopped_on(
     let Some(goal) = active_at_on(connection, agent_id, expected_revision).await? else {
         return Ok(None);
     };
+    if runs_in_terminal_on(connection, agent_id).await? {
+        return pause_in_terminal_on(connection, goal, observed_at_ms)
+            .await
+            .map(Some);
+    }
     let Some(binding) = binding_for_agent_on(connection, agent_id).await? else {
         return Ok(None);
     };

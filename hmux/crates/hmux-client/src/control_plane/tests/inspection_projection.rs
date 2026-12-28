@@ -41,6 +41,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                 activity: crate::AgentRuntimeActivity::Waiting,
                 attention: crate::AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
+                compacting_since_unix_ms: None,
                 attention_id: None,
                 source: crate::AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: "1".into(),
@@ -51,6 +52,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                 turn_failure: None,
                 startup_gate: None,
                 input_reason: None,
+                fresh_prompt: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 ProviderConversationIdentityDescriptor {

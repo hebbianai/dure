@@ -11,6 +11,8 @@ import {
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { getAgentUpdateRun } from "@/lib/agents/agentUpdateRun";
 import {
 	registerTerminalDocumentResizeSurface,
 	terminalDocumentResizePhase,
@@ -32,12 +34,14 @@ import {
 import { agentTitle } from "@/lib/agents/agentTitle";
 import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import { useStore } from "@/store";
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { useContinuationProofs } from "@/lib/sessions/recovery/conversationContinuationProof";
 import { useConversationWriterChecks } from "@/lib/sessions/recovery/conversationWriterCheck";
 import {
 	agentFixture,
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 	stopFenceFixture,
@@ -119,6 +123,9 @@ const mocks = vi.hoisted(() => ({
 	requestAgentSessionLaunchSelection: vi.fn(
 		async (_request: Record<string, unknown>): Promise<unknown> => undefined,
 	),
+	followRehost: vi.fn<(presentation: unknown) => void>(),
+	rewatchRehost: vi.fn(),
+	update: vi.fn(async (_request: unknown) => {}),
 	/** The launch presentation the source pane publishes, and its follower. */
 	launchPresentation: undefined as unknown,
 	followLaunchPresentation: undefined as
@@ -284,6 +291,17 @@ vi.mock("@/lib/workspace/window/agentSessionWindowPaneMirrors", () => {
 	};
 	type Route = Parameters<typeof route>[0];
 	return {
+		agentSessionWindowRehost: (source: Route) =>
+			source.sourcePaneOwnerId
+				? {
+						watch: (follow: (presentation: unknown) => void) => {
+							mocks.followRehost.mockImplementation(follow);
+							return () => mocks.followRehost.mockReset();
+						},
+						rewatch: mocks.rewatchRehost,
+						run: (command: unknown) => mocks.update({ ...route(source), command }),
+					}
+				: undefined,
 		agentSessionWindowLaunchSelection: (source: Route) =>
 			source.sourcePaneOwnerId
 				? {
@@ -414,6 +432,7 @@ vi.mock("@/lib/platform/windowAppearance", () => ({
 	useNativeWindowTheme: vi.fn(),
 }));
 vi.mock("@/lib/workspace/window/windowShellShape", () => ({
+	secondaryTitleInset: () => 82,
 	shellChromeClass: () => "rounded-shell shadow-shell",
 	shellEdgeOverlayClass: () =>
 		"pointer-events-none absolute inset-0 z-50 rounded-shell inset-ring-1 inset-ring-foreground/15",
@@ -1213,6 +1232,135 @@ describe("AgentSessionWindowRoot", () => {
 		expect(models()).toHaveLength(1);
 		expect(models()[0]?.closest("form")).toBeNull();
 		expect(models()[0]).toHaveProperty("disabled", true);
+	});
+
+	describe("Send on a terminal agent whose Host predates input during a turn", () => {
+		const offer = { version: "0.3.81", rowText: null, refused: false, refreshing: false };
+		const update = { name: t("agents.update.paneAction", { version: offer.version }) };
+		const reason = t("agents.nativeChat.reason.hostOutdated");
+		const missing = t("workspace.agentWindow.sourcePaneMissing");
+		const open = (sourcePaneOwnerId?: string) =>
+			render(<AgentSessionWindowRoot agentId={target.id} sourcePaneOwnerId={sourcePaneOwnerId} />);
+		const owner = "desktop-2:agent:agent-1";
+		beforeEach(() => {
+			const runtime = {
+				terminalEpoch: "epoch-1", revision: "1", observedThroughOutputSeq: "1",
+				source: "provider_event", lifecycle: "running", activity: "working",
+				attention: "none", programStatus: { state: "working" },
+			} as const;
+			useAgentAttention.setState({ displayStates: { [target.id]: "working" } });
+			useStore.setState({
+				agents: [{
+					...target, provider: "claude", nativeView: "conversation",
+					runtimeBinding: managedBindingFixture({
+						conversationIdentity: {
+							...stopFenceFixture({ terminalEpoch: runtime.terminalEpoch }),
+							schemaVersion: 1, sessionId: target.sessionId, workspaceId: "workspace-1",
+							revision: "1", observedThroughOutputSeq: "1", source: "provider_event",
+							providerId: "claude", conversationId: "conversation-1",
+						},
+					}),
+				}],
+				sessionAgentRuntimeState: { [target.sessionId]: runtime },
+				hmuxSessionMetadata: hmuxSessionMetadataFixture({ terminalEpoch: runtime.terminalEpoch }),
+			});
+		});
+		afterEach(() => {
+			cleanup();
+			useAgentAttention.setState({ displayStates: {} });
+			useStore.setState({ hmuxSessionMetadata: {} });
+		});
+
+		it("shows the source offer and sends the press to that pane without starting a local run", async () => {
+			open(owner);
+			expect(screen.getByText(reason)).toBeTruthy();
+			act(() => mocks.followRehost(offer));
+			expect(screen.queryByRole("button", update)).toBeTruthy();
+			expect(screen.getByText(t("agents.update.betweenTurns"))).toBeTruthy();
+			await act(async () => fireEvent.click(screen.getByRole("button", update)));
+			expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+				agentId: target.id, sourceWindowLabel: "main", sourcePaneOwnerId: owner, command: "update",
+			});
+			expect(getAgentUpdateRun().rows).toEqual([]);
+		});
+
+		it("keeps the explanation alone for an older source that never answers the watch", () => {
+			open(owner);
+			expect(screen.getByText(reason)).toBeTruthy();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(screen.queryByText(missing)).toBeNull();
+			expect(screen.queryByText(t("agents.update.refreshNow"))).toBeNull();
+			expect(mocks.followRehost.getMockImplementation()).toBeDefined();
+		});
+
+		it("shows the source row, then its refusal beside the retry", () => {
+			open(owner);
+			act(() => mocks.followRehost({ ...offer, version: null, rowText: "Waiting for the turn" }));
+			expect(screen.queryByText("Waiting for the turn")).toBeTruthy();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			act(() => mocks.followRehost({ ...offer, refused: true, rowText: "Offline" }));
+			expect(screen.getByText("Offline").closest('[role="alert"]')).toBeTruthy();
+			expect(screen.getByRole("button", update)).toBeTruthy();
+		});
+
+		it("keeps the quiet reason when there is no pane to watch", () => {
+			open();
+			expect(screen.getByText(reason)).toBeTruthy();
+			expect(screen.queryByText(missing)).toBeNull();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(screen.queryByText(t("agents.update.refreshNow"))).toBeNull();
+		});
+
+		it.each([null, { ...offer, version: null }])("keeps the quiet reason without an offer or row (%j)", (empty) => {
+			open(owner);
+			act(() => mocks.followRehost(empty));
+			expect(screen.getByText(reason)).toBeTruthy();
+			expect(screen.queryByText(missing)).toBeNull();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(screen.queryByText(t("agents.update.refreshNow"))).toBeNull();
+		});
+
+		it.each(["before", "after"])("withdraws the offer when the source closes %s a press", async (when) => {
+			open(owner);
+			act(() => mocks.followRehost(offer));
+			if (when === "after") {
+				await act(async () => fireEvent.click(screen.getByRole("button", update)));
+				act(() => mocks.followRehost({ ...offer, version: null, rowText: "Waiting" }));
+			}
+			act(() => mocks.followRehost(null));
+			expect(screen.getByText(reason)).toBeTruthy();
+			expect(screen.queryByText(missing)).toBeNull();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(screen.queryByText("Waiting")).toBeNull();
+			expect(mocks.update).toHaveBeenCalledTimes(when === "after" ? 1 : 0);
+		});
+
+		it("allows another press when the source confirms the same offer after a delivery failure", async () => {
+			open(owner);
+			act(() => mocks.followRehost(offer));
+			mocks.update.mockRejectedValueOnce(new Error("transport error"));
+			await act(async () => fireEvent.click(screen.getByRole("button", update)));
+			expect(screen.getByText(missing)).toBeTruthy();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(mocks.rewatchRehost).toHaveBeenCalledOnce();
+			expect(mocks.update).toHaveBeenCalledOnce();
+			act(() => mocks.followRehost(offer));
+			expect(screen.queryByText(missing)).toBeNull();
+			await act(async () => fireEvent.click(screen.getByRole("button", update)));
+			expect(mocks.update).toHaveBeenCalledTimes(2);
+		});
+
+		it("replaces an undeliverable offer with the source pane message until a fresh presentation", async () => {
+			open(owner);
+			act(() => mocks.followRehost(offer));
+			mocks.update.mockRejectedValueOnce(new Error("transport error"));
+			await act(async () => fireEvent.click(screen.getByRole("button", update)));
+			expect(screen.getByText(missing)).toBeTruthy();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			act(() => mocks.followRehost({ ...offer, refreshing: true }));
+			expect(screen.queryByText(missing)).toBeNull();
+			expect(screen.getByRole("button", update)).toHaveProperty("disabled", true);
+		});
 	});
 
 	it("moves the Agent into Chat from the large window through its source pane", async () => {
@@ -2027,6 +2175,29 @@ describe("AgentSessionWindowRoot", () => {
 			expect(
 				screen.getByRole("button", { name: t("terminal.recovery.resume") }),
 			).toBeTruthy();
+		});
+
+		it("offers a held restart in the large window only after 30 seconds and only once", async () => {
+			open();
+			vi.useFakeTimers();
+			try {
+				act(() => useStore.setState({ agentRuntimeLaunchPresentation: applyingRestartFixture(lead) }));
+				expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
+				await end();
+				const button = { name: t("agents.restart.finish") };
+				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+				expect(screen.queryByRole("button", { name: t("terminal.recovery.resume") })).toBeNull();
+				act(() => { vi.advanceTimersByTime(29_999); });
+				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+				expect(screen.queryByRole("button", button)).toBeNull();
+				act(() => { vi.advanceTimersByTime(1); });
+				expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+				expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
+				expect(screen.getByRole("button", button)).toBeTruthy();
+			} finally {
+				vi.useRealTimers();
+				act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+			}
 		});
 
 		it("closes the window when a session the app cannot list holds it", async () => {

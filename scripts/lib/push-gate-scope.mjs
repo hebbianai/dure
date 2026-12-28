@@ -89,8 +89,15 @@ const APP_CORE_TEST_FIXTURES_IN_QA = new Set([
 ]);
 const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
   "src-tauri/src/dure_backend_transport/operations.json",
+  "src-tauri/src/managed_hook_rendering.rs",
 ]);
-// The desktop ships this hook, and the Hmux runtime's tests run it.
+// CI builds and runs the app core's tests through these.
+const APP_CORE_TEST_RUNNER_PATHS = new Set([
+  "scripts/app-core-tests.mjs",
+  "scripts/lib/cargo-tests.mjs",
+]);
+// The desktop ships this hook, and the tests of the Hmux runtime and of the
+// app core run it.
 const MANAGED_CLAUDE_HOOK_PATH = "src-tauri/resources/managed-claude-hook.py";
 const QA_TOOLING_PATHS = new Set([
   "src/lib/qa/qaHarnessGlobals.ts",
@@ -98,6 +105,8 @@ const QA_TOOLING_PATHS = new Set([
 ]);
 const CLI_SCRIPT_PATHS = new Set(["cli/dure.mjs"]);
 const CLI_SCRIPT_PREFIXES = ["cli/lib/"];
+const PROMPT_WORDS = "cli/lib/first-prompt-words.json";
+const PROMPT_FORMATTER = "hmux/crates/hmux-cli/src/first_prompt_words.rs";
 // The CLI command that Hmux's tests run against the real `hmux`: its module and
 // everything that imports. push-gate-scope.test.mjs holds the list to both.
 const HMUX_TESTED_CLI_PATHS = new Set([
@@ -287,6 +296,9 @@ const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
 
 // The crate `pnpm hmux:mobile` lints with `--all-targets`.
 const HMUX_MOBILE_LINTED_CRATE_PREFIX = "hmux/crates/hmux-client/";
+// Its tests run on Windows beside the desktop's compile check
+// (`pnpm private:windows`), with the changes the desktop's scope selects.
+const HMUX_WINDOWS_TESTED_CRATE_PREFIX = "hmux/crates/hmux-local-platform/";
 
 // The phone's pairing tests start the real `hmux pair start`, built from this
 // workspace, and hold the bytes it exchanges to the phone's own.
@@ -439,6 +451,7 @@ function scopesForKnownPath(path) {
   if (DURE_APP_GENERATED_CONTRACT_PATHS.has(path)) {
     return ["app-core", "desktop", "frontend"];
   }
+  if (path === PROMPT_WORDS) return ["app-core", "hmux-core", "script-tests"];
   if (path === CONTROL_PLANE_BUILD_IDENTITY_PATH) {
     return ["app-core", "desktop", "frontend", "script-tests"];
   }
@@ -453,6 +466,7 @@ function scopesForKnownPath(path) {
       ? ["app-core", "hmux-core", "script-tests"]
       : ["app-core", "script-tests"];
   }
+  if (APP_CORE_TEST_RUNNER_PATHS.has(path)) return ["app-core", "script-tests"];
   if (
     path.startsWith(SCRIPT_TEST_PREFIX) &&
     SCRIPT_MODULE_SUFFIXES.some((suffix) => path.endsWith(suffix))
@@ -564,7 +578,7 @@ function scopesForKnownPath(path) {
   }
 
   if (APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path)) return ["app-core", "desktop"];
-  if (path === MANAGED_CLAUDE_HOOK_PATH) return ["desktop", "hmux-core"];
+  if (path === MANAGED_CLAUDE_HOOK_PATH) return ["app-core", "desktop", "hmux-core"];
   if (path.startsWith("src-tauri/")) return ["desktop"];
 
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
@@ -582,9 +596,10 @@ function scopesForKnownPath(path) {
       // tests, without the features of a computer: a test there that uses what
       // only a computer's build has breaks it (#3381, #3449).
       if (path.startsWith(HMUX_MOBILE_LINTED_CRATE_PREFIX)) scopes.push("hmux-mobile-compat");
+      if (path.startsWith(HMUX_WINDOWS_TESTED_CRATE_PREFIX)) scopes.push("desktop");
       return scopes;
     }
-    if (DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
+    if (path === PROMPT_FORMATTER || DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("app-core");
     }
     if (path.startsWith(HMUX_PAIRING_HOST_PREFIX)) scopes.push("mobile-rust");
@@ -653,6 +668,7 @@ export function classifyChangedPaths(paths, evidence = {}) {
 // the files elsewhere that they start, read or compile in.
 const SUITE_OWNS = Object.freeze({
   "app-core": (path) =>
+    path === PROMPT_FORMATTER ||
     path.startsWith("crates/dure-app/") ||
     // The bundled plugins' manifests, and what the `dure` CLI runs and reads.
     path.startsWith("plugins/") ||
@@ -661,15 +677,26 @@ const SUITE_OWNS = Object.freeze({
     // The phone hub is the other end of this protocol.
     path.startsWith("crates/dure-hub-protocol/") ||
     path.startsWith(PUSH_SERVICE_PREFIX) ||
+    APP_CORE_TEST_RUNNER_PATHS.has(path) ||
     APP_CORE_TEST_FIXTURES_IN_QA.has(path) ||
-    APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path),
-  // Nothing else builds the crate for Touch ID or tests the process sampler on macOS.
+    APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path) ||
+    path === MANAGED_CLAUDE_HOOK_PATH,
+  // Nothing else builds the crate for Touch ID, links dictation's engine and
+  // microphone, or tests the process sampler on macOS.
   desktop: (path) =>
     path === FIXTURE_EXECUTABLE_PATH ||
-    ["src-tauri/", "plugins/", "crates/dure-app/presence/", "crates/hebbian-process-sampler/"].some((prefix) =>
+    [
+      "src-tauri/",
+      "plugins/",
+      "crates/dure-app/presence/",
+      "crates/dure-app/code-signature/",
+      "crates/dure-app/dictation/",
+      "crates/hebbian-process-sampler/",
+    ].some((prefix) =>
       path.startsWith(prefix),
     ),
   "hmux-core": (path) =>
+    path === PROMPT_WORDS ||
     path.startsWith("hmux/") ||
     path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX) ||
     path === FIXTURE_EXECUTABLE_PATH ||

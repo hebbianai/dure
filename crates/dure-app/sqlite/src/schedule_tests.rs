@@ -38,6 +38,119 @@ fn put_request() -> SchedulePutRequestV1 {
     }
 }
 
+#[tokio::test]
+async fn schedule_progress_only_reviews_the_last_three_mature_runs_and_every_newer_one() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let schedule = store.put_schedule(&put_request(), 0).await.unwrap();
+    for minute in 1..=14 {
+        let at = minute * 60_000;
+        let key = format!("run-{minute}");
+        store
+            .claim_schedule_occurrence(&schedule.schedule_id, 1, at, &key, at)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .finish_schedule_launch(&key, Some(&key), None, at)
+            .await
+            .unwrap();
+    }
+    let window = store
+        .schedule_progress_window(&schedule.schedule_id, 240_000)
+        .await
+        .unwrap();
+    let keys: std::collections::BTreeSet<_> = window
+        .iter()
+        .map(|(run, _)| run.idempotency_key.clone())
+        .collect();
+    assert_eq!(
+        keys,
+        (2..=14).map(|minute| format!("run-{minute}")).collect()
+    );
+}
+
+#[tokio::test]
+async fn schedule_progress_checks_new_launches_without_starving_older_blocked_runs() {
+    use dure_app::{ScheduleBlockReasonV1, ScheduleProgressV1};
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let schedule = store.put_schedule(&put_request(), 0).await.unwrap();
+    for minute in 1..=3 {
+        let key = format!("launch-{minute}");
+        let at = minute * 60_000;
+        store
+            .claim_schedule_occurrence(&schedule.schedule_id, 1, at, &key, at)
+            .await
+            .unwrap()
+            .unwrap();
+        let run = store
+            .finish_schedule_launch(&key, Some(&key), None, at)
+            .await
+            .unwrap();
+        if minute == 1 {
+            store
+                .record_schedule_progress(
+                    &run,
+                    ScheduleProgressV1::Blocked {
+                        reason: ScheduleBlockReasonV1::NoTurn,
+                        turn: 0,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let due = store
+        .schedule_progress_window(&schedule.schedule_id, 180_000)
+        .await
+        .unwrap();
+    let keys: Vec<_> = due
+        .iter()
+        .map(|(run, _)| run.idempotency_key.as_str())
+        .collect();
+    assert_eq!(keys, ["launch-3", "launch-2", "launch-1"]);
+    assert!(matches!(
+        due[2].0.progress,
+        Some(ScheduleProgressV1::Blocked { .. })
+    ));
+}
+
+#[tokio::test]
+async fn an_unreadable_schedule_leaves_a_partial_list_of_readable_schedules() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let healthy = store.put_schedule(&put_request(), 0).await.unwrap();
+    let mut other = put_request();
+    other.schedule_id = ScheduleIdV1::new("earlier").unwrap();
+    other.idempotency_key = "schedule-put-2".into();
+    store.put_schedule(&other, 0).await.unwrap();
+    sqlx::query("UPDATE schedules SET run_template_json = '{' WHERE schedule_id = ?1")
+        .bind(other.schedule_id.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let (schedules, complete) = store.schedules(10).await.unwrap();
+    assert_eq!(schedules, [healthy]);
+    assert!(!complete);
+    assert_eq!(store.schedules(1).await.unwrap(), (schedules, false));
+    assert!(store.schedule(&other.schedule_id).await.is_err());
+
+    // With none readable it must not look as if there were no schedules.
+    sqlx::query("UPDATE schedules SET run_template_json = '{'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(store.schedules(10).await.is_err());
+}
+
 /// The target as its column holds it.
 async fn stored_target(store: &SqliteDomainStore, schedule: &ScheduleIdV1) -> String {
     sqlx::query_scalar("SELECT run_template_json FROM schedules WHERE schedule_id = ?1")
@@ -134,6 +247,63 @@ async fn a_schedule_for_an_existing_agent_is_stored_beside_those_that_start_one(
         .await
         .unwrap();
     assert_eq!(started.agent_id, None);
+}
+
+#[tokio::test]
+async fn a_damaged_spawn_receipt_does_not_block_scheduled_checkout_pages() {
+    use crate::agent_spawn_tests::{planned, spawn_draft};
+    use dure_app::{
+        AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, create_agent_spawn_plan_v1,
+    };
+
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let mut request = put_request();
+    request.target = ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
+        project_id: ProjectIdV1::new("project-1").unwrap(),
+        provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+        prompt: "super-secret-prompt".into(),
+        ..template()
+    });
+    let schedule = store.put_schedule(&request, 0).await.unwrap();
+    let mut starts = Vec::new();
+    for key in ["first", "middle", "third"] {
+        store
+            .run_schedule_once(&schedule.schedule_id, 1, key, 100)
+            .await
+            .unwrap();
+        let checkout = AgentSpawnWorktreePolicyV1::Dedicated {
+            base_commit_sha: "a".repeat(40),
+            branch: format!("automation-{key}"),
+            branch_mode: Default::default(),
+            checkout_path: None,
+        };
+        let draft = spawn_draft(key, key, true, key, checkout);
+        let plan = create_agent_spawn_plan_v1(draft).unwrap();
+        store
+            .append_agent_spawn_event(&planned(&plan))
+            .await
+            .unwrap();
+        store.bind_schedule_spawn(key, key).await.unwrap();
+        starts.push((plan.operation_id, plan.agent_id));
+    }
+    sqlx::query("UPDATE agent_spawn_receipts SET receipt_json = '{' WHERE operation_id = 'middle'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let page = store.scheduled_agent_spawns(None, 1).await.unwrap();
+    assert_eq!(page, starts[..1]);
+    let next = store
+        .scheduled_agent_spawns(Some(&page[0].0), 1)
+        .await
+        .unwrap();
+    assert_eq!(next, starts[2..]);
+    let (operation, agent) = &starts[2];
+    let found = store.scheduled_spawn_for_agent(agent).await.unwrap();
+    assert_eq!(found.as_ref(), Some(operation));
 }
 
 #[tokio::test]
@@ -499,6 +669,54 @@ async fn deleted_schedule_cannot_admit_a_new_occurrence() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_damaged_past_launch_does_not_keep_the_next_launch_pending() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let mut request = put_request();
+    request.expression = "* * * * *".into();
+    let id = store.put_schedule(&request, 0).await.unwrap().schedule_id;
+    store
+        .claim_schedule_occurrence(&id, 1, 60_000, "first", 60_000)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .finish_schedule_launch("first", Some("start-1"), None, 60_001)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE schedule_occurrences SET run_template_json = '{' WHERE idempotency_key = 'first'",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    store
+        .claim_schedule_occurrence(&id, 1, 120_000, "next", 120_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = store
+        .finish_schedule_launch("next", Some("start-2"), None, 120_001)
+        .await
+        .unwrap();
+    assert_eq!(next.launch_state, ScheduleLaunchStateV1::Started);
+    assert!(
+        store
+            .pending_schedule_occurrences(10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(occurrences_kept(&store, &id).await, 2);
+    let history = store.schedule_occurrences(Some(&id), 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].idempotency_key, "next");
 }
 
 #[tokio::test]

@@ -198,6 +198,38 @@ fn attach_handshake_deadline_bounds_a_peer_that_sends_no_first_byte() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+/// The Host reads the Hello, closes, and says nothing.
+#[cfg(all(unix, feature = "local-runtime"))]
+#[test]
+fn a_host_that_closes_before_it_answers_is_worth_another_attach() {
+    use hmux_local_platform::transport::fd::{FdFrameReader, UnixSocketFrameWriter};
+    use std::os::unix::net::UnixStream;
+
+    #[derive(Debug)]
+    struct NoopInterrupt;
+    impl TransportInterrupt for NoopInterrupt {
+        fn interrupt(&self) {}
+    }
+
+    let (client, mut host) = UnixStream::pair().unwrap();
+    let reader = FdFrameReader::new(client.try_clone().unwrap());
+    let writer = UnixSocketFrameWriter::new(client);
+    let host_thread = std::thread::spawn(move || codec().read_for_dispatch(&mut host).is_ok());
+
+    let error = LocalConnection::attach_over_transport(
+        AttachedTransport::relayed(Box::new(reader), Box::new(writer), Arc::new(NoopInterrupt)),
+        fence(),
+        "attach-secret".to_string(),
+        ConnectionOptions::new(LocalAttachRole::Observer, None),
+    )
+    .map(drop)
+    .expect_err("a Host that says nothing attaches nothing");
+
+    assert!(host_thread.join().unwrap(), "the Host read the Hello");
+    assert_eq!(error.code(), "hmux_unexpected_frame");
+    assert_eq!(error.retry_directive(), crate::RetryDirective::Reconnect);
+}
+
 /// The HelloAck and the snapshot after it share one absolute handshake
 /// deadline.
 ///
@@ -983,6 +1015,7 @@ fn viewport_seed_record() -> terminal_state_protocol::TerminalStateRecord {
                 input_output_timing: None,
                 find: None,
                 content_reduced: false,
+                exit_tail: None,
             },
         ))),
     }
@@ -1556,6 +1589,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         },
         attention: AgentRuntimeAttention::None,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: revision - 7,
@@ -1566,6 +1600,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1667,6 +1702,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         activity: AgentRuntimeActivity::Working,
         attention: AgentRuntimeAttention::None,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: 0,
@@ -1677,6 +1713,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1800,6 +1837,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -1810,6 +1848,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         }),
     );
     write_viewport(&mut host, 2);
@@ -1904,6 +1943,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         },
         attention: AgentRuntimeAttention::None,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: revision - 7,
@@ -1914,6 +1954,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -2027,6 +2068,90 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
     };
     assert_eq!(runtime.revision, 9);
     assert_eq!(runtime.observed_through_output_seq, 2);
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn runtime_state_only_requires_a_confirming_read_only_ack() {
+    let mut ack = hello_ack(&["agent_runtime_state_v1"]);
+    let attach = |ack| {
+        let (transport, _host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+        LocalConnection::attach_over_transport(
+            transport,
+            fence(),
+            "secret".into(),
+            ConnectionOptions::runtime_state_only(),
+        )
+    };
+    assert!(matches!(
+        attach(ack.clone()),
+        Err(ClientError::MissingCapability {
+            capability: "agent_runtime_state_only_v1"
+        })
+    ));
+    ack.selected_capabilities
+        .push("agent_runtime_state_only_v1".into());
+    ack.lifecycle = LifecycleState::Controlling;
+    assert!(matches!(
+        attach(ack),
+        Err(ClientError::InconsistentStream { .. })
+    ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn runtime_state_only_commits_at_ack_and_advances_without_a_viewport() {
+    use hmux_session_protocol::{
+        ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+    };
+    let ack = hello_ack(&[
+        "agent_runtime_state_only_v1",
+        "agent_runtime_state_v1",
+        "provider_conversation_identity_v1",
+    ]);
+    let (transport, mut host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+    let mut connection = LocalConnection::attach_over_transport(
+        transport,
+        fence(),
+        "secret".into(),
+        ConnectionOptions::runtime_state_only()
+            .with_optional_capabilities(&["provider_conversation_identity_v1"]),
+    )
+    .unwrap();
+    assert_eq!(connection.attach_replay(), &AttachReplay::RuntimeStateOnly);
+    assert!(connection.initial_snapshot().is_none());
+    assert!(matches!(
+        connection.require_initial_snapshot(),
+        Err(ClientError::InconsistentStream {
+            reason: "This attach has no seeding snapshot"
+        })
+    ));
+    assert!(connection.initial_terminal_state().is_none());
+    assert!(connection.terminal_projection_handle().is_err());
+    assert!(connection.terminal_input_writer_capability().is_none());
+    let request = host.read_frame(&codec()).unwrap().unwrap();
+    let FrameBody::Hello(hello) = &request.frame().body else {
+        panic!("missing hello")
+    };
+    assert!(hello.requests_runtime_state_only() && hello.valid_runtime_state_request());
+    let identity =
+        FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+            fence: fence(),
+            revision: 1,
+            observed_through_output_seq: 500,
+            provider_id: "codex".into(),
+            conversation_id: "conversation".into(),
+            source: ProviderConversationIdentitySource::ProviderEvent,
+        });
+    host.write_frame(&codec().encode(&frame(2, identity.clone())).unwrap())
+        .unwrap();
+    assert_eq!(connection.read_body().unwrap(), identity);
+    host.write_frame(&codec().encode(&frame(3, identity)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        connection.read_body(),
+        Err(ClientError::InconsistentStream { .. })
+    ));
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -2202,6 +2327,37 @@ fn an_agent_prompt_attach_requires_one_selected_prompt_lane() {
             capability: hmux_session_protocol::AGENT_PROMPT_CAPABILITY,
         }
     ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn exit_tail_is_optional_and_preserves_the_observer_profile() {
+    let options = crate::TerminalSurfaceAttachment::connection_options(
+        crate::TerminalSurfaceAccess::ReadOnly,
+        None,
+    );
+    let reader = attach_capability_profile(&options);
+    let hidden = attach_capability_profile(&options.with_terminal_exit_tail());
+    assert_eq!(reader.required, hidden.required);
+    assert!(
+        !reader
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert!(
+        hidden
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert_eq!(hidden.requested.len(), reader.requested.len() + 1);
+    assert!(
+        reader
+            .requested
+            .iter()
+            .all(|c| hidden.requested.contains(c))
+    );
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -2548,6 +2704,51 @@ fn delivery_without_frames_returns_the_records_between_them() {
 
     assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
     assert!(surface.read_delivery_record_without_frames().is_err());
+    assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn delivery_without_frames_ends_with_the_last_screen_and_the_exit() {
+    use terminal_state_protocol::{decode_record, terminal_state_record};
+
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    write_viewport_revision(&mut host, 3);
+    write_bell(&mut host, 4, 3);
+    host.write_frame(
+        &codec()
+            .encode(&WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 5,
+                body: FrameBody::Exit(Exit {
+                    final_output_seq: 3,
+                    exit_code: Some(3),
+                    platform_status: None,
+                    reason: "test exit".into(),
+                }),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
+    let ConnectionRecord::TerminalState(last) =
+        surface.read_delivery_record_without_frames().unwrap()
+    else {
+        panic!("the exit came without the last screen");
+    };
+    let Some(terminal_state_record::Body::ViewportFrame(last)) =
+        decode_record(&last).unwrap().record.body
+    else {
+        panic!("the record before the exit was not a screen");
+    };
+    assert_eq!(last.title, "frame-3");
+    let ConnectionRecord::Control(exit) = surface.read_delivery_record_without_frames().unwrap()
+    else {
+        panic!("the exit was lost");
+    };
+    assert!(matches!(exit.as_ref(), FrameBody::Exit(_)));
     assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
 }
 
@@ -2958,6 +3159,55 @@ fn terminal_surface_delivery_replaces_viewports_across_fifo_receipts_and_events(
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn held_delivery_keeps_the_marked_multipart_exit_tail_before_exit() {
+    use terminal_state_protocol::terminal_state_record;
+
+    let (mut surface, mut host) = terminal_surface_with_live_host();
+    write_viewport_revision(&mut host, 2);
+    let mut last = viewport_record_at(3, "final");
+    let Some(terminal_state_record::Body::ViewportFrame(frame)) = last.body.as_mut() else {
+        unreachable!()
+    };
+    frame.exit_tail = Some(true);
+    let parts = viewport_frame_parts(&last, b"exit-tail");
+    assert!(parts.len() > 1);
+    for part in &parts {
+        write_opaque_payload(&mut host, part);
+    }
+    host.write_frame(
+        &codec()
+            .encode(&WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 100,
+                body: FrameBody::Exit(Exit {
+                    final_output_seq: 3,
+                    exit_code: Some(0),
+                    platform_status: None,
+                    reason: "done".into(),
+                }),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+
+    let hold = HeldUntil(|| Instant::now() + Duration::from_secs(1));
+    for part in &parts {
+        let ConnectionRecord::TerminalState(delivered) =
+            surface.read_held_delivery_record(&hold).unwrap()
+        else {
+            panic!("exit overtook a viewport part");
+        };
+        assert_eq!(&delivered, part);
+    }
+    assert_eq!(surface.current_frame().viewport().exit_tail, Some(true));
+    let ConnectionRecord::Control(exit) = surface.read_held_delivery_record(&hold).unwrap() else {
+        panic!("missing exit after the marked batch");
+    };
+    assert!(matches!(exit.as_ref(), FrameBody::Exit(_)));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn terminal_surface_delivery_never_replaces_a_viewport_across_exit() {
     use terminal_state_protocol::{decode_record, encode_record, terminal_state_record};
 
@@ -3332,6 +3582,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         activity: AgentRuntimeActivity::Working,
                         attention: AgentRuntimeAttention::None,
                         attention_since_unix_ms: None,
+                        compacting_since_unix_ms: None,
                         attention_id: None,
                         source: AgentRuntimeStateSource::ProviderEvent,
                         turn_completed_count: 0,
@@ -3342,6 +3593,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         turn_failure: None,
                         startup_gate: None,
                         input_reason: None,
+                        fresh_prompt: None,
                     }),
                 })
                 .unwrap(),
@@ -5146,6 +5398,11 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
         ],
     );
     assert!(surface.supports_draft_guarded_keys(&keys()));
+    // Older Hosts accept messages and general guarded keys, but scanning
+    // the queue key there would create a draft. No extra write precedes
+    // the ordinary guarded requests below (record IDs 1 and 2).
+    #[cfg(feature = "local-runtime")]
+    assert!(!surface.supports_queued_message_key(&keys()));
     let Err(refused) =
         surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(2))
     else {
@@ -6408,6 +6665,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6418,6 +6676,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         })
     };
     let mut reducer = TerminalStreamReducer::new(fence(), 2, None, Some(3), None, None);
@@ -6525,6 +6784,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6535,6 +6795,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         })
     };
     let identity = |conversation_id: &str, revision: u64, output_seq: u64| {

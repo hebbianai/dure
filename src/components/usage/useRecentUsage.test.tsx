@@ -29,6 +29,32 @@ afterEach(() => {
 });
 
 describe("useRecentUsage", () => {
+	it("never asks for Claude's collector on Windows, where it can't run", async () => {
+		usageRecentMock.mockResolvedValue(r5);
+		profilesSyncMock.mockResolvedValue(undefined);
+		vi.stubGlobal("navigator", { userAgent: "", platform: "Win32" });
+		const accounts: AccountProfile[] = [];
+		const view = renderHook(() => useRecentUsage(accounts));
+		await waitFor(() => expect(view.result.current.u5).toBe(r5));
+		expect(collectorStatusMock).not.toHaveBeenCalled();
+		expect(view.result.current.collector).toBeNull();
+		view.unmount();
+		vi.unstubAllGlobals();
+	});
+
+	it("opens the installed list without syncing accounts or initiating a refresh", async () => {
+		const accounts: AccountProfile[] = [];
+		usageRecentMock.mockResolvedValue(r5);
+		collectorStatusMock.mockResolvedValue("installed");
+		const view = renderHook(() => useRecentUsage(accounts, true));
+		await waitFor(() => expect(view.result.current.u5).toBe(r5));
+		expect(profilesSyncMock).not.toHaveBeenCalled();
+		expect(usageRefreshMock).not.toHaveBeenCalled();
+		expect(usageRecentMock).toHaveBeenCalledExactlyOnceWith(5);
+		expect(collectorStatusMock).not.toHaveBeenCalled();
+		view.unmount();
+	});
+
 	it("checks again, one at a time and after a running refresh, the providers whose readings are behind", async () => {
 		profilesSyncMock.mockResolvedValue(undefined);
 		collectorStatusMock.mockResolvedValue("installed");
@@ -183,6 +209,7 @@ describe("useRecentUsage", () => {
 				credentialId: "acc-cl",
 				directory: "/accounts/fable",
 			},
+			{ providerId: "grok", credentialId: null, directory: null },
 		]);
 		// Reports load only after the catalog sync settles.
 		expect(usageRecentMock).not.toHaveBeenCalled();

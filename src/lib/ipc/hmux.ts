@@ -94,7 +94,7 @@ export type HmuxStructuredTerminalAccess = "hidden" | "writer";
  * without writing; `semantic` follows the agent's state without its screen,
  * so the attachment delivers control records only; `alerts` follows a
  * terminal whose view is released: its first frame, then every record but the
- * frames. */
+ * frames, and the last frame just before the exit. */
 export type HmuxStructuredTerminalAttachAccess =
 	| HmuxStructuredTerminalAccess
 	| "read_only"

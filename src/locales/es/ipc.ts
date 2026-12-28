@@ -1,4 +1,11 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"La configuración inicial de Antigravity sigue pendiente para {account}. Inicia un agente en esa cuenta sin tarea y responde a las preguntas en su terminal, o inicia este agente como Chat. Luego vuelve a intentarlo.",
+	"ipc.dureRun.antigravityUnchanged":
+		"No se cambió nada. La configuración inicial de Antigravity sigue pendiente para {account}. Inicia un agente en esa cuenta sin tarea, responde a las preguntas en su terminal y vuelve a intentarlo.",
+	"ipc.dureRun.antigravitySchedule": "La configuración inicial de Antigravity sigue pendiente.",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"La configuración inicial de Antigravity sigue pendiente para {account}. Responde a las preguntas en la terminal del agente. No vuelvas a enviar la tarea.",
 	"ipc.dureRun.providerNotFound":
 		"La CLI de este agente no está instalada donde se ejecutaría o no está en PATH. Instálala allí y vuelve a intentarlo.",
 	"ipc.dureRun.providerNotExecutable":
@@ -28,7 +35,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "Esta versión de Dure no puede hacer esto. Actualiza Dure y vuelve a intentarlo.",
 	"ipc.dureBackend.projectRootUnsafe": "La carpeta del proyecto debe ser un directorio de tu propiedad, indicado por su ruta real sin enlaces simbólicos y en el que otros usuarios no puedan escribir. Corrige la carpeta o elige otra e inténtalo de nuevo.",
 	"ipc.dureBackend.projectRootWritableByOthers": "Otros usuarios pueden escribir en la carpeta del proyecto, por lo que Dure no ejecutará agentes en ella. Quita su permiso de escritura con chmod go-w <project-folder> e inténtalo de nuevo. La escritura de grupo solo se acepta cuando el grupo de la carpeta es tu grupo privado.",
-	"ipc.dureBackend.stoppedOnTheWay": "No se pudo conectar con el backend a través de sus hosts de salto. Ajustes → Servidores indica por qué.",
+	"ipc.dureBackend.stoppedOnTheWay": "No se pudo conectar con el backend a través de sus hosts de salto. Configuración → {page} indica por qué.",
 	"ipc.dureCoordinator.bindingMismatch": "La respuesta del enlace del coordinador no coincide con el panel actual.",
 	"ipc.dureDelegation.invalidResponse": "El backend de Dure devolvió una respuesta de delegación no válida.",
 	"ipc.dureDelegation.receiptMismatch": "El backend de Dure devolvió un recibo de delegación que no coincide con la solicitud.",

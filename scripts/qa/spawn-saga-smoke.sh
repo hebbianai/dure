@@ -8,18 +8,20 @@
 #        HEBBIAN_QA_PROVIDER_BIN="$(pwd)/scripts/qa/fake-provider" pnpm tauri dev
 #   2) the app's store has a local project.
 # Usage:
-#   sh scripts/qa/spawn-saga-smoke.sh <project-name> [scenario-word]
+#   sh scripts/qa/spawn-saga-smoke.sh <project-name> <project-path> [scenario-word]
+#   project-path is the folder as the app's store records it.
 #   scenario-word defaults to "ok", the first prompt word the fake provider scripts on.
 set -eu
 
-PROJECT="${1:?usage: spawn-saga-smoke.sh <project-name> [scenario]}"
-SCENARIO="${2:-ok}"
+PROJECT="${1:?usage: spawn-saga-smoke.sh <project-name> <project-path> [scenario]}"
+PROJECT_PATH="${2:?usage: spawn-saga-smoke.sh <project-name> <project-path> [scenario]}"
+SCENARIO="${3:-ok}"
 NAME="saga-smoke-$(date +%s)"
 
-python3 - "$PROJECT" "$SCENARIO" "$NAME" <<'PYEOF'
+python3 - "$PROJECT" "$PROJECT_PATH" "$SCENARIO" "$NAME" <<'PYEOF'
 import hashlib, json, os, sys, time, urllib.request
 
-project, scenario, name = sys.argv[1:4]
+project, project_path, scenario, name = sys.argv[1:5]
 srv = json.load(open(os.path.expanduser("~/.hebbian/server.json")))
 base = f"http://127.0.0.1:{srv['port']}"
 headers = {"Authorization": f"Bearer {srv['token']}", "Content-Type": "application/json"}
@@ -37,6 +39,11 @@ prompt = f"{scenario} smoke prompt"
 status, created = call("POST", "/spawn/v2", {
     "project": project, "name": name, "provider": "claude",
     "prompt": prompt, "useWorktree": True,
+    "worktreePlan": {
+        "branch": f"agent/{name}",
+        "worktreePath": f"{project_path.rstrip('/')}/.worktrees/{name}",
+        "action": "create-new-branch",
+    },
 })
 assert status == 202 and created.get("ok"), f"spawn/v2 answered unexpectedly: {status} {created}"
 receipt_id = created["receiptId"]

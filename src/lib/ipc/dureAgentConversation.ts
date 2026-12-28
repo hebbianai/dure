@@ -79,8 +79,29 @@ function readEnvelope(
 	request: AgentTimelineReadRequestV1,
 ) {
 	const read = parseAgentTimelineReadV1(result.read, request);
-	if (read?.type === "page" && record(result.place)?.kind === "cloud") {
-		read.page.place = { kind: "cloud" };
+	if (read?.type === "page") {
+		if (record(result.place)?.kind === "cloud") read.page.place = { kind: "cloud" };
+		// Backends through 0.3.78 say the place but not `stops`. The Claude
+		// clause goes once none of them is supported.
+		if (
+			result.stops === false ||
+			(read.page.place && read.page.binding.providerId === "claude")
+		)
+			read.page.stops = false;
+		const login = record(result.failedOn);
+		const credentialId = login?.credentialReferenceId;
+		if (
+			read.page.latestFailure &&
+			typeof login?.providerId === "string" &&
+			(credentialId === null || typeof credentialId === "string")
+		)
+			read.page.latestFailure = {
+				...read.page.latestFailure,
+				login: {
+					provider: login.providerId,
+					...(credentialId !== null && { credentialId }),
+				},
+			};
 	}
 	return read;
 }

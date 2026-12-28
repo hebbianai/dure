@@ -6,10 +6,12 @@
  */
 
 import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
+import type { WorkListChoices } from "@/lib/work/workSections";
 import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
+import { createFaultChoices } from "./faultChoices";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { followWorkingMinutes, workingTurn } from "./workingTurn";
 import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
@@ -19,15 +21,25 @@ import { hubTitle } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
-import type { NewResult } from "./newAgent";
+import { createModelOfferPresses } from "./modelOfferPresses";
+import type { LaunchNotice, NewResult } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
-import { unconfirmedTalks } from "./personalKept";
+import { keepWorkChoices, keptWorkChoices, unconfirmedTalks } from "./personalKept";
 import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
 import { workRowState } from "./workList";
+
+/** The person's first message to an agent whose account Dure chose, and why. */
+export interface Launch {
+	readonly seq: number;
+	readonly notice: LaunchNotice;
+}
+/** By conversation, while the app runs. */
+const launches = new Map<string, Launch>();
+export const launchOf = (key: string): Launch | undefined => launches.get(key);
 
 /** The way from a conversation to its agent: its project, and its session,
  * where home lists the agent and its session opens; and whether it works
@@ -46,7 +58,7 @@ export function agentWay(
 	const opens = sourceOpenable(source);
 	const state = workRowState(view);
 	return {
-		...(state === "working" ? { works: workingTurn(view) } : {}),
+		...(state === "working" || (state === "waiting" && view.compactingSinceMs !== undefined) ? { works: workingTurn(view) } : {}),
 		...(view.projectName ? { project: view.projectName } : {}),
 		...(opens ? { open: () => open(source) } : {}),
 		...(opens && !opensChatOnly(source.session) && state !== "exited" ? { terminal: source } : {}),
@@ -124,7 +136,8 @@ export function createHomeListing(
 		readonly visible: () => boolean;
 		readonly changed: () => void;
 		readonly approvalGate: () => ApprovalGate;
-		readonly readAgain: () => void;
+		/** Settles once the computers were read. */
+		readonly readAgain: () => Promise<void>;
 	},
 ) {
 	let first: StartedTalk | undefined;
@@ -136,9 +149,16 @@ export function createHomeListing(
 				read: ipc.hubAgentChatTimeline,
 				approvalGate: chat.approvalGate,
 				changed: chat.changed,
-				readAgain: chat.readAgain,
+				readAgain: () => void chat.readAgain(),
 			})
 		: undefined;
+	const modelOffers = chat && createModelOfferPresses({
+		apply: ipc.hubSetAgentSetting,
+		hubs: () => Object.values(state().hubSessions),
+		refresh: chat.readAgain,
+		changed: chat.changed,
+	});
+	const faultChoices = chat && createFaultChoices(chat);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
@@ -160,6 +180,7 @@ export function createHomeListing(
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			firstTalk: first?.key,
+			choices: keptWorkChoices(localStorage),
 			notSent: unconfirmedTalks(localStorage),
 			said,
 			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
@@ -205,6 +226,13 @@ export function createHomeListing(
 	};
 	return {
 		current,
+		hideRemoved(mark: WorkListChoices["hidden"]) {
+			const choices = keptWorkChoices(localStorage);
+			const hidden = { ...choices.hidden };
+			// A later decline for the same agent belongs at the newest end of the bound.
+			for (const key of Object.keys(mark)) delete hidden[key];
+			keepWorkChoices(localStorage, { ...choices, hidden: { ...hidden, ...mark } });
+		},
 		talk,
 		openWith,
 		/** A newly started conversation leads Work for as long as `leadingTalk`
@@ -225,6 +253,9 @@ export function createHomeListing(
 				: await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" });
 			if ("problem" in found) throw new Error("The new conversation could not be read yet");
 			first = startedTalk(found.key, state().lastConversation, inbox.sources());
+			const notice = result.accountNotice;
+			const seq = result.conversation?.seq;
+			if (seq !== undefined && notice?.name !== undefined) launches.set(found.key, { seq, notice });
 			return found;
 		},
 		/** Every row home lists, as it is now. */
@@ -239,6 +270,10 @@ export function createHomeListing(
 		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
 		/** Sends the message of a chat-owned agent's failed turn once more. */
 		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
+		/** The model a stopped agent can go on with, and its press (#4621). */
+		modelOffer: (card: NeedsYouCard) => modelOffers?.(card),
+		/** The choice for an agent that goes on after a fault (`faultChoices.ts`). */
+		faultChoices,
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */

@@ -1,4 +1,6 @@
 export const platform: Record<string, string> = {
+	"platform.updater.installed": "Dure {version} 설치됨",
+	"platform.updater.reminder": "Dure {version} 준비됨",
 	"platform.updater.versionReady": "Dure {version}을 사용할 수 있습니다.",
 	"platform.externalOpen.failed": "링크를 열지 못했습니다: {error}",
 	"platform.updater.updateAvailable": "업데이트 가능",

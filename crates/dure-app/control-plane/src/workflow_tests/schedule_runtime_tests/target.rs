@@ -282,6 +282,39 @@ async fn a_schedule_whose_agent_was_ended_turns_itself_off_and_says_why() {
     assert_eq!(after, ended);
 }
 
+#[tokio::test]
+async fn an_ended_agent_explains_why_a_schedule_with_a_reserved_prompt_stopped() {
+    let chat = conversation::chat_agent().await;
+    let state = &chat.state;
+    let body = check_in("check-in", &chat.agent, true);
+    answered(state, knows(), "schedule.put", &body).await;
+    schedule_runtime::tick(state, 120_000).await.unwrap();
+    let binding = state
+        .agent_conversations
+        .service()
+        .binding_for_agent(&chat.agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let answer =
+        crate::workflow_tests::deliver_input_tests::reserve_for_withdrawal(state, &binding, false)
+            .await;
+    end(state, &chat.agent).await;
+    schedule_runtime::tick(state, 120_001).await.unwrap();
+    let ended = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].error_code.as_deref(), Some("schedule_agent_ended"));
+    let kept = state
+        .agent_conversations
+        .kept(&binding.interaction_session_id, &answer.client_message_id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(kept, Some(dure_app::AgentInputReceiptV1::Turn {receipt})
+        if receipt.state == dure_app::AgentTurnEffectStateV1::Uncertain)
+    );
+}
+
 /// A prompt that waited in the queue of an agent that was then ended is
 /// taken back, so that no later turn starts with one its occurrence says
 /// was not sent.

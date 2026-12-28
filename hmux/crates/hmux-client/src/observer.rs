@@ -164,6 +164,10 @@ pub struct AgentRuntimeStateDescriptor {
     /// Unix milliseconds; older Hosts never report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
+    /// This compaction's start on the Host clock, even between turns.
+    /// Older Hosts omit it and older readers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     pub turn_completed_count: String,
     /// The running program's own OSC 7501 report. Presentation, except that
@@ -207,6 +211,10 @@ pub struct AgentRuntimeStateDescriptor {
     /// `input_required`; older Hosts never report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<hmux_session_protocol::AgentInputReason>,
+    /// What became of the brief the agent's sender left with the Host, in
+    /// this terminal epoch only; older Hosts never report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -724,6 +732,7 @@ pub fn project_agent_runtime_state(
         activity: projection.activity,
         attention: projection.attention,
         attention_since_unix_ms: projection.attention_since_unix_ms,
+        compacting_since_unix_ms: projection.compacting_since_unix_ms,
         attention_id: projection.attention_id,
         source,
         turn_completed_count: projection.turn_completed_count.to_string(),
@@ -737,6 +746,7 @@ pub fn project_agent_runtime_state(
         turn_failure: projection.turn_failure,
         startup_gate: projection.startup_gate,
         input_reason: projection.input_reason,
+        fresh_prompt: projection.fresh_prompt,
     })
 }
 
@@ -1310,6 +1320,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: HostAgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -1320,6 +1331,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         let hello = serve(
             fixture.socket_path.clone(),
@@ -1371,6 +1383,7 @@ mod tests {
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("inferred-input".into()),
             source: HostAgentRuntimeStateSource::TerminalInference,
             turn_completed_count: 0,
@@ -1381,6 +1394,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         let _hello = serve(
             fixture.socket_path.clone(),

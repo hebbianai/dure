@@ -4,7 +4,6 @@ pub(crate) mod remote;
 
 use std::path::PathBuf;
 
-#[cfg(not(windows))]
 use dure_app::SessionCheckoutBindingV1;
 use dure_app_sqlite::SqliteDomainStore;
 use dure_session_runtime::host_command::CheckoutHostCommandV1;
@@ -50,16 +49,7 @@ fn runtime_with_store(
 }
 
 fn runtime_executable<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
-    #[cfg(not(windows))]
-    {
-        crate::hmux::resolve_runtime_executable(app)
-    }
-    #[cfg(windows)]
-    {
-        use tauri::Manager;
-        app.state::<std::sync::Arc<crate::windows_hmux::WindowsHmuxState>>()
-            .runtime()
-    }
+    crate::hmux::resolve_runtime_executable(app)
 }
 
 #[tauri::command]
@@ -185,7 +175,6 @@ pub(crate) fn close(
     .map_err(|error| error.to_string())
 }
 
-#[cfg(not(windows))]
 pub(crate) fn checkout_for_session(
     executable: PathBuf,
     discovery_root: PathBuf,
@@ -200,7 +189,6 @@ pub(crate) fn checkout_for_session(
     .map_err(|error| error.to_string())
 }
 
-#[cfg(not(windows))]
 pub(crate) fn retain_for_recovery(
     executable: PathBuf,
     discovery_root: PathBuf,
@@ -216,7 +204,6 @@ pub(crate) fn retain_for_recovery(
     .map_err(|error| error.to_string())
 }
 
-#[cfg(not(windows))]
 pub(crate) fn select_recovery_checkout(
     executable: PathBuf,
     discovery_root: PathBuf,
@@ -233,7 +220,6 @@ pub(crate) fn select_recovery_checkout(
     .map_err(|error| error.to_string())
 }
 
-#[cfg(not(windows))]
 pub(crate) fn retained_recovery_checkout(
     executable: PathBuf,
     discovery_root: PathBuf,
@@ -248,7 +234,6 @@ pub(crate) fn retained_recovery_checkout(
     .map_err(|error| error.to_string())
 }
 
-#[cfg(not(windows))]
 pub(crate) fn create_replacement_and_advance(
     executable: PathBuf,
     discovery_root: PathBuf,
@@ -264,7 +249,6 @@ pub(crate) fn create_replacement_and_advance(
     .map_err(|error| error.to_string())
 }
 
-#[cfg(not(windows))]
 pub(crate) fn create_standalone_replacement(
     executable: PathBuf,
     discovery_root: PathBuf,

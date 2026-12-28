@@ -6,7 +6,7 @@ export const files: Record<string, string> = {
 	"files.transfer.prepareInvalid": "ファイルの準備結果が無効です",
 	"files.transfer.tooManyFiles": "一度に転送できるファイルは最大 5 個です",
 	"files.transfer.remoteUpdateRequired":
-		"このセッションにファイルを貼り付けるには、接続先サーバーの Hmux を更新してください。",
+		"このセッションにファイルを貼り付けるには、接続先サーバーの Dure を更新してください。",
 	"files.transfer.sessionChanged":
 		"アップロード中にセッションまたは SSH 接続が変わりました。ファイルをもう一度貼り付けてください。",
 	"files.transfer.processUnavailable":

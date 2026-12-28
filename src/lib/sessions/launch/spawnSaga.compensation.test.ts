@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
+import { t } from "@/lib/i18n";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
 import type { Agent, Project } from "@/types";
@@ -24,7 +26,10 @@ const mocks = vi.hoisted(() => ({
 	provisionWorktree: vi.fn(),
 	scanWorktrees: vi.fn(),
 	resolveExistingWorktree: vi.fn(),
+	showErrorToast: vi.fn(),
 }));
+
+vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.showErrorToast }));
 
 const localRuntimeBinding = {
 	schemaVersion: 1,
@@ -426,6 +431,45 @@ describe("spawn saga journal authority and compensation", () => {
 		);
 	});
 
+	it("says in the app why a start nobody watched has no sign-in on its server", async () => {
+		const { project, registered } = remoteSpawnFixtures();
+		store.projects = [project];
+		store.addAgent.mockImplementation(async () => {
+			store.agents = [registered];
+			return registered;
+		});
+		mocks.receipt.mockResolvedValueOnce({
+			v: 1,
+			receiptId: "spawn-1",
+			request: {
+				receiptId: "spawn-1",
+				project: "project",
+				provider: "codex",
+				useWorktree: false,
+			},
+			steps: [],
+			state: "running",
+			updatedAt: 1,
+		});
+		const refusal = new ServerSignInNeededError("Work", "build-box");
+		mocks.ensureRemoteManaged.mockRejectedValueOnce(refusal);
+		mocks.showErrorToast.mockClear();
+
+		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+		expect(mocks.append).toHaveBeenCalledWith(
+			"spawn-1",
+			expect.objectContaining({
+				event: "step_failed",
+				step: "runtime_session",
+				error: expect.objectContaining({ message: refusal.message }),
+			}),
+		);
+		expect(mocks.showErrorToast).toHaveBeenCalledExactlyOnceWith(
+			t("agents.serverSignIn.refused", { account: "Work", host: "build-box" }),
+		);
+	});
+
 	it("refuses an SSH worktree before creating any artifact", async () => {
 		store.projects = [
 			{
@@ -811,15 +855,21 @@ describe("spawn saga journal authority and compensation", () => {
 		expect(mocks.rollbackRegistration).not.toHaveBeenCalled();
 	});
 
-	it("hands the planless worktree artifact to pane registration without replanning", async () => {
+	it("hands the planned worktree artifact to pane registration without replanning", async () => {
 		mocks.receipt.mockResolvedValue({
 			v: 1,
 			receiptId: "spawn-1",
 			request: {
 				receiptId: "spawn-1",
 				project: "project",
+				name: "codex-1",
 				provider: "codex",
 				useWorktree: true,
+				worktreePlan: {
+					branch: "agent/codex-1",
+					worktreePath: "/repo/.worktrees/codex-1",
+					action: "create-new-branch",
+				},
 			},
 			steps: [],
 			state: "running",
@@ -844,6 +894,136 @@ describe("spawn saga journal authority and compensation", () => {
 				},
 			}),
 		);
+	});
+
+	it("refuses a new worktree start that brings no plan", async () => {
+		mocks.receipt.mockResolvedValue({
+			v: 1,
+			receiptId: "spawn-1",
+			request: {
+				receiptId: "spawn-1",
+				project: "project",
+				provider: "codex",
+				useWorktree: true,
+			},
+			steps: [],
+			state: "running",
+			updatedAt: 1,
+		});
+
+		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+		expect(mocks.provisionWorktree).not.toHaveBeenCalled();
+		expect(store.addAgent).not.toHaveBeenCalled();
+		expect(mocks.append).toHaveBeenCalledWith(
+			"spawn-1",
+			expect.objectContaining({
+				event: "step_failed",
+				step: "worktree",
+				error: expect.objectContaining({ code: "worktree_plan_missing" }),
+			}),
+		);
+		expect(mocks.append).toHaveBeenLastCalledWith("spawn-1", {
+			event: "saga_finished",
+			state: "failed",
+		});
+	});
+
+	describe("a start an older app journaled in named mode", () => {
+		const path = "/repo/.worktrees/codex-1";
+		const branch = "agent/codex-1";
+
+		beforeEach(() => {
+			mocks.ensureManaged.mockResolvedValue({
+				session: { sessionId: "agent-spawn", workspaceId: "workspace-1" },
+				idempotencyKey: "create-1",
+			});
+		});
+
+		function journaled(status: "running" | "failed") {
+			mocks.receipt.mockResolvedValue({
+				v: 1,
+				receiptId: "spawn-1",
+				request: {
+					receiptId: "spawn-1",
+					project: "project",
+					provider: "codex",
+					useWorktree: true,
+				},
+				steps: [
+					{ step: "preflight", status: "ok", artifacts: [] },
+					{
+						step: "worktree",
+						status,
+						artifacts: [],
+						detail: {
+							intent: { path, branch, agentName: "codex-1", mode: "named" },
+						},
+					},
+				],
+				state: status,
+				updatedAt: 1,
+			});
+		}
+
+		it.each([
+			{ made: "nothing", branches: [], action: "create-new-branch" },
+			{
+				made: "only the branch",
+				branches: [{ name: branch }],
+				action: "checkout-existing-branch",
+			},
+		])("makes the worktree when that app made $made", async ({ branches, action }) => {
+			journaled("running");
+			mocks.listBranches.mockResolvedValue(branches);
+
+			await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+			expect(mocks.provisionWorktree).toHaveBeenCalledExactlyOnceWith({
+				repo: "/repo",
+				branch,
+				worktreePath: path,
+				action,
+			});
+			expect(store.addAgent).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					name: "codex-1",
+					provisionedWorktree: { path, branch },
+				}),
+			);
+		});
+
+		it("adopts the worktree that app made instead of making a second one", async () => {
+			journaled("running");
+			mocks.listDir.mockResolvedValue([]);
+
+			await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+			expect(mocks.provisionWorktree).toHaveBeenCalledExactlyOnceWith({
+				repo: "/repo",
+				branch,
+				worktreePath: path,
+				action: "adopt-worktree",
+			});
+			expect(store.addAgent).toHaveBeenCalledTimes(1);
+		});
+
+		it("still refuses a taken folder it had already refused", async () => {
+			journaled("failed");
+			mocks.listDir.mockResolvedValue([]);
+
+			await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+			expect(mocks.provisionWorktree).not.toHaveBeenCalled();
+			expect(mocks.append).toHaveBeenCalledWith(
+				"spawn-1",
+				expect.objectContaining({
+					event: "step_failed",
+					step: "worktree",
+					error: expect.objectContaining({ code: "worktree_path_collision" }),
+				}),
+			);
+		});
 	});
 
 	it("resumes pane registration from the journaled worktree artifact", async () => {

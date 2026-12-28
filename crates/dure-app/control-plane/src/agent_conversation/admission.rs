@@ -16,6 +16,16 @@ pub struct Admission {
 struct Timing {
     active: Option<(AgentTimelineActiveTurnV1, Instant)>,
     retry: Option<(Instant, Duration)>,
+    last_try: LastTry,
+}
+
+/// The one try an input gets after its time is over, before it is withdrawn.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum LastTry {
+    #[default]
+    NotAsked,
+    Due,
+    Refused,
 }
 
 impl Admission {
@@ -49,12 +59,27 @@ impl Admission {
 
     pub(super) fn answered(&self, back_off: bool) {
         let mut timing = self.timing.lock().unwrap();
+        timing.last_try = match timing.last_try {
+            LastTry::Due | LastTry::Refused if back_off => LastTry::Refused,
+            _ => LastTry::NotAsked,
+        };
         timing.retry = back_off.then(|| {
             let delay = timing.retry.map_or(Duration::from_secs(30), |(_, last)| {
                 (last * 2).min(Duration::from_secs(300))
             });
             (Instant::now() + delay, delay)
         });
+    }
+
+    /// Whether the provider refused the last try. The first call makes that
+    /// try due at once: the computer can have slept since the one before.
+    pub(super) fn refused_last_try(&self) -> bool {
+        let mut timing = self.timing.lock().unwrap();
+        if timing.last_try == LastTry::NotAsked {
+            timing.last_try = LastTry::Due;
+            timing.retry = None;
+        }
+        timing.last_try == LastTry::Refused
     }
 
     pub(super) fn delay(&self) -> Option<Duration> {

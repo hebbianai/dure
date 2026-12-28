@@ -36,13 +36,19 @@ enum Did {
     Finished(&'static str),
     Failed(&'static str),
     Limited(&'static str),
+    Lost(&'static str),
 }
 
 impl Chat {
     /// The agent `name` joins this backend on chat.
     async fn join(watched: &Watched, name: &str) -> Self {
+        Self::join_on(watched, name, OTHER).await
+    }
+
+    /// [`Self::join`], of the provider `provider`.
+    async fn join_on(watched: &Watched, name: &str, provider: &str) -> Self {
         let agent_id = AgentIdV1::new(name).unwrap();
-        let provider_id = ProviderIdV1::new(OTHER).unwrap();
+        let provider_id = ProviderIdV1::new(provider).unwrap();
         let store = &watched.hosts.state.store;
         store
             .upsert_agent(&AgentRecordV1 {
@@ -155,6 +161,15 @@ impl Chat {
                     AgentTimelineLifecycleStateV1::TurnFailed,
                     Some("usage_limit"),
                 ),
+                Did::Lost(id) => {
+                    let lost = dure_app::CodexCloudContactLostV1::followed("It is offline.");
+                    let lost = serde_json::to_string(&lost).unwrap();
+                    ends(
+                        id,
+                        AgentTimelineLifecycleStateV1::SessionExited,
+                        Some(&lost),
+                    )
+                }
             })
             .collect();
         let event = AgentProviderEventCommitV1 {
@@ -548,12 +563,17 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         attention: failure.map_or("none", |_| "error"),
         attention_id: failure.map(str::to_owned),
         attention_since_ms: None,
+        compacting_since_ms: None,
+        held_until_ms: None,
+        turn_failure: None,
         timeline_epoch: chat.binding.timeline_epoch.clone(),
         turn_completed_sequence: "0".to_owned(),
         background_work: None,
         reason_code: None,
         reason_check: None,
         wait_kind: None,
+        cloud_turn_unconfirmed: false,
+        at_limit: false,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));
@@ -843,6 +863,7 @@ impl dure_phone_hub::host::ChatAgents for ChatList {
                     provider_id: OTHER.into(),
                     name: None,
                     rest: None,
+                    ended: false,
                 })
                 .collect(),
             unread: None,
@@ -908,6 +929,57 @@ impl Watched {
         })
         .await
     }
+}
+
+/// The hub's list says of an agent in a cloud, and of no other, that nobody
+/// knows how its last turn ended, until the answer is there (#4607).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_says_whose_last_cloud_turn_is_unconfirmed_until_it_is_settled() {
+    let watched = Watched::with_chats().await;
+    for name in ["cloud", "settled"] {
+        let cloud = AgentSpawnWorktreePolicyV1::Cloud {
+            environment_id: None,
+        };
+        let chat = AgentSpawnLaunchPlanV1::StructuredProtocol;
+        started_in(&watched, name, "lead", "codex", cloud, chat).await;
+    }
+    let mut cloud = Chat::join_on(&watched, "cloud", "codex").await;
+    let mut settled = Chat::join_on(&watched, "settled", "codex").await;
+    let mut local = Chat::join_on(&watched, "local", "codex").await;
+    // Whether the row says so, once it shows `state`.
+    let says = async |name: &str, state: &str| {
+        once("the chat row", || async {
+            watched
+                .chat_row(name)
+                .await
+                .filter(|row| row.display_state.as_deref() == Some(state))
+        })
+        .await
+        .cloud_turn_unconfirmed
+    };
+
+    for chat in [&mut cloud, &mut settled, &mut local] {
+        chat.does(&watched, &[Did::Started("s-1")]).await;
+    }
+    assert_eq!(says("cloud", "working").await, Some(true));
+    assert_eq!(says("settled", "working").await, Some(true));
+    assert_eq!(says("local", "working").await, None);
+
+    cloud.does(&watched, &[Did::Lost("l-1")]).await;
+    settled.does(&watched, &[Did::Finished("f-1")]).await;
+    local.does(&watched, &[Did::Finished("f-1")]).await;
+    assert_eq!(says("settled", "waiting").await, None);
+    assert_eq!(says("local", "waiting").await, None);
+    assert_eq!(says("cloud", "waiting").await, Some(true));
+
+    cloud
+        .does(&watched, &[Did::Started("s-2"), Did::Finished("f-2")])
+        .await;
+    once("the settled turn", || async {
+        let row = watched.chat_row("cloud").await?;
+        row.cloud_turn_unconfirmed.is_none().then_some(())
+    })
+    .await;
 }
 
 /// A chat agent's row shows its state with the app closed, from the feed the
@@ -1186,6 +1258,79 @@ async fn grouped_limit_on_chat_replaces_the_individual_phone_approvals() {
     };
     assert_eq!(read(&phone).limit_count, Some(2));
     assert_eq!(read("other").limit_count, None);
+    // The phone gets what the text says, for its own words.
+    assert_eq!(
+        serde_json::to_value(read(&phone).limit_facts).unwrap(),
+        serde_json::json!({ "window": "usage" })
+    );
+    assert_eq!(read("other").limit_facts, None);
+}
+
+/// A server's limit notice carries its facts to the phone, for one agent and
+/// a group. Facts this build can't read, or that don't fit the words, leave
+/// the text: they never cost the alert.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relayed_limits_facts_reach_the_phone_or_leave_its_text() {
+    use crate::phone_hub::notices;
+    let mut watched = Watched::hosting().await;
+    let phone = watched.phone("aa", PushPreference::All);
+    watched
+        .alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    let one = "It stopped. Studio is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work.";
+    let group = "2 agents stopped. Studio is at its weekly limit for Fable. It resets in 4 days. They go on when it resets.";
+    let facts = |waiting: u16| {
+        serde_json::json!({
+            "account": "Studio", "window": "weekly", "scope": { "name": "Fable" },
+            "resets_at_ms": 1_800_000_000_000_i64, "waiting": waiting,
+        })
+    };
+    let mut unknown = facts(0);
+    unknown["window"] = "monthly".into();
+    for (at, (text, count, sent, kept)) in [
+        (one, None::<u16>, facts(0), true),
+        (group, Some(2), facts(2), true),
+        (one, None, unknown, false),
+        (one, None, serde_json::json!("weekly"), false),
+        (one, None, facts(2), false),
+        (group, None, facts(1), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Each case has the whole pace of a computer's notices.
+        watched.hosts.state.phone_hub.notices = notices::Notices::new(watched.home.path(), true);
+        let state = &watched.hosts.state;
+        let mut origin = serde_json::json!({
+            "server": format!("Build box {at}"), "notice": format!("n.{at}"),
+            "key": "agent-there", "limitFacts": sent,
+        });
+        if let Some(count) = count {
+            origin["limitCount"] = serde_json::json!(count);
+        }
+        let request = serde_json::json!({ "schemaVersion": 1, "text": text, "origin": origin });
+        let answer = notices::dispatch(state, notices::NOTIFY, &request)
+            .await
+            .unwrap();
+        let id = answer["notice"].as_str().unwrap();
+        let private = state
+            .phone_hub
+            .notices
+            .store
+            .answer(id, &phone, std::time::Instant::now());
+        assert_eq!(
+            serde_json::to_value(&private.limit_facts).unwrap(),
+            if kept { sent } else { serde_json::Value::Null },
+            "{at}"
+        );
+        assert_eq!(private.limit_count, count);
+        assert!(
+            matches!(private.status, dure_hub_protocol::notice::NoticeStatus::Found { text: said, .. } if said == text)
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

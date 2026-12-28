@@ -1,7 +1,16 @@
+import { AgentLoadFacts, Fact } from "./WorkSideFacts";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { Clock3 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
+import {
+	CustomModelDialog,
+	CustomModelMenuFooter,
+	ENTER_MODEL_VALUE,
+	SIGN_IN_VALUE,
+	SignInMenuFooter,
+} from "@/components/agents/CustomModelDialog";
 import {
 	CHECK_FOR_UPDATES_VALUE,
 	ModelRuntimeFooter,
@@ -12,6 +21,8 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
@@ -31,6 +42,7 @@ import {
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { credentialSwitchFailureClause } from "@/lib/agents/credentialSwitchFailureDescription";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { providerCatalogSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import type {
 	AboutComputerChoice,
@@ -66,6 +78,8 @@ type PendingComputerChoice =
  * doesn't know has no row. */
 export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const [renaming, setRenaming] = useState(false);
+	const [customModelOpen, setCustomModelOpen] = useState(false);
+	const signInDialog = useSignInDialog();
 	const [confirmingStop, setConfirmingStop] = useState(false);
 	const [selectedBackendProfileId, setSelectedBackendProfileId] = useState<
 		string | undefined
@@ -82,6 +96,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
+	const restart = useFinishAgentRestart(agent);
 	const runState = useWorkSideAgentRunState(agent);
 	const stopAgent = useWorkSideStop(agent);
 	// "Update agents" runs in the main window, and opens its list there.
@@ -94,6 +109,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	useEffect(() => {
 		void agent.id;
 		void agent.sessionId;
+		setCustomModelOpen(false);
 		setConfirmingStop(false);
 		setSelectedBackendProfileId(undefined);
 		setPendingChoice(null);
@@ -220,6 +236,14 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	};
 
 	const errorMessage = actionError ?? launch.error;
+	const providerLabel = PROVIDERS[agent.provider].label;
+	const openCatalogSignIn = () => {
+		void signInDialog.open(
+			providerCatalogSignIn(agent.provider, launch.signInAccount?.id, () => {
+				launch.onOpenCatalog();
+			}),
+		);
+	};
 
 	return (
 		<ScrollArea className="min-h-0 flex-1">
@@ -237,6 +261,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						<Fact label={t("agents.chat.modelLabel")}>
 							<LaunchFactValue
 								label={t("agents.chat.modelLabel")}
+								providerLabel={providerLabel}
 								field={launch.facts.model}
 								ended={launch.kept?.error !== undefined}
 								promptInsteadOfMenu={
@@ -246,6 +271,14 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 								onSelect={(value) => {
 									if (value === CHECK_FOR_UPDATES_VALUE) {
 										launch.onCheckUpdates();
+										return;
+									}
+									if (value === ENTER_MODEL_VALUE) {
+										setCustomModelOpen(true);
+										return;
+									}
+									if (value === SIGN_IN_VALUE) {
+										openCatalogSignIn();
 										return;
 									}
 									void selectLaunchField("model", value);
@@ -270,7 +303,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						</Fact>
 					)}
 					<Fact label={t("work.side.about.account")}>
-						<WorkAccount agent={agent} />
+						<WorkAccount agent={agent} model={launch.currentModel} />
 					</Fact>
 					{launch.kept && (
 						<KeptChange
@@ -292,6 +325,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					{agent.branch && (
 						<Fact label={t("spaces.pane.branch")}>{agent.branch}</Fact>
 					)}
+					<AgentLoadFacts profile={agentManagerBackendProfileId(agent)} agentId={agent.id} />
 					{worksFor && (
 						<Fact label={t("work.side.about.worksFor")}>{worksFor}</Fact>
 					)}
@@ -354,6 +388,11 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						/>
 					) : (
 						<div className="flex flex-wrap gap-2">
+							{restart && (
+								<span role="status" className="basis-full text-xs text-muted-foreground">
+									{restart.text}
+								</span>
+							)}
 							<Button
 								type="button"
 								variant="outline"
@@ -370,7 +409,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							>
 								{t("work.detail.showInSpace")}
 							</Button>
-							{isStopped ? (
+							{isStopped && !restart ? (
 								<Button
 									type="button"
 									variant="outline"
@@ -391,6 +430,12 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 									onClick={onStopClick}
 								>
 									{t("work.side.about.stop")}
+								</Button>
+							)}
+							{/* After Stop, so that it never appears under a press meant for Stop. */}
+							{restart?.action && (
+								<Button type="button" variant="outline" size="sm" onClick={restart.finish} disabled={restart.busy}>
+									{restart.action}
 								</Button>
 							)}
 							{updatable && (
@@ -417,12 +462,23 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 				open={renaming}
 				onOpenChange={setRenaming}
 			/>
+			<CustomModelDialog
+				open={customModelOpen}
+				providerLabel={providerLabel}
+				value={launch.facts.model?.checkedValue ?? ""}
+				onOpenChange={setCustomModelOpen}
+				onSave={(value) => {
+					void selectLaunchField("model", value);
+				}}
+			/>
+			{signInDialog.dialog}
 		</ScrollArea>
 	);
 }
 
 function LaunchFactValue({
 	label,
+	providerLabel,
 	field,
 	ended = false,
 	promptInsteadOfMenu = false,
@@ -430,6 +486,7 @@ function LaunchFactValue({
 	onSelect,
 }: {
 	label: string;
+	providerLabel?: string;
 	field: AboutLaunchField;
 	/** The kept choice the row shows ended without applying: it still names
 	 * the choice, and no longer says that it waits. */
@@ -488,6 +545,10 @@ function LaunchFactValue({
 			))}
 			{field.footerNote !== undefined && (
 				<ModelRuntimeFooter note={field.footerNote} />
+			)}
+			{field.allowCustomModel && <CustomModelMenuFooter />}
+			{field.allowSignIn && providerLabel !== undefined && (
+				<SignInMenuFooter providerLabel={providerLabel} />
 			)}
 		</SelectField>
 	);
@@ -571,19 +632,6 @@ function KeptChange({
 			>
 				{t("common.cancel")}
 			</Button>
-		</div>
-	);
-}
-
-/** One fact: its name, and what it is at the row's end. A long one, such as
- * a branch, wraps whole and is never cut. */
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-	return (
-		<div className="flex min-h-8 items-center justify-between gap-6 py-1">
-			<dt className="shrink-0 text-muted-foreground">{label}</dt>
-			<dd className="m-0 flex min-w-0 justify-end text-right text-foreground [overflow-wrap:anywhere]">
-				{children}
-			</dd>
 		</div>
 	);
 }

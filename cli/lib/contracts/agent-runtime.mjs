@@ -134,6 +134,8 @@ export function parseAgentRuntimeAtRest(value) {
     choice: picked,
     askedAtMs: value.askedAtMs,
     deadlineMs: value.deadlineMs,
+    // Left out when it can't be read: the agent is then told by hand.
+    ...(typeof value.goesOnFrom === "string" && value.goesOnFrom ? { goesOnFrom: value.goesOnFrom } : {}),
     ...(value.cause === undefined ? {} : { cause: value.cause }),
   };
 }
@@ -148,6 +150,18 @@ export function parseAgentRuntimeWaitingEnvelope(value) {
   return atRest ? { atRest, reasonCode: value.reasonCode } : undefined;
 }
 
+// A newer restart state cannot invalidate the session or block its actions.
+export function parsePendingNativeRehost(value) {
+  if (value === undefined) return undefined;
+  return value?.state === "applying" && isDureDomainIdV1(value.operationId)
+    ? {
+        state: "applying",
+        operationId: value.operationId,
+        ...(Number.isSafeInteger(value.startedAtMs) && value.startedAtMs > 0 && { startedAtMs: value.startedAtMs }),
+      }
+    : { state: "unavailable" };
+}
+
 export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
   if (!record(value) || value.schemaVersion !== 1) return undefined;
   const context = value.projectionContext;
@@ -156,11 +170,13 @@ export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
     if (!validProjectionContext(context, agentId)) return undefined;
   }
   if (value.state === "stable") {
+    const pending = parsePendingNativeRehost(value.pendingNativeRehost);
+    if (pending?.state === "applying" && !agentRuntimeTerminalSession(value)) return undefined;
     return hasRequiredRuntimeFields(value, [
       "state", "schemaVersion", "receipt", "projectionContext",
     ]) && receiptEnvelope(value.receipt, agentId) &&
       context.agent.providerId === value.receipt.providerId
-      ? value
+      ? (pending ? { ...value, pendingNativeRehost: pending } : value)
       : undefined;
   }
   if (value.agentId !== agentId) return undefined;
@@ -406,6 +422,49 @@ export function agentConversationResumeArgs(conversationId, projectionContext, {
       : [])];
 }
 
+/** The most processes a restart is asked to stop. The backend names no more
+ * and refuses a longer list, so each of them is named to the person. */
+export const MAX_BACKGROUND_PROCESSES = 16;
+const START_TIME = /^\d{1,20}$/;
+const PROGRAM = /^[\w.+-]{0,32}$/;
+const processId = (value) => Number.isSafeInteger(value) && value > 1 && value <= 0xffff_ffff;
+
+/** The processes a restart that ends an agent's background work stops when it
+ * carries them back (#4681), as `backgroundProcesses` of
+ * `agent_runtime.at_rest.inspect` names them: each with its ID, its start time
+ * and its program's name, never its arguments. Undefined where the backend
+ * names none, as an older one does, and for a list that can't be read whole:
+ * nobody can agree to a part they don't see. `moreBackgroundProcesses` counts
+ * those beside them that it doesn't stop. */
+export function parseBackgroundProcesses({ backgroundProcesses: value, moreBackgroundProcesses: more }) {
+  return Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
+    value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime) &&
+      typeof one.program === "string" && PROGRAM.test(one.program))
+    ? { backgroundProcesses: value.map(({ processId, startTime, program }) => ({ processId, startTime, program })),
+      moreBackgroundProcesses: Number.isSafeInteger(more) && more > 0 ? more : 0 } : undefined;
+}
+
+/** What became of the processes a restart carried, as its answer says it:
+ * those the backend stopped, those that still run although it tried, any
+ * `others` it saw still run, which nobody agreed to lose, and what the
+ * restarted agent is to be told. Undefined when the answer has none. */
+export function parseAgreedProcesses(value) {
+  const list = (some) => Array.isArray(some) &&
+    some.every((one) => record(one) && processId(one.processId) && typeof one.program === "string" && PROGRAM.test(one.program));
+  if (!record(value) || !list(value.stopped) || !list(value.stillRunning) || !list(value.others ?? []) ||
+    typeof value.notice !== "string") return undefined;
+  const named = (some) => some.map(({ processId, program }) => ({ processId, program }));
+  return { stopped: named(value.stopped), stillRunning: named(value.stillRunning),
+    ...(value.others?.length ? { others: named(value.others) } : {}), notice: value.notice };
+}
+
+/** Processes by program and ID, as "node (4242), zsh (4243)". */
+export const processNames = (processes) =>
+  processes.map(({ processId, program }) => program ? `${program} (${processId})` : String(processId)).join(", ");
+
+const validStopProcesses = (value) => Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
+  value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime));
+
 /** Parse destructive lifecycle input once, shared by CLI and desktop. Only
  * explicit journal/source fences are serialized, never observation metadata. */
 export function agentRuntimeHibernateBody({
@@ -414,6 +473,7 @@ export function agentRuntimeHibernateBody({
   wakeAfterStop = false,
   scheduledWorkHolds = false,
   stopBackgroundWork = false,
+  stopProcesses,
   endedConversation,
 }) {
   return isDureDomainIdV1(agentId) && Number.isSafeInteger(expectedSourceRevision) &&
@@ -421,6 +481,7 @@ export function agentRuntimeHibernateBody({
     typeof scheduledWorkHolds === "boolean" && (wakeAfterStop || !scheduledWorkHolds) &&
     typeof stopBackgroundWork === "boolean" &&
     (!stopBackgroundWork || (wakeAfterStop && !scheduledWorkHolds)) &&
+    (stopProcesses === undefined || (stopBackgroundWork && validStopProcesses(stopProcesses))) &&
     (endedConversation === undefined ||
       (wakeAfterStop && !scheduledWorkHolds && !stopBackgroundWork && record(endedConversation) &&
         (endedConversation.id === null ||
@@ -429,6 +490,7 @@ export function agentRuntimeHibernateBody({
     ? { schemaVersion: 1, agentId, expectedSourceRevision, ...(wakeAfterStop ? { wakeAfterStop } : {}),
         ...(scheduledWorkHolds ? { scheduledWorkHolds } : {}),
         ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
+        ...(stopProcesses ? { stopProcesses: stopProcesses.map(({ processId, startTime }) => ({ processId, startTime })) } : {}),
         ...(endedConversation ? { endedConversation: { id: endedConversation.id } } : {}) }
     : undefined;
 }
@@ -542,6 +604,10 @@ export const agentRuntimeRestartChange = ({ selectionRevision, authority, execut
  * of refusing it while the Agent is busy (#3902). */
 export const AGENT_RUNTIME_AT_REST_CAPABILITY = "agent_runtime.transition.at_rest.v1";
 
+/** What a backend lists when a change it keeps can tell its agent to go on
+ * from its limit once the change applied (#4621). */
+export const AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY = "agent_runtime.transition.at_rest.goes_on.v1";
+
 /** What `source` launches with, a waiting change's model and effort laid over
  * it: the launch selection of a request that carries that choice on. */
 export const agentRuntimeLaunchSelectionWith = (choice, source) => ({
@@ -576,6 +642,8 @@ export function agentRuntimeTransitionBody({
       atRest: {
         ...(atRest.replaces === undefined ? {} : { replaces: atRest.replaces }),
         ...(atRest.withinMs === undefined ? {} : { withinMs: atRest.withinMs }),
+        // Declared as `agent_runtime.transition.at_rest.goes_on.v1`.
+        ...(atRest.goesOn === true ? { goesOn: true } : {}),
       },
     }),
     ...(expectedSourceRevision === undefined ? {} : { expectedSourceRevision }),

@@ -1,6 +1,7 @@
 import { agentNameKey } from "./client-registry.mjs";
 import { liveAgentNames } from "./live-agent-names.mjs";
 import { collectSessionQuery, DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
+import { withAgentNames } from "./session-query-collector.mjs";
 
 /** Only the first page that arrives during launch can contribute a note.
  * Never hold a receipt open for the read, even on an unreachable backend. */
@@ -9,7 +10,7 @@ export async function withLaunchNamesakes(options, launch) {
   if (!explicitName || !backend?.profile?.expected?.capabilities?.includes("sessions.list")) return launch(options);
   const controller = new AbortController();
   let listing;
-  void collectSessionQuery({ action: "list", backend, registry, requestBackend, signal: controller.signal,
+  void withAgentNames(collectSessionQuery)({ action: "list", backend, registry, requestBackend, signal: controller.signal,
     deadlineMs: Math.min(deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS, DEFAULT_SESSION_QUERY_DEADLINE_MS),
   }).then((report) => { listing = report; }, () => {});
   try {

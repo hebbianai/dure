@@ -17,6 +17,14 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("offers the read-only lookup only while this backend advertises it", async () => {
+		says({ ...OPEN, features: [...KEEPS, "conversations.direct_with.v1"] });
+		expect(await backendWorkspace("build")).toMatchObject({ directWith: true });
+		expect(await backendWorkspace("local")).toMatchObject({ directWith: true });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("build")).not.toHaveProperty("directWith");
+	});
+
 	it("waits out a shared status that predates the first open and reads again", async () => {
 		let finish!: (value: unknown) => void;
 		mocks.invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -75,6 +83,29 @@ describe("a server's workspace", () => {
 		});
 	});
 
+	it("asks for newer versions only where that backend and this app both know them (#4573)", async () => {
+		const reads = ["messages.replace.v1"];
+		says({ ...OPEN, features: [...KEEPS, ...reads, "messages.other.v9"] });
+		for (const profile of ["local", "ssh-build"])
+			expect(await backendWorkspace(profile)).toMatchObject({ workspace: { organization: "org-build", person: "prn-me", reads } });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).toMatchObject({ workspace: expect.not.objectContaining({ reads }) });
+		mocks.invoke.mockReset();
+		mocks.invoke.mockResolvedValue({});
+		for (const profile of ["local", "ssh-build"]) {
+			const calls = backendCalls(profile, "prn-me");
+			await calls.query({ read: "recent" }, reads);
+			await calls.watch(undefined, 50, reads);
+		}
+		const bodies = mocks.invoke.mock.calls.map(([, { body }]) => body);
+		expect(bodies).toEqual([
+			{ query: { read: "recent" }, reads },
+			{ limit: 50, reads },
+			{ query: { read: "recent" }, reads },
+			{ limit: 50, reads },
+		]);
+	});
+
 	it("says whether files go there", async () => {
 		says({ ...OPEN, features: [...KEEPS, "files.v1"] });
 		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", files: true });
@@ -86,6 +117,14 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", answers: true });
 		says({ ...OPEN, features: KEEPS });
 		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("answers");
+	});
+
+	it("says whether what was said there can be searched, on this computer and on a server (#3270)", async () => {
+		says({ ...OPEN, features: [...KEEPS, "search.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ says: "open", search: true });
+		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", search: true });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("search");
 	});
 
 	it("says whether the person can keep an answer as decided, on this computer only (#2846)", async () => {
@@ -105,6 +144,15 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("secrets");
 		says({ ...OPEN, features: [...KEEPS, "team.personal_secret.v1"] });
 		expect(await backendWorkspace("local")).toMatchObject({ secrets: "onSuccess" });
+	});
+
+	it("keeps values for a project only on a local backend that ends their use", async () => {
+		const features = [...KEEPS, "team.personal_secret.v1", "agent_secret.release_once.v1"];
+		says({ ...OPEN, features });
+		expect(await backendWorkspace("local")).not.toHaveProperty("keepsSecrets");
+		says({ ...OPEN, features: [...features, "agent_secret.kept.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ keepsSecrets: true });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("keepsSecrets");
 	});
 
 	it("previews a local recipient and sends once to that same conversation", async () => {

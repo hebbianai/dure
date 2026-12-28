@@ -25,6 +25,7 @@ fn change(request: &str) -> AgentRuntimeAtRestChangeV1 {
             interaction_profile: None,
         },
         shares_conversations: true,
+        goes_on_from: Some("terminal-1:attention-1".into()),
         asked_at_ms: 1_000,
         deadline_ms: 61_000,
         cause: None,
@@ -500,6 +501,8 @@ async fn a_commit_in_the_terminal_keeps_the_row_for_the_move_into_chat_it_did_no
                     ..moves.change.choice.clone()
                 }
             },
+            // The session it left was the one that stood at the stop.
+            goes_on_from: None,
             ..moves.change.clone()
         });
         assert_eq!(
@@ -799,7 +802,7 @@ async fn a_stop_deletes_the_change_once_it_stopped_the_agent_and_not_before() {
                 advance: if stops {
                     AgentRuntimeCloseAdvanceV1::Stopped
                 } else {
-                    AgentRuntimeCloseAdvanceV1::SourceRetained
+                    AgentRuntimeCloseAdvanceV1::source_retained(None)
                 },
                 advanced_at_ms: 120,
             })

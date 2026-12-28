@@ -77,6 +77,25 @@ pub(crate) async fn record_on(
     Ok(())
 }
 
+/// Drops the person mark of `client_message_id` when its waiting fallback copy
+/// is taken back after the provider's event stream confirms the original.
+pub(crate) async fn drop_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    client_message_id: &dure_app::AgentClientMessageIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "DELETE FROM agent_person_inputs WHERE interaction_session_id = ?1 \
+         AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(client_message_id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("drop_agent_person_input", error))?;
+    Ok(())
+}
+
 /// SQL that is true when the person wrote to the agent after the timeline
 /// place `boundary` names: an alias with a conversation's
 /// `interaction_session_id`, `timeline_epoch` and `sequence`. That is a
@@ -125,4 +144,126 @@ pub(crate) async fn wrote_since_on(
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_agent_person_input", error))
+}
+
+/// An input's acceptance, without message bodies or tool output.
+pub struct DeliveredInput {
+    pub sequence: i64,
+    pub id: String,
+    pub at_ms: i64,
+    pub person: bool,
+    pub notice: Option<dure_app::AgentNoticeV1>,
+    pub header: Option<String>,
+}
+
+type InboxNotice = (i64, i64, String);
+impl crate::SqliteDomainStore {
+    pub async fn last_notice(&self, key: &str) -> Result<Option<InboxNotice>, DomainStoreErrorV1> {
+        sqlx::query_as("SELECT CAST(substr(interaction_id,length(?1)+1) AS INTEGER),
+            json_extract(record_json,'$.common.createdAtMs') AS opened, json_extract(record_json,'$.common.descriptionMarkdown')
+            FROM workflow_interactions WHERE interaction_id>=?1 AND interaction_id<?2 ORDER BY opened DESC LIMIT 1")
+            .bind(key).bind(format!("{key}{}", char::MAX)).fetch_optional(&self.pool).await.map_err(|e| map_sqlx("read_last_notice", e))
+    }
+
+    /// The last accepted notice and the last attempt, if different. A
+    /// later refusal cannot erase an acceptance. Restrict the primary key
+    /// to this session and prefix before ranking the matching effects.
+    pub async fn latest_inputs_with_prefix(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        prefix: &str,
+    ) -> Result<Vec<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "WITH matches AS (
+                SELECT client_message_id, state, updated_at_ms FROM agent_turn_effects
+                WHERE interaction_session_id=?1 AND client_message_id>=?2 AND client_message_id<?3
+             )
+             SELECT client_message_id FROM (
+                SELECT * FROM matches WHERE state='accepted'
+                ORDER BY updated_at_ms DESC,client_message_id DESC LIMIT 1)
+             UNION ALL SELECT client_message_id FROM (
+                SELECT * FROM matches ORDER BY updated_at_ms DESC,client_message_id DESC LIMIT 1) WHERE state != 'accepted'",
+        )
+        .bind(session.as_str())
+        .bind(prefix)
+        .bind(format!("{prefix}{}", char::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_latest_inputs_with_prefix", e))
+    }
+
+    /// Start at the current epoch's tail and page backwards by primary key.
+    /// A turn's other rows share its client ID, so join only the input row.
+    /// Stop the forward cursor before an in-flight effect. The next pass
+    /// replaces that suffix, including any concurrently accepted steers.
+    pub async fn delivered_inputs(
+        &self,
+        binding: &dure_app::AgentInteractionBindingV1,
+        after: i64,
+        since: i64,
+    ) -> Result<(i64, Vec<DeliveredInput>), DomainStoreErrorV1> {
+        type InputRow = (
+            i64,
+            i64,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            bool,
+            Option<String>,
+            Option<String>,
+        );
+        let mut before = i64::MAX;
+        let mut cursor = after;
+        let mut deliveries = Vec::new();
+        loop {
+            let page = sqlx::query_as::<_, InputRow>(
+                r#"SELECT t.sequence, t.created_at_ms, e.state, e.updated_at_ms, e.client_message_id,
+                       p.client_message_id IS NOT NULL,
+                       CASE WHEN e.state = 'accepted' THEN json_extract(t.body_json,'$.notice') END,
+                       CASE WHEN e.state = 'accepted' AND e.client_message_id GLOB 'dure-send-*'
+                            THEN substr(json_extract(t.body_json,'$.markdown'),1,
+                                min(320,instr(json_extract(t.body_json,'$.markdown'),']'))) END
+                FROM agent_timeline_rows t
+                LEFT JOIN agent_turn_effects e ON t.item_id GLOB 'user-message-*'
+                    AND e.interaction_session_id=t.interaction_session_id AND e.client_message_id=t.client_message_id
+                LEFT JOIN agent_person_inputs p ON p.interaction_session_id=e.interaction_session_id
+                    AND p.client_message_id=e.client_message_id
+                WHERE t.interaction_session_id=?1 AND t.timeline_epoch=?2 AND t.sequence>?3 AND t.sequence<?4
+                ORDER BY t.sequence DESC LIMIT 32"#)
+                .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
+                .bind(after).bind(before).fetch_all(&self.pool).await
+                .map_err(|e| map_sqlx("read_delivered_inputs",e))?;
+            if before == i64::MAX
+                && let Some(first) = page.first()
+            {
+                cursor = first.0;
+            }
+            let more = page.len() == 32
+                && page
+                    .iter()
+                    .any(|r| r.1.max(r.3.unwrap_or_default()) >= since);
+            for (sequence, _, state, at, id, person, notice, header) in page {
+                before = sequence;
+                if state.as_deref() == Some("prepared") {
+                    cursor = sequence - 1;
+                }
+                if let (Some("accepted"), Some(at_ms), Some(id)) = (state.as_deref(), at, id)
+                    && at_ms >= since
+                {
+                    deliveries.push(DeliveredInput {
+                        sequence,
+                        at_ms,
+                        id,
+                        person,
+                        header,
+                        notice: notice.and_then(|v| serde_json::from_str(&v).ok()),
+                    });
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        Ok((cursor, deliveries))
+    }
 }

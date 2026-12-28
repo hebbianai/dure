@@ -22,15 +22,21 @@ describe("Windows desktop configuration boundary", () => {
     const windows = json("src-tauri/tauri.windows.conf.json");
 
     expect(windows.build.beforeDevCommand).toBe("pnpm dev:windows");
-    expect(windows.build.beforeBuildCommand).toBe("pnpm build:windows");
+    // The command line and the backend in it are the app's on every system.
+    expect(windows.build.beforeBuildCommand).toBe(
+      "pnpm build:windows && node scripts/run-with-build-storage.mjs cli -- node scripts/stage-dure-cli.mjs",
+    );
     expect(windows.bundle.externalBin).toEqual([
       "binaries/hmux-runtime",
       "binaries/hmux",
     ]);
+    // Beside the resources of every system in tauri.conf.json.
     expect(windows.bundle.resources).toEqual({
-      "resources/remote-git-checkout-helper/":
-        "resources/remote-git-checkout-helper/",
+      "resources/dure-cli/": "resources/dure-cli/",
     });
+    expect(json("src-tauri/tauri.conf.json").bundle.resources).toHaveProperty(
+      "resources/remote-git-checkout-helper/",
+    );
     expect(windows.bundle.icon).toEqual(["icons/icon.ico"]);
   });
 
@@ -43,6 +49,45 @@ describe("Windows desktop configuration boundary", () => {
     expect(windows.bundle.windows.webviewInstallMode.type).toBe(
       "downloadBootstrapper",
     );
+  });
+
+  // An update leaves what the new version no longer ships, and Tauri's
+  // uninstaller deletes only its own version's files (#4747).
+  test("the uninstaller removes every shipped file, also once a later version drops it", () => {
+    const hooks = "src-tauri/windows/installer-hooks.nsh";
+    // What the installer's own hooks delete doesn't count.
+    const uninstalling = [
+      ...read(hooks).matchAll(/^!macro NSIS_HOOK_(?:PRE|POST)UNINSTALL$[^]*?^!macroend$/gm),
+    ].join("\n");
+    const paths = (command) =>
+      [...uninstalling.matchAll(new RegExp(`^ *${command} "\\$INSTDIR(.*)"$`, "gm"))].map(
+        ([, file]) => file.slice(1).replaceAll("\\", "/"),
+      );
+    const folders = paths("RMDir /r");
+    const files = paths("Delete");
+    const emptied = paths("RMDir");
+
+    const retired = ["plugins/beads/"];
+    const shipped = ["src-tauri/tauri.conf.json", "src-tauri/tauri.windows.conf.json"].flatMap(
+      (config) => {
+        const { externalBin, resources } = json(config).bundle;
+        return [
+          ...externalBin.map((program) => `${path.posix.basename(program)}.exe`),
+          ...Object.values(resources),
+        ];
+      },
+    );
+    const removed = (target) =>
+      folders.some((folder) => `${target}/`.startsWith(`${folder}/`)) ||
+      files.some((file) => path.posix.matchesGlob(target, file));
+    expect(
+      [...retired, ...shipped].filter((target) => !removed(target)),
+      `Add these to ${hooks}, and never take a line out there: a retired resource is still on the machine of everybody who updated from a version that had it`,
+    ).toEqual([]);
+
+    // The person's own files can be beside Dure's, so what holds them goes only when empty.
+    expect(folders.filter((folder) => !/^(plugins|resources)\/[\w-]+$/.test(folder))).toEqual([]);
+    expect(emptied).toEqual(["plugins", "resources", ""]);
   });
 });
 
@@ -84,13 +129,10 @@ describe("Windows desktop build gate", () => {
       "--package hmux-runtime --test windows_native_runtime -- --nocapture",
     );
     expect(packageJson.scripts["app:windows:verify"]).toContain(
-      "cargo +1.85.0 clippy --locked --manifest-path hmux/Cargo.toml",
+      "cargo test --locked --manifest-path src-tauri/Cargo.toml --package dure --lib",
     );
     expect(packageJson.scripts["app:windows:verify"]).toContain(
-      "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure",
-    );
-    expect(packageJson.scripts["app:windows:verify"]).toContain(
-      "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings",
+      "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --package dure --all-targets -- -D warnings",
     );
     expect(packageJson.scripts["app:windows:verify"]).toContain(
       "pnpm verify:frontend",
@@ -107,6 +149,18 @@ describe("Windows desktop build gate", () => {
     expect(packageJson.scripts["app:windows:build:implementation"]).toContain(
       "pnpm hmux:runtime:stage:release",
     );
+  });
+
+  // Rust 1.85.0 builds only the terminal core and the terminal-state protocol,
+  // and Hmux's code needs a newer one (#4772).
+  test("lints Hmux with the pinned toolchain", () => {
+    const verify = packageJson.scripts["app:windows:verify"];
+
+    // The whole command, so an argument added or dropped shows.
+    expect(verify.split(" && ")).toContain(
+      "sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo clippy --locked --manifest-path hmux/Cargo.toml --package hmux-host --package hmux-runtime --all-targets -- -D warnings",
+    );
+    expect(verify).not.toMatch(/cargo \+|rustup run|RUSTUP_TOOLCHAIN/);
   });
 
   test("rejects non-Windows, inherited config, and the wrong Rust host", () => {
@@ -243,55 +297,19 @@ describe("Windows desktop build gate", () => {
     }
   });
 
-  test("advertises native local Hmux only with the matching adapter commands", () => {
-    const backend = read("src-tauri/src/windows.rs");
+  // Windows once had a small program of its own, which lacked most commands:
+  // Save on a conversation's file failed there unseen (#3965).
+  test("starts the same app as the other desktops", () => {
+    const main = read("src-tauri/src/main.rs");
 
-    expect(backend).toContain('"windows.desktop-native-v1"');
-    expect(backend).toContain('"git.local-v1"');
-    expect(backend).toContain('"git.remote-checkout-helper-v1"');
-    expect(backend).toContain('"ssh.utility-v1"');
-    expect(backend).toContain('"hmux.terminal-state-binary-v1"');
-    expect(backend).toContain('"hmux.standalone-terminal-surface-v1"');
-    expect(backend).not.toContain('"hmux.standalone-controller-canary-v1"');
-    expect(backend).toContain('"hmux.managed-create-advance-v1"');
-    expect(backend).toContain('"hmux.managed-shell-v1"');
-    expect(backend).toContain('"hmux.managed-stop-v1"');
-    expect(backend).toContain('"hmux.initial-agent-prompt-v1"');
-    expect(backend).toContain("hmux_managed_create_advance_v1");
-    expect(backend).toContain("hmux_initial_agent_prompt");
-    expect(backend).toContain("hmux_structured_terminal_attach");
-    expect(backend).toContain("prepare_remote_git_checkout_helper");
-    expect(backend).not.toContain("dure-backend-windows-preview");
-  });
-
-  // A command only one shell registers fails in the other when a person uses
-  // it: Save on a conversation's file did on Windows (#3965).
-  test("offers the same attachment commands and startup check as the other desktops", () => {
-    const attachmentUses = (shell) =>
-      [...new Set(read(shell).match(/\bdropped_files::\w+/g))].sort();
-
-    expect(attachmentUses("src-tauri/src/windows.rs")).toEqual(
-      attachmentUses("src-tauri/src/lib.rs"),
-    );
-  });
-
-  test("checks the installed application and its bundled runtime", () => {
-    const smoke = read("scripts/qa/windows-desktop-smoke.ps1");
-    expect(smoke).toContain('"*-setup.exe"');
-    expect(smoke).toContain('"/D=$installRoot"');
-    expect(smoke).toContain('Join-Path $installRoot "dure.exe"');
-    expect(smoke).toContain('Join-Path $installRoot "uninstall.exe"');
-    expect(smoke).toContain('"hmux-runtime.exe"');
-    expect(smoke).toContain('"hmux.exe"');
-    expect(smoke).toContain('"--no-autostart"');
-    expect(smoke).toContain('"hmux-build-info"');
-    expect(smoke).toContain('"structured-terminal-v1"');
+    expect(main).toMatch(/^fn main\(\) \{\n {4}agent_ide_lib::run\(\)\n\}$/m);
+    expect(main).not.toMatch(/cfg\((?:not\()?windows|^mod /m);
   });
 
   // Nothing else runs these tests on Windows, so the step names no test: a
   // filter would leave the others out unseen, as it once did (#4365).
   test("tests the whole Windows Host, a terminal that runs ssh.exe included", () => {
-    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop-build.yml")).jobs.build;
     const step = steps.find(
       ({ name }) => name === "Test the Hmux runtime on Windows",
     );
@@ -301,7 +319,7 @@ describe("Windows desktop build gate", () => {
     expect(step.run).toMatch(
       /--bin hmux-runtime --test windows_native_runtime -- --test-threads=1$/,
     );
-    expect(step.if).toBe("${{ inputs.ref == '' }}");
+    expect(step.if).toBe("${{ inputs.native-tests }}");
     expect(step["timeout-minutes"]).toBe(15);
     expect(read(`${target}.rs`)).toMatch(/^mod session_files;$/m);
     expect(read(sshTest)).toMatch(/^#\[test\]$/m);
@@ -310,21 +328,24 @@ describe("Windows desktop build gate", () => {
   // `pnpm app:windows:verify` runs these on a Windows machine, and no check
   // did: both went red unseen (#3951). The nightly job runs the same two, after
   // everything that proves the installer.
-  test("tests and lints the Windows program with the commands of the verify script", () => {
-    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+  test("tests and lints the app on Windows with the commands of the verify script", () => {
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop-build.yml")).jobs.build;
     const names = steps.map((step) => step.name);
     const verifyCommands = packageJson.scripts["app:windows:verify"].split(" && ");
     const commands = [
       [
-        "Test the desktop app's Windows program",
-        "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure",
+        "Test the desktop app on Windows",
+        "cargo test --locked --manifest-path src-tauri/Cargo.toml --package dure --lib",
       ],
       [
-        "Lint the desktop app's Windows program",
-        "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings",
+        "Lint the desktop app on Windows",
+        "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --package dure --all-targets -- -D warnings",
       ],
     ];
 
+    // Every night, and not for a dispatched build of an older commit.
+    const nightly = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.installer;
+    expect(nightly.with["native-tests"]).toBe("${{ inputs.ref == '' }}");
     expect(names.slice(-2)).toEqual(commands.map(([name]) => name));
     for (const [name, command] of commands) {
       const step = steps.find((step) => step.name === name);
@@ -333,9 +354,8 @@ describe("Windows desktop build gate", () => {
       expect(verifyCommands).toContain(command);
       // A step that hangs ends long before the job's own limit.
       expect(step["timeout-minutes"]).toBeLessThanOrEqual(30);
-      // A dispatched build of an older commit keeps its installer green. A
-      // failed step before it must not hide what this one finds.
-      expect(step.if).toBe("${{ !cancelled() && inputs.ref == '' }}");
+      // A failed step before it must not hide what this one finds.
+      expect(step.if).toBe("${{ !cancelled() && inputs.native-tests }}");
     }
   });
 
@@ -350,49 +370,41 @@ describe("Windows desktop build gate", () => {
         step.run?.includes("--component llvm-tools-preview"),
       ),
     ).toBe(true);
-    expect(workflow.jobs.build.needs).toBe("supply");
-    expect(workflow.jobs.build["runs-on"]).toBe("windows-2025");
+    expect(workflow.jobs.installer).toMatchObject({
+      needs: "supply",
+      uses: "./.github/workflows/windows-desktop-build.yml",
+      with: { ref: "${{ needs.supply.outputs.sha }}" },
+    });
 
-    const steps = workflow.jobs.build.steps;
-    expect(steps.some((step) => step.run === "corepack pnpm app:windows:build")).toBe(
-      true,
+    const { build, smoke, update } = YAML.parse(
+      read(".github/workflows/windows-desktop-build.yml"),
+    ).jobs;
+    expect(build["runs-on"]).toBe("windows-2025");
+    expect(
+      build.steps.some((step) => step.run === "corepack pnpm app:windows:build"),
+    ).toBe(true);
+    const upload = build.steps.find((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
     );
-    expect(
-      steps.some((step) =>
-        step.uses?.startsWith("actions/upload-artifact@") &&
-        step.with?.name.startsWith("windows-x64-installer-"),
-      ),
-    ).toBe(true);
-    expect(
-      steps.some((step) =>
-        step.name === "Install and cold-launch the packaged app" &&
-        step.run.includes("-Mode Launch"),
-      ),
-    ).toBe(true);
-    expect(
-      steps.some((step) =>
-        step.name === "Stop the smoke app and uninstall it" &&
-        step.if === "always()" &&
-        step.run.includes("-Mode VerifyAndStop"),
-      ),
-    ).toBe(true);
-  });
+    expect(upload.with.name).toMatch(/^windows-x64-installer-/);
 
-  // The step skips itself where its script is missing, for builds of commits
-  // from before it. On this commit, a script that moved would skip it unseen.
-  test("opens a terminal in the installed app between its launch and its uninstall", () => {
-    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
-    const names = steps.map((step) => step.name);
-    const step = steps.find(
-      ({ name }) => name === "Open a local terminal and run a command in it",
-    );
-    const script = "scripts/qa/windows-desktop-terminal-smoke.mjs";
-
-    expect(step.run).toContain(script);
-    expect(step.if).toContain(`hashFiles('${script}')`);
-    expect(fs.existsSync(path.join(repositoryRoot, script))).toBe(true);
-    const at = names.indexOf(step.name);
-    expect(names[at - 1]).toBe("Install and cold-launch the packaged app");
-    expect(names[at + 1]).toBe("Stop the smoke app and uninstall it");
+    // The installer it uploads is installed and used on a machine of its own,
+    // also when one of the build job's tests failed.
+    expect(build.outputs.installer).toBe(`\${{ steps.${upload.id}.outcome }}`);
+    for (const [job, script] of [
+      [smoke, "scripts/qa/windows-desktop-smoke.mjs"],
+      [update, "scripts/qa/windows-update-smoke.mjs"],
+    ]) {
+      expect(job.needs).toBe("build");
+      expect(job.if).toBe(
+        "${{ !cancelled() && needs.build.outputs.installer == 'success' }}",
+      );
+      expect(job["runs-on"]).toBe("windows-2025");
+      expect(job.steps.map((step) => step.with?.name)).toContain(
+        upload.with.name,
+      );
+      expect(job.steps.at(-1).run).toContain(`node ${script} `);
+      expect(fs.existsSync(path.join(repositoryRoot, script))).toBe(true);
+    }
   });
 });

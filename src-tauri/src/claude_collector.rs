@@ -292,10 +292,14 @@ fn write_script(app_root: &Path) -> Result<(), String> {
 
 fn write_settings(path: &Path, settings: &serde_json::Value) -> Result<(), String> {
     let pretty = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    // 원자적 교체 — statusLine은 모든 Claude 세션이 읽는 파일이다.
-    let tmp = path.with_extension("json.hebbian-tmp");
-    std::fs::write(&tmp, pretty + "\n").map_err(|e| format!("Could not write settings.json: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Could not replace settings.json: {e}"))
+    let path = path
+        .to_str()
+        .ok_or("Could not write settings.json: its path is not Unicode")?;
+    // Every Claude session reads this file, so it is replaced whole. It is the
+    // person's own: its mode or access list stays, and so does a link.
+    crate::files::write_local(path, &(pretty + "\n"))
+        .map(drop)
+        .map_err(|e| format!("Could not write settings.json: {e}"))
 }
 
 fn collector_command(script: &Path) -> String {
@@ -499,6 +503,7 @@ mod tests {
         assert!(!home.join(".dure").exists());
     }
 
+    #[cfg(unix)]
     fn command_in(path: &Path) -> String {
         read_settings(path).unwrap()["statusLine"]["command"]
             .as_str()
@@ -536,6 +541,23 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_change_keeps_the_mode_of_the_settings_and_a_link_to_them() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let [file, link] = ["kept.json", "settings.json"].map(|name| temp.path().join(name));
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink("kept.json", &link).unwrap();
+        write_settings(&link, &json!({"model": "fable"})).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(read_settings(&file).unwrap(), json!({"model": "fable"}));
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     /// An install the app made for another Dure folder runs a script no
     /// current app keeps: an older generated version, such as the one left in
     /// `$HOME/.dure` from before `DURE_HOME` named this app root, or one that
@@ -543,6 +565,7 @@ mod tests {
     /// app root's script. A script of this version or a newer one belongs to
     /// the app root that keeps it, and a statusLine the person wrote stays
     /// theirs, so both are left.
+    #[cfg(unix)]
     #[test]
     fn status_points_an_abandoned_collector_at_this_app_root() {
         let temp = tempfile::tempdir().unwrap();

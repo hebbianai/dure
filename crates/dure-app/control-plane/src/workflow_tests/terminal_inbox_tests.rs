@@ -17,7 +17,7 @@ use dure_team::host::Command;
 
 /// What the fixture Host reports of the agent's Session, with the provider's
 /// conversation, which the Host knows once the provider reported it.
-fn report(
+pub(super) fn report(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     activity: &str,
@@ -184,7 +184,7 @@ impl WorkflowPromptDeliverer for HeldReceipt {
     }
 }
 
-async fn terminal(
+pub(super) async fn terminal(
     outcomes: Vec<DeliveryOutcome>,
     held: usize,
 ) -> (
@@ -223,7 +223,7 @@ async fn terminal(
     (root, repository, state, agent.clone(), prompts, release)
 }
 
-async fn pass_once(state: &ServiceState) {
+pub(super) async fn pass_once(state: &ServiceState) {
     let opened = opened_at_home(state).await;
     pass(state, &opened, &mut Route::default(), &Runtimes)
         .await
@@ -258,6 +258,7 @@ async fn check_views(
         conversation: dm.as_str().to_owned(),
         range: PersonalRange::Latest,
         limit: 10,
+        reads: Vec::new(),
     };
     let phone = tokio::task::spawn_blocking(move || answer_query(Ok(&phones), Ok(query)))
         .await
@@ -346,11 +347,31 @@ async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
     pass_once(&state).await;
     let unconfirmed = json!("delivery.unconfirmed");
     check_views(&state, &dm, &cursor, unconfirmed.clone(), unconfirmed).await;
+    // The list's row says so too, until the agent answers (#4301).
+    let listed = async || {
+        let recent = super::kept_notice_tests::recent(&state).await;
+        recent["items"][0]["messagesUnconfirmed"].clone()
+    };
+    assert_eq!(listed().await, true);
     let reply = command(&state, Some(agent.as_str()), &post(&dm, "got it", "reply"))
         .await
         .unwrap();
     assert_eq!(reply["reply"]["reply"], "posted", "{reply}");
     check_views(&state, &dm, &cursor, Value::Null, Value::Null).await;
+    assert_eq!(listed().await, Value::Null);
+    // A search hit doesn't tell the stored attempt either.
+    let search = dure_team::host::Query::Search {
+        text: "edited".into(),
+        kinds: vec![dure_team::conversation::ConversationKind::Dm],
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    let found = query(&state, None, &search).await.unwrap();
+    let hits = found["answer"]["with"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{found}");
+    assert_eq!(hits[0]["body"], "edited");
+    assert!(hits[0].get("notDelivered").is_none(), "{found}");
 }
 
 /// A later message in a turn can hold up settlement. The Host's answer
@@ -1132,4 +1153,361 @@ async fn a_prompt_for_an_agent_that_could_not_be_started_says_so_and_starts_it_o
         schedule_runtime::observation::waits_for_repair(&on_its_login),
         signed_out
     );
+}
+
+#[tokio::test]
+async fn a_scheduled_prompt_says_why_first_setup_keeps_its_agent_asleep() {
+    let (_root, mut state, launcher, asleep, _) =
+        hibernated_native("check-in-setup", "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    check_in(&state, &asleep.intent.source.agent_id).await;
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    assert_eq!(
+        occurrence(&state).await.launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending
+    );
+    assert!(launcher.requests().is_empty());
+    assert_eq!(
+        waits_on(&state).await,
+        json!({"state":"unavailable","errorCode":"antigravity_first_setup_open"})
+    );
+}
+
+pub(super) async fn failed_checks(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    run: &str,
+) -> [dure_app::PullRequestEventV1; 2] {
+    use dure_app::{
+        PullRequestCheckStateV1, PullRequestChecksV1, PullRequestEventKindV1,
+        PullRequestEventSubjectV1, PullRequestEventV1, PullRequestRefV1,
+    };
+    let pr = PullRequestRefV1 {
+        repository: "example/app".into(),
+        number: 12,
+        url: "https://github.com/example/app/pull/12".into(),
+        head_branch: "agent/untrusted".into(),
+    };
+    let subject = PullRequestEventSubjectV1 {
+        agent_id: agent.clone(),
+        run: OperationIdV1::new(run).unwrap(),
+    };
+    let events = [
+        PullRequestEventV1::observed(
+            PullRequestEventKindV1::Opened,
+            pr.clone(),
+            subject.clone(),
+            1,
+            1,
+        ),
+        PullRequestEventV1::observed_checks(
+            pr.clone(),
+            subject,
+            PullRequestChecksV1 {
+                state: PullRequestCheckStateV1::Failed,
+                head_commit: "a".repeat(40),
+            },
+            2,
+        ),
+    ];
+    state
+        .store
+        .record_pull_request_events(&events)
+        .await
+        .unwrap();
+    state
+        .pull_requests
+        .observations()
+        .failures
+        .replace("/work", &[pr.head_branch], &events);
+    events
+}
+
+#[tokio::test]
+async fn pull_request_terminal_retries_a_known_refusal_and_never_retypes_an_uncertain_message() {
+    let outcomes = vec![
+        DeliveryOutcome::Fail("hmux_input_draft_pending", false),
+        DeliveryOutcome::Succeed,
+    ];
+    let (_root, _repo, state, agent, prompts, release) = terminal(outcomes, 1).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let url = "https://github.com/example/app/pull/12";
+    let head = "a".repeat(40);
+    let failures = &state.pull_requests.observations().failures;
+    let attempt = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move {
+            state
+                .pull_requests
+                .observations()
+                .failures
+                .pass(&state)
+                .await
+                .unwrap();
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while prompts.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let status = async || {
+        state
+            .store
+            .check_delivery(url, &head)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(status().await, "uncertain");
+    assert!(failures.pending(&state.store).await.unwrap().is_empty());
+    release.notify_one();
+    attempt.await.unwrap();
+    assert_eq!(status().await, "retry");
+    failures.pass(&state).await.unwrap();
+    failures.pass(&state).await.unwrap();
+    assert_eq!(status().await, "told");
+    let requests = prompts.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].delivery_idempotency_key,
+        requests[1].delivery_idempotency_key
+    );
+    assert!(!requests[1].handoff.contains("untrusted"));
+}
+
+#[tokio::test]
+async fn pull_request_durable_inbox_recognizes_the_same_message_before_the_sender_records_it() {
+    let (_root, mut state, _, prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let agent = child_result_delivery_tests::manage_coordinator(&state).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let failures = &state.pull_requests.observations().failures;
+    let message = failures.pending(&state.store).await.unwrap()[0].message();
+    let id = message.ids.interaction_id.clone();
+    let recipient = ChildParent::Agent {
+        agent_id: agent,
+        session: None,
+    };
+    let inbox = AgentInbox::waking(&state, &recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(inbox, AgentInbox::Session(_)));
+    inbox.deliver(&state, message).await.unwrap();
+    failures.pass(&state).await.unwrap();
+    assert!(failures.pending(&state.store).await.unwrap().is_empty());
+    assert_eq!(
+        child_result_delivery_tests::parent_message(&state, &context, &id).await["common"]["title"],
+        "Pull request checks failed"
+    );
+    assert_eq!(prompts.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn pull_request_busy_terminal_never_reserves_a_typing_attempt() {
+    let (_root, _repo, state, agent, prompts, _) = terminal(vec![], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    report(&state, &authority, "working", ("none", None));
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE typing_attempts (url TEXT)")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER no_typing BEFORE UPDATE ON pull_request_deliveries
+        WHEN NEW.state='uncertain' BEGIN INSERT INTO typing_attempts VALUES (NEW.url); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let failures = &state.pull_requests.observations().failures;
+    failures.pass(&state).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM typing_attempts")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("waiting")
+    );
+    assert!(prompts.requests().is_empty());
+}
+
+#[tokio::test]
+async fn pull_request_sleeping_at_a_limit_waits_for_the_agent() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("checks-at-limit", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &asleep.intent.source.agent_id;
+    state.store.follow_checks(agent, true).await.unwrap();
+    failed_checks(&state, agent, "run").await;
+    record_full_window_for(&state, None, now_ms().unwrap() + 3_600_000);
+    state
+        .pull_requests
+        .observations()
+        .failures
+        .pass(&state)
+        .await
+        .unwrap();
+    assert!(launcher.requests().is_empty());
+    assert_eq!(
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("waiting_agent")
+    );
+}
+
+#[tokio::test]
+async fn pull_request_a_held_first_prompt_is_uncertain_until_written() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    let (_root, _repo, state, agent, _, _) = terminal(
+        vec![DeliveryOutcome::Fail(
+            "workflow_prompt_held_for_start",
+            true,
+        )],
+        0,
+    )
+    .await;
+    super::first_prompt_tests::host_says(&state, &agent, json!({"state":"held"})).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let failures = &state.pull_requests.observations().failures;
+    let status = async || {
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    failures.pass(&state).await.unwrap();
+    assert_eq!(status().await, "uncertain");
+    assert_eq!(settle_all(&state, FirstPrompt::Written).await, 1);
+    assert_eq!(status().await, "told");
+}
+
+#[tokio::test]
+async fn pull_request_chat_cannot_follow_a_project_root_run() {
+    let (_root, _repo, state, agent, _, _) = terminal(vec![], 0).await;
+    let mut wire =
+        orchestration_backend_request(&state, "agent_runtime.follow_checks.set", "", Value::Null);
+    wire.operation = "agent_runtime.follow_checks.set".into();
+    wire.expected.required_capabilities = vec!["agent_runtime.follow_checks.v1".into()];
+    wire.body = json!({"schemaVersion":1,"agentId":agent,"followChecks":true});
+    let error = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(error.code, "agent_follow_checks_no_branch");
+    assert_eq!(error.message, "This agent has no branch to follow.");
+    assert!(!state.store.follows_checks(&agent).await.unwrap());
+}
+
+#[tokio::test]
+async fn pull_request_busy_terminal_host_lookup_backs_off_until_runtime_change() {
+    let (_root, _repo, state, agent, prompts, _) =
+        terminal(vec![DeliveryOutcome::Succeed], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    failed_checks(&state, &agent, "run").await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "1");
+    let failures = &state.pull_requests.observations().failures;
+    failures.pass(&state).await.unwrap();
+    report(&state, &authority, "waiting", ("none", None));
+    failures.pass(&state).await.unwrap();
+    assert!(
+        prompts.requests().is_empty(),
+        "too early to ask the Host again"
+    );
+    crate::agent_runtime_changes::announce(&state, &agent).await;
+    failures.pass(&state).await.unwrap();
+    assert_eq!(prompts.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn pull_request_same_answers_and_refusals_keep_the_growing_pause() {
+    let (_root, _repo, state, agent, _, _) = terminal(vec![], 0).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    let events = failed_checks(&state, &agent, "run").await;
+    let branches = [events[0].pull_request.head_branch.clone()];
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "1");
+    let failures = &state.pull_requests.observations().failures;
+    for seconds in [15, 30, 60, 120, 240, 480, 960, 1800, 1800] {
+        failures.pass(&state).await.unwrap();
+        assert_eq!(failures.expire_pause(&agent), seconds);
+        failures.replace("/work", &branches, &events);
+        if seconds > 15 {
+            failures.refused("/work", &branches);
+            failures.replace("/work", &branches, &events);
+        }
+    }
+    let mut changed = events;
+    changed[1].checks.as_mut().unwrap().head_commit = "b".repeat(40);
+    failures.replace("/work", &branches, &changed);
+    failures.pass(&state).await.unwrap();
+    assert_eq!(failures.expire_pause(&agent), 15);
+}
+
+#[tokio::test]
+async fn pull_request_failed_start_requires_repair_and_backs_off() {
+    let (_root, mut state, launcher, asleep, _worktree) =
+        hibernated_native("check-repair", "codex").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &asleep.intent.source.agent_id;
+    state.store.follow_checks(agent, true).await.unwrap();
+    failed_checks(&state, agent, "run").await;
+    *launcher.outcomes.lock().unwrap() = [LaunchOutcome::Reject("fixture_start_failed")].into();
+    let failures = &state.pull_requests.observations().failures;
+    for _ in 0..2 {
+        failures.pass(&state).await.unwrap();
+    }
+    assert_eq!(launcher.requests().len(), 1);
+    assert_eq!(
+        state
+            .store
+            .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("unavailable")
+    );
+    assert_eq!(failures.expire_pause(agent), 15);
 }

@@ -31,6 +31,7 @@ use dure_app::{
     AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, DomainStore as _,
 };
 use dure_team::frame::Cursor;
+use dure_team::host::feature::MESSAGES_REPLACE;
 use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query, Reply};
 use dure_team::id::{AgentRef, HomeId, PrincipalId};
 use dure_team_sqlite::StoreError;
@@ -161,13 +162,13 @@ pub(super) async fn serve(
                             page.items = kept;
                         }
                         if personal {
-                            super::personal_delivery::annotate_recent(state, &opened, page).await?;
+                            super::personal_delivery::annotate_recent(state, &opened, page).await;
                         }
                     }
                 }
                 break asked;
             };
-            let mut result = query_answer(state, &opened, given, asked).await?;
+            let mut result = query_answer(state, &opened, given, &request.reads, asked).await?;
             if !starts.is_empty()
                 && let Some(items) = result
                     .pointer_mut("/answer/with/items")
@@ -256,7 +257,7 @@ pub(super) async fn serve(
                     .project_orders(state, &home, answer, given.is_some())
                     .await;
             }
-            query_answer(state, &opened, given, watched).await
+            query_answer(state, &opened, given, &request.reads, watched).await
         }
         AGENTS => {
             let request: AgentsRequest = parse(body)?;
@@ -288,13 +289,30 @@ pub(super) async fn serve(
     }
 }
 
+/// The answer as its reader takes it. Which message replaces which goes only
+/// to a client that says it reads that (#4573): any other shows each version
+/// as a message of its own, as it did.
 async fn query_answer(
     state: &ServiceState,
     opened: &Opened,
     given: Option<&Arc<PersonalWorkspace>>,
+    reads: &[String],
     mut asked: Decided<Answer>,
 ) -> Result<Value, BackendDispatchError> {
     if let Decided::Done(answer) = &mut asked {
+        if !reads.iter().any(|feature| feature == MESSAGES_REPLACE) {
+            let mut versions = false;
+            for message in answer.messages_mut() {
+                versions |= message.replaces.take().is_some();
+                message.replaced_by = None;
+            }
+            // It counts what is unread from the messages it is told of, and
+            // one with a newer version is not. As it can't tell which, it
+            // reads the counts again.
+            if let Answer::Watched(watched) = answer {
+                watched.gap |= versions;
+            }
+        }
         // The authorized answer already exists. What stands beside a message
         // never costs a reader the page or its watch.
         super::personal_delivery::annotate(state, opened, answer, Duration::from_secs(1)).await;
@@ -420,6 +438,7 @@ pub(super) fn features() -> Vec<&'static str> {
             super::personal_secret::SEND_FIRST,
             super::personal_secret::UNTIL,
             super::personal_secret::SEND_FIRST_UNTIL,
+            super::personal_secret::KEPT,
         ]);
     }
     features
@@ -767,6 +786,9 @@ struct QueryRequest {
     query: Query,
     #[serde(default)]
     agent: Option<CallerAgentClaimV1>,
+    /// The features of messages the client reads ([`query_answer`]).
+    #[serde(default)]
+    reads: Vec<String>,
 }
 
 /// A command, as its person's, or as the agent its process says it runs as.
@@ -787,6 +809,9 @@ struct WatchRequest {
     #[serde(default)]
     cursor: Option<Cursor>,
     limit: usize,
+    /// The features of messages the client reads ([`query_answer`]).
+    #[serde(default)]
+    reads: Vec<String>,
 }
 
 /// Agents of this backend, by its ids, and principals of the workspace,

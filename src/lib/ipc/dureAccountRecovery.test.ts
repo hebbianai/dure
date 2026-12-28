@@ -426,7 +426,26 @@ it("reads why recovery holds an agent and every move it made", async () => {
 		)
 		// A backend that predates both says nothing either way.
 		.mockResolvedValueOnce(envelope({ recovery: null }))
-		.mockResolvedValueOnce(envelope({ recovery: null, held: "maybe" }));
+		.mockResolvedValueOnce(envelope({ recovery: null, held: "maybe" }))
+		.mockResolvedValueOnce(
+			envelope({
+				recovery: null,
+				held: "outside_group",
+				heldDetail: {
+					account: "Account A",
+					refused: [
+						{
+							account: "Account C",
+							reason: "Account C isn't in a group with Account A.",
+						},
+					],
+					groupAccounts: [
+						{ accountId: "acc-b", account: "Account B", needs: "not_listed" },
+					],
+				},
+				moves: [],
+			}),
+		);
 	const client = createAccountRecoveryClient("team", invoke);
 	await expect(client.read("agent-1")).resolves.toEqual({
 		held: "other_organization",
@@ -451,6 +470,39 @@ it("reads why recovery holds an agent and every move it made", async () => {
 	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
 	// A reason a newer backend adds reads as a plain wait and keeps the moves.
 	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
+	await expect(client.read("agent-1")).resolves.toEqual({
+		held: "outside_group",
+		heldDetail: {
+			account: "Account A",
+			refused: [
+				{
+					account: "Account C",
+					reason: "Account C isn't in a group with Account A.",
+				},
+			],
+			groupAccounts: [
+				{ accountId: "acc-b", account: "Account B", needs: "not_listed" },
+			],
+		},
+		moves: [],
+	});
+});
+
+it("reads the account a move at the limit takes first, or that the backend names none", async () => {
+	const profile = { schemaVersion: 1, providerId: "codex", referenceId: "home", credentialGeneration: "generation-1" };
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(envelope({ suggestion: profile }))
+		.mockResolvedValueOnce(envelope({ suggestion: null }))
+		.mockResolvedValueOnce(envelope({}));
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.suggestion("agent-1")).resolves.toMatchObject({ referenceId: "home" });
+	expect(invoke.mock.calls[0]?.[1]).toMatchObject({
+		operation: "agent_recovery.read",
+		body: { schemaVersion: 1, agentId: "agent-1", suggest: true },
+	});
+	await expect(client.suggestion("agent-1")).resolves.toBeNull();
+	await expect(client.suggestion("agent-1")).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });
 
 it("reads an agent on an account not on the recovery list as kept there", async () => {
@@ -545,4 +597,81 @@ it("moves only an offered group on the exact generation that served it", async (
 		body: { schemaVersion: 1, limitMove: id },
 	});
 	await expect(client.move(limitMoves![0]!)).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
+});
+
+/** #4588: the Chat Agents a usage limit stopped, with the failure of each.
+ * An odd value reads as absent and never costs the lists beside it. */
+it("lists the Chat Agents a limit stopped, apart from the terminal ones", async () => {
+	const limit = {
+		agentId: "chat-1",
+		terminalEpoch: "interaction-1:timeline-1",
+		attentionId: "failed-1",
+		resetsAtMs: 1_800_000_000_000,
+	};
+	const answers = async (chatLimitsReached: unknown) => {
+		const invoke = vi
+			.fn()
+			.mockResolvedValueOnce(envelope({ waits: [], signedOutSwitches: [], chatLimitsReached }));
+		return createAccountRecoveryClient("team", invoke).waits();
+	};
+	const none = { waits: [], signedOutSwitches: [], held: [] };
+	await expect(
+		answers([limit, ...["soon", 0, -1, 1.5, null].map((resetsAtMs) => ({ ...limit, resetsAtMs }))]),
+	).resolves.toEqual({ ...none, chatLimitsReached: [limit] });
+	for (const odd of [undefined, null, {}, "soon", []])
+		await expect(answers(odd)).resolves.toEqual(none);
+});
+
+/** #4529: beside the waits, and what the person chose for one of them. */
+it("lists the waits after a passing fault, and settles one", async () => {
+	const fault = { agentId: "agent-1", attemptId: "attempt-1" };
+	const over = { agentId: "agent-4", terminalEpoch: "terminal-epoch-4", attentionId: "attention-4", outcome: "lasts" };
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({
+				waits: [],
+				signedOutSwitches: [],
+				faults: [
+					{ ...fault, cause: "connection_lost", unreached: false },
+					{ ...fault, agentId: "agent-2", cause: null, unreached: true },
+					// A cause this build doesn't know, and an entry it can't read.
+					{ ...fault, agentId: "agent-3", cause: "maintenance" },
+					{ agentId: "agent-5" },
+				],
+				// One entry whose outcome this build doesn't know, and one it can't read.
+				faultsOver: [over, { ...over, agentId: "agent-6", outcome: "left" }, { ...over, outcome: "paused" }, { agentId: "agent-7" }],
+				faultProviders: ["claude"],
+			}),
+		)
+		.mockResolvedValueOnce(envelope({ settled: true }))
+		.mockResolvedValueOnce(envelope({}));
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.waits()).resolves.toMatchObject({
+		faults: [
+			{ ...fault, cause: "connection_lost" },
+			{ ...fault, agentId: "agent-2", unreached: true },
+			{ ...fault, agentId: "agent-3" },
+		],
+		faultsOver: [over, { ...over, agentId: "agent-6", outcome: "left" }],
+		faultProviders: ["claude"],
+	});
+	await expect(client.settleFault(fault, false)).resolves.toBe(true);
+	expect(JSON.stringify(invoke.mock.calls[1])).toContain('"goOn":false');
+	await expect(client.settleFault(fault, true)).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
+it.each([true, false, undefined, "true"])("reads only boolean first setup observations (%s)", async (open) => {
+	const invoke = vi.fn().mockResolvedValue(envelope({
+		policy: null,
+		profiles: [{ ...profile, providerId: "antigravity" }],
+		defaultFirstSetupOpen: open,
+		logins: [{ credentialGeneration: profile.credentialGeneration, firstSetupOpen: open }],
+	}));
+	const result = await createAccountRecoveryClient("team", invoke).get("antigravity", undefined, { observeLogins: true });
+	const expected = typeof open === "boolean" ? open : undefined;
+	expect(result.logins?.get(profile.credentialGeneration)?.firstSetupOpen).toBe(expected);
+	expect(result.defaultFirstSetupOpen).toBe(expected);
 });

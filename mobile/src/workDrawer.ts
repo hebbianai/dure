@@ -38,7 +38,7 @@ export interface ConversationBehind {
  * The conversation the person last had open (`last`), as home stands over
  * it, found among what the computers list: a conversation in `said`, or an
  * agent's session in `rows` that opens. None once its computer no longer
- * lists it, so the app opens on the list alone.
+ * lists it or its agent never started, so the app opens on the list alone.
  */
 export function conversationBehind(
 	last: LastConversation | undefined,
@@ -49,7 +49,8 @@ export function conversationBehind(
 	if (!last) return undefined;
 	if ("talk" in last) {
 		const talk = recentList(said ?? []).find((each) => each.key === last.talk);
-		if (!talk) return undefined;
+		// A start that failed opens its own sheet from the list, never a conversation.
+		if (!talk || talk.row.failedStart) return undefined;
 		const party = talk.row.with.find((each) => each.kind === "agent");
 		return {
 			title: party?.name ?? t("talk.agent"),

@@ -12,17 +12,18 @@ use hmux_client::recovery_journal::{managed_create_ledger, request_fingerprint};
 use hmux_client::{
     AGENT_PROMPT_WHILE_WORKING_CAPABILITY, CreatedManagedSession,
     PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, ProviderConversationIdentity, SessionFence,
-    TerminalSurfaceAttachment,
+    TerminalSurfaceAccess, TerminalSurfaceAttachment,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, AgentStateReportOutcome,
     ControllerReceiptState, EndpointKind, LocalProcessGenerationStatus, LocalSessionCatalog,
     LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateFailureDisposition,
     ManagedSessionAttacher, ManagedSessionCreator, ManagedSessionStopper,
-    ManagedStopQuiescenceFence, ObserverAttachOptions, ProcessDescriptor, ProviderStateEnvironment,
-    ReportWait, SessionLifecycle, SessionSelector, StandaloneSessionCreator,
-    probe_local_process_generation,
+    ManagedStopQuiescenceFence, ObserverAttachOptions, ProcessDescriptor, ProgramStatusState,
+    ProviderStateEnvironment, ReportWait, SessionLifecycle, SessionSelector,
+    StandaloneSessionCreator, probe_local_process_generation,
 };
+use hmux_client::{FreshAgentPromptDelivery, TerminalAgentPromptError};
 use hmux_host::local_discovery::{DiscoveryRoot, LocalEndpoint, LocalEndpointKind};
 use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
@@ -39,6 +40,11 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::System::Console::{
+    CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleMode,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -49,6 +55,7 @@ use windows_sys::Win32::System::Threading::{
 
 const READY_MARKER: &[u8] = b"WINDOWS_PROVIDER_READY";
 const INPUT_MARKER: &[u8] = b"WINDOWS_PROVIDER_ECHO:hello-from-controller";
+const PROGRAM_STATUS_WRITTEN: &[u8] = b"PROGRAM_STATUS_WRITTEN";
 const WINDOWS_FIXTURE_STATE_DIR_ENV: &str = "WINDOWS_NATIVE_TEST_STATE_DIR";
 const ATOMIC_JOB_EXIT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_CONPTY_ATOMIC_JOB_EXIT_MARKER";
 const AGENT_PROMPT_CAPTURE_FILE: &str = "received-prompt.txt";
@@ -75,6 +82,89 @@ fn process_observed_agent_prompt_fixture_provider() {
         output.write_all(line.as_bytes()).unwrap();
         output.flush().unwrap();
     }
+}
+
+/// Reports a dialog of its own open (OSC 7501 `blocked`), as Claude Code does
+/// at its folder-trust question, then writes plain text after it.
+#[test]
+#[ignore = "launched as a ConPTY provider that reports its program status"]
+fn program_status_fixture_provider() {
+    // Without it the console prints the sequence instead of reading it.
+    set_console_mode(STD_OUTPUT_HANDLE, |mode| {
+        mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    });
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(b"\x1b]7501;state=blocked:kind=question:app=fixture\x07")
+        .unwrap();
+    output.write_all(PROGRAM_STATUS_WRITTEN).unwrap();
+    output.write_all(b"\r\n").unwrap();
+    output.flush().unwrap();
+    // Runs until the session stops it.
+    let mut line = String::new();
+    while std::io::stdin().read_line(&mut line).unwrap() != 0 {}
+}
+
+/// Draws a prompt between two rules, as Claude Code does, and drops the first
+/// Enter it reads, as Claude Code drops one that arrives while it reads the
+/// pictures a message names (#4487). It writes each message it takes to the
+/// capture file. As Claude Code behind a ConPTY, it reports no program status,
+/// and it hides the cursor unless its environment asks for the terminal's own;
+/// ConPTY then keeps the cursor's position to itself (#4750).
+#[test]
+#[ignore = "launched as a ConPTY provider that drops a message's Enter"]
+fn dropped_enter_fixture_provider() {
+    use std::io::Read;
+
+    set_console_mode(STD_OUTPUT_HANDLE, |mode| {
+        mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    });
+    // Each key as it comes, neither echoed nor held until Enter.
+    set_console_mode(STD_INPUT_HANDLE, |mode| {
+        mode & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)
+    });
+    let state = std::env::var_os(WINDOWS_FIXTURE_STATE_DIR_ENV).unwrap();
+    let capture = std::path::Path::new(&state).join(AGENT_PROMPT_CAPTURE_FILE);
+    let shows_cursor = std::env::var_os("CLAUDE_CODE_NATIVE_CURSOR").is_some();
+    let draw = |line: &str| {
+        let rule = "─".repeat(80);
+        let cursor = if shows_cursor { "\x1b[?25h" } else { "" };
+        let mut output = std::io::stdout().lock();
+        write!(
+            output,
+            "\x1b[?25l\x1b[H\x1b[2J\x1b[20;1H{rule}\x1b[21;1H❯ {line}\x1b[22;1H{rule}\x1b[21;{}H{cursor}",
+            3 + line.len()
+        )
+        .unwrap();
+        output.flush().unwrap();
+    };
+    draw("");
+    let mut line = String::new();
+    let mut dropped = false;
+    for byte in std::io::stdin().lock().bytes() {
+        match byte.unwrap() {
+            b'\r' if dropped => {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&capture)
+                    .unwrap()
+                    .write_all(format!("{line}\n").as_bytes())
+                    .unwrap();
+                line.clear();
+            }
+            b'\r' => dropped = true,
+            byte => line.push(char::from(byte)),
+        }
+        draw(&line);
+    }
+}
+
+fn set_console_mode(handle: STD_HANDLE, change: impl FnOnce(CONSOLE_MODE) -> CONSOLE_MODE) {
+    let console = unsafe { GetStdHandle(handle) };
+    let mut mode = 0;
+    assert_ne!(unsafe { GetConsoleMode(console, &mut mode) }, 0);
+    assert_ne!(unsafe { SetConsoleMode(console, change(mode)) }, 0);
 }
 
 #[test]
@@ -505,6 +595,7 @@ fn managed_windows_native_runtime_is_idempotent_attachable_and_stoppable() {
         question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
     assert!(matches!(
         reporter
@@ -692,6 +783,7 @@ struct WindowsAgentPromptFixture {
     expected_fence: SessionFence,
     received_prompt: std::path::PathBuf,
     runtime: &'static str,
+    provider_id: &'static str,
 }
 
 fn windows_agent_prompt_capture_command(line: &str) -> String {
@@ -701,27 +793,51 @@ fn windows_agent_prompt_capture_command(line: &str) -> String {
 
 impl WindowsAgentPromptFixture {
     fn new(label: &str) -> Self {
-        Self::with_command(label, tempfile::tempdir().unwrap(), windows_shell_command())
+        Self::with_command(
+            label,
+            "codex",
+            tempfile::tempdir().unwrap(),
+            windows_shell_command(),
+        )
     }
 
     fn process_observed(label: &str) -> Self {
+        Self::running(
+            label,
+            "codex",
+            "process_observed_agent_prompt_fixture_provider",
+        )
+    }
+
+    /// Runs `provider_test`, one of this program's own ignored tests, directly
+    /// as the session's agent, the program of `provider_id`.
+    fn running(label: &str, provider_id: &'static str, provider_test: &str) -> Self {
         let state = tempfile::tempdir().unwrap();
-        let provider = state.path().join("CoDeX.EXE");
+        // Windows takes a program's name in any case.
+        let provider = state
+            .path()
+            .join(format!("{}.EXE", provider_id.to_uppercase()));
         fs::copy(std::env::current_exe().unwrap(), &provider).unwrap();
         Self::with_command(
             label,
+            provider_id,
             state,
             vec![
                 provider.to_string_lossy().into_owned(),
                 "--ignored".into(),
                 "--exact".into(),
-                "process_observed_agent_prompt_fixture_provider".into(),
+                provider_test.into(),
                 "--nocapture".into(),
             ],
         )
     }
 
-    fn with_command(label: &str, state: tempfile::TempDir, command: Vec<String>) -> Self {
+    fn with_command(
+        label: &str,
+        provider_id: &'static str,
+        state: tempfile::TempDir,
+        command: Vec<String>,
+    ) -> Self {
         let discovery_root = state.path().join("discovery");
         let received_prompt = state.path().join(AGENT_PROMPT_CAPTURE_FILE);
         let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
@@ -741,7 +857,7 @@ impl WindowsAgentPromptFixture {
                     create_id,
                     session_id,
                     workspace_id,
-                    "codex",
+                    provider_id,
                     PermissionMode::Default,
                     &cwd,
                     command,
@@ -771,6 +887,7 @@ impl WindowsAgentPromptFixture {
             expected_fence,
             received_prompt,
             runtime,
+            provider_id,
         }
     }
 
@@ -799,7 +916,7 @@ impl WindowsAgentPromptFixture {
                     causality: None,
                     working_ttl_ms: None,
                     conversation_identity: Some(ProviderConversationIdentity {
-                        provider_id: "codex".into(),
+                        provider_id: self.provider_id.into(),
                         conversation_id: conversation_id.into(),
                         previous_conversation_id: None,
                         expected_fence: Some(self.expected_fence.clone()),
@@ -812,6 +929,7 @@ impl WindowsAgentPromptFixture {
                     question_request: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
             )
             .unwrap();
@@ -1052,6 +1170,269 @@ fn concurrent_managed_fresh_agent_prompts_produce_one_windows_conpty_write() {
     assert_eq!(received[1], "DRAIN");
 
     fixture.stop("atomic-fresh-agent-prompt");
+}
+
+/// The brief sent with its hold, as a new agent's launch sends it, giving the
+/// start one second.
+fn send_or_hold(
+    fixture: &WindowsAgentPromptFixture,
+    line: &str,
+) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
+    let mut surface = fixture.surface();
+    let delivery = surface.send_or_hold_fresh_agent_prompt_confirmed(
+        windows_agent_prompt_capture_command(line),
+        Duration::from_secs(1),
+    );
+    surface.detach().unwrap();
+    delivery
+}
+
+/// The state of the session's agent, as the Host gives it to a new observer.
+/// A terminal surface gets none of its own on Windows.
+fn published_state(
+    fixture: &WindowsAgentPromptFixture,
+) -> Option<Box<hmux_client::AgentRuntimeStateDescriptor>> {
+    let descriptor = fixture.created.session().descriptor();
+    let observer = LocalSessionObserver::connect(
+        &LocalSessionCatalog::new(&fixture.discovery_root),
+        &SessionSelector::new(
+            descriptor.session_id.clone(),
+            Some(descriptor.workspace_id.clone()),
+        ),
+        ObserverAttachOptions::default(),
+    )
+    .unwrap();
+    let state = observer
+        .attachment()
+        .initial_snapshot
+        .agent_runtime_state
+        .clone();
+    observer.detach().unwrap();
+    state
+}
+
+/// Waits until the Host tells a new reader `expected` of the brief left with
+/// it.
+fn wait_for_fresh_prompt(
+    fixture: &WindowsAgentPromptFixture,
+    expected: hmux_client::FreshPromptProjection,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let said = published_state(fixture).and_then(|state| state.fresh_prompt);
+        if said == Some(expected) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Host says {said:?} of the brief instead of {expected:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What the person types in the session's terminal, written as its own input.
+fn person_types(fixture: &WindowsAgentPromptFixture, keys: &str) {
+    let descriptor = fixture.created.session().descriptor();
+    let mut person = ManagedSessionAttacher::new(fixture.runtime, &fixture.cwd)
+        .with_discovery_root(&fixture.discovery_root)
+        .attach(
+            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
+        )
+        .unwrap();
+    send_shell_command(&mut person, keys.as_bytes());
+    person.detach().unwrap();
+}
+
+/// A provider that has not reported itself ready, as Claude Code behind its
+/// folder-trust question: the Host holds the brief past the sender's wait,
+/// answers a repeat of it as held and refuses another brief. The person's
+/// Down and Enter answer the question, and the first report has the held
+/// brief typed, once.
+#[test]
+fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows() {
+    let fixture = WindowsAgentPromptFixture::new("held-dialog");
+    assert!(matches!(
+        send_or_hold(&fixture, "BRIEF").unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    assert!(
+        matches!(
+            send_or_hold(&fixture, "BRIEF").unwrap(),
+            FreshAgentPromptDelivery::Held(_)
+        ),
+        "the same brief sent again is the held one"
+    );
+    let other = send_or_hold(&fixture, "ANOTHER_BRIEF")
+        .expect_err("another brief cannot take the held one's place");
+    assert_eq!(other.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(other.delivery_state(), "not_written");
+    // This program is no agent the Host knows by its process. Until it
+    // reports, there is no state that could say what became of the brief.
+    assert!(published_state(&fixture).is_none());
+
+    person_types(&fixture, "\x1b[B");
+    person_types(&fixture, "\r");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !fixture.received_prompt.exists(),
+        "nothing is typed into the dialog"
+    );
+
+    fixture.report_waiting("windows-conversation-held-dialog");
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(1)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["BRIEF"]
+    );
+    // Longer than a held brief's writer goes without looking at the Host.
+    std::thread::sleep(Duration::from_secs(1));
+    person_types(
+        &fixture,
+        &format!("{}\r\n", windows_agent_prompt_capture_command("DRAIN")),
+    );
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(2)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["BRIEF", "DRAIN"],
+        "the brief is typed once"
+    );
+    wait_for_fresh_prompt(&fixture, hmux_client::FreshPromptProjection::WRITTEN);
+    fixture.stop("held-dialog");
+}
+
+/// A prompt the person submits before the agent reported anything takes the
+/// agent's first turn: the held brief is dropped, never typed after it.
+#[test]
+fn the_persons_own_prompt_ends_a_held_brief_untyped_on_windows() {
+    let fixture = WindowsAgentPromptFixture::new("held-person");
+    assert!(matches!(
+        send_or_hold(&fixture, "BRIEF").unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    person_types(
+        &fixture,
+        &format!("{}\r\n", windows_agent_prompt_capture_command("MY_OWN")),
+    );
+    fixture.wait_for_captured_prompt_lines(1);
+
+    fixture.report_waiting("windows-conversation-held-person");
+    std::thread::sleep(Duration::from_secs(1));
+    let again = send_or_hold(&fixture, "BRIEF").expect_err("the brief's one attempt is over");
+    assert_eq!(again.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(again.delivery_state(), "not_written");
+    person_types(
+        &fixture,
+        &format!("{}\r\n", windows_agent_prompt_capture_command("DRAIN")),
+    );
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(2)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["MY_OWN", "DRAIN"]
+    );
+    wait_for_fresh_prompt(
+        &fixture,
+        hmux_client::FreshPromptProjection::let_go(
+            hmux_client::FreshPromptLetGoReason::PersonPrompt,
+        ),
+    );
+    fixture.stop("held-person");
+}
+
+/// Whether a program's own report of an open dialog (OSC 7501) gets through
+/// this Windows' ConPTY to the Host. Only then does the Host know that a key
+/// answers a dialog: where ConPTY drops the report, a number typed as the
+/// answer still lets a held brief go (#4363). The program's text after the
+/// report shows that the Host read past the place where the report was.
+#[test]
+fn a_programs_own_dialog_report_reaches_the_host_through_conpty() {
+    let fixture = WindowsAgentPromptFixture::running(
+        "program-status",
+        "codex",
+        "program_status_fixture_provider",
+    );
+    wait_for_snapshot(fixture.created.session(), PROGRAM_STATUS_WRITTEN, (24, 80));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let reported = loop {
+        let runtime = published_state(&fixture)
+            .expect("the Host publishes the state of the agent it launched");
+        let reported = runtime.program_status.map(|status| status.state);
+        if reported.is_some() || Instant::now() >= deadline {
+            break reported;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    fixture.stop("program-status");
+    assert_eq!(
+        reported,
+        Some(ProgramStatusState::Blocked),
+        "ConPTY dropped the program's dialog report (OSC 7501) and passed the text after it"
+    );
+}
+
+/// The program drops the Enter of a sender's message (#4546). The Host presses
+/// it again, with nobody at the terminal, and a second message sent meanwhile
+/// waits for that instead of joining the first.
+#[test]
+fn a_message_whose_enter_was_dropped_is_submitted_by_the_host_on_windows() {
+    let fixture = WindowsAgentPromptFixture::running(
+        "dropped-enter",
+        "claude",
+        "dropped_enter_fixture_provider",
+    );
+    wait_for_snapshot(fixture.created.session(), "❯".as_bytes(), (24, 80));
+    fixture.report_waiting("windows-conversation-dropped-enter");
+    for message in ["FIRST", "SECOND"] {
+        let mut sender = TerminalSurfaceAttachment::from_connection(
+            fixture
+                .created
+                .session()
+                .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                    TerminalSurfaceAccess::Writer,
+                    None,
+                ))
+                .unwrap(),
+        )
+        .unwrap();
+        let sent = sender
+            .send_draft_guarded_command_input_confirmed(
+                message.into(),
+                true,
+                Duration::from_secs(30),
+                Duration::from_secs(40),
+            )
+            .unwrap();
+        assert!(sent.draft_guarded());
+        sender.detach().unwrap();
+    }
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(2)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["FIRST", "SECOND"]
+    );
+    fixture.stop("dropped-enter");
+}
+
+/// The session's end lets the held brief go: its writer does not keep the
+/// Host from stopping, and nothing is typed on the way out.
+#[test]
+fn a_held_brief_goes_untyped_when_its_session_ends_on_windows() {
+    let fixture = WindowsAgentPromptFixture::new("held-stop");
+    assert!(matches!(
+        send_or_hold(&fixture, "BRIEF").unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    fixture.stop("held-stop");
+    assert!(!fixture.received_prompt.exists());
 }
 
 #[test]

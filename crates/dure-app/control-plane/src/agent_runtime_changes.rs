@@ -8,8 +8,8 @@ use std::io;
 use std::sync::Arc;
 
 use dure_app::AgentIdV1;
+use dure_backend_client::local_stream::LocalStream;
 use tokio::io::BufReader;
-use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::{BackendRequest, ServiceState};
@@ -29,7 +29,9 @@ pub(crate) fn topic() -> AgentChangeTopic {
 /// it: runtime change subscribers, and readers of the Agent's chat
 /// conversation. Call it after the commit; the commit is the authority.
 pub(crate) async fn announce(state: &ServiceState, agent_id: &AgentIdV1) {
+    state.compactions.runtime_changed(agent_id);
     state.agent_runtime_changes.announce(agent_id);
+    state.pull_requests.observations().failures.resume(agent_id);
     let _ = state
         .agent_conversations
         .publish_runtime_change(agent_id)
@@ -38,7 +40,7 @@ pub(crate) async fn announce(state: &ServiceState, agent_id: &AgentIdV1) {
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     agent_change_feed::handle_subscription(state, reader, request, |state| {

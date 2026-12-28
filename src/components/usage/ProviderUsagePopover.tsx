@@ -1,9 +1,5 @@
 import { useRef } from "react";
 import {
-	type AccountMenuLimit,
-	accountMenuLimit,
-} from "@/components/usage/AccountMenuLabel";
-import {
 	ProviderUsagePopoverContent,
 	type UsagePopoverAccount,
 	type UsageRefreshAction,
@@ -12,13 +8,19 @@ import type { CollectorInstall } from "@/components/usage/ProviderUsageReadout";
 import { UsageMeterPopover } from "@/components/usage/UsageMeterPopover";
 import {
 	type ProviderUsageReports,
+	useActiveAccount,
 	useProviderUsageView,
 } from "@/components/usage/useProviderUsageState";
 import type { UsageRecentReport } from "@/lib/ipc";
+import {
+	type AccountMenuLimit,
+	accountMenuLimit,
+} from "@/lib/usage/accountMenuLimit";
 import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import { usageSurface } from "@/lib/usage/providerUsageView";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
+import { usageHover } from "@/lib/usage/usageHover";
 import { limitReached } from "@/lib/usage/usageMeter";
 
 /** One account's limits in the popover's account menu, with the credits it
@@ -34,8 +36,7 @@ function accountLimit(
 	const limit = accountMenuLimit(meter, nowSec, separateLimitName());
 	if (!credits) return limit;
 	return {
-		pct: null,
-		reset: null,
+		lines: [],
 		...limit,
 		credits: credits(u5, id, nowSec, limitReached(meter?.pct)),
 	};
@@ -61,18 +62,21 @@ export function ProviderUsagePopover({
 }) {
 	const trigger = useRef<HTMLButtonElement>(null);
 	const view = useProviderUsageView(provider, reports);
+	const account = useActiveAccount(provider);
+	const name = usageProviderName(provider);
 	return (
 		<UsageMeterPopover
 			provider={provider}
 			triggerRef={trigger}
 			restoreFocusOnClose={!addingAccount}
 			pct={view.pct}
-			tip={view.tip}
+			room={view.room}
+			hover={usageHover(view, name, account?.name)}
 			dataSlot={`${provider}-usage-popover`}
 		>
 			<ProviderUsagePopoverContent
 				provider={provider}
-				title={usageProviderName(provider)}
+				title={name}
 				view={view}
 				accountLimit={(profile) =>
 					accountLimit(provider, reports.u5, profile, reports.nowSec)

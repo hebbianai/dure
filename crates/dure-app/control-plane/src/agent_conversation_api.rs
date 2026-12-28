@@ -3,20 +3,19 @@ mod deliver_input;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1,
     AgentProviderRuntimeFenceV1, AgentQueuedInputRouteV1, AgentStartTurnIntentV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
-    DomainStoreErrorV1, OperationIdV1,
+    AgentTimelineFailureV1, AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore,
+    AgentTurnEffectReceiptV1, DomainStoreErrorV1, OperationIdV1,
 };
+use dure_backend_client::local_stream::{LocalStream, LocalWriteHalf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Notify, OwnedSemaphorePermit, broadcast};
 use tokio::time::timeout;
 
@@ -34,6 +33,7 @@ use crate::{
 
 pub const INSPECT_OPERATION: &str = "agent_conversation.inspect";
 pub const INSPECT_INPUT_OPERATION: &str = "agent_conversation.inspect_input";
+pub const INPUT_WAIT_CAPABILITY: &str = "agent_conversation.inspect_input.wait.v1";
 pub const READ_QUEUE_OPERATION: &str = "agent_conversation.read_queue";
 pub const READ_OPERATION: &str = "agent_conversation.read";
 pub const RECOVER_OPERATION: &str = "agent_conversation.recover";
@@ -76,26 +76,41 @@ pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> 
 }
 
 /// The form of a conversation read a client asked for: its page, its
-/// subscription and a read of its queue. A client sees typed the notices of
+/// subscription, queue and input. A client sees typed the notices of
 /// each kind its form carries (`AgentNoticeKindV1::first_read_version`), and
 /// every other one exactly as an older form answered, a notice being the
 /// user message it was before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReadForm {
-    V7,
-    V8,
-    V9,
-    V10,
+pub struct ReadForm {
+    version: u16,
+    input_wait: bool,
 }
 
 impl ReadForm {
+    pub const V7: Self = Self {
+        version: 7,
+        input_wait: false,
+    };
+    pub const V8: Self = Self {
+        version: 8,
+        ..Self::V7
+    };
+    pub const V9: Self = Self {
+        version: 9,
+        ..Self::V7
+    };
+    pub const V10: Self = Self {
+        version: 10,
+        ..Self::V7
+    };
+
     pub fn of(required_capabilities: &[String]) -> Self {
         let names = |read: &str, subscribe: &str| {
             required_capabilities
                 .iter()
                 .any(|capability| capability == read || capability == subscribe)
         };
-        if names(READ_V10_CAPABILITY, SUBSCRIBE_V10_CAPABILITY) {
+        let page = if names(READ_V10_CAPABILITY, SUBSCRIBE_V10_CAPABILITY) {
             Self::V10
         } else if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
             Self::V9
@@ -103,17 +118,18 @@ impl ReadForm {
             Self::V8
         } else {
             Self::V7
+        };
+        Self {
+            input_wait: required_capabilities
+                .iter()
+                .any(|name| name == INPUT_WAIT_CAPABILITY),
+            ..page
         }
     }
 
     /// Its version of `agent_conversation.read`.
     pub const fn version(self) -> u16 {
-        match self {
-            Self::V7 => 7,
-            Self::V8 => 8,
-            Self::V9 => 9,
-            Self::V10 => 10,
-        }
+        self.version
     }
 
     pub fn shape(self, read: AgentTimelineReadV1) -> AgentTimelineReadV1 {
@@ -124,6 +140,8 @@ impl ReadForm {
 #[derive(Clone, Debug)]
 pub enum AgentConversationApiErrorV1 {
     RequestInvalid,
+    /// Resume could not find the original directory on this host.
+    WorkspaceUnavailable,
     NotFound,
     Conflict,
     RuntimeUnavailable,
@@ -168,7 +186,9 @@ impl OwnLoginFailureV1 {
 impl AgentConversationApiErrorV1 {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::RequestInvalid => "agent_conversation_request_invalid",
+            Self::RequestInvalid | Self::WorkspaceUnavailable => {
+                "agent_conversation_request_invalid"
+            }
             Self::NotFound => "agent_conversation_not_found",
             Self::Conflict => "agent_conversation_conflict",
             Self::RuntimeUnavailable => "agent_conversation_runtime_unavailable",
@@ -235,6 +255,9 @@ pub struct AgentConversationRuntimeRegistry {
     /// reattach on its own login, or that only a person can start again,
     /// until a runtime registers for it (#2662).
     reattach_failures: ReattachFailures,
+    /// The Agents a usage limit stopped, as the activity feed last read each,
+    /// so that only their conversations are read for when it resets (#4588).
+    stopped_at_limit: Mutex<BTreeSet<AgentIdV1>>,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -253,6 +276,22 @@ impl AgentConversationRuntimeRegistry {
             return Err(AgentConversationApiErrorV1::Conflict);
         }
         Ok(())
+    }
+
+    /// Settle inputs left open by an earlier backend before a new command
+    /// can observe them. Pi tracks start replies even though it cannot steer.
+    pub(crate) async fn register_attached<S: AgentTimelineStore + 'static>(
+        &self,
+        service: &AgentConversationService<S>,
+        binding: &AgentInteractionBindingV1,
+        commands: Arc<dyn AgentProviderCommands>,
+    ) -> Result<(), AgentConversationApiErrorV1> {
+        if commands.turn_replies().is_some() || commands.steers() {
+            service
+                .recover_turn_effects(binding, commands.queues_steers())
+                .await?;
+        }
+        self.register(binding.clone(), commands)
     }
 
     pub fn register(
@@ -336,6 +375,27 @@ impl AgentConversationRuntimeRegistry {
         binding: &AgentInteractionBindingV1,
     ) -> Option<ReattachFailure> {
         self.reattach_failures.of(binding)
+    }
+
+    /// What a reading of the Agent's conversation found: whether it stands
+    /// still on a turn a usage limit stopped (`chat_limits`).
+    pub(crate) fn note_limit_stop(&self, agent_id: &AgentIdV1, stopped: bool) {
+        let mut agents = self
+            .stopped_at_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !stopped {
+            agents.remove(agent_id);
+        } else if !agents.contains(agent_id) {
+            agents.insert(agent_id.clone());
+        }
+    }
+
+    /// The Agents whose last reading stood still on such a turn.
+    pub(crate) fn stopped_at_limit(&self) -> Vec<AgentIdV1> {
+        let agents = self.stopped_at_limit.lock();
+        let agents = agents.unwrap_or_else(PoisonError::into_inner);
+        agents.iter().cloned().collect()
     }
 
     /// The Agents whose login failure or park a registration cleared since the last
@@ -527,6 +587,8 @@ pub struct AgentConversationApi<S> {
 /// Where input for an agent stands ([`AgentConversationApi::steer_input`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InputState {
+    /// A direct steer whose original reply is still outstanding.
+    Awaiting,
     Undelivered,
     /// Waiting in the queue for the next turn.
     Queued,
@@ -629,7 +691,7 @@ where
             INSPECT_OPERATION => Some(self.inspect(body).await),
             READ_OPERATION => Some(self.read(body, form).await),
             READ_QUEUE_OPERATION => Some(self.read_queue(body, form).await),
-            INSPECT_INPUT_OPERATION => Some(self.inspect_input(body).await),
+            INSPECT_INPUT_OPERATION => Some(self.inspect_input(body, form).await),
             START_TURN_OPERATION => Some(self.start_turn(body, origin).await),
             CONTINUE_TURN_OPERATION => Some(self.continue_turn(body).await),
             STEER_TURN_OPERATION => Some(self.steer_turn(body, origin).await),
@@ -910,15 +972,13 @@ where
         &self,
         intent: &AgentStartTurnIntentV1,
         notice: Option<&dure_app::AgentNoticeV1>,
-    ) -> Result<(), AgentConversationApiErrorV1>
+    ) -> Result<HeldInput, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let steered = self.steer_background_input_from(intent, notice).await?;
         let route = AgentQueuedInputRouteV1::Backend(notice);
-        self.queue_unsteered(intent, steered, None, route)
-            .await
-            .map(|_| ())
+        self.queue_unsteered(intent, steered, None, route).await
     }
 
     /// Steers background/non-person input into a running turn unless that turn
@@ -974,16 +1034,19 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        self.steer_input_from(intent, origin, None).await
+        self.steer_input_from(
+            intent,
+            origin,
+            crate::agent_conversation::SteerPolicy::Direct,
+        )
+        .await
     }
 
-    /// [`Self::steer_input`], with the turn's row kept as Dure's `notice`
-    /// when the input is one.
-    async fn steer_input_from(
+    pub(crate) async fn steer_input_from(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        policy: crate::agent_conversation::SteerPolicy,
     ) -> Result<InputState, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -1001,7 +1064,7 @@ where
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
                 let _ = self
                     .service
-                    .steer_turn_from(commands.as_ref(), &steer, origin, notice)
+                    .steer_turn_from(commands.as_ref(), &steer, origin, policy)
                     .await;
             }
         }
@@ -1060,7 +1123,7 @@ where
     }
 
     /// What the conversation keeps of the input with this ID.
-    async fn kept(
+    pub(crate) async fn kept(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
         client_message_id: &dure_app::AgentClientMessageIdV1,
@@ -1070,12 +1133,16 @@ where
     {
         Ok(self
             .service
-            .inspect_input(&dure_app::AgentInputReadRequestV1 {
-                schema_version: 1,
-                interaction_session_id: interaction_session_id.clone(),
-                client_message_id: client_message_id.clone(),
-            })
-            .await?)
+            .inspect_input(
+                &dure_app::AgentInputReadRequestV1 {
+                    schema_version: 1,
+                    interaction_session_id: interaction_session_id.clone(),
+                    client_message_id: client_message_id.clone(),
+                },
+                None,
+            )
+            .await?
+            .input)
     }
 
     /// Where the conversation's input with this ID stands.
@@ -1096,6 +1163,11 @@ where
             {
                 InputState::SteerRefused
             }
+            Some(dure_app::AgentInputReceiptV1::Turn { receipt })
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Prepared =>
+            {
+                InputState::Awaiting
+            }
             Some(dure_app::AgentInputReceiptV1::Turn { .. }) => InputState::Taken,
             Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
                 InputState::of_queued(receipt.state)
@@ -1104,7 +1176,7 @@ where
     }
 
     /// The turn the conversation runs now on `intent`'s runtime, if any.
-    async fn running_turn(
+    pub(crate) async fn running_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
     ) -> Result<Option<dure_app::AgentTurnIdV1>, AgentConversationApiErrorV1> {
@@ -1126,7 +1198,11 @@ where
         })
     }
 
-    async fn inspect_input(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1>
+    async fn inspect_input(
+        &self,
+        body: &Value,
+        form: ReadForm,
+    ) -> Result<Value, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
@@ -1135,7 +1211,44 @@ where
         if request.schema_version != 1 {
             return Err(AgentConversationApiErrorV1::RequestInvalid);
         }
-        Ok(json!({ "schemaVersion": 1, "input": self.service.inspect_input(&request).await? }))
+        let runtime = |binding: &AgentInteractionBindingV1| {
+            self.runtime_registry
+                .resolve(binding)
+                .ok()
+                .map(|provider| crate::agent_conversation::queue_runtime(provider.as_ref()))
+        };
+        let mut inspected = self
+            .service
+            .inspect_input(&request, form.input_wait.then_some(&runtime))
+            .await?;
+        // Only the original form echoes the message for idempotency checks.
+        // Status readers need why the provider refused it, never the rest of
+        // a provider's reply.
+        if form.input_wait
+            && let Some(input) = &mut inspected.input
+        {
+            match input {
+                dure_app::AgentInputReceiptV1::Queued { receipt } => receipt.intent.input.clear(),
+                dure_app::AgentInputReceiptV1::Turn { receipt } => {
+                    receipt.intent.input.clear();
+                    receipt.provider_receipt = receipt
+                        .provider_receipt
+                        .take()
+                        .filter(|reply| reply["errorCode"].is_string())
+                        .map(|mut reply| {
+                            if let Some(reply) = reply.as_object_mut() {
+                                reply.retain(|key, _| key == "errorCode" || key == "errorDetail");
+                            }
+                            reply
+                        });
+                }
+            }
+        }
+        let mut answer = json!({ "schemaVersion": 1, "input": inspected.input });
+        if let Some(wait) = inspected.wait {
+            answer["wait"] = json!(wait);
+        }
+        Ok(answer)
     }
 
     async fn read_queue(
@@ -1252,14 +1365,40 @@ where
             Err(AgentConversationApiErrorV1::RuntimeUnavailable)
         ) {
             // No provider is there to ask. The Stop is the person's word for
-            // the turn all the same (#3633).
-            self.service.keep_stop_asked(&request).await;
+            // the turn all the same (#3633), where it can happen at all.
+            // A store that can't say keeps it.
+            let stops = match self.service.binding(&request.interaction_session_id).await {
+                Ok(Some(binding)) => {
+                    let in_cloud = self.service.runs_in_cloud(&binding.agent_id).await;
+                    self.stops(&binding, in_cloud.unwrap_or(false))
+                }
+                _ => true,
+            };
+            if stops {
+                self.service.keep_stop_asked(&request).await;
+            }
         }
-        let receipt = self
-            .service
-            .interrupt_turn(commands?.as_ref(), &request)
-            .await?;
+        // A phone can stop listening before the provider's deadline.
+        let service = self.service.clone();
+        let commands = commands?;
+        let receipt =
+            tokio::spawn(async move { service.interrupt_turn(commands.as_ref(), &request).await })
+                .await
+                .map_err(|_| AgentConversationApiErrorV1::RuntimeUnavailable)??;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
+    }
+
+    /// Whether a turn of `binding`'s agent can be stopped: its provider's own
+    /// answer ([`AgentProviderCommands::stops`]), or, while none is registered
+    /// (the backend just started, or attaching fails), what `in_cloud`,
+    /// where the conversation runs, says.
+    pub(crate) fn stops(&self, binding: &AgentInteractionBindingV1, in_cloud: bool) -> bool {
+        match self.runtime_registry.for_stop(binding) {
+            Ok(provider) => provider.stops(),
+            Err(_) => {
+                !in_cloud || crate::managed_structured_runtime::cloud::stops(&binding.provider_id)
+            }
+        }
     }
 
     async fn commands(
@@ -1275,7 +1414,7 @@ where
     }
 }
 
-async fn write_persistent_frame(stream: &mut UnixStream, value: &Value) -> io::Result<()> {
+async fn write_persistent_frame(stream: &mut LocalStream, value: &Value) -> io::Result<()> {
     let mut source = serde_json::to_vec(value)?;
     if source.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(io::Error::new(
@@ -1294,7 +1433,7 @@ async fn write_persistent_frame(stream: &mut UnixStream, value: &Value) -> io::R
 
 /// Writes one subscription event in the backend's event envelope.
 pub(crate) async fn write_subscription_event(
-    writer: &mut OwnedWriteHalf,
+    writer: &mut LocalWriteHalf,
     state: &ServiceState,
     event: Value,
 ) -> io::Result<()> {
@@ -1323,7 +1462,7 @@ pub(crate) async fn write_subscription_event(
 
 async fn stream_subscription(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     mut subscription: AgentConversationSubscriptionV1,
     _subscription_permit: OwnedSemaphorePermit,
@@ -1357,29 +1496,61 @@ async fn stream_subscription(
 }
 
 // The page and binding have strict schemas shared by older clients. Keep
-// this optional desktop hint beside the read, outside both contracts.
-pub(crate) async fn project_place(
+// these optional hints beside the read, outside both contracts: where the
+// conversation runs, that its turn can't be stopped
+// ([`AgentConversationApi::stops`]), and the login the latest failure is
+// about when moving to another account answers it. A client offers Stop
+// without the hint, and takes a failure for the login it first saw it on.
+pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
 ) -> Result<(), AgentConversationApiErrorV1> {
-    if let Some(id) = result
-        .pointer("/read/page/binding/agentId")
-        .and_then(Value::as_str)
-        && let Ok(agent) = AgentIdV1::new(id)
-        && state
-            .store
-            .agent_runs_in_cloud(&agent)
-            .await
-            .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
-    {
+    let Some(binding) = result
+        .pointer("/read/page/binding")
+        .and_then(|binding| AgentInteractionBindingV1::deserialize(binding).ok())
+    else {
+        return Ok(());
+    };
+    let in_cloud = state
+        .store
+        .agent_runs_in_cloud(&binding.agent_id)
+        .await
+        .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?;
+    if in_cloud {
         result["place"] = json!({"kind":"cloud"});
+    }
+    if !state.agent_conversations.stops(&binding, in_cloud) {
+        result["stops"] = json!(false);
+    }
+    let failure = result
+        .pointer("/read/page/latestFailure")
+        .and_then(|failure| AgentTimelineFailureV1::deserialize(failure).ok())
+        .filter(|failure| failure.reason.account_recovery_cause().is_some());
+    if let Some(failure) = failure {
+        match state
+            .store
+            .agent_login_at(&binding.agent_id, failure.created_at_ms)
+            .await
+        {
+            Ok(Some((provider_id, login))) => {
+                result["failedOn"] = json!({
+                    "providerId": provider_id,
+                    "credentialReferenceId": login.reference_id(),
+                });
+            }
+            Ok(None) => {}
+            // The conversation reads without it.
+            Err(error) => {
+                tracing::warn!(%error, "Could not read the login a failed turn ran on");
+            }
+        }
     }
     Ok(())
 }
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     let form = ReadForm::of(&request.expected.required_capabilities);
@@ -1395,7 +1566,7 @@ pub(super) async fn handle_subscription(
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
             let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
-            project_place(&state, &mut result)
+            project_hints(&state, &mut result)
                 .await
                 .map_err(agent_conversation_api_error)?;
             Ok((result, subscription))
@@ -1411,7 +1582,7 @@ pub(super) async fn handle_subscription(
 /// its result and the state `stream` serves events from.
 pub(super) async fn serve_subscription<T, Open, Opened, Stream, Streamed>(
     state: Arc<ServiceState>,
-    mut reader: BufReader<UnixStream>,
+    mut reader: BufReader<LocalStream>,
     request: BackendRequest,
     open: Open,
     stream: Stream,
@@ -1419,7 +1590,7 @@ pub(super) async fn serve_subscription<T, Open, Opened, Stream, Streamed>(
 where
     Open: FnOnce(Arc<ServiceState>, Value) -> Opened,
     Opened: Future<Output = Result<(Value, T), BackendDispatchError>>,
-    Stream: FnOnce(Arc<ServiceState>, UnixStream, String, T, OwnedSemaphorePermit) -> Streamed,
+    Stream: FnOnce(Arc<ServiceState>, LocalStream, String, T, OwnedSemaphorePermit) -> Streamed,
     Streamed: Future<Output = io::Result<()>>,
 {
     let request_id = request.request_id.clone();
@@ -1515,7 +1686,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_initial_snapshot_can_exceed_the_request_frame_limit() {
-        let (writer, reader) = UnixStream::pair().unwrap();
+        let (writer, reader) = LocalStream::pair().unwrap();
         let response = json!({
             "schemaVersion": 1,
             "kind": BACKEND_RESPONSE_KIND,

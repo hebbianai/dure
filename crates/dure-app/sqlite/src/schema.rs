@@ -1,9 +1,11 @@
 mod backups;
 mod migration;
+mod opening;
 pub use backups::{StoreBackupsSummary, migration_backups_summary};
 use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
 pub(crate) use backups::{is_recoverable_backup, remove_spent_backups};
 use migration::migrate_schema;
+pub(crate) use opening::open_database;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -462,6 +464,9 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
 
 const ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN: &str =
     "ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT";
+
+const ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY: &str =
+    "ALTER TABLE agent_runtime_closes ADD COLUMN stopped_by_json TEXT";
 
 pub(crate) const CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS agent_runtime_closes_active_idx
@@ -2124,6 +2129,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_person_inputs::CREATE_PERSON_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
+    crate::agent_queue::context::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -2132,6 +2138,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
+    crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM,
     crate::agent_sent_inputs::CREATE_SENT_INPUTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
@@ -2163,6 +2170,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
     ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
+    ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY,
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
@@ -2218,6 +2226,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_SCHEDULE_MUTATION_RECEIPTS,
     CREATE_SCHEDULE_OCCURRENCES_V39,
     CREATE_SCHEDULE_OCCURRENCES_PENDING_INDEX_V39,
+    ADD_SCHEDULE_PROGRESS,
+    ADD_SCHEDULE_AUTO_PAUSE,
+    ADD_SCHEDULE_PROGRESS_START,
     crate::workflow_graph::schema::DEFINITIONS,
     crate::workflow_graph::schema::VERSIONS,
     crate::workflow_graph::schema::RECEIPTS,
@@ -2231,6 +2242,15 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+    crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_URL_KIND_INDEX,
+    crate::pull_request_events::CREATE_FOLLOWERS,
+    crate::pull_request_events::CREATE_DELIVERIES,
+    crate::pull_request_events::CREATE_DELIVERY_INDEX,
+    crate::pull_request_events::CREATE_QUEUED_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -2259,6 +2279,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_CHILD_RUNS,
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
+    crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES,
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[0],
@@ -2277,70 +2298,6 @@ pub(crate) struct MigrationMarker {
 pub(crate) struct Metadata {
     pub(crate) schema_info: StoreSchemaInfoV1,
     pub(crate) migration: Option<MigrationMarker>,
-}
-
-pub(crate) async fn open_database(
-    path: &Path,
-) -> Result<(SqlitePool, PathBuf, StoreSchemaInfoV1), DomainStoreErrorV1> {
-    let path = absolute_database_path(path)?;
-    validate_database_path(&path)?;
-    inspect_existing_database(&path).await?;
-
-    // Each SQLite connection caches the schema and rechecks it only when a
-    // statement names a table or column the cache lacks. A connection that
-    // read the schema before a migration step can therefore fail a statement
-    // written for the new one ("table has 7 columns but 6 values were
-    // supplied", "index already exists"). Migrating on its own pool, closed
-    // before the store's pool opens, leaves no such connection behind.
-    create_private_file(&path)?;
-    let migration_pool = connect_pool(&path).await?;
-    let migrated = initialize_or_migrate(&migration_pool, &path).await;
-    migration_pool.close().await;
-    migrated?;
-
-    let pool = connect_pool(&path).await?;
-    let metadata = match read_pool_metadata(&pool).await {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            pool.close().await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = metadata.schema_info.validate_for_current_host() {
-        pool.close().await;
-        return Err(error);
-    }
-    if let Some(marker) = metadata.migration {
-        pool.close().await;
-        return Err(interrupted_migration_error(&marker));
-    }
-    // At the current schema with no upgrade in progress, earlier backups are
-    // no longer recovery points.
-    prune_backups(&path);
-    Ok((pool, path, metadata.schema_info))
-}
-
-/// Makes a missing database file its owner's only. SQLite would give it the
-/// umask's mode instead (#4085).
-fn create_private_file(path: &Path) -> Result<(), DomainStoreErrorV1> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    match options.open(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(io("create_database", error)),
-    }
-}
-
-async fn connect_pool(path: &Path) -> Result<SqlitePool, DomainStoreErrorV1> {
-    SqlitePoolOptions::new()
-        .max_connections(MAX_CONNECTIONS)
-        .after_release(|connection, _| Box::pin(release_outside_transaction(connection)))
-        .connect_with(writable_connect_options(path))
-        .await
-        .map_err(|error| map_sqlx("open", error))
 }
 
 pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErrorV1> {
@@ -4166,6 +4123,176 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     103,
                     &[],
                     "migrate_v102_to_v103",
+                )
+                .await?;
+            }
+            103 => {
+                // A close keeps why its stop kept the source (#2662). The
+                // table keeps its shape; the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    103,
+                    104,
+                    &[],
+                    "migrate_v103_to_v104",
+                )
+                .await?;
+            }
+            104 => {
+                // Older backends reject pr.closed and pr.reopened when reading
+                // event_json. Gate them before they can open the store (#1290).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    104,
+                    105,
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+                    ],
+                    "migrate_v104_to_v105",
+                )
+                .await?;
+            }
+            105 => {
+                let mut statements = Vec::new();
+                for (table, column, statement) in [
+                    (
+                        "schedule_occurrences",
+                        "progress_json",
+                        ADD_SCHEDULE_PROGRESS,
+                    ),
+                    ("schedules", "auto_pause_json", ADD_SCHEDULE_AUTO_PAUSE),
+                    (
+                        "schedules",
+                        "progress_since_revision",
+                        ADD_SCHEDULE_PROGRESS_START,
+                    ),
+                ] {
+                    if !table_column_exists(pool, table, column).await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    105,
+                    106,
+                    &statements,
+                    "migrate_v105_to_v106",
+                )
+                .await?;
+            }
+            106 => {
+                // Readers before this step reject pr.checks and its payload.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    106,
+                    107,
+                    &[
+                        crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_URL_KIND_INDEX,
+                    ],
+                    "migrate_v106_to_v107",
+                )
+                .await?;
+            }
+            107 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    107,
+                    108,
+                    &[
+                        crate::pull_request_events::CREATE_FOLLOWERS,
+                        crate::pull_request_events::CREATE_DELIVERIES,
+                        crate::pull_request_events::CREATE_DELIVERY_INDEX,
+                        crate::pull_request_events::CREATE_QUEUED_INDEX,
+                    ],
+                    "migrate_v107_to_v108",
+                )
+                .await?;
+            }
+            108 => {
+                // A waiting change may hold the stop its Agent goes on from
+                // (#4621). Every row keeps NULL: its Agent is told nothing.
+                let statements =
+                    if table_column_exists(pool, "agent_runtime_at_rest_changes", "goes_on_from")
+                        .await?
+                    {
+                        Vec::new()
+                    } else {
+                        vec![crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    108,
+                    109,
+                    &statements,
+                    "migrate_v108_to_v109",
+                )
+                .await?;
+            }
+            109 => {
+                // Who ordered an explicit stop (#4626). Earlier closes keep
+                // NULL, so they notify as before.
+                let statements = if table_column_exists(
+                    pool,
+                    "agent_runtime_closes",
+                    "stopped_by_json",
+                )
+                .await?
+                {
+                    Vec::new()
+                } else {
+                    vec![ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY]
+                };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    109,
+                    110,
+                    &statements,
+                    "migrate_v109_to_v110",
+                )
+                .await?;
+            }
+            110 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    110,
+                    111,
+                    &[crate::agent_queue::context::CREATE],
+                    "migrate_v110_to_v111",
+                )
+                .await?;
+            }
+            111 => {
+                // Durable per-outcome link for coalesced terminal child-ending
+                // Messages (#4626).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    111,
+                    112,
+                    &[crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES],
+                    "migrate_v111_to_v112",
                 )
                 .await?;
             }

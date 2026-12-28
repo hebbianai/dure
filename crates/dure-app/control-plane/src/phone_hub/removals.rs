@@ -85,12 +85,18 @@ impl AgentRemovals for BackendChats {
                         } => Some(*stage),
                         _ => None,
                     };
+                    // Only the terminal code can identify an ended folder decision.
+                    let code = if run.state == dure_app::AgentSpawnJournalStateV1::Failed {
+                        run.terminal_code.as_deref()
+                    } else {
+                        run.failure_code()
+                    };
                     if !discarded
                         && (run.updated_at_ms != at
                             || super::personal_direct::failed_start(
                                 run.state.clone(),
                                 stage,
-                                run.failure_code(),
+                                code,
                                 launched,
                                 at,
                                 crate::now_ms().unwrap_or_default(),

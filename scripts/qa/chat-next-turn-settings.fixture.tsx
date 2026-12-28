@@ -21,6 +21,7 @@ import "@/index.css";
 // a menu to show what a pick does before it is made: Auto, and Luna, which
 // offers no Ultra, restart the agent.
 const scene = new URLSearchParams(location.search).get("scene") ?? "waiting";
+const contextScene = scene.startsWith("context-");
 const turnRunning = scene.startsWith("turn");
 const narrow = scene === "narrow";
 const menuScene = scene.startsWith("menu-");
@@ -35,7 +36,7 @@ const picked: DureAgentRuntimeLaunchSelectionV1 = {
 	effort: scene === "turn" || menuScene ? runs.effort : "xhigh",
 	permissionMode: "default",
 };
-const reported = scene === "confirmed" ? { ...runs, effort: "xhigh" } : runs;
+const reported = scene === "confirmed" || contextScene ? { ...runs, effort: "xhigh" } : runs;
 
 let sequence = 0;
 function row(
@@ -99,6 +100,16 @@ const rows: AgentTimelineRowV1[] = [
 			]
 		: []),
 ];
+
+if (contextScene && scene !== "context-none") {
+	const percent = scene === "context-tooltip" ? 62 : Number(scene.slice("context-".length));
+	rows.push(row("context", {
+		type: "provider_evidence",
+		namespace: "provider.codex",
+		kind: "context_usage",
+		value: { usedTokens: percent * 2000, capacityTokens: 200_000 },
+	}, "turn-1"));
+}
 
 const noop = () => {};
 const done = async () => {};
@@ -191,6 +202,12 @@ function useLaunch(): AgentRuntimeLaunchSelectionView {
 /** Opens the scene's menu, as a person does: effort during the turn. */
 function useOpenMenu() {
 	useEffect(() => {
+		if (scene === "context-tooltip") {
+			document.querySelector('[data-slot="chat-context"]')?.dispatchEvent(
+				new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
+			);
+			return;
+		}
 		const label =
 			scene === "turn"
 				? t("agents.chat.effortLabel")
@@ -229,7 +246,7 @@ function Pane() {
 		>
 			<div
 				className="border-x border-border"
-				style={{ height: "100%", width: narrow ? 380 : 760 }}
+				style={{ height: "100%", width: contextScene ? "100%" : narrow ? 380 : 760 }}
 				data-chat-fixture-pane
 			>
 				<AgentChatSurface

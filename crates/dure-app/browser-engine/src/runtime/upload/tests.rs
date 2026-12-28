@@ -1,5 +1,11 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn a_drive_relative_upload_name_cannot_replace_the_staging_directory() {
+    assert!(serde_json::from_value::<BrowserUploadFile>(manifest("C:outside", b"")).is_err());
+}
+
 fn manifest(name: &str, bytes: &[u8]) -> Value {
     json!({"name":name,"size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(bytes))})
 }
@@ -90,6 +96,7 @@ async fn interrupted_chunks_resume_without_replacing_already_received_bytes() {
         .unwrap();
     assert_eq!(complete["complete"], true);
     let (paths, _) = uploads.sealed(std::slice::from_ref(&id)).unwrap();
+    dure_private_files::assert_owner_regular_file(&paths[0]).unwrap();
     assert_eq!(std::fs::read(&paths[0]).unwrap(), bytes);
     assert_eq!(
         uploads

@@ -4,7 +4,8 @@
 This script is published owner-only by Dure. It intentionally holds no Host
 token. Claude and Codex report through the exact-fenced Hmux runtime path
 embedded at publication, so app/backend restarts cannot drop turn boundaries.
-Failures are silent and never block the provider.
+Failures are silent and never block the provider. Only the hook of a question
+Claude asks stays, to hand Claude the person's answers.
 """
 
 import time
@@ -31,6 +32,10 @@ import threading
 
 
 HMUX_RUNTIME_EXECUTABLE = "__DURE_HMUX_RUNTIME_EXECUTABLE__"
+SHORT_SUMMARY = "__DURE_CLAUDE_COMPACT_INSTRUCTION__"
+SUMMARY_SEARCH_MS = "__DURE_CLAUDE_COMPACT_SEARCH_MS__"
+SUMMARY_PART_BYTES = 1024 * 1024
+MAX_SUMMARY_LINE_BYTES = 8 * 1024 * 1024
 HMUX_AGENT_STATE_REPORT_SUBCOMMAND = "internal-hmux-managed-agent-state-report"
 HMUX_AGENT_STATE_REPORT_SCHEMA = "hmux-managed-agent-state-report-v1"
 HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
@@ -38,6 +43,8 @@ HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
 # provider-owned rules. It is the runtime embedded in this script, published
 # together with it.
 HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION = 4
+HMUX_QUESTION_WAIT_SUBCOMMAND = "internal-hmux-managed-question-wait"
+HMUX_QUESTION_WAIT_SCHEMA = "hmux-managed-question-wait-v1"
 AGENT_STATE_REPORT_MAX_WORKING_TTL_MS = 86_400_000
 MAX_RESPONSE_BYTES = 16 * 1024
 MAX_BODY_BYTES = 64 * 1024
@@ -519,16 +526,138 @@ def announced_conversation(native, fence, root):
     return announcement if announcement.names(conversation_id) else None
 
 
+def last_summary_is_long(record, session, expired):
+    """Search raw bytes, overlapping parts by just enough for a split key."""
+    def find_before(end, needle):
+        part = bytearray(SUMMARY_PART_BYTES)
+        while end:
+            if expired():
+                return None
+            start = max(0, end - len(part))
+            record.seek(start)
+            if record.readinto(memoryview(part)[:end - start]) != end - start:
+                raise OSError("short transcript read")
+            offset = part.rfind(needle, 0, end - start)
+            if offset >= 0:
+                return start + offset
+            if start == 0:
+                return -1
+            end = start + len(needle) - 1
+        return -1
+
+    end = record.seek(0, os.SEEK_END)
+    while end:
+        key = find_before(end, b'"isCompactSummary"')
+        if key is None or key < 0:
+            return False
+        newline = find_before(key, b"\n")
+        if newline is None or expired():
+            return False
+        end = newline + 1
+        record.seek(end)
+        line = bytearray()
+        while len(line) <= MAX_SUMMARY_LINE_BYTES:
+            if expired():
+                return False
+            chunk = record.readline(min(SUMMARY_PART_BYTES, MAX_SUMMARY_LINE_BYTES + 1 - len(line)))
+            if not chunk or chunk.endswith(b"\n"):
+                line.extend(chunk.rstrip(b"\n"))
+                break
+            line.extend(chunk)
+        if len(line) > MAX_SUMMARY_LINE_BYTES:
+            return False
+        try:
+            row = json.loads(line.decode("utf-8", errors="surrogateescape"))
+        except (ValueError, RecursionError):
+            continue
+        if (
+            not isinstance(row, dict)
+            or row.get("isCompactSummary") is not True
+            or row.get("isSidechain") is True
+        ):
+            continue
+        if row.get("type") != "user" or row.get("sessionId", session) != session:
+            return False
+        content = row["message"]["content"]
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list) and all(
+            block["type"] == "text" and isinstance(block["text"], str)
+            for block in content
+        ):
+            texts = [block["text"] for block in content]
+        else:
+            return False
+        if any(re.search(r"[\ud800-\udfff]", text) for text in texts):
+            return False
+        return sum(map(len, texts)) > 100_000
+    return False
+
+
+def pre_compact_guidance(native):
+    session = native.get("session_id")
+    path = native.get("transcript_path")
+    if (
+        "agent_id" in native
+        or native.get("trigger") not in ("manual", "auto")
+        or native.get("custom_instructions", False) not in (None, "")
+        or not isinstance(session, str) or not session
+        or not isinstance(path, str) or not os.path.isabs(path)
+        or SHORT_SUMMARY.startswith("__DURE_")
+    ):
+        return
+    # Only the caller can write. A stalled filesystem cannot hold up Claude.
+    deadline = time.monotonic() + SUMMARY_SEARCH_MS / 1000
+    result = []
+
+    def scan():
+        try:
+            if os.path.isfile(path):
+                with open(path, "rb") as record:
+                    result.append(last_summary_is_long(record, session, lambda: time.monotonic() >= deadline))
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=scan, daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    if time.monotonic() < deadline and result == [True]:
+        os.write(1, (SHORT_SUMMARY + "\n").encode("utf-8"))
+
+
+def report_pre_compact(native):
+    # The instruction has already gone to Claude. Send only the edge, in
+    # one small pipe write, and never wait for a reply or inherit stdout.
+    session = native.get("session_id")
+    trigger = native.get("trigger")
+    if (native.get("agent_id") is not None or trigger not in ("manual", "auto")
+            or not isinstance(session, str) or not 0 < len(session.encode()) <= 256):
+        return
+    fence = inherited_fence()
+    if fence is None or not os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
+        return
+    root = state_root()
+    if root is not None:
+        pre_tool_use_forgotten(root, fence["session_id"])
+    event = {"hook_event_name": "PreCompact", "session_id": session, "trigger": trigger}
+    body = encoded(next(claude_hook_requests(event, fence, None)))
+    frame = len(body).to_bytes(4, "big") + body
+    if len(frame) <= 4096:
+        child = subprocess.Popen(
+            [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        with child.stdin:
+            child.stdin.write(frame)
+
+
 def report_claude(native, fence, deadline, root=None):
     """Deliver one Claude hook event for the broker to decide. The broker
     sends an announcement on only with a report that names its conversation,
     and says so; the hook keeps it until then."""
     announcement = announced_conversation(native, fence, root)
-    payload = fitting(
-        claude_hook_requests(
-            native, fence, None if announcement is None else announcement.process
-        )
-    )
+    process = None if announcement is None else announcement.process
+    payload = fitting(claude_hook_requests(native, fence, process))
     if payload is None:
         report_dropped("the Claude hook event")
         return
@@ -537,6 +666,30 @@ def report_claude(native, fence, deadline, root=None):
         "reportedConversationId"
     ) == native.get("session_id"):
         announcement.forget()
+    if (
+        native.get("hook_event_name") == "PermissionRequest"
+        and native.get("tool_name") == "AskUserQuestion"
+        and (response or {}).get("state") == "completed"
+        and response.get("payload") != "dropped_exited"
+    ):
+        wait_for_answers(json.loads(payload.decode("utf-8")))
+
+
+def wait_for_answers(report):
+    """Go on as the broker that waits for the person's answers to the question
+    this report raised. It prints them for Claude, or nothing."""
+    command = [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_QUESTION_WAIT_SUBCOMMAND]
+    request = {"expectedFence": report["expectedFence"], **report["claudeHook"]}
+    body = encoded({"schema": HMUX_QUESTION_WAIT_SCHEMA, **request})
+    frame = len(body).to_bytes(4, "big") + body
+    if os.name == "nt":
+        # Windows can not replace a process: this one stays beside the broker.
+        return subprocess.run(command, input=frame, check=False)
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    if os.write(writer, frame) == len(frame):
+        os.dup2(reader, 0)
+        os.execv(command[0], command)
 
 
 def report_codex(native, fence, deadline):
@@ -584,29 +737,25 @@ def report_dropped(what):
 
 def broker_refusal(response):
     """The exact Host refusal code in a broker response, or None."""
-    if not isinstance(response, dict) or response.get("state") != "refused":
+    if (response or {}).get("state") != "refused":
         return None
     failure = response.get("payload")
-    if not isinstance(failure, dict):
-        return None
-    code = failure.get("code")
+    code = failure.get("code") if isinstance(failure, dict) else None
     return code if isinstance(code, str) else None
 
 
 def deliver_to_hmux(payload, deadline):
     """Deliver one encoded request that `fitting` bounded, and return the
     broker's response, or None when it gave none."""
-    runtime = HMUX_RUNTIME_EXECUTABLE
-    if not os.path.isabs(runtime):
+    if not os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
         return None
     try:
-        frame = len(payload).to_bytes(4, "big") + payload
         timeout = bounded_timeout(deadline, CLAUDE_SESSION_START_TIMEOUT_SECONDS)
         if timeout is None:
             return None
         completed = subprocess.run(
-            [runtime, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
-            input=frame,
+            [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
+            input=len(payload).to_bytes(4, "big") + payload,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
@@ -820,9 +969,6 @@ def main():
         or "--managed-direct" not in sys.argv
     ):
         return
-    fence = inherited_fence()
-    if fence is None:
-        return
     if codex_notify_invocation and notification is None:
         return
     body = (
@@ -837,6 +983,13 @@ def main():
     except Exception:
         return
     if not isinstance(native, dict):
+        return
+    if not codex and native.get("hook_event_name") == "PreCompact":
+        pre_compact_guidance(native)
+        report_pre_compact(native)
+        return
+    fence = inherited_fence()
+    if fence is None:
         return
     # A compaction reports a start too, but can come inside a turn.
     if (

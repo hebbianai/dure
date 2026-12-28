@@ -156,7 +156,7 @@ for (const [name, options] of [
 	assert.equal(sessionsAfterCreate.filter((session) => session.session_id === pane.sessionId && session.workspace_id === pane.workspaceId).length, 1);
 
 	await waitForObservation("terminal.input action", () => cli(["client", "pane", "state", pane.panelId, "--json"]),
-		(value) => value.pane.actions.includes("terminal.input"));
+		(value) => value.pane.status === "attached" && value.pane.actions.includes("terminal.input"));
 	// The expected output is absent from the input echo; the shell must execute it.
 	const expectedOutput = `CLI_TERMINAL_${name}`;
 	const expectedCwd = `CLI_CWD_${name}`;

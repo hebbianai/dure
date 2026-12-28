@@ -8,7 +8,7 @@ async fn identity_site() -> (String, oneshot::Sender<()>, tokio::task::JoinHandl
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (stop, mut stopped) = oneshot::channel();
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         let mut requests = JoinSet::new();
         loop {
             tokio::select! {

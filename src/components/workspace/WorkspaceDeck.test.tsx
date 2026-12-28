@@ -25,6 +25,12 @@ vi.mock("@/components/workspace/Workspace", () => ({
   ),
 }));
 
+vi.mock("@/components/workspace/UnopenedSpaceWatches", () => ({
+  UnopenedSpaceWatches: ({ mounted }: { mounted: readonly string[] }) => (
+    <div data-testid="unopened-watches">{mounted.join()}</div>
+  ),
+}));
+
 vi.mock("@/lib/workspace/performance/workspaceHardwareProfile", () => ({
   readSystemHardwareProfile: async () => ({
     logicalCores: 16,
@@ -74,7 +80,10 @@ import {
   SPACES_REST_DELAY_MS,
   wakeRestingSpace,
 } from "@/lib/workspace/desktop/spacesRest";
-import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import {
+  hintDesktopPrewarm,
+  requestDesktopPrewarm,
+} from "@/lib/workspace/desktop/desktopPrewarm";
 import { useStore } from "@/store";
 
 const spaces = [
@@ -107,6 +116,57 @@ describe("WorkspaceDeck speculative prewarm", () => {
     });
 
     expect(screen.queryByTestId("workspace-far")).toBeNull();
+    // Its terminals are followed without it.
+    expect(
+      screen.getByTestId("unopened-watches").textContent?.split(",").sort(),
+    ).toEqual(["active", "neighbor"]);
+  });
+});
+
+describe("WorkspaceDeck with every place taken", () => {
+  const many = Array.from({ length: 16 }, (_, index) => ({
+    id: `full-${index}`,
+    name: `Full ${index}`,
+  }));
+  const mounted = () =>
+    many.filter(({ id }) => screen.queryByTestId(`workspace-${id}`)).length;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useStore.setState({ layouts: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it("mounts a Space that a request names, and not one a hint names", async () => {
+    const settle = () =>
+      act(async () => {
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+    const deck = render(<WorkspaceDeck spaces={many} activeSpaceId="full-0" />);
+    for (let index = 1; index < 14; index += 1) {
+      deck.rerender(<WorkspaceDeck spaces={many} activeSpaceId={`full-${index}`} />);
+      await settle();
+    }
+    deck.rerender(<WorkspaceDeck spaces={many} activeSpaceId="full-6" />);
+    await settle();
+    const places = mounted();
+    expect(screen.queryByTestId("workspace-full-0")).toBeNull();
+
+    act(() => hintDesktopPrewarm("full-0"));
+    await settle();
+    expect(screen.queryByTestId("workspace-full-0")).toBeNull();
+
+    act(() => requestDesktopPrewarm("full-0"));
+    await settle();
+    expect(screen.getByTestId("workspace-full-0").dataset.active).toBe("false");
+    expect(screen.getByTestId("workspace-full-6").dataset.active).toBe("true");
+    expect(mounted()).toBeLessThanOrEqual(places);
   });
 });
 

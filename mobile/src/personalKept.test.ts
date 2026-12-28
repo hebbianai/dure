@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { type Draft, forgetLeftItems, keepDraft, keepLists, keepTalk, keptDraft, keptLists, keptTalk, putBack, type Unsent } from "./personalKept";
+import { type Draft, forgetLeftItems, keepWorkChoices, keptWorkChoices, keepDraft, keepLists, keepTalk, keptDraft, keptLists, keptTalk, putBack, type Unsent } from "./personalKept";
 
 const page = (...bodies: string[]) => ({
 	answer: "messages",
@@ -15,6 +15,18 @@ describe("personalKept", () => {
 	beforeEach(() => {
 		localStorage.clear();
 		keepLists(localStorage, new Map([["hub-1", list], ["hub-2", list]]), paired);
+	});
+
+	it("bounds the declined starts hidden on this phone and forgets them with the rest", async () => {
+		const hidden = Object.fromEntries(Array.from({ length: 260 }, (_, i) => [`hub\nagent-${i}`, `["dm",1]@${i + 1}`]));
+		keepWorkChoices(localStorage, { ...keptWorkChoices(localStorage), hidden });
+		const read = keptWorkChoices(localStorage);
+		expect(Object.keys(read.hidden)).toHaveLength(256);
+		expect(read.hidden["hub\nagent-0"]).toBeUndefined();
+		expect(read.hidden["hub\nagent-259"]).toBe(hidden["hub\nagent-259"]);
+		const { forgetEverything } = await import("./phoneForget");
+		forgetEverything();
+		expect(keptWorkChoices(localStorage).hidden).toEqual({});
 	});
 
 	it("gives back each list and conversation as it was kept", () => {

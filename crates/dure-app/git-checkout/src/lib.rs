@@ -57,12 +57,14 @@ pub use storage::{
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
     inspect_checkout_storage, list_checkouts,
 };
-pub use worktree_link::{linked_worktree_repository, main_checkout_of_worktree};
+pub use worktree_link::{
+    linked_worktree_repository, main_checkout_of_worktree, project_folder_to_trust,
+};
 
 mod authority;
-#[cfg(unix)]
 pub use authority::{
-    AdmittedGitCheckoutCreation, GitCheckoutCreationOperation, prepare_git_checkout_creation,
+    AdmittedGitCheckoutCreation, ExecutionAnchor, GitCheckoutCreationOperation,
+    prepare_git_checkout_creation,
 };
 pub use authority::{
     AdmittedGitCheckoutRemoval, GitCheckoutRemovalOperation, GitCheckoutUseError,
@@ -276,6 +278,36 @@ fn observe_repository(
     })
 }
 
+/// Whether both are the same absolute path, also when one has Windows' `\\?\` in
+/// front, as ours can on a share and past 260 characters. Git writes `/`.
+fn same_path(one: &Path, other: &Path) -> bool {
+    #[cfg(windows)]
+    fn plain(path: &Path) -> PathBuf {
+        use std::path::{Component, Prefix};
+        // Windows reads a prefix only when it is written with `\`.
+        let path = &PathBuf::from(path.to_string_lossy().replace('/', r"\"));
+        let mut parts = path.components();
+        let Some(Component::Prefix(prefix)) = parts.next() else {
+            return path.to_path_buf();
+        };
+        let mut plain = std::ffi::OsString::new();
+        match prefix.kind() {
+            Prefix::VerbatimDisk(disk) => plain.push(format!("{}:", char::from(disk))),
+            Prefix::VerbatimUNC(server, share) => {
+                for part in [r"\\".as_ref(), server, r"\".as_ref(), share] {
+                    plain.push(part);
+                }
+            }
+            _ => return path.to_path_buf(),
+        }
+        plain.push(parts.as_path());
+        plain.into()
+    }
+    #[cfg(unix)]
+    let plain = Path::to_path_buf;
+    plain(one) == plain(other)
+}
+
 fn registered_worktree_paths(repository: &Path) -> Result<Vec<PathBuf>, GitCheckoutInstanceError> {
     let output = git_output(repository, &["worktree", "list", "--porcelain", "-z"])?;
     let mut paths = Vec::new();
@@ -289,14 +321,14 @@ fn registered_worktree_paths(repository: &Path) -> Result<Vec<PathBuf>, GitCheck
                 "git worktree list returned a non-UTF-8 path",
             )
         })?;
-        paths.push(PathBuf::from(raw_path));
+        // Git writes `/` on Windows too, where every other path here has `\`.
+        paths.push(Path::new(raw_path).components().collect());
     }
     Ok(paths)
 }
 
 /// Git writes this exact lock only while its own `worktree add` runs, so a
 /// creator whose writers have all ended knows that add never finished.
-#[cfg(unix)]
 fn worktree_initialization_interrupted(
     repository: &Path,
     target: &Path,
@@ -305,8 +337,8 @@ fn worktree_initialization_interrupted(
     let mut at_target = false;
     for field in output.split(|byte| *byte == 0) {
         if let Some(raw_path) = field.strip_prefix(b"worktree ") {
-            at_target = std::str::from_utf8(raw_path)
-                .is_ok_and(|path| dunce::simplified(Path::new(path)) == dunce::simplified(target));
+            at_target =
+                std::str::from_utf8(raw_path).is_ok_and(|path| same_path(Path::new(path), target));
         } else if at_target && field == b"locked initializing" {
             return Ok(true);
         }

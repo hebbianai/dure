@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	act,
 	cleanup,
@@ -29,6 +32,7 @@ import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecove
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import { agentSessionRehost } from "@/lib/workspace/window/agentSessionWindowRehost";
 import {
 	agentFixture,
 	managedBindingFixture,
@@ -420,6 +424,26 @@ function mountedAgent(index: number): Agent {
 }
 
 describe("NativeAgentPanel mount", () => {
+	it.each(["local", "ssh"])("leaves update publication to the window when showing a status card (%s)", async (host) => {
+		const agent = mountedAgent(host === "local" ? 0 : 1);
+		const props = panelProps(agent.id);
+		const command = {
+			action: "agent_rehost", panelId: props.api.id, replyWindowLabel: "win-large-view",
+		} as const;
+		const view = render(<NativeAgentPanel
+			agent={agent} backendManaged panelProps={props} statusCard
+			launchSelection={launchSelection()} switchCredential={vi.fn()} switchToStructuredChat={vi.fn()}
+		/>);
+		try {
+			const watch = () => agentSessionRehost.execute({ ...command, step: "watch" });
+			await expect(watch()).resolves.toMatchObject({ presentation: null });
+			view.unmount();
+			await expect(watch()).resolves.toMatchObject({ presentation: null });
+		} finally {
+			await agentSessionRehost.execute({ ...command, step: "unwatch" });
+		}
+	});
+
 	it.each([
 		["right", 0],
 		["below", 0],
@@ -596,6 +620,43 @@ describe("NativeAgentPanel mount", () => {
 		).toBe("replacement failed");
 	});
 
+	it.each([true, false])("keeps terminal input live until exit with applying=%s", (applying) => {
+		const agent = mountedAgent(0);
+		useStore.setState({
+			agentRuntimeLaunchPresentation: {
+				[agent.id]: {
+					ownerKey: agentRuntimePresentationOwnerKey(agent),
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: { model: null, effort: null, permissionMode: "default" },
+					pendingNativeRehost: applying
+						? { state: "applying", operationId: "held" }
+						: { state: "unavailable" },
+				},
+			},
+		});
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn(),
+		};
+		const view = render(<NativeAgentPanel {...props} />);
+		const terminal = screen.getByTestId("terminal-view");
+		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(false);
+		mocks.activity = "exited";
+		view.rerender(<NativeAgentPanel {...props} />);
+		expect(screen.getByTestId("terminal-view")).toBe(terminal);
+		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(true);
+		expect(mocks.terminalAttachRecovery?.transitioning).toBe(applying);
+		// Ctrl+C must not swap the pane for a shell while a restart is held.
+		expect(mocks.terminalFallbackDisabled[mocks.terminalFallbackDisabled.length - 1]).toBe(applying);
+		view.unmount();
+		useStore.setState({ agentRuntimeLaunchPresentation: {} });
+	});
+
 	it("disables terminal input on exit and restores it with the live lifecycle", () => {
 		const agent = mountedAgent(0);
 		const props = {
@@ -729,10 +790,7 @@ describe("NativeAgentPanel mount", () => {
 		);
 	});
 
-	it.each([
-		["remote_credential_unavailable: remote profile has no credential", true],
-		["SSH connection closed", false],
-	])("hands an explicit remote start to login only for missing auth (%s)", async (message, needsLogin) => {
+	it("gives a refused remote start the question about its server sign-in, and opens no login itself", async () => {
 		const account = {
 			id: "account-remote", provider: "codex" as const,
 			name: "Remote account", dir: "/credentials/codex-remote",
@@ -749,7 +807,7 @@ describe("NativeAgentPanel mount", () => {
 			id: agent.projectId, name: "Remote project", path: agent.worktreePath,
 			kind: "ssh", sshHostId: "host-1", isRepo: false,
 		};
-		const failure = new Error(message);
+		const failure = new ServerSignInNeededError("Remote account", "Remote");
 		mocks.recoverExitedConversation.mockRejectedValueOnce(failure);
 		render(
 			<NativeAgentPanel
@@ -767,15 +825,15 @@ describe("NativeAgentPanel mount", () => {
 		await act(async () => {
 			await expect(action.resume()).rejects.toBe(failure);
 		});
-		if (needsLogin) expect(mocks.openRemoteLogin).toHaveBeenCalledWith(account);
-		else expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
+		expect(action.askServerSignIn).toBeTypeOf("function");
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
 		expect(mocks.recoverExitedConversation).toHaveBeenCalledOnce();
 		await act(async () => { await action.resume(); });
 		expect(mocks.recoverExitedConversation).toHaveBeenLastCalledWith({
 			agentId: agent.id, panelId: `agent:${agent.id}`, target: { kind: "fresh" },
 		});
 		expect(mocks.recoverExitedConversation).toHaveBeenCalledTimes(2);
-		expect(mocks.openRemoteLogin).toHaveBeenCalledTimes(needsLogin ? 1 : 0);
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
 	});
 
 	afterEach(() => {
@@ -861,15 +919,13 @@ describe("NativeAgentPanel mount", () => {
 		});
 	});
 
-	it("opens the Host sign-in when that start finds no credential there", async () => {
+	it("leaves that start's missing server sign-in for the pane to ask about", async () => {
 		const created = mountedAgent(1);
 		const agent = {
 			...created, provider: "codex" as const, credentialId: "account-remote",
 		};
-		const account = renderRemoteAgent(agent);
-		const required = new Error(
-			"remote_credential_unavailable: remote profile has no credential",
-		);
+		renderRemoteAgent(agent);
+		const required = new ServerSignInNeededError("Remote account", "Remote");
 		mocks.ensureRemote.mockRejectedValueOnce(required);
 
 		await act(async () => {
@@ -877,7 +933,8 @@ describe("NativeAgentPanel mount", () => {
 				mocks.terminalAttachRecovery?.startSession?.(),
 			).rejects.toBe(required);
 		});
-		expect(mocks.openRemoteLogin).toHaveBeenCalledExactlyOnceWith(account);
+		expect(mocks.terminalAttachRecovery?.askServerSignIn).toBeTypeOf("function");
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
 	});
 
 	it.each([

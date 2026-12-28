@@ -160,6 +160,246 @@ async fn work_keeps_the_lost_acknowledgement_visible_even_with_an_old_fallback()
     assert_eq!(chat.provider.heard().len(), 2);
 }
 
+/// The person's Work message that waited in the queue and whose steer got no
+/// answer shows in Work as unconfirmed, by what Work already reads of a
+/// message's delivery (#4301), and the conversation says so under it.
+#[tokio::test]
+async fn work_shows_a_queued_message_whose_steer_got_no_answer_as_unconfirmed() {
+    let chat = Chat::working().await;
+    let binding = &chat.conversation.binding;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.state
+        .phone_hub
+        .host(std::sync::Weak::new())
+        .await
+        .unwrap();
+    personal::switch(&chat.state, true).await;
+    let notes = personal::notes(&chat.state).await;
+    let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
+    let mut post = personal::post(&notes, TEXT, "work-no-answer");
+    if let dure_team::host::Command::Post { mentions, .. } = &mut post {
+        mentions.push(principal);
+    }
+    personal::command(&chat.state, None, &post).await.unwrap();
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+    pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+    let queued = chat.queue().await;
+    assert_eq!(queued.len(), 1);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    let read = personal::query(&chat.state, None, &personal::latest(&notes))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"], "delivery.unconfirmed",
+        "{read}"
+    );
+    assert_eq!(chat.provider.heard().len(), 1);
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(said_unconfirmed(&chat).await, queued);
+}
+
+/// The person's direct conversation with a Chat agent in Work, and what its
+/// row in the list says.
+struct Listed {
+    chat: Chat,
+    dm: dure_team::id::ResourceId,
+    opened: crate::team::Opened,
+}
+
+impl Listed {
+    /// With a turn running that takes nothing in its middle.
+    async fn working() -> Self {
+        let chat = Chat::working().await;
+        chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+        chat.state
+            .phone_hub
+            .host(std::sync::Weak::new())
+            .await
+            .unwrap();
+        personal::switch(&chat.state, true).await;
+        let agent = &chat.conversation.binding.agent_id;
+        let direct = personal::request(
+            &chat.state,
+            "team.personal_open",
+            json!({ "schemaVersion": 1, "agentId": agent }),
+        )
+        .await
+        .unwrap();
+        let dm = serde_json::from_value(direct["conversation"].clone()).unwrap();
+        let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+        Self { chat, dm, opened }
+    }
+
+    /// The person writes, and the message goes on to the agent.
+    async fn write(&self, id: &str) {
+        let post = personal::post(&self.dm, TEXT, id);
+        personal::command(&self.chat.state, None, &post)
+            .await
+            .unwrap();
+        pass(
+            &self.chat.state,
+            &self.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn row(&self) -> Value {
+        let list = crate::workflow_tests::kept_notice_tests::recent(&self.chat.state).await;
+        list["items"][0].clone()
+    }
+
+    /// Whether the row says that a message is unconfirmed, that the agent
+    /// has them all, or that the person took them back.
+    async fn says(&self) -> [bool; 3] {
+        let row = self.row().await;
+        [
+            "messagesUnconfirmed",
+            "messagesReceived",
+            "messagesWithdrawn",
+        ]
+        .map(|fact| row.get(fact).is_some())
+    }
+}
+
+/// The Work list's row says so where nobody knows whether the agent has
+/// something the person wrote since it last wrote (#4301). It said that
+/// their message waits, and Dure gives no such message again by itself. A
+/// later message of theirs does not hide it, whether that one waits or the
+/// agent has it. What the agent writes ends it, also a turn's own reply
+/// that answers neither message. The row says it too of what was being
+/// handed over when its provider went away (#3633).
+#[tokio::test]
+async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("first").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    // It waits in the agent's queue: the row says nothing of its delivery.
+    assert_eq!(listed.says().await, [false; 3]);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    let unconfirmed = listed.row().await;
+    assert_eq!(unconfirmed["messagesUnconfirmed"], true, "{unconfirmed}");
+    assert_eq!(listed.says().await, [true, false, false], "{unconfirmed}");
+
+    // A later message that waits in the queue.
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("second").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [true, false, false]);
+    // The agent has that one: the row still doesn't say that it has all.
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [true, false, false]);
+
+    // The agent writes: its turn's own reply, which answers only what that
+    // turn took in at its start, so neither message. The row stops saying
+    // it, and does not start again when the person writes next.
+    let agent = Some(binding.agent_id.as_str());
+    let reply = format!("reply-{}-0", "0".repeat(64));
+    let answer = personal::post(&listed.dm, "got it", &reply);
+    personal::command(&chat.state, agent, &answer)
+        .await
+        .unwrap();
+    assert_eq!(listed.says().await, [false; 3]);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("third").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
+    // The agent has it: of what they wrote since the last answer it has two.
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert_eq!(listed.says().await, [false, true, false]);
+
+    // The next one waits, and then its hand-over is being made: it still
+    // waits while its provider can answer. Once that provider is gone,
+    // nobody knows whether it arrived (#3633), as the conversation says
+    // under it.
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("fourth").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
+    let (store, session) = (&chat.state.store, &binding.interaction_session_id);
+    store
+        .prepare_queued_agent_steer(session, &binding.runtime, now_ms().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed.says().await, [false; 3]);
+    let runtimes = &chat.state.agent_conversation_runtimes;
+    assert!(runtimes.retire(session, &binding.runtime).unwrap());
+    assert_eq!(listed.says().await, [true, false, false]);
+}
+
+/// The row says it too of a message its provider took and ended without
+/// reading. The person's Resume queues such a message again under a second
+/// ID, as after a cut turn, and it begins the next turn. Where the answer
+/// to that is lost, nobody knows whether the message arrived: what the
+/// first try proved says nothing of it (#3633). The row said that the
+/// agent has it, and the conversation that its delivery is unconfirmed.
+#[tokio::test]
+async fn the_work_list_says_that_a_message_given_again_is_unconfirmed() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("taken").await;
+    let queue = chat.queue().await;
+    assert_eq!(queue.len(), 1);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert_eq!(listed.says().await, [false, true, false]);
+
+    // It waits again under its second ID, on the runtime that replaced the
+    // one of the cut turn.
+    let (store, session) = (&chat.state.store, &binding.interaction_session_id);
+    let first = AgentClientMessageIdV1::new(&queue[0]).unwrap();
+    let taken = store.agent_input_effect(session, &first).await;
+    let again = dure_app::refused_steer_queue_id(first.as_str());
+    let again = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+        turn_id: AgentTurnIdV1::new(&again).unwrap(),
+        ..taken.unwrap().unwrap().intent
+    };
+    store.enqueue_agent_turn(&again, None).await.unwrap();
+    replace_runtime(&chat.state, binding, chat.provider.clone()).await;
+    assert_eq!(listed.says().await, [false; 3]);
+
+    // It begins the next turn, and the answer to that is lost.
+    chat.provider
+        .lost_acknowledgement
+        .store(true, Ordering::SeqCst);
+    let binding = chat.page().await.binding;
+    let begun = chat.state.agent_conversations.start_queued_turn(&binding);
+    assert!(begun.await.is_err());
+    assert_eq!(chat.provider.heard().len(), 2);
+    assert_eq!(listed.says().await, [true, false, false]);
+    let read = personal::query(&chat.state, None, &personal::latest(&listed.dm))
+        .await
+        .unwrap();
+    assert_eq!(
+        read["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"], "delivery.unconfirmed",
+        "{read}"
+    );
+}
+
 /// What the conversation keeps of the steer that carried the input `id`.
 async fn steer_error(chat: &Chat, id: &str) -> String {
     let effect = chat
@@ -221,25 +461,95 @@ async fn dures_own_input_whose_steer_got_no_answer_is_queued_again() {
     assert_eq!(steer_error(&chat, "own-input").await, "steer_unanswered");
 }
 
+/// The messages under which the conversation says that their delivery
+/// could not be confirmed.
+async fn said_unconfirmed(chat: &Chat) -> Vec<String> {
+    let rows = chat.page().await.rows.into_iter();
+    rows.filter(|row| {
+        matches!(&row.item.body, dure_app::AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    })
+    .map(|row| row.item.client_message_id.unwrap().to_string())
+    .collect()
+}
+
 /// A message that waited in the queue joins the running turn after its
-/// sender was answered. Nobody waits for that steer, so it stays a refusal
-/// too and the message is queued again.
+/// sender was answered. Nobody waits for that steer, and a local provider
+/// may have taken it (#4301): it is unconfirmed, nothing gives it to the
+/// agent again, and the conversation says so under the message. So it is
+/// for the person's own message and for one a client sent, such as another
+/// agent's `dure send`.
 #[tokio::test]
-async fn a_queued_message_whose_steer_got_no_answer_is_queued_again() {
+async fn a_queued_message_whose_steer_got_no_answer_is_unconfirmed() {
+    for origin in [Some(AgentInputOriginV1::Person), None] {
+        let chat = Chat::working().await;
+        chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+        chat.expect_queued("waited", TEXT, origin).await;
+        chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+        chat.provider.unanswered.store(true, Ordering::SeqCst);
+        let binding = &chat.conversation.binding;
+        let drained = chat.state.agent_conversations.start_queued_turn(binding);
+        assert!(drained.await.is_err());
+        assert_eq!(
+            steer_error(&chat, "waited").await,
+            "agent_conversation_turn_unconfirmed",
+            "{origin:?}"
+        );
+        assert_eq!(chat.provider.heard(), [TEXT]);
+        assert!(chat.queue().await.is_empty(), "{origin:?}");
+        assert_eq!(said_unconfirmed(&chat).await, ["waited"], "{origin:?}");
+        let next = chat.state.agent_conversations.start_queued_turn(binding);
+        assert!(next.await.unwrap().is_none());
+        assert_eq!(chat.provider.heard(), [TEXT]);
+    }
+}
+
+/// Dure's own input that waited in the queue stays a refusal there too:
+/// nobody would send it again, so it waits again for the next turn.
+#[tokio::test]
+async fn dures_own_queued_input_whose_steer_got_no_answer_is_queued_again() {
     let chat = Chat::working().await;
     chat.provider.lacks_steering.store(true, Ordering::SeqCst);
-    chat.person("waited").await;
+    let intent = chat.intent("own-waited", TEXT);
+    let conversations = &chat.state.agent_conversations;
+    conversations.deliver_input(&intent, None).await.unwrap();
+    assert_eq!(chat.queue().await, ["own-waited"]);
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
     chat.provider.unanswered.store(true, Ordering::SeqCst);
     let binding = &chat.conversation.binding;
-    let drained = chat.state.agent_conversations.start_queued_turn(binding);
-    assert!(drained.await.is_err());
-    assert_eq!(steer_error(&chat, "waited").await, "steer_unanswered");
+    assert!(conversations.start_queued_turn(binding).await.is_err());
+    assert_eq!(steer_error(&chat, "own-waited").await, "steer_unanswered");
     assert_eq!(chat.provider.heard(), [TEXT]);
     assert_eq!(
         chat.queue().await,
-        [dure_app::refused_steer_queue_id("waited")]
+        [dure_app::refused_steer_queue_id("own-waited")]
     );
+    assert!(said_unconfirmed(&chat).await.is_empty());
+}
+
+/// A provider that says itself that it could not confirm Dure's own queued
+/// input leaves it as it was: unconfirmed, nothing queued, and no line in
+/// the conversation, which has no sender to tell.
+#[tokio::test]
+async fn dures_own_queued_input_its_provider_left_unconfirmed_says_nothing() {
+    let chat = Chat::working().await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    let intent = chat.intent("own-lost", TEXT);
+    let conversations = &chat.state.agent_conversations;
+    conversations.deliver_input(&intent, None).await.unwrap();
+    assert_eq!(chat.queue().await, ["own-lost"]);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider
+        .lost_acknowledgement
+        .store(true, Ordering::SeqCst);
+    let binding = &chat.conversation.binding;
+    assert!(conversations.start_queued_turn(binding).await.is_err());
+    assert_eq!(
+        steer_error(&chat, "own-lost").await,
+        "agent_conversation_turn_unconfirmed"
+    );
+    assert!(chat.queue().await.is_empty());
+    assert!(said_unconfirmed(&chat).await.is_empty());
 }
 
 #[tokio::test]

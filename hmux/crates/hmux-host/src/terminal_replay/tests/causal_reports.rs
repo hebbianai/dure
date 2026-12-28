@@ -1,4 +1,5 @@
 use super::*;
+use crate::local_protocol::AgentCompaction;
 use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, AgentTurnFailure};
 
 #[test]
@@ -436,10 +437,14 @@ impl Session {
         self
     }
 
-    fn report(&mut self, mut report: AgentStateReportObservation) -> &mut Self {
+    fn report(&mut self, report: AgentStateReportObservation) -> &mut Self {
+        self.now += Duration::from_millis(300);
+        self.report_now(report)
+    }
+
+    fn report_now(&mut self, mut report: AgentStateReportObservation) -> &mut Self {
         self.sequence += 1;
         report.causality.as_mut().unwrap().sequence = self.sequence;
-        self.now += Duration::from_millis(300);
         self.replay
             .apply_agent_state_report_at(report, self.now)
             .unwrap();
@@ -1410,6 +1415,147 @@ fn first_causal_bootstrap_cannot_end_work_observed_before_it() {
     assert!(!replay.is_semantically_quiescent());
 }
 
+fn ordered_start() -> AgentStateReportObservation {
+    let mut start = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    start.causality = Some(AgentStateReportCausality {
+        sequence: 1,
+        work_id: None,
+    });
+    start
+}
+
+#[test]
+fn the_first_ordered_start_settles_startup_keys_but_not_a_persons_prompt() {
+    let inserted = ControllerDraftEdit::inserted;
+    for (edit, enter, pending) in [
+        (ControllerDraftEdit::InsertedUncounted, true, false),
+        (inserted("1"), true, false),
+        (inserted("mine"), false, true),
+        (inserted("mine"), true, true),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .record_controller_draft_edit(edit, ProgramStatusRead::Unsettled)
+            .unwrap();
+        if enter {
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Unsettled)
+                .unwrap();
+        }
+        replay
+            .apply_agent_state_report_with_identity(ordered_start(), None)
+            .unwrap();
+        assert_eq!(replay.has_pending_controller_input(), pending);
+        assert_eq!(
+            replay.fresh_prompt_spent(&fresh_agent_prompt_target()),
+            pending
+        );
+        assert!(replay.has_agent_runtime_state());
+    }
+}
+
+#[test]
+fn an_ordered_start_publishes_state_without_taking_a_prompt_or_its_following_draft() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let read = ProgramStatusRead::Unsettled;
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::inserted("/compact"), read)
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::inserted("x"), read)
+        .unwrap();
+
+    let (fold, _, _) = replay
+        .apply_agent_state_report_with_identity(ordered_start(), None)
+        .unwrap();
+    assert_eq!(applied(fold).activity, AgentRuntimeActivity::Waiting);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.fresh_prompt_spent(&fresh_agent_prompt_target()));
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), read)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert!(!replay.is_semantically_quiescent());
+
+    replay
+        .apply_agent_state_report(causal(2, "turn", false))
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+}
+
+#[test]
+fn the_first_ordered_start_settles_an_answer_across_a_process_report_or_a_new_draft() {
+    use ControllerDraftEdit::{Erased, InsertedUncounted};
+    let read = ProgramStatusRead::Unsettled;
+    for later in [
+        None,
+        Some(ControllerDraftEdit::inserted("x")),
+        Some(InsertedUncounted),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::inserted("1"), read)
+            .unwrap();
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+            .unwrap();
+        if let Some(edit) = later.clone() {
+            replay.record_controller_draft_edit(edit, read).unwrap();
+        } else {
+            replay
+                .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                    AgentRuntimeStateSource::ProcessLifecycle,
+                ))
+                .unwrap();
+        }
+        replay
+            .apply_agent_state_report_with_identity(ordered_start(), None)
+            .unwrap();
+        assert_eq!(replay.has_pending_controller_input(), later.is_some());
+        assert_eq!(replay.has_unsubmitted_controller_draft(), later.is_some());
+        assert_eq!(
+            replay.fresh_prompt_spent(&fresh_agent_prompt_target()),
+            later.is_some()
+        );
+        if matches!(later, Some(ControllerDraftEdit::Inserted(_))) {
+            replay
+                .record_controller_draft_edit(Erased(1), read)
+                .unwrap();
+            assert!(!replay.has_pending_controller_input());
+        }
+    }
+}
+
+#[test]
+fn a_recall_after_the_program_took_the_answer_still_protects_the_line_at_start() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    let read = ProgramStatusRead::Unsettled;
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=fixture\x07")
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+
+    replay.record_controller_input();
+    replay
+        .apply_agent_state_report_with_identity(ordered_start(), None)
+        .unwrap();
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.has_pending_controller_input());
+    assert!(replay.fresh_prompt_spent(&fresh_agent_prompt_target()));
+}
+
 #[test]
 fn first_causal_bootstrap_cannot_acknowledge_submitted_input() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -1605,4 +1751,515 @@ fn a_failed_turn_admits_the_next_prompt_to_its_conversation_but_no_fresh_brief()
             AgentPromptAdmission::Refused
         );
     }
+}
+
+impl Session {
+    fn compacting_since(&self) -> Option<u64> {
+        self.replay
+            .agent_runtime_state()
+            .unwrap()
+            .compacting_since_unix_ms
+    }
+}
+
+fn compacting(began: bool) -> AgentStateReportObservation {
+    let mut report = causal(0, "turn", false);
+    report.causality.as_mut().unwrap().work_id = None;
+    report.activity = AgentRuntimeActivity::Waiting;
+    report.working_ttl_ms = None;
+    report.compaction = Some(if began {
+        AgentCompaction::Started
+    } else {
+        AgentCompaction::Ended
+    });
+    report
+}
+
+#[test]
+fn manual_compaction_ends_on_cancellation_or_a_different_conversation_without_an_end_hook() {
+    for escape in [false, true] {
+        let mut session = Session::claude();
+        let identity = |id| {
+            ProviderConversationIdentityObservation::new(
+                "claude",
+                id,
+                ProviderConversationIdentitySource::ProviderEvent,
+            )
+        };
+        session
+            .replay
+            .observe_provider_conversation_identity(identity("first"))
+            .unwrap();
+        session
+            .enter(SubmitWrite::OrdinaryEnter)
+            .report(compacting(true));
+        assert!(session.compacting_since().is_some());
+        if escape {
+            session
+                .replay
+                .record_controller_interrupt_request()
+                .unwrap();
+            assert!(!session.replay.is_stop_boundary());
+            assert!(session.replay.has_pending_controller_input());
+            session
+                .replay
+                .ingest_output_at(b"\x1b[2J", session.now)
+                .unwrap();
+            session.settles();
+            assert!(!session.replay.is_stop_boundary());
+            session.claude_screen(CANCELED);
+        } else {
+            let mut next = identity("second");
+            next.previous_conversation_id = Some("first".into());
+            let mut start = state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            );
+            start.causality = Some(AgentStateReportCausality {
+                sequence: 2,
+                work_id: None,
+            });
+            session
+                .replay
+                .apply_agent_state_report_with_identity_at(start, Some(next), session.now)
+                .unwrap();
+        }
+        session.assert_at_rest_after(0);
+        assert!(session.compacting_since().is_none());
+    }
+}
+
+#[test]
+fn compaction_survives_reattach_and_a_repeated_begin_but_never_completes_a_turn() {
+    for in_turn in [false, true] {
+        let mut session = Session::new();
+        if in_turn {
+            session.works("turn");
+        } else {
+            session.replay = provider_ready_for_agent_prompt().0;
+        }
+        session.report(compacting(true));
+        let began = session.compacting_since().unwrap();
+        session.report(compacting(true));
+        session.now += Duration::from_secs(1800);
+        session
+            .replay
+            .expire_agent_runtime_state(session.now)
+            .unwrap();
+        for profile in [
+            ScreenSnapshotProfile::Full,
+            ScreenSnapshotProfile::ViewportOnly,
+        ] {
+            let snapshot = session
+                .replay
+                .snapshot(profile)
+                .unwrap()
+                .agent_runtime_state
+                .unwrap();
+            assert_eq!(
+                snapshot.activity,
+                if in_turn {
+                    AgentRuntimeActivity::Working
+                } else {
+                    AgentRuntimeActivity::Waiting
+                }
+            );
+            assert_eq!(snapshot.compacting_since_unix_ms, Some(began));
+        }
+        assert!(!session.replay.is_semantically_quiescent());
+        assert!(!session.replay.is_stop_boundary());
+        // A repeated SessionStart with source compact is harmless.
+        session.report(compacting(false)).report(compacting(false));
+        assert_eq!(session.compacting_since(), None);
+        if in_turn {
+            session.assert_working_after(0);
+            session.stops("turn").assert_at_rest_after(1);
+        } else {
+            session.assert_at_rest_after(0);
+        }
+    }
+}
+
+#[test]
+fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound() {
+    for end in [
+        "tool",
+        "prompt",
+        "approval",
+        "question",
+        "failure",
+        "stop",
+        "interrupt",
+        "exit",
+        "lost",
+    ] {
+        let mut session = Session::new();
+        session.works("turn").report(compacting(true));
+        assert!(session.compacting_since().is_some());
+        match end {
+            "tool" | "prompt" => {
+                session.works(if end == "tool" { "turn" } else { "next" });
+            }
+            "stop" => {
+                session.stops("turn");
+            }
+            "interrupt" => {
+                session
+                    .replay
+                    .record_controller_interrupt_request()
+                    .unwrap();
+                assert!(session.compacting_since().is_some());
+                session.replay.resize(18, 110).unwrap();
+                session.claude_screen(CANCELED);
+            }
+            "exit" => {
+                session
+                    .replay
+                    .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+                    .unwrap();
+            }
+            "lost" => {
+                session
+                    .replay
+                    .expire_agent_runtime_state(session.now + Duration::from_secs(3600))
+                    .unwrap();
+            }
+            _ => {
+                let mut report = causal(0, "turn", false);
+                report.activity = AgentRuntimeActivity::Waiting;
+                report.attention = match end {
+                    "approval" => AgentRuntimeAttention::ApprovalRequired,
+                    "question" => AgentRuntimeAttention::InputRequired,
+                    _ => AgentRuntimeAttention::Error,
+                };
+                session.report(report);
+            }
+        }
+        assert_eq!(session.compacting_since(), None, "{end}");
+    }
+}
+
+// Claude Code 2.1.358, successive frames recorded 400 ms apart.
+const CLAUDE_FRAMES: [&str; 7] = [
+    "✽ Compacting conversation… (0s)",
+    "✳ Compacting conversation… (0s · ↓ 3 tokens)",
+    "· Compacting conversation… (1s · ↓ 28 tokens)",
+    "✻ Compacting conversation… (2s · ↓ 220 tokens)",
+    "✢ Compacting conversation… (3s · ↓ 279 tokens)",
+    "✶ Compacting conversation… (4s · ↓ 517 tokens)",
+    // Linux draws this where macOS shows `✳`.
+    "* Compacting conversation… (5s · ↓ 530 tokens)",
+];
+
+fn preparing() -> AgentStateReportObservation {
+    let mut report = compacting(true);
+    report.compaction = Some(AgentCompaction::Pending);
+    report
+}
+
+impl Session {
+    fn claude() -> Self {
+        let mut s = Self::new();
+        s.replay = TerminalReplay::new(fence(), 18, 110, TerminalReplayLimits::default()).unwrap();
+        s.replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        s
+    }
+
+    fn screen(&mut self, line: &str) -> &mut Self {
+        let rule = "─".repeat(110);
+        let frame = format!(
+            "\x1b[2J\x1b[H  something the river continually shapes, and its form reflects the accumulated decisions of water moving\r\n  downhill over thousands of years.\r\n\r\n✻ Worked for 13s · done 8:13 PM\r\n\r\n❯ /compact\r\n\r\n{line}\r\n  ⎿ \u{a0}Tip: Run /doctor prompt-audit to tune CLAUDE.md and skills for Haiku 5.5\r\n\r\n{rule}\r\n❯\u{a0}\r\n{rule}\r\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"
+        );
+        self.now += Duration::from_millis(400);
+        self.replay
+            .ingest_output_at(frame.as_bytes(), self.now)
+            .unwrap();
+        self.settles()
+    }
+}
+
+// Claude Code 2.1.358, recorded at 110 and 45 columns.
+const WRAPPED_TIP: &str = "❯ And once more, please.
+✽ Compacting conversation… (4s · ↓ 412 tokens)
+  ⎿  Tip: Create skills by adding .md files to .claude/skills/ in your project or ~/.claude/skills/ for skills
+     that work in any project
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt                                  auto-compact next";
+const QUEUED_NOTICE: &str = "❯ /compact
+❯ And which word came first?
+  ⎿  Queued · ctrl+x ctrl+s to send now
+✻ Compacting conversation… (3s · ↓ 126 tokens)
+  You've used 90% of your weekly limit · resets Jan 2, 2027 at 9am · /usage-credits to keep us…
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt";
+const QUEUED_NARROW: &str = "❯ /compact
+❯ And which word came first?
+  ⎿  Queued · ctrl+x ctrl+s to send now
+✻ Compacting conversation… (4s)
+─────────────────────────────────────────────
+❯ Press up to edit queued messages
+─────────────────────────────────────────────
+  ⏵⏵ auto mode on · esc to interrupt";
+const CANCELED: &str = "❯ /compact
+  ⎿  Compaction canceled.
+  You've used 90% of your weekly limit · resets Jan 2, 2027 at 9am · /usage-credits to keep us…
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯";
+const IDEATING: &str = "❯ /compact
+  ⎿  Compacted (ctrl+o to see full summary)
+❯ And which word came first?
+✻ Ideating…
+─────────────────────────────────────────────
+❯";
+
+impl Session {
+    fn claude_screen(&mut self, screen: &str) -> &mut Self {
+        let frame = format!("\x1b[2J\x1b[H{}", screen.replace('\n', "\r\n"));
+        self.replay
+            .ingest_output_at(frame.as_bytes(), self.now)
+            .unwrap();
+        self.replay.expire_agent_runtime_state(self.now).unwrap();
+        self
+    }
+}
+
+#[test]
+fn compaction_stays_above_tips_notices_and_tasks_until_a_new_status() {
+    let tasks = QUEUED_NARROW.replace(
+        "(4s)",
+        "(4s)\n  2 tasks\n  ◼ Read the file\n  ◻ Write tests",
+    );
+    for (width, screen) in [
+        (110, WRAPPED_TIP),
+        (110, QUEUED_NOTICE),
+        (45, tasks.as_str()),
+        (45, QUEUED_NARROW),
+    ] {
+        let mut s = Session::claude();
+        s.replay.resize(18, width).unwrap();
+        s.report(preparing()).claude_screen(screen);
+        let began = s.compacting_since().expect(screen);
+        s.claude_screen(screen).settles();
+        assert_eq!(s.compacting_since(), Some(began));
+        assert!(!s.replay.is_stop_boundary());
+        s.claude_screen(IDEATING);
+        assert_eq!(s.compacting_since(), Some(began));
+        s.settles().assert_at_rest_after(0);
+        assert!(s.replay.is_stop_boundary());
+    }
+}
+
+#[test]
+fn compaction_beyond_twenty_rows_is_inconclusive_in_both_directions() {
+    let mut s = Session::claude();
+    s.replay.resize(30, 110).unwrap();
+    let buried = WRAPPED_TIP.replace("     that work in any project", &"  task\n".repeat(20));
+    s.report(preparing()).claude_screen(&buried);
+    assert_eq!(s.compacting_since(), None);
+    s.claude_screen(WRAPPED_TIP);
+    let began = s.compacting_since().unwrap();
+    s.claude_screen(&buried).settles().settles();
+    assert_eq!(s.compacting_since(), Some(began));
+    assert!(!s.replay.is_stop_boundary());
+}
+
+#[test]
+fn manual_compaction_ends_before_the_queued_prompt_starts_its_only_turn() {
+    let mut s = Session::claude();
+    s.enter(SubmitWrite::OrdinaryEnter).report(compacting(true));
+    let start = s.now;
+    let began = s.compacting_since().unwrap();
+    s.screen(CLAUDE_FRAMES[0]);
+    s.now = start + Duration::from_secs(3);
+    s.enter(SubmitWrite::Admitted)
+        .claude_screen(QUEUED_NOTICE)
+        .settles();
+    assert_eq!(s.compacting_since(), Some(began));
+    assert!(!s.replay.is_stop_boundary());
+    // SessionStart(compact) is the subscribed end. A second end is idempotent.
+    s.now = start + Duration::from_secs(6);
+    s.report_now(compacting(false));
+    assert_eq!(s.compacting_since(), None);
+    s.now = start + Duration::from_secs(7);
+    s.report_now(compacting(false));
+    assert_eq!(s.compacting_since(), None);
+    assert_eq!(
+        s.replay.agent_runtime_state().unwrap().turn_completed_count,
+        0
+    );
+    s.works("queued").assert_working_after(0);
+    s.stops("queued").assert_at_rest_after(1);
+}
+
+#[test]
+fn automatic_compaction_ends_inside_the_turn_before_stop() {
+    let mut s = Session::claude();
+    s.works("turn").report_now(preparing());
+    let start = s.now;
+    s.now = start + Duration::from_secs(4);
+    s.claude_screen(WRAPPED_TIP);
+    assert!(s.compacting_since().is_some());
+    s.now = start + Duration::from_millis(5600);
+    s.report_now(compacting(false))
+        .report_now(compacting(false));
+    assert_eq!(s.compacting_since(), None);
+    s.assert_working_after(0);
+    s.now = start + Duration::from_millis(7300);
+    s.report_now(causal(0, "turn", true))
+        .settles()
+        .assert_at_rest_after(1);
+}
+
+#[test]
+fn stop_discards_an_unseen_compaction_after_background_preparation() {
+    let mut s = Session::claude();
+    s.works("turn").report_now(preparing());
+    let start = s.now;
+    s.settles();
+    assert_eq!(s.compacting_since(), None);
+    s.now = start + Duration::from_millis(1400);
+    s.report_now(causal(0, "turn", true))
+        .settles()
+        .assert_at_rest_after(1);
+    s.claude_screen(WRAPPED_TIP);
+    assert_eq!(s.compacting_since(), None);
+}
+
+#[test]
+fn compaction_protects_the_submit_and_restarts_idle_time_only_at_the_end() {
+    for manual in [true, false] {
+        let mut s = Session::claude();
+        if manual {
+            s.enter(SubmitWrite::OrdinaryEnter).report(compacting(true));
+            assert!(s.replay.has_pending_controller_input());
+        } else {
+            s.report(preparing());
+            assert!(s.replay.is_semantically_quiescent());
+        }
+        s.screen(CLAUDE_FRAMES[2]);
+        assert!(s.compacting_since().is_some());
+        assert!(!s.replay.is_semantically_quiescent());
+        assert!(!s.replay.is_stop_boundary());
+        assert_eq!(s.replay.semantic_idle_ms_at(s.now), None);
+        assert_eq!(s.replay.has_pending_controller_input(), manual);
+        s.report(compacting(false));
+        s.assert_at_rest_after(0);
+        assert!(s.replay.is_stop_boundary());
+        assert_eq!(s.replay.semantic_idle_ms_at(s.now), Some(0));
+    }
+}
+
+#[test]
+fn automatic_compaction_waits_through_tools_for_the_live_claude_line() {
+    for frame in CLAUDE_FRAMES
+        .into_iter()
+        .chain(["✽ Compacting conversation…"])
+    {
+        let mut s = Session::claude();
+        s.works("turn")
+            .report(preparing())
+            .works("turn")
+            .subagent_works("turn");
+        s.now += Duration::from_secs(12);
+        s.settles();
+        assert_eq!(s.compacting_since(), None);
+        s.screen(frame);
+        assert!(s.compacting_since().is_some(), "{frame}");
+        s.assert_working_after(0);
+        s.works("turn");
+        assert_eq!(s.compacting_since(), None);
+        s.stops("turn").assert_at_rest_after(1);
+    }
+}
+
+#[test]
+fn a_quotation_file_or_bullet_cannot_confirm_compaction() {
+    for line in [
+        "❯ quote ✻ Compacting conversation…",
+        "> ✻ Compacting conversation…",
+        " ✻ Compacting conversation…",
+        // Claude indents its own text, so a list item never starts at the edge,
+        // where Linux draws the status line with the same `*`.
+        "  * Compacting conversation…",
+        "● * Compacting conversation…",
+        "✻ Compacting conversation... (1s)",
+        "✻ Compacting conversation… in a file",
+        "✻ Compacting conversation…\r\nanother file line\r\nmore output\r\nand another line",
+    ] {
+        let mut s = Session::claude();
+        s.works("turn").report(preparing()).screen(line);
+        assert_eq!(s.compacting_since(), None, "{line}");
+    }
+}
+
+#[test]
+fn pending_compaction_ends_at_a_turn_or_session_boundary_or_the_bound() {
+    for event in ["end", "stop", "session", "prompt", "lost"] {
+        let mut s = Session::claude();
+        s.works("turn").report(preparing());
+        match event {
+            "end" => {
+                s.report(compacting(false));
+            }
+            "stop" => {
+                s.stops("turn").assert_at_rest_after(1);
+            }
+            "session" => {
+                let mut start = compacting(false);
+                start.compaction = None;
+                s.report(start);
+            }
+            "prompt" => {
+                s.works("next");
+            }
+            _ => {
+                s.now += Duration::from_secs(45 * 60);
+            }
+        }
+        s.screen(CLAUDE_FRAMES[0]);
+        assert_eq!(s.compacting_since(), None, "{event}");
+    }
+}
+
+#[test]
+fn compaction_survives_a_message_a_partial_draw_and_an_unconfirmed_escape() {
+    let mut s = Session::claude();
+    s.works("turn").report(preparing()).screen(CLAUDE_FRAMES[0]);
+    let began = s.compacting_since().unwrap();
+    s.enter(SubmitWrite::Admitted);
+    assert_eq!(s.compacting_since(), Some(began));
+    s.replay.record_controller_interrupt_request().unwrap();
+    assert_eq!(s.compacting_since(), Some(began));
+    s.settles();
+    assert_eq!(s.compacting_since(), Some(began));
+    s.replay.ingest_output_at(b"\x1b[2J", s.now).unwrap();
+    s.settles().settles();
+    assert!(s.compacting_since().is_some());
+    s.screen("");
+    assert!(s.compacting_since().is_some());
+    s.screen(CLAUDE_FRAMES[1]);
+    s.screen("  ⎿  Compacted (ctrl+o to see full summary)");
+    assert!(s.compacting_since().is_some());
+    s.settles();
+    assert_eq!(s.compacting_since(), None);
+    s.assert_working_after(0);
+}
+
+#[test]
+fn a_new_report_of_rest_after_manual_compaction_clears_the_line_without_a_turn() {
+    let mut s = Session::new();
+    s.replay = provider_ready_for_agent_prompt().0;
+    s.program("working").report(compacting(true));
+    assert!(s.compacting_since().is_some());
+    s.program("idle").settles().assert_at_rest_after(0);
+    assert_eq!(s.compacting_since(), None);
 }

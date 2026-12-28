@@ -1490,6 +1490,7 @@ mod tests {
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
@@ -1500,6 +1501,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         observed.working_directory = Some(crate::WorkingDirectoryDescriptor {
             terminal_epoch: "terminal-1".into(),

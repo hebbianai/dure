@@ -6,6 +6,7 @@
 
 mod agent_progress;
 mod agent_question;
+mod agent_question_answer;
 pub mod browser_console;
 pub use agent_progress::{
     AGENT_PROGRESS_CAPABILITY, AGENT_PROGRESS_MESSAGES_MAX, AGENT_PROGRESS_QUIET_MS,
@@ -15,6 +16,11 @@ pub use agent_question::{
     AGENT_QUESTION_REQUEST_MAX_OPTIONS, AGENT_QUESTION_REQUEST_MAX_QUESTIONS,
     AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES, AGENT_QUESTION_REQUEST_MAX_TOTAL_BYTES, AgentQuestion,
     AgentQuestionDialogDrawing, AgentQuestionOption, AgentQuestionRequest,
+};
+pub use agent_question_answer::{
+    AGENT_QUESTION_ANSWER_MAX_OWN_WORDS_BYTES, AGENT_QUESTION_WAIT_CAPABILITY, AgentQuestionAnswer,
+    AgentQuestionWait, AgentQuestionWaitOutcome, AgentQuestionWaitResult, AnswerRefusal,
+    NoAnswerReason,
 };
 pub mod browser_dialog;
 mod program_status;
@@ -66,13 +72,14 @@ pub use terminal_frames::{
     AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES,
     AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
     AgentApprovalAlways, AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogAlways,
-    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentIdentityProjection, AgentIdentitySource,
-    AgentInputReason, AgentProvider, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
-    AgentStateReport, AgentStateReportCausality, AgentStateReportObservationFence,
-    AgentStateReportOutcome, AgentStateReportReceipt, AgentTurnFailure, ControlReceipt,
-    ControlReceiptState, ControlRelease, ControlRequest, Detach, ErrorCode, ErrorFrame,
-    ExecutionLocation, ExecutionLocationProjection, ExecutionLocationSource, Exit,
+    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentCompaction, AgentIdentityProjection,
+    AgentIdentitySource, AgentInputReason, AgentProvider, AgentRuntimeActivity,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    AgentRuntimeStateSource, AgentStartupGate, AgentStateReport, AgentStateReportCausality,
+    AgentStateReportObservationFence, AgentStateReportOutcome, AgentStateReportReceipt,
+    AgentTurnFailure, ControlReceipt, ControlReceiptState, ControlRelease, ControlRequest, Detach,
+    ErrorCode, ErrorFrame, ExecutionLocation, ExecutionLocationProjection, ExecutionLocationSource,
+    Exit, FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState,
     HeldAgentPromptsProjection, HeldDraftProjection, HeldMessageSender, HeldMessages, Input,
     InputReceipt, InputReceiptState, MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES,
     MAX_HELD_MESSAGE_SENDERS, ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest,
@@ -113,6 +120,9 @@ pub const AGENT_IDENTITY_PROJECTION_CAPABILITY: &str = "agent_identity_projectio
 /// owns the current state while clients independently decide notification and
 /// presentation policy.
 pub const AGENT_RUNTIME_STATE_CAPABILITY: &str = "agent_runtime_state_v1";
+/// An observer asking for this delivery receives semantic frames after
+/// HelloAck, without a terminal seed, output cursor or presentation stream.
+pub const AGENT_RUNTIME_STATE_ONLY_CAPABILITY: &str = "agent_runtime_state_only_v1";
 /// Rolling-compatibility lane for the original fresh-only prompt record. New
 /// peers keep requesting it so they can reattach to a live older Host; an
 /// existing-conversation target never uses this capability.
@@ -289,6 +299,8 @@ pub const AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY: &str = "agent_runtime_sign_in_g
 /// send the plain waiting report to Hosts that do not select it.
 pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
     "agent_state_report_startup_gate_resolved_v1";
+/// A reporter omits the compaction signal unless the Host selects this.
+pub const AGENT_STATE_REPORT_COMPACTION_CAPABILITY: &str = "agent_state_report_compaction_v1";
 /// Lets a reporter carry what a provider asks the person to approve: the
 /// tool, a bounded summary of its input and the answers offered. The Host
 /// projects it beside `approval_required` for observers that answer the
@@ -333,7 +345,7 @@ pub const FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY: &str =
 /// carry the complete provider-inherited fence.
 pub const PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY: &str =
     "provider_conversation_identity_only_report_v1";
-/// Allows a causally ordered report to advance a conversation from an exact
+/// Allows a report to advance a conversation from an exact
 /// predecessor verified by the provider adapter, within the same Host fence.
 pub const PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY: &str =
     "provider_conversation_continuation_v1";

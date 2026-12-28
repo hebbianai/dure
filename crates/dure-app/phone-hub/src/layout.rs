@@ -118,6 +118,11 @@ pub struct ChatAgent {
     /// the agent's seat instead.
     #[serde(default, skip)]
     pub rest: Option<crate::watched_rows::Rest>,
+    /// That somebody stopped it, by its backend's records, while nobody knows
+    /// how its last turn in a cloud ended (#4607): a phone reads its
+    /// conversation, and nothing is sent to it.
+    #[serde(default, skip)]
+    pub ended: bool,
     /// The remote box the agent runs on, by its id in `remote_hosts`, as the
     /// screen places it: where its project is (#2247). None on this
     /// computer, from a backend's own records, and from an older screen.
@@ -160,6 +165,9 @@ pub struct ServerBox {
     pub box_id: String,
     /// The profile that reaches its backend.
     pub backend_profile_id: String,
+    /// The display name the desktop app gives this SSH host (#2690).
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 impl SidebarLayout {
@@ -172,7 +180,11 @@ impl SidebarLayout {
             .iter()
             .filter_map(|server| {
                 let account = proved.get(&server.backend_profile_id)?;
-                HubBox::checked(server.box_id.clone(), account.clone())
+                let mut named = HubBox::checked(server.box_id.clone(), account.clone())?;
+                if let Some(name) = server.name.as_deref() {
+                    named = named.with_label(name);
+                }
+                Some(named)
             })
             .take(MOST_BOXES)
             .collect();
@@ -330,6 +342,9 @@ impl SidebarLayout {
                 let mut presentation = seat.and_then(|seat| seat.presentation.clone());
                 if let Some(rest) = agent.rest {
                     rest.present(presentation.get_or_insert_with(SessionPresentation::default));
+                }
+                if agent.ended {
+                    present_ended(presentation.get_or_insert_with(SessionPresentation::default));
                 }
                 HubChatSession {
                     display_title: seat.map(|seat| seat.title.clone()).or(agent.name),
@@ -549,9 +564,40 @@ impl LayoutState {
     }
 }
 
+/// What the row of a [`ChatAgent::ended`] agent says: that it ended, with its
+/// turn unconfirmed. Its backend's records are newer than a screen that has
+/// not heard yet, so nothing that screen says of a running agent, or asks the
+/// person for one, stands beside it.
+fn present_ended(shown: &mut SessionPresentation) {
+    shown.display_state = Some("exited".to_owned());
+    shown.cloud_turn_unconfirmed = Some(true);
+    shown.approval = None;
+    shown.question = None;
+    shown.continues_at_ms = None;
+    shown.recovery_fault = None;
+    shown.limit_resets_at_ms = None;
+    shown.go_on_with_model = None;
+    shown.model_change_waits = None;
+    shown.go_on_untold = None;
+    shown.resting_since_ms = None;
+    shown.working_since_ms = None;
+    shown.compacting_since_ms = None;
+    shown.progress_unconfirmed = None;
+    shown.program_report = None;
+    shown.waits_for_lead = None;
+    shown.held_reason = None;
+    shown.held_account = None;
+    shown.signed_out = None;
+    shown.at_limit = None;
+    shown.switching_account = None;
+    shown.terminal_dialog = None;
+    shown.held_prompts = None;
+}
+
 /// The part of a row's presentation that holds with no screen to observe it:
-/// what the row is, where it sits and who manages it. A message's time stays
-/// true without a screen. The phone checks it against the newest message.
+/// what the row is, where it sits and who manages it. The time a confirmed
+/// turn was quiet from stays true without a screen: the phone checks it against
+/// the newest message or, without a conversation, the rest and activity it lists.
 /// Live observations are dropped, so no row says "working" from memory and the
 /// phone offers no switch or setting that nobody can carry out. Every field
 /// is named, so a new one has to be put on one side.
@@ -572,6 +618,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         manager_agent_id,
         manager_session_id,
         settled_at_ms,
+        stopped_at_ms,
         activity_at: _,
         display_state: _,
         detail: _,
@@ -582,17 +629,24 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         question: _,
         agent_settings: _,
         continues_at_ms: _,
+        recovery_fault: _,
         limit_resets_at_ms: _,
+        go_on_with_model: _,
+        model_change_waits: _,
+        go_on_untold: _,
         resting_since_ms: _,
         // The turn may finish while the screen is gone. Never keep its clock or report.
         working_since_ms: _,
+        compacting_since_ms: _,
         progress_unconfirmed: _,
         program_report: _,
+        cloud_turn_unconfirmed: _,
         waits_for_lead: _,
         held_reason: _,
         held_account: _,
         recovery_pinned: _,
         signed_out: _,
+        at_limit: _,
         switching_account: _,
         terminal_dialog: _,
         held_prompts: _,
@@ -615,6 +669,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         manager_agent_id,
         manager_session_id,
         settled_at_ms,
+        stopped_at_ms,
         ..SessionPresentation::default()
     }
 }
@@ -732,14 +787,19 @@ mod tests {
                 },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
-                "workingSinceMs": 42, "progressUnconfirmed": true, "programReport": "Running tests",
+                "workingSinceMs": 42, "compactingSinceMs": 84, "progressUnconfirmed": true, "programReport": "Running tests",
+                "cloudTurnUnconfirmed": true,
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
-                "signedOut": true, "switchingAccount": true, "terminalDialog": true,
+                "signedOut": true, "atLimit": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
+                "goOnWithModel": { "group": "Claude", "stop": "turn-4", "model": "neon", "name": "Neon" },
+                "modelChangeWaits": { "group": "Claude", "name": "Neon", "after": "work", "told": true },
+                "goOnUntold": true,
             }))
             .expect("every field reads");
         let shown = serde_json::to_value(&live).unwrap();
         assert_eq!(shown["workingSinceMs"], 42);
+        assert_eq!(shown["compactingSinceMs"], 84);
         assert_eq!(shown["progressUnconfirmed"], true);
         assert_eq!(shown["programReport"], "Running tests");
         let mut seat = placement("Dure", "repo", 2);
@@ -770,6 +830,7 @@ mod tests {
                 provider_id: "codex".into(),
                 name: None,
                 rest: None,
+                ended: false,
             }],
             servers: vec![server("box-1", "build")],
             box_accounts: vec![HubBox::checked("box-1".into(), machine("me")).unwrap()],
@@ -807,6 +868,7 @@ mod tests {
         ServerBox {
             box_id: box_id.into(),
             backend_profile_id: backend_profile_id.into(),
+            name: None,
         }
     }
 
@@ -846,6 +908,18 @@ mod tests {
         proved.remove("build");
         layout.name_boxes(&proved);
         assert_eq!(layout.box_accounts, []);
+
+        // A server's display name crosses onto its HubBox (#2690).
+        let mut named_server = server("box-1", "build");
+        named_server.name = Some("Build Box".into());
+        layout.servers = vec![named_server];
+        layout.name_boxes(&BTreeMap::from([("build".to_string(), machine("me"))]));
+        assert_eq!(
+            layout.box_accounts,
+            [HubBox::checked("box-1".into(), machine("me"))
+                .unwrap()
+                .with_label("Build Box")]
+        );
     }
 
     /// The hub hears the accounts and not the profiles they came from. A screen
@@ -956,10 +1030,12 @@ mod tests {
             provider_id: "claude".to_string(),
             name: None,
             rest: None,
+            ended: false,
         };
         let mut seat = placement("Workspace", "dure", 0);
         seat.presentation = Some(SessionPresentation {
             settled_at_ms: Some(5),
+            stopped_at_ms: Some(6),
             ..SessionPresentation::default()
         });
         state.set(SidebarLayout {
@@ -978,17 +1054,24 @@ mod tests {
         assert!(listed[0].watch, "this desktop answers the chat's watch");
         // One that rests ended, or failed, for a phone that knows no more
         // (#3928).
-        for (after_failure, state) in [(false, "exited"), (true, "error")] {
+        for (after_failure, at_limit, state) in [
+            (false, false, "exited"),
+            (true, false, "error"),
+            (true, true, "error"),
+        ] {
             let mut resting = chat("agent-1");
             resting.rest = Some(crate::watched_rows::Rest {
                 since_ms: 7,
                 after_failure,
+                at_limit,
             });
             let listed = layout.chat_sessions(vec![resting], "this-laptop", "Laptop");
             let shown = listed[0].presentation.as_ref().unwrap();
             assert_eq!(shown.display_state.as_deref(), Some(state));
+            assert_eq!(shown.at_limit, (after_failure && at_limit).then_some(true));
             assert_eq!(shown.resting_since_ms, Some(7));
             assert_eq!(shown.settled_at_ms, (!after_failure).then_some(5));
+            assert_eq!(shown.stopped_at_ms, (!after_failure).then_some(6));
         }
         assert_eq!(
             state.find("agent-1", Duration::ZERO),

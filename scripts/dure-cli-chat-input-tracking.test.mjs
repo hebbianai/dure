@@ -103,6 +103,33 @@ describe("dure wait --message on a tracked Chat input", () => {
     return { c, tracking, earlier, receipt, id };
   }
 
+  it("follows the inspected wait from the queue into another turn and clears it at take-up", async () => {
+    const capability = "agent_conversation.inspect_input.wait.v1";
+    const c = conversation({ delivers: true, queues: "", capabilities: [capability] });
+    const { input, tracking } = await trackedSend(c);
+    const id = input.receipt.inputId;
+    const request = c.f.requestBackend;
+    let reason = { kind: "turn" };
+    c.f.requestBackend = async (...args) => {
+      const answer = await request(...args);
+      if (answer.result.input && args[1].requiredCapabilities.includes(capability)) answer.result.wait = reason;
+      return answer;
+    };
+    const wait = waiter(c, tracking);
+    expect((await wait()).observation.wait).toEqual(reason);
+    const { receipt } = c.f.inputs.get(id);
+    receipt.state = "dispatched";
+    receipt.intent.turnId = "another-turn";
+    c.f.timeline.activeTurn = { turnId: "another-turn", clientMessageId: "another-prompt" };
+    reason = { kind: "not_taken_up" };
+    expect((await wait()).observation).toMatchObject({ state: "held", turnId: "another-turn", wait: reason });
+    reason = undefined;
+    append(c.f, promptState(id, "another-turn", "started"));
+    const end = await wait();
+    expect(end.state).toBe("completed");
+    expect(end.observation).not.toHaveProperty("wait");
+  });
+
   it.each([true, false])("tracks a queued steer in the earlier input's turn (held: %s)", async (held) => {
     const { c, tracking, earlier, receipt, id } = await queuedSteer();
     const wait = waiter(c, tracking);
@@ -286,6 +313,19 @@ describe("dure wait --message on a tracked Chat input", () => {
         message: expect.stringContaining("agent-chat is waiting for its account to be signed in again") } });
       expect(listings).toHaveLength(2);
     });
+  });
+
+  it.each(["uncertain", "failed"])("keeps an unanswered queue attempt uncertain after withdrawal (%s)", async (state) => {
+    const c = conversation({ delivers: true, queues: "" });
+    const { input, tracking } = await trackedSend(c);
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ observation: { state: "queued" } });
+    const found = c.f.inputs.get(input.receipt.inputId);
+    found.kind = "turn";
+    found.receipt.state = state;
+    if (state === "failed") found.receipt.providerReceipt = { errorCode: "agent_conversation_turn_unconfirmed" };
+    expect(await wait()).toMatchObject({ state: "unknown", observation: { state: "uncertain" },
+      error: { code: "wait_message_uncertain" } });
   });
 
   it.each([

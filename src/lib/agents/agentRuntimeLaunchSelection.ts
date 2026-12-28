@@ -63,6 +63,9 @@ export interface AgentRuntimeLaunchSwitchOptions {
 	readonly inPlace?: boolean;
 	/** The change is a permission pick. */
 	readonly permission?: true;
+	/** Where the change waits for the agent's rest, its backend tells the agent
+	 * to go on from its limit once it applied (#4621). */
+	readonly goesOn?: true;
 }
 
 /** Read-only pane projection plus the one controller-owned selection action. */
@@ -74,6 +77,9 @@ export interface AgentRuntimeLaunchSelectionView {
 	readonly conversationId?: string;
 	readonly loaded: boolean;
 	readonly hydrationError: boolean;
+	/** Its backend isn't up yet and nothing is known: there is nothing to
+	 * choose against (#4418). */
+	readonly unread?: true;
 	readonly model: string | null;
 	readonly effort: string | null;
 	readonly permissionMode: DureProviderPermissionModeV1;
@@ -86,6 +92,8 @@ export interface AgentRuntimeLaunchSelectionView {
 	readonly pending?: {
 		requestId: string;
 		selection: DureAgentRuntimeLaunchSelectionV1;
+		/** The stop its backend then tells the agent to go on from. */
+		goesOnFrom?: string;
 		error?: string;
 	};
 	/** Takes the model and effort out of the change that waits. */

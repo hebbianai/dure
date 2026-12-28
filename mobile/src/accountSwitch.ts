@@ -18,6 +18,11 @@
  */
 
 import { rawDurationIn } from "@/lib/ui/compactDuration";
+import {
+  formatLoginExpiry,
+  formatSignedOutDetail,
+  parseSignedOutDetail,
+} from "@/lib/usage/signedOutDetail";
 import type { HubSessions } from "./allSessions";
 import { currentLanguage, t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
@@ -25,6 +30,7 @@ import type {
   SessionAccountChoice,
   SessionAccountOutcome,
   SessionAccountSeparateLimit,
+  SessionAccountSignedOut,
   SessionAccountUsage,
 } from "./sessionAccountWire";
 
@@ -96,6 +102,43 @@ export function durationText(compact: string): string {
 function withReset(used: string, resetsIn: string | null | undefined): string {
   const resets = resetsIn?.trim();
   return resets ? t("account.usage.withReset", { usage: used, reset: durationText(resets) }) : used;
+}
+
+/** "Signed out since 10:41 PM. Claude refused the sign-in." */
+export function signedOutText(
+  signedOut: SessionAccountSignedOut | { sinceMs?: number | null; lastSeen?: string | null } | null | undefined,
+  provider?: string | null,
+  nowMs?: number,
+): string {
+  return formatSignedOutDetail(parseSignedOutDetail(signedOut), {
+    provider,
+    locale: currentLanguage(),
+    nowMs,
+    translate: t,
+  });
+}
+
+/** Signed-out detail for an account under "Switch to", ending with guidance to sign in on the computer. */
+export function signedOutSwitchText(
+  signedOut: SessionAccountSignedOut | null | undefined,
+  provider?: string | null,
+  nowMs?: number,
+): string {
+  const base = signedOutText(signedOut, provider, nowMs);
+  const status = /[.。!?]$/.test(base) ? base : `${base}.`;
+  return t("account.signedOut.switchHint", { status });
+}
+
+/** "Sign-in ends January 3" once within a week, else null. */
+export function loginExpiryText(
+  expiresAtMs: number | null | undefined,
+  nowMs?: number,
+): string | null {
+  return formatLoginExpiry(expiresAtMs, {
+    locale: currentLanguage(),
+    nowMs,
+    translate: t,
+  });
 }
 
 /** "92% of the 5-hour limit used · resets in 1h 20m". */

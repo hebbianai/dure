@@ -9,6 +9,7 @@ use dure_app::{
 };
 use dure_provider_profile::transcript::{
     ProviderTurnRun, newest_conversation_file, read_latest_turn_run, records_turn_settings,
+    split_antigravity_effort,
 };
 use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
@@ -168,6 +169,32 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
 async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> {
     let AskedV1 { agent_id, running } = asked;
     let (observed, _) = read_unwaited(state, &agent_id).await.ok()?;
+    let (selection, authority, runs) = source(observed)?;
+    if !records_turn_settings(selection.provider_id.as_str()) {
+        return None;
+    }
+    let run = match conversation(state, &selection, &authority, runs, running).await {
+        Some(conversation) => latest_run(state, &selection, conversation).await,
+        None => None,
+    };
+    Some(AgentTurnModelV1 {
+        agent_id,
+        differs: run.as_ref().is_some_and(|run| differs(&selection, run)),
+        selected: SelectedV1 {
+            model: selection.model,
+            effort: selection.effort,
+        },
+        latest_turn: run.map(LatestTurnV1::from),
+    })
+}
+
+fn source(
+    observed: AgentRuntimeObservedV1,
+) -> Option<(
+    AgentRuntimeSelectionV1,
+    AgentRuntimeBindingAuthorityV1,
+    bool,
+)> {
     let rests = observed.resting_since_ms().is_some();
     let (selection, authority, runs) = match observed {
         AgentRuntimeObservedV1::Stable {
@@ -186,21 +213,35 @@ async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> 
             return None;
         }
     };
-    if !records_turn_settings(selection.provider_id.as_str()) {
-        return None;
-    }
-    let run = match conversation(state, &selection, &authority, runs, running).await {
-        Some(conversation) => latest_run(state, &selection, conversation).await,
-        None => None,
+    Some((selection, authority, runs))
+}
+
+pub(super) struct CurrentConversation {
+    pub selection: AgentRuntimeSelectionV1,
+    pub id: String,
+    pub runs: bool,
+    pub chat: Option<dure_app::AgentInteractionBindingV1>,
+}
+
+/// A chat has a delivery journal even before a provider names its file.
+pub(super) async fn current(
+    state: &ServiceState,
+    observed: AgentRuntimeObservedV1,
+) -> Option<CurrentConversation> {
+    let (selection, authority, runs) = source(observed)?;
+    let chat = match &authority {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => Some(binding.clone()),
+        _ if selection.provider_id.as_str() != "claude" => return None,
+        _ => None,
     };
-    Some(AgentTurnModelV1 {
-        agent_id,
-        differs: run.as_ref().is_some_and(|run| differs(&selection, run)),
-        selected: SelectedV1 {
-            model: selection.model,
-            effort: selection.effort,
-        },
-        latest_turn: run.map(LatestTurnV1::from),
+    let id = conversation(state, &selection, &authority, runs, None)
+        .await
+        .or_else(|| chat.as_ref().map(|b| b.timeline_epoch.to_string()))?;
+    Some(CurrentConversation {
+        selection,
+        id,
+        runs,
+        chat,
     })
 }
 
@@ -301,6 +342,10 @@ const CLAUDE_FAMILIES: [&str; 4] = ["fable", "haiku", "opus", "sonnet"];
 /// Whether the model a provider reports as `ran` is what `selected` asks
 /// for. A selection that doesn't say which model it means counts as met.
 fn names_model(provider: &str, selected: &str, ran: &str) -> bool {
+    if provider == "antigravity" {
+        // A selection may name the level too.
+        return split_antigravity_effort(selected).0 == ran;
+    }
     if provider != "claude" {
         return selected == ran;
     }
@@ -345,6 +390,9 @@ mod tests {
             ("claude", "eu.vendor.claude-opus", "claude-opus-5-6", true),
             ("codex", "gpt-6-astra", "gpt-6-astra", true),
             ("codex", "gpt-6-astra", "gpt-6-astra-mini", false),
+            ("antigravity", "gemini-4-neon", "gemini-4-neon", true),
+            ("antigravity", "gemini-4-neon-low", "gemini-4-neon", true),
+            ("antigravity", "gemini-4-carbon", "gemini-4-neon", false),
         ] {
             assert_eq!(
                 names_model(provider, selected, ran),

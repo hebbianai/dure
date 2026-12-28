@@ -3,7 +3,7 @@ import { AccountSharingDialog } from "@/components/agents/AccountSharingDialog";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
-import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
+import { type AgentAccountChoices, useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
@@ -26,6 +26,7 @@ import {
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { pendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
+import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -84,11 +85,19 @@ export interface AgentAccountPort {
 export interface AgentAccountSwitch {
 	/** The switcher's props, or none for a provider without accounts. */
 	readonly switcher?: ComponentProps<typeof AgentCredentialSwitcher>;
+	/** Whether the backend's recovery groups permit an automatic move/choice
+	 * from `sourceId` (or default when absent) to `targetId`. */
+	recoveryGroupAllows(
+		sourceId: string | undefined,
+		targetId: string,
+	): boolean;
 	/** A pending switch, a failure or an open menu keeps the control shown. */
 	readonly mustShow: boolean;
 	/** The accounts dialog the switcher opens, while it is open. */
 	readonly dialog: ReactNode;
 	readonly confirmation?: ReactNode;
+	/** The switcher's account any ID of its login names. */
+	readonly choiceOf: AgentAccountChoices["choiceOf"];
 }
 
 /** A switch that waits for the person to agree that accounts share. */
@@ -415,6 +424,7 @@ export function useAgentAccountSwitch({
 			: undefined;
 
 	return {
+		choiceOf: accountChoices.choiceOf,
 		confirmation: busyChat && (
 			<InlineConfirmRow
 				wholeQuestion
@@ -431,6 +441,7 @@ export function useAgentAccountSwitch({
 		switcher: supportsAccounts(agent.provider)
 			? {
 					agentId: agent.id,
+					workSession: backgroundWorkSession(agent.runtimeBinding),
 					provider: agent.provider,
 					open: menu.open,
 					onOpenChange: menu.onOpenChange,
@@ -477,6 +488,7 @@ export function useAgentAccountSwitch({
 							}),
 				}
 			: undefined,
+		recoveryGroupAllows: accountChoices.recoveryGroupAllows,
 		mustShow: !!pendingCredentialSwitch || !!accountFailure || accountMenuOpen,
 		// The sign-in keeps its place beside the others: closing one of them
 		// must not start it again.

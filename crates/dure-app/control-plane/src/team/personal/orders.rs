@@ -23,15 +23,12 @@ pub(super) struct Orders {
 #[derive(Default)]
 struct Index {
     by_dm: HashMap<ResourceId, Order>,
-    /// A start awaiting delivery can still need login or folder approval.
-    held: HashMap<String, ResourceId>,
     retry: Option<(Instant, Duration)>,
 }
 
 struct Order {
     child: PrincipalId,
     lead: Party,
-    waiting: bool,
     /// Replies to the lead can follow a notice for the person.
     reports: BTreeSet<u64>,
     /// Invalidate open timelines on every client when the person joins.
@@ -59,14 +56,6 @@ impl Orders {
                     && automatic_reply_to(&message.client_id) == Some(1)
                 {
                     order.reports.insert(message.seq);
-                }
-            }
-            Change::SettleDelivery { id, .. } if agent_start::is_note_delivery(id) => {
-                let mut index = self.lock();
-                if let Some(dm) = index.held.remove(id.as_str())
-                    && let Some(order) = index.by_dm.get_mut(&dm)
-                {
-                    order.waiting = false;
                 }
             }
             Change::EditMessage {
@@ -110,10 +99,7 @@ impl Home<'_> {
             if run.agent_id.as_str() != m.agent.as_str() {
                 continue;
             }
-            let order = found.by_dm.entry(m.conversation).or_insert_with_key(|dm| {
-                if m.held {
-                    found.held.insert(m.start.to_string(), dm.clone());
-                }
+            let order = found.by_dm.entry(m.conversation).or_insert_with(|| {
                 // A parent on another computer has no principal here.
                 // Never resolve its ID against a local agent. Where we
                 // lack a principal use a display identity just for this
@@ -146,7 +132,6 @@ impl Home<'_> {
                 Order {
                     child: m.principal,
                     lead,
-                    waiting: m.held,
                     reports: BTreeSet::new(),
                     joined: None,
                 }
@@ -239,13 +224,7 @@ impl Opened {
         if orders.is_empty() {
             return;
         }
-        // Released desktops use the reader's waiting message to surface
-        // a failed start. Preserve it until the journal settles delivery.
-        let active = |dm: &ResourceId| {
-            orders
-                .get(dm)
-                .filter(|order| order.joined.is_none() && (phone || !order.waiting))
-        };
+        let active = |dm: &ResourceId| orders.get(dm).filter(|order| order.joined.is_none());
         let show = |message: &mut Message| {
             if message.seq == 1
                 && let Some(order) = active(&message.conversation)
@@ -262,7 +241,9 @@ impl Opened {
                     let Some(newest) = &mut row.newest else {
                         continue;
                     };
-                    row.unread = order.unread(newest.seq, row.last_read_seq);
+                    row.unread -= order
+                        .not_theirs(newest.seq, row.last_read_seq)
+                        .min(row.unread);
                     // Desktop DMs have exactly one other party. Their preview
                     // only distinguishes "You" from that party. The phone
                     // also needs the lead to recognize the timeline speaker.
@@ -281,7 +262,8 @@ impl Opened {
             Answer::Conversations { items, .. } => {
                 for row in items {
                     if let Some(order) = active(&row.conversation.id) {
-                        row.unread = order.unread(row.conversation.last_seq, row.last_read_seq);
+                        let last = row.conversation.last_seq;
+                        row.unread -= order.not_theirs(last, row.last_read_seq).min(row.unread);
                     }
                 }
             }
@@ -309,14 +291,16 @@ impl Opened {
 }
 
 impl Order {
-    /// Only opening the conversation should advance its real read mark.
-    fn unread(&self, last: u64, read: u64) -> u64 {
-        let read = read.max(1);
-        if last <= read {
-            return 0;
+    /// How many messages after `read`, up to `last`, are not for the person
+    /// to read: the lead's order, and each report to it. A notice between
+    /// the two stays unread until they open the conversation, which alone
+    /// advances its real read mark.
+    fn not_theirs(&self, last: u64, read: u64) -> u64 {
+        let order = u64::from(read == 0 && last > 0);
+        let after = read.max(1) + 1;
+        if last < after {
+            return order;
         }
-        // Exclude the lead's reports individually. A notice between the
-        // order and a delayed report stays unread until the person reads it.
-        last - read - self.reports.range(read + 1..=last).count() as u64
+        order + self.reports.range(after..=last).count() as u64
     }
 }

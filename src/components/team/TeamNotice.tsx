@@ -1,7 +1,8 @@
 import { CircleCheck, TriangleAlert } from "lucide-react";
+import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { t, tAround } from "@/lib/i18n";
 import type { TeamNotice } from "@/lib/team/teamModel";
-import { NOTICE_LINKS, noticeKey, noticeSaysDone } from "@/lib/team/teamNotices";
+import { NOTICE_LINKS, noticeSaysDone, noticeText } from "@/lib/team/teamNotices";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
@@ -14,6 +15,7 @@ export function TeamNoticeText({
 	/** Opens a Settings page the notice names, where it can. */
 	onOpenPage?: (page: "mobile") => void;
 }) {
+	const { personalPage } = useWorkspaceSettings();
 	const linked = onOpenPage && NOTICE_LINKS.get(notice.reason);
 	if (linked) {
 		// The page's name stays where the sentence puts it, in every language.
@@ -26,7 +28,7 @@ export function TeamNoticeText({
 					className="cursor-pointer underline underline-offset-2"
 					onClick={() => onOpenPage(linked.page)}
 				>
-					{t(linked.link)}
+					{t(linked.link, { page: t("settings.nav.phone") })}
 				</button>
 				{after}
 			</>
@@ -34,7 +36,7 @@ export function TeamNoticeText({
 	}
 	return (
 		<>
-			{t(noticeKey(notice.reason, notice.profile), { count: notice.count ?? 0 })}
+			{noticeText(notice, personalPage)}
 			{notice.untilMs !== undefined && (
 				<span className="ml-1.5 text-[0.9em] tabular-nums">
 					{t("team.notDelivered.until", { time: momentLabel(notice.untilMs, Date.now()) })}

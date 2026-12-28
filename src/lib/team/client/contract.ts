@@ -8,7 +8,8 @@
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { readPersonalMessagePage } from "@/lib/team/client/receiptReads";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
-import { readAnswers, readAsk } from "@/lib/team/client/askContract";
+import { readFound, type TeamSearch } from "@/lib/team/client/searchContract";
+import { readAnswers, readVersion, readAsk } from "@/lib/team/client/askContract";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
@@ -48,9 +49,9 @@ interface TeamResourceRef {
 
 export type TeamQuery =
 	| { read: "conversations"; after?: ConversationId; limit: number }
-	/** The conversations with the newest messages, newest first. A host
-	 * offers it with `conversations.recent.v1`. */
+	/** A recent page, or the person's one row on a host offering conversations.direct_with.v1. */
 	| { read: "recent"; kinds: readonly TeamConversation["kind"][]; after?: TeamRecentPlace; limit: number }
+	| { read: "direct_with"; agentId: string }
 	| { read: "timeline"; conversation: ConversationId; range: TeamRange; limit: number }
 	| {
 			read: "thread";
@@ -63,6 +64,7 @@ export type TeamQuery =
 	 * their order. A host offers it with `messages.read.v1`; one that does
 	 * not refuses it as `feature_missing`. */
 	| { read: "messages"; conversation: ConversationId; range: TeamRange; limit: number }
+	| TeamSearch
 	| { read: "granted"; resource: TeamResourceRef }
 	/** Who is in a conversation, in principal id order after `after`: the
 	 * host's word, asked only by whoever may read it. */
@@ -204,6 +206,7 @@ export type TeamAnswer =
 	/** A page of the newest conversations; `next` while more may follow. */
 	| ({ answer: "recent" } & TeamRecentPage)
 	| ({ answer: "messages" } & TeamMessagePage)
+	| ({ answer: "found" } & ReturnType<typeof readFound>)
 	| { answer: "granted"; actions: readonly string[] }
 	| {
 			answer: "people";
@@ -323,6 +326,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(notDelivered.length ? { notDelivered } : {}),
 		...(ask ? { ask } : {}),
 		...(answers ? { answers } : {}),
+		...readVersion(doc),
 	};
 }
 
@@ -549,6 +553,8 @@ function readAnswer(
 			const checked = readChecked(body, body.placeConflict === true && text(place) ? [{ id: place }] : []);
 			return readPersonalMessagePage(body, readOne, checked);
 		}
+		case "found":
+			return body ? { answer: "found", ...readFound(body, readOne) } : UNREADABLE;
 		case "granted":
 			return { answer: "granted", actions: texts(doc?.with) ?? [] };
 		case "channel_members":

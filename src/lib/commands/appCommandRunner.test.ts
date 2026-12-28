@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
 	requestPinpointBrowser: vi.fn(),
 	requestNewDesktop: vi.fn(),
 	openBrowserPanelOnDesktop: vi.fn(),
+	openTerminalPanel: vi.fn(),
 	api: undefined as
 		| undefined
 		| {
@@ -25,6 +26,9 @@ vi.mock("@/lib/workspace/desktop/newDesktopActivation", () => ({
 }));
 vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
 	openBrowserPanelOnDesktop: mocks.openBrowserPanelOnDesktop,
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminalPanel: mocks.openTerminalPanel,
 }));
 
 import {
@@ -125,15 +129,19 @@ describe("readAppCommandContext Spaces", () => {
 		});
 		const basic = keys(readAppCommandContext(NO_TEAM));
 		// Basic folds Automations; Channels waits for the team space.
+		// Retired SSH, Sessions, and Plugins tabs are no longer offered as sidebar views.
 		expect(basic).not.toContain("automations");
 		expect(basic).not.toContain("channels");
-		expect(basic).toContain("recovery");
+		expect(basic).not.toContain("ssh");
+		expect(basic).not.toContain("recovery");
+		expect(basic).not.toContain("extension");
+		expect(basic).toContain("files");
 		useStore.setState({
 			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" },
 		});
-		expect(keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }))).toEqual(
-			expect.arrayContaining(["automations", "channels"]),
-		);
+		const pro = keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }));
+		expect(pro).toEqual(expect.arrayContaining(["automations", "channels"]));
+		expect(pro).not.toContain("extension");
 	});
 
 	it("lists the plugin views the person can see after the rail's, by name", () => {
@@ -165,6 +173,28 @@ describe("readAppCommandContext Spaces", () => {
 		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
 		expect(useWindowSidebarStore.getState().tab).toBe("automations");
 	});
+
+	it("lists registered SSH hosts for per-host terminal commands", () => {
+		useStore.setState({
+			sshHosts: [
+				{
+					id: "host-prod",
+					name: "prod",
+					host: "prod.example.com",
+					port: 2222,
+					user: "ubuntu",
+					auth: "auto",
+				},
+			],
+		});
+		expect(readAppCommandContext(NO_TEAM).sshHosts).toEqual([
+			{
+				id: "host-prod",
+				name: "prod",
+				address: "ubuntu@prod.example.com:2222",
+			},
+		]);
+	});
 });
 
 describe("runAppCommand", () => {
@@ -185,9 +215,9 @@ describe("runAppCommand", () => {
 		const sidebar = useWindowSidebarStore.getState();
 		if (sidebar.open) sidebar.toggle();
 		const marks = useStore.getState().uiPrefs.railViews;
-		runAppCommand({ command: "open-view", view: "recovery" });
+		runAppCommand({ command: "open-view", view: "files" });
 		expect(useWindowSidebarStore.getState()).toMatchObject({
-			tab: "recovery",
+			tab: "files",
 			open: true,
 		});
 		expect(useStore.getState().uiPrefs.railViews).toBe(marks);
@@ -243,6 +273,34 @@ describe("runAppCommand", () => {
 		// A Space that closed while the palette was closing is not switched to.
 		runAppCommand({ command: "switch-desktop", spaceId: "desk-gone" });
 		expect(useStore.getState().activeSpaceId).toBe("desk-b");
+		useStore.setState(previous);
+	});
+
+	it("opens an SSH terminal on the active Space for a registered host and ignores missing hosts", () => {
+		const previous = useStore.getState();
+		useStore.setState({
+			activeSpaceId: "desk-7",
+			sshHosts: [
+				{
+					id: "host-prod",
+					name: "prod",
+					host: "prod.example.com",
+					port: 22,
+					user: "ubuntu",
+					auth: "auto",
+				},
+			],
+		});
+		runAppCommand({ command: "open-ssh-terminal", hostId: "host-prod" });
+		expect(mocks.openTerminalPanel).toHaveBeenCalledWith("desk-7", {
+			kind: "ssh",
+			hostId: "host-prod",
+			hostName: "prod",
+		});
+
+		mocks.openTerminalPanel.mockClear();
+		runAppCommand({ command: "open-ssh-terminal", hostId: "host-gone" });
+		expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
 		useStore.setState(previous);
 	});
 });

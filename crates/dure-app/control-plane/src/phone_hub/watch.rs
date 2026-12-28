@@ -18,11 +18,10 @@
 //! pass. So it does with each read between two passes, where a nudge waits
 //! for it. The pass is still read for the hub's rows meanwhile.
 //!
-//! Between two passes it reads the agents last read working every 5 s, while
-//! no screen is attached, and an agent it is nudged to read at once: one the
-//! screen alerted about, or one a phone wrote to through this hub (#1246 S3
-//! design 6.3). With a screen attached it keeps the resting pace: the
-//! screen's alerts nudge it for the agents the screen shows (question 2).
+//! Between passes a Host change, a screen alert or a phone write nudges
+//! the watch, even with a screen attached. Without a screen it also reads
+//! working agents every 5 s when their subscription is unavailable or a
+//! change still needs a successful probe.
 //!
 //! The agents on chat have no Host to read. While the watch runs, a feed of
 //! their conversations tells each change (`chat_watch.rs`), and the same task
@@ -67,6 +66,7 @@ use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
+use crate::agent_recovery::passing_fault::{self, FaultCallV1};
 use crate::backend_log;
 use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
 use crate::host_pass::{Between, HostAbsences, HostReader, HostReading, Nudges};
@@ -321,7 +321,13 @@ impl HostReader for AlertWatch {
     /// task has dealt with what it was told: the working agents only while
     /// no screen is attached, and what it is nudged to read.
     fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
-        if !self.runs || self.behind.load(Ordering::Acquire) {
+        if self.behind.load(Ordering::Acquire) {
+            return false;
+        }
+        // A listed pass while behind wrote only the rows. The task has
+        // caught up now and can take the phone's waiting read again.
+        self.runs |= self.on && self.rows.writes();
+        if !self.runs {
             return false;
         }
         if between == Between::Quick
@@ -340,6 +346,14 @@ impl HostReader for AlertWatch {
     /// each, and tells whoever awaits that look (`AlertOwner::looked`).
     fn acts_on(&self, reading: &HostReading) -> bool {
         self.runs && Shown::of(reading).is_some()
+    }
+
+    fn defers_nudges(&self) -> bool {
+        self.on && self.behind.load(Ordering::Acquire)
+    }
+
+    fn answers_here(&self) -> bool {
+        self.runs
     }
 
     fn reads_working(&self) -> bool {
@@ -517,7 +531,7 @@ impl Watch {
     /// What the feed of the chat agents has to say.
     async fn chat_news(&mut self, news: ChatNews) {
         match news {
-            ChatNews::Shows(activity) => self.look_at_chat(activity).await,
+            ChatNews::Shows(activity) => self.look_at_chat(*activity).await,
             ChatNews::Left(agent) => {
                 self.limits.forget(&agent);
                 self.untold.remove(&agent);
@@ -618,11 +632,15 @@ impl Watch {
         let known = owner.heard(runtime, &shown.key);
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
-        if due
-            .as_ref()
-            .is_some_and(|episode| episode.kind == EpisodeKind::SignIn)
-            && self.recovery_takes(shown).await
-        {
+        let call = match due.as_ref().map(|episode| episode.kind) {
+            Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => FaultCallV1::NotYet,
+            Some(EpisodeKind::Failure) => self.fault_calls(shown).await,
+            _ => FaultCallV1::Now,
+        };
+        if call == FaultCallV1::Never {
+            due = None;
+        }
+        if call == FaultCallV1::NotYet {
             // Not a wait yet: the reading tells what else it shows.
             let mut reading = shown.reading.clone();
             reading.attention = AgentRuntimeAttention::None;
@@ -728,6 +746,35 @@ impl Watch {
         }
         owner.looked(&shown.key);
         dealt_with
+    }
+
+    /// Whether this failed turn calls the person: not while recovery goes on
+    /// after a passing fault by itself (#4529). When recovery cannot be read,
+    /// it does.
+    async fn fault_calls(&self, shown: &Shown) -> FaultCallV1 {
+        let failed = shown.failure.as_ref().is_some_and(|runtime| {
+            runtime.settled_reason().map(|(reason, _)| reason)
+                == Some(dure_app::AgentTurnFailureReasonV1::ProviderError)
+        });
+        let (true, Some(alerting), Some(state), Some(attention_id)) = (
+            failed,
+            &self.alerting,
+            self.backend.upgrade(),
+            shown.reading.attention_id.as_deref(),
+        ) else {
+            return FaultCallV1::Now;
+        };
+        let rows = &alerting.rows;
+        passing_fault::calls_person(
+            &state,
+            &shown.agent_id,
+            &shown.reading.terminal_epoch,
+            attention_id,
+            rows.wait_age(&shown.key, &shown.reading, rows.now_ms()),
+            i64::try_from(rows.now_ms()).unwrap_or(i64::MAX),
+        )
+        .await
+        .unwrap_or(FaultCallV1::Now)
     }
 
     /// Whether account recovery takes this sign-in, so it is no wait yet:

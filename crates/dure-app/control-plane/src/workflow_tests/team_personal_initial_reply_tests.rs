@@ -367,6 +367,36 @@ async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
 #[path = "personal_reply_recovery_tests.rs"]
 mod recovery;
 
+#[tokio::test]
+async fn a_terminal_wait_preserves_the_refused_first_message_on_the_same_page() {
+    use team_personal_tests::{command, post};
+    let start = TerminalStart::held().await;
+    start.report("working", "none", 0);
+    let state = &start.state;
+    let run = recorded(state, "terminal-start").await;
+    let dm = serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+    command(state, None, &post(&dm, "What changed?", "follow-up"))
+        .await
+        .unwrap();
+    let (opened, _) = personal_ops::opened(state, None).await.unwrap();
+    let deliveries = opened.message_deliveries(dm, vec![1, 2]).await.unwrap();
+    let first = deliveries.iter().find(|d| d.seq == 1).unwrap();
+    let second = deliveries.iter().find(|d| d.seq == 2).unwrap();
+    // The earlier structured prompt already has a final outcome.
+    let mut waits = vec![(first, "delivery.failed")];
+    crate::phone_hub::personal_delivery::waiting(
+        state,
+        &opened,
+        run.plan.agent_id,
+        vec![second],
+        false,
+        &mut waits,
+    )
+    .await;
+    assert_eq!(waits[1].1, "agent.step");
+    assert_eq!(waits[0].1, "delivery.failed");
+}
+
 async fn follow_up(start: &mut TerminalStart) -> String {
     use team_personal_tests::{command, post};
 
@@ -582,6 +612,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     assert_eq!(start.delivery().await, DeliveryState::Taken);
 
     crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+    let told = start.state.phone_hub.personal_progress.changes();
     let conversation =
         serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
     let next = dure_team::host::Command::Post {
@@ -593,6 +624,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
         client_id: dure_team::id::ClientId::new("next-message").unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     team_personal_tests::command(&start.state, None, &next)
@@ -604,7 +636,10 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
         .path()
         .join("accounts/claude-start/projects/project");
     fs::remove_file(project.join("first-conversation.jsonl")).unwrap();
+    assert!(!told.has_changed().unwrap());
     assert!(start.pass_with(&mut route).await.waiting);
+    // An open Work list reads its row again now that the agent has ended.
+    assert!(told.has_changed().unwrap());
 
     start.turns(&[("Write release notes", Some("Done"))]);
     start.pass_with(&mut route).await;
@@ -616,6 +651,8 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     // The new message waits for the agent to run again, and the route rests.
     start.pass_with(&mut route).await;
     assert!(!start.pass_with(&mut route).await.waiting);
+    let row = &kept_notice_tests::recent(&start.state).await["items"][0];
+    assert!(row.get("messagesReceived").is_none(), "{row}");
 }
 
 #[tokio::test]
@@ -636,6 +673,10 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
         let page = start.page().await;
         assert_eq!(page.len(), 1);
         assert!(page[0].get("notDelivered").is_none());
+        // The list asks no Host. A close made here by hand names no
+        // conversation, as a real stop's does: the list can't know what the
+        // page reads from the Host. An agent moved to Chat waits.
+        assert_eq!(start.row().await, (false, !chat));
     }
 }
 
@@ -750,14 +791,18 @@ async fn a_taken_note_survives_reopening_without_the_original_terminal() {
             .join("current-session.json"),
     )
     .unwrap();
-    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
-    tokio::time::timeout(std::time::Duration::from_millis(500), async {
-        assert!(start.page().await[0].get("notDelivered").is_none());
-        assert!(start.posted().await.get("notDelivered").is_none());
-        assert_eq!(start.delivery().await, DeliveryState::Taken);
-    })
-    .await
-    .expect("a settled start never queries its Host again");
+    crate::HMUX_TEST_QUERY_LOCK
+        .while_blocked(
+            0,
+            Duration::ZERO,
+            "a settled start queried its Host again",
+            async {
+                assert!(start.page().await[0].get("notDelivered").is_none());
+                assert!(start.posted().await.get("notDelivered").is_none());
+                assert_eq!(start.delivery().await, DeliveryState::Taken);
+            },
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -815,7 +860,6 @@ async fn a_startup_question_only_settles_a_prompt_the_provider_submitted() {
 
 #[tokio::test]
 async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
-    use tokio::time::{Duration, timeout};
     let start = start_with(
         "claude",
         DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
@@ -834,20 +878,20 @@ async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
     else {
         panic!("watch refused")
     };
-    // SQLite and the workspace use real I/O. Give the same watch annotation
-    // a shorter budget here and block all Host queries until it returns.
-    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
-    timeout(
-        Duration::from_millis(450),
-        crate::phone_hub::personal_delivery::annotate(
-            &start.state,
-            &opened,
-            &mut answer,
-            Duration::from_millis(150),
-        ),
-    )
-    .await
-    .expect("four blocked Hosts must share one budget");
+    let budget = Duration::from_millis(150);
+    crate::HMUX_TEST_QUERY_LOCK
+        .while_blocked(
+            4,
+            budget,
+            "four blocked Hosts must share one budget",
+            crate::phone_hub::personal_delivery::annotate(
+                &start.state,
+                &opened,
+                &mut answer,
+                budget,
+            ),
+        )
+        .await;
     let feed = &json!(answer)["with"];
     let posted: Vec<_> = feed["events"]
         .as_array()
@@ -881,6 +925,242 @@ async fn an_unreadable_start_receipt_does_not_lose_the_page_or_watch() {
     for message in [start.page().await.remove(0), start.posted().await] {
         assert_eq!(message["body"], "Write release notes");
         assert!(message.get("notDelivered").is_none());
+    }
+}
+
+impl TerminalStart {
+    /// The Host of the start says `said` of the note it held.
+    fn host_says(&self, said: Value) {
+        self.report("waiting", "none", 0);
+        let shown = self
+            .state
+            .hmux_identity
+            .discovery_root
+            .join("current-session.json");
+        let mut session: Value =
+            serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+        session["agentRuntimeState"]["fresh_prompt"] = said;
+        fs::write(shown, session.to_string()).unwrap();
+    }
+
+    async fn line(&self) -> Value {
+        let line = self.page().await[0]["notDelivered"][0]["limit"].clone();
+        assert_eq!(self.posted().await["notDelivered"][0]["limit"], line);
+        line
+    }
+
+    /// What the Work list's row says of the note: that its agent has it, and
+    /// that nobody knows whether it does.
+    async fn row(&self) -> (bool, bool) {
+        let row = &kept_notice_tests::recent(&self.state).await["items"][0];
+        let says = |fact: &str| row.get(fact).is_some();
+        (says("messagesReceived"), says("messagesUnconfirmed"))
+    }
+
+    /// What a client that asks reads of the note beside its receipt.
+    async fn first_prompt(&self) -> Value {
+        let mut wire = orchestration_backend_request(&self.state, "first-prompt", "", Value::Null);
+        wire.operation = "agent_spawn.status".into();
+        wire.expected.required_capabilities = vec![
+            "agent_spawn.status".into(),
+            "agent_spawn.first_prompt.v1".into(),
+        ];
+        wire.body = json!({
+            "schemaVersion": 1,
+            "operationId": self.sent["receipt"]["operationId"],
+            "observeFirstPrompt": true,
+        });
+        let shown = dispatch(&self.state, &wire).await.unwrap();
+        assert_eq!(shown["receipt"], self.sent["receipt"], "the receipt stays");
+        assert!(shown.get("settlement").is_none());
+        let mut prompt = shown.get("firstPrompt").cloned().unwrap_or_default();
+        if let Some(fields) = prompt.as_object_mut() {
+            assert!(fields.remove("settlement").unwrap()["state"].is_string());
+        }
+        prompt
+    }
+}
+
+#[tokio::test]
+async fn a_held_note_says_what_its_host_says_became_of_it() {
+    let start = TerminalStart::held().await;
+    for (said, line) in [
+        (json!({"state": "held"}), json!("delivery.waiting")),
+        (
+            json!({"state": "let_go", "reason": "person_prompt"}),
+            json!("delivery.person_prompt"),
+        ),
+        (
+            json!({"state": "let_go", "reason": "agent_exited"}),
+            json!("delivery.agent_exited"),
+        ),
+        (
+            json!({"state": "let_go", "reason": "write_failed"}),
+            json!("delivery.write_failed"),
+        ),
+        (json!({"state": "written"}), Value::Null),
+    ] {
+        start.host_says(said.clone());
+        assert_eq!(start.line().await, line, "{said}");
+        assert_eq!(start.first_prompt().await, said);
+    }
+    // An older Host, and what this backend doesn't know, read as before.
+    for said in [
+        Value::Null,
+        json!({"state": "let_go", "reason": "moon_phase"}),
+        json!(7),
+    ] {
+        start.host_says(said.clone());
+        assert_eq!(start.line().await, "delivery.waiting", "{said}");
+        assert_eq!(start.first_prompt().await, Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn a_note_whose_host_stopped_may_not_have_been_received() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+    let start = TerminalStart::held().await;
+    start.report("waiting", "none", 0);
+    let shown = start
+        .state
+        .hmux_identity
+        .discovery_root
+        .join("current-session.json");
+    let mut session: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+    session["lifecycle"] = json!("exited");
+    session["health"] = json!("exited");
+    session.as_object_mut().unwrap().remove("agentRuntimeState");
+    fs::write(shown, session.to_string()).unwrap();
+    assert_eq!(start.line().await, "delivery.unconfirmed");
+    assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
+    // The list asks no Host: it says so once a Host pass has read this one
+    // gone.
+    assert_eq!(start.row().await, (false, false));
+    let run = recorded(&start.state, "terminal-start").await;
+    let authority = start
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&run.plan.agent_id);
+    let authority = authority.await.unwrap().unwrap();
+    start.state.host_absences.record(&authority);
+    assert_eq!(start.row().await, (false, true));
+    // This backend heard the Host's last word before it stopped.
+    let gone = FirstPrompt::LetGo(AgentExited);
+    assert_eq!(settle_all(&start.state, gone).await, 1);
+    assert_eq!(start.row().await, (false, false));
+    assert_eq!(start.line().await, "delivery.agent_exited");
+    assert_eq!(
+        start.first_prompt().await,
+        json!({"state": "let_go", "reason": "agent_exited"})
+    );
+}
+
+/// Nothing of the note is in the conversation of an agent that was stopped.
+#[tokio::test]
+async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
+    let start = TerminalStart::held().await;
+    let run = recorded(&start.state, "terminal-start").await;
+    assert_eq!(start.row().await, (false, false));
+    crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, &run.plan.agent_id).await;
+    assert_eq!(start.line().await, "delivery.unconfirmed");
+    assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
+    assert_eq!(start.row().await, (false, true));
+}
+
+/// The Work list asks no Host. It says of a held note what this backend heard
+/// its Host say for good, as the conversation does under the note.
+#[tokio::test]
+async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+    const WAITS: (bool, bool) = (false, false);
+    for (heard, line, row) in [
+        (FirstPrompt::Written, Value::Null, (true, false)),
+        // Its agent never got it, and nothing sends it again: it waits.
+        (
+            FirstPrompt::LetGo(AgentExited),
+            json!("delivery.agent_exited"),
+            WAITS,
+        ),
+    ] {
+        // Also where the Host can't be asked by now.
+        for answers in [true, false] {
+            let start = TerminalStart::held().await;
+            if answers {
+                start.report("waiting", "none", 0);
+            }
+            assert_eq!(start.row().await, WAITS);
+            let told = start.state.phone_hub.personal_progress.changes();
+            assert_eq!(settle_all(&start.state, heard).await, 1);
+            // An open list reads its row again.
+            assert!(told.has_changed().unwrap(), "{heard:?}");
+            assert_eq!(start.line().await, line, "{heard:?} {answers}");
+            assert_eq!(start.row().await, row, "{heard:?} {answers}");
+        }
+    }
+}
+
+/// While the start's own terminal runs, only its Host can tell the rest, and
+/// the list asks none: the row waits.
+#[tokio::test]
+async fn the_work_list_asks_no_host_of_a_held_note() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+
+    const WAITS: (bool, bool) = (false, false);
+    // The Host typed the note, and this backend has not heard so yet.
+    let start = TerminalStart::held().await;
+    start.host_says(json!({"state": "written"}));
+    assert_eq!(start.line().await, Value::Null);
+    assert_eq!(start.row().await, WAITS);
+
+    // The watch of a Host that still holds the note was lost.
+    let start = TerminalStart::held().await;
+    start.host_says(json!({"state": "held"}));
+    assert_eq!(settle_all(&start.state, FirstPrompt::Unknown).await, 1);
+    assert_eq!(start.line().await, "delivery.waiting");
+    assert_eq!(start.row().await, WAITS);
+}
+
+/// The agent runs in another terminal now, as after a move to another
+/// account or a Resume: the start's Host is gone, and nobody knows more of a
+/// note it held than that it was typed. A stop changes nothing of that.
+#[tokio::test]
+async fn the_work_list_says_that_nobody_knows_of_a_held_note_whose_agent_moved() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt;
+
+    for heard in [
+        None,
+        Some(FirstPrompt::LetGo(PersonPrompt)),
+        Some(FirstPrompt::Written),
+    ] {
+        let start = TerminalStart::held().await;
+        if let Some(heard) = heard {
+            assert_eq!(settle_all(&start.state, heard).await, 1);
+        }
+        let run = recorded(&start.state, "terminal-start").await;
+        let agent = &run.plan.agent_id;
+        crate::workflow_tests::first_prompt_tests::runs_elsewhere_now(&start.state, agent).await;
+        let written = heard == Some(FirstPrompt::Written);
+        let line = if written {
+            Value::Null
+        } else {
+            json!("delivery.unconfirmed")
+        };
+        for stopped in [false, true] {
+            if stopped {
+                crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+            }
+            assert_eq!(start.line().await, line, "{heard:?} {stopped}");
+            assert_eq!(
+                start.row().await,
+                (written, !written),
+                "{heard:?} {stopped}"
+            );
+        }
     }
 }
 
@@ -974,6 +1254,7 @@ async fn a_held_terminal_note_agrees_on_the_page_in_the_feed_and_on_the_phone() 
             conversation: conversation.as_str().unwrap().to_owned(),
             range: PersonalRange::Latest,
             limit: 50,
+            reads: Vec::new(),
         };
         let phone = tokio::task::spawn_blocking(move || answer_query(Ok(&phones), Ok(query)))
             .await
@@ -1073,6 +1354,7 @@ fn first_turn(run: &dure_app::AgentSpawnJournalReceiptV1) -> Completed {
         finished_at_ms: Some(run.updated_at_ms + 1),
         inputs: Vec::new(),
         inputs_complete: true,
+        earlier: Vec::new(),
         response: Some("The release notes are ready.".into()),
         chat_turn_id: None,
         initial_prompt_digest: run.plan.request.prompt_digest.clone(),
@@ -1131,7 +1413,7 @@ async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to
     ] {
         let (_root, state, _, _) = backend().await;
         trust_in_codex(&state.home, folder.path());
-        let mut request = note("reports", place);
+        let mut request = note("00000000-1234-4567-89ab-000000000001", place);
         request["parentClaim"] = json!({"agentId":"agent-lead"});
         request["name"] = json!("Release notes");
         let sent = start(&state, request).await.unwrap();
@@ -1144,7 +1426,7 @@ async fn a_replay_uses_its_own_place_until_the_person_has_a_note() {
     let (_root, state, launcher, _) = backend().await;
     let repo = children::register_child_project(&state).await;
     let mut request = note(
-        "replay",
+        "00000000-1234-4567-89ab-000000000002",
         json!({"kind":"project","projectId":"child-result-project"}),
     );
     request["parentClaim"] = json!({"agentId":"agent-lead"});
@@ -1576,10 +1858,10 @@ async fn held_order(state: &ServiceState, request: &Value) -> dure_team::id::Res
     dm
 }
 
-/// The desktop identifies the only DM target by the whole party list.
-/// A failed start still needs its waiting-message signal until delivery.
+/// The desktop identifies the only DM target by the whole party list. An
+/// order its agent never got isn't the person's waiting message either.
 #[tokio::test]
-async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
+async fn old_order_on_desktop_is_never_the_persons_and_keeps_its_retry() {
     let (root, state, _, _) = backend_launching(vec![
         LaunchOutcome::Fail("launch_failed"),
         LaunchOutcome::Succeed,
@@ -1593,8 +1875,7 @@ async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
     let recent = kept_notice_tests::recent(&state).await;
     let waiting = &recent["items"][0];
     assert_eq!(waiting["with"].as_array().unwrap().len(), 1);
-    assert_eq!(waiting["newest"]["author"], json!(opened.person));
-    assert_ne!(waiting["messagesWithdrawn"], true);
+    assert_eq!(waiting["newest"]["author"], waiting["with"][0]["principal"]);
     assert_eq!(waiting["with"][0]["here"], true);
     let (again, conversation) = again_from_work(&state, &failed).await;
     assert_eq!(conversation, json!(dm));
@@ -1615,7 +1896,7 @@ async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
 }
 
 #[tokio::test]
-async fn discarding_a_held_old_order_reveals_the_lead_as_its_author() {
+async fn a_held_old_order_names_the_lead_as_its_author() {
     use dure_team::id::AgentRef;
     let (root, state, _, _) = backend().await;
     let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
@@ -1629,8 +1910,7 @@ async fn discarding_a_held_old_order_reveals_the_lead_as_its_author() {
     let key = "run-333344445555";
     let dm = held_order(&state, &child_note(key, &root)).await;
     let run = recorded(&state, key).await;
-    let before = messages(&state, json!(dm)).await;
-    assert_eq!(before[0]["author"], json!(opened.person));
+    assert_eq!(messages(&state, json!(dm)).await[0]["author"], json!(lead));
 
     discard(&state, &json!(run.operation_id)).await.unwrap();
     let row = &kept_notice_tests::recent(&state).await["items"][0];
@@ -1640,7 +1920,7 @@ async fn discarding_a_held_old_order_reveals_the_lead_as_its_author() {
 }
 
 #[tokio::test]
-async fn a_held_old_order_still_waits_for_the_person_on_desktop_after_rehosting() {
+async fn a_held_old_order_stays_the_agents_on_desktop_after_rehosting() {
     let (root, state, _, _) = backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
     let request = child_note("run-666677778888", &root);
     let dm = held_order(&state, &request).await;
@@ -1650,14 +1930,12 @@ async fn a_held_old_order_still_waits_for_the_person_on_desktop_after_rehosting(
 
     state.phone_hub.shutdown().await;
     state.phone_hub.host(Weak::new()).await.unwrap();
-    let (opened, _) = personal_ops::opened(&state, None).await.unwrap();
     let recent = kept_notice_tests::recent(&state).await;
     let row = &recent["items"][0];
     assert_eq!(row["conversation"], json!(dm));
     assert_eq!(row["with"].as_array().unwrap().len(), 1);
     assert_eq!(row["with"][0]["here"], true);
-    assert_eq!(row["newest"]["author"], json!(opened.person));
-    assert_ne!(row["messagesWithdrawn"], true);
+    assert_eq!(row["newest"]["author"], row["with"][0]["principal"]);
     assert_eq!(recent, before);
 }
 
@@ -1862,6 +2140,7 @@ async fn old_order_and_report_are_the_agents_on_desktop_and_phone() {
                 conversation,
                 range: PersonalRange::Latest,
                 limit: 50,
+                reads: Vec::new(),
             }),
         )
     })
@@ -1928,7 +2207,7 @@ async fn recovered_order(check_unread: bool) {
     );
     let (_subscriber, mut alerts) = state.phone_hub.notices.join().unwrap();
     assert_eq!(
-        personal_replies::conclude(&state, &opened, &home, agent, &first, Some(next))
+        personal_replies::conclude(&state, &opened, &home, agent, &first, (Some(next), None))
             .await
             .unwrap(),
         personal_replies::TurnAnswer::Posted
@@ -2065,12 +2344,31 @@ async fn old_order_without_its_receipt_stays_personal() {
 }
 
 #[tokio::test]
-async fn old_order_does_not_hide_reports_to_or_an_ambiguous_parent() {
-    for key in [
-        "00000000-1234-4567-89ab-000000000000",
-        "press-123",
-        "run-custom",
-    ] {
+async fn old_order_with_a_retry_key_of_its_own_is_the_agents() {
+    // `dure run --idempotency-key` takes any key, as scripts pass one.
+    for key in ["run-custom", "nightly-build-7", "press"] {
+        let (_root, state, _, _) = backend().await;
+        let mut request = note(key, json!({"kind":"no_project"}));
+        request["parentClaim"] = json!({"agentId":"agent-lead"});
+        let (_, dm) = old_order(&state, request).await;
+        let (opened, _) = personal_ops::opened(&state, None).await.unwrap();
+        let row = &kept_notice_tests::recent(&state).await["items"][0];
+        assert_eq!(
+            row["newest"]["author"], row["with"][0]["principal"],
+            "{key}"
+        );
+        assert_eq!(row["unread"], 0, "{key}");
+        assert_ne!(
+            messages(&state, json!(dm)).await[0]["author"],
+            json!(opened.person),
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn old_order_does_not_hide_reports_to() {
+    for key in ["00000000-1234-4567-89ab-000000000000", "press-123"] {
         let (_root, state, _, _) = backend().await;
         let mut request = note(key, json!({"kind":"no_project"}));
         request["parentClaim"] = json!({"agentId":"agent-lead"});
@@ -2151,4 +2449,173 @@ async fn old_order_from_another_computer_leaves_notices_and_questions_unread() {
     assert_eq!(row["unread"], 0);
     assert_eq!(row["lastReadSeq"], 4);
     assert_eq!(row["asking"], 1);
+}
+
+async fn late_work_start(accepted: bool, lost: bool) {
+    use dure_app::{
+        AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
+        AgentTurnEffectStateV1,
+    };
+    let (_root, mut state, _, _) = backend().await;
+    let provider = crate::workflow_tests::schedule_runtime_tests::late_prompt::install(&mut state);
+    let state = Arc::new(state);
+    let mut request = note("late", json!({"kind":"no_project"}));
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    let task = tokio::spawn({
+        let state = state.clone();
+        async move { start(&state, request).await.unwrap() }
+    });
+    tokio::time::timeout(HANG_DEADLINE, provider.first.notified())
+        .await
+        .unwrap();
+    clock_advances(Duration::from_secs(31)).await;
+    let sent = task.await.unwrap();
+    let run = recorded(&state, "late").await;
+    let agent = &run.plan.agent_id;
+    let (turn, id) = dure_app::structured_prompt_identity(&run.operation_id).unwrap();
+    let conversation = sent["conversation"]["conversation"].clone();
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let page = || messages(&state, conversation.clone());
+    let finish = || personal_replies::finish(&state, &opened, &home, agent, true);
+    assert_eq!(sent["receipt"]["state"], "prompt_delivery_uncertain");
+    assert!(!finish().await.unwrap().posted);
+    assert_eq!(
+        page().await[0]["notDelivered"][0]["limit"],
+        "delivery.waiting"
+    );
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    team_personal_tests::check_prepared_wait(&state, &binding, &id, async || {
+        page().await[0]["notDelivered"][0]["limit"].clone()
+    })
+    .await;
+    provider.lost.store(lost, Ordering::SeqCst);
+    provider.accept.store(accepted, Ordering::SeqCst);
+    provider.closed.notify_one();
+    eventually(async || {
+        state
+            .store
+            .agent_input_effect(&binding.interaction_session_id, &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            != AgentTurnEffectStateV1::Prepared
+    })
+    .await
+    .unwrap();
+    assert!(!finish().await.unwrap().posted);
+    let deliveries = opened
+        .message_deliveries(
+            serde_json::from_value(conversation.clone()).unwrap(),
+            vec![1],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        deliveries[0].state,
+        if lost {
+            DeliveryState::Held
+        } else if accepted {
+            DeliveryState::Taken
+        } else {
+            DeliveryState::Dropped
+        }
+    );
+    assert_eq!(recorded(&state, "late").await.state, run.state);
+    if !accepted {
+        assert_eq!(
+            page().await[0]["notDelivered"][0]["limit"],
+            if lost {
+                "delivery.unconfirmed"
+            } else {
+                "delivery.failed"
+            }
+        );
+        // The Work list's row says the same of it (#4301).
+        let row = &kept_notice_tests::recent(&state).await["items"][0];
+        assert_eq!(row.get("messagesUnconfirmed").is_some(), lost, "{row}");
+        return;
+    }
+    let mut chat = children::ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let row = |mut row: AgentTimelineMutationV1| {
+        let AgentTimelineMutationV1::Append { item } = &mut row else {
+            unreachable!()
+        };
+        item.turn_id = Some(turn.clone());
+        item.client_message_id = Some(id.clone());
+        item.created_at_ms = now_ms().unwrap();
+        row
+    };
+    // Claude answers the first message while another already waits in its turn.
+    let mut result = chat.message("result", AgentTimelineMessageRoleV1::Assistant, "");
+    let AgentTimelineMutationV1::Append { item } = &mut result else {
+        unreachable!()
+    };
+    item.body = dure_app::AgentTimelineItemBodyV1::ProviderEvidence {
+        namespace: "provider.claude".into(),
+        kind: "provider_event".into(),
+        value: json!({"type": "result", "answered": [&id], "failed": false}),
+    };
+    let first = "The release notes are ready.";
+    let first = chat.message("first", AgentTimelineMessageRoleV1::Assistant, first);
+    chat.commit(&state, vec![row(first), row(result)]).await;
+    chat.commit(
+        &state,
+        vec![row(chat.message(
+            "reply",
+            AgentTimelineMessageRoleV1::Assistant,
+            "For somebody else",
+        ))],
+    )
+    .await;
+    let progress = personal_ops::dispatch(
+        &state,
+        "team.personal_query",
+        &json!({
+            "schemaVersion":1,
+            "query":{"read":"timeline","conversation":conversation,"range":"latest","limit":50}
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        progress["answer"]["with"]["progress"].is_object(),
+        "{progress}"
+    );
+    chat.commit(
+        &state,
+        vec![row(chat.lifecycle(
+            "end",
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+        ))],
+    )
+    .await;
+    assert!(finish().await.unwrap().posted);
+    assert!(!finish().await.unwrap().posted);
+    assert_eq!(page().await[1]["body"], "The release notes are ready.");
+}
+
+#[tokio::test]
+async fn late_work_start_acceptance() {
+    late_work_start(true, false).await;
+}
+#[tokio::test]
+async fn late_work_start_refusal() {
+    late_work_start(false, false).await;
+}
+
+#[tokio::test]
+async fn late_work_start_lost() {
+    late_work_start(false, true).await;
 }

@@ -1,4 +1,11 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"{account} 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 이 계정으로 작업 없이 에이전트를 시작해 터미널에서 질문에 답하거나, 이 에이전트를 Chat으로 시작하세요.",
+	"ipc.dureRun.antigravityUnchanged":
+		"변경된 사항이 없습니다. {account} 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 이 계정으로 작업 없이 에이전트를 시작해 터미널에서 질문에 답한 뒤 다시 시도하세요.",
+	"ipc.dureRun.antigravitySchedule": "Antigravity 첫 설정이 끝나지 않았습니다.",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"{account} 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 에이전트의 터미널에서 질문에 답하세요. 작업을 다시 보내지 마세요.",
 	"ipc.dureRun.providerNotFound":
 		"이 에이전트를 실행할 곳에 CLI가 설치되어 있지 않거나 PATH에 없습니다. 설치한 뒤 다시 시도하세요.",
 	"ipc.dureRun.providerNotExecutable":
@@ -28,7 +35,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "이 버전의 Dure에서는 할 수 없는 작업입니다. Dure를 업데이트한 뒤 다시 시도하세요.",
 	"ipc.dureBackend.projectRootUnsafe": "프로젝트 폴더는 본인이 소유하고 심볼릭 링크가 없는 실제 경로의 디렉터리여야 하며, 다른 사용자가 쓸 수 없어야 합니다. 폴더를 수정하거나 다른 폴더를 선택한 뒤 다시 시도하세요.",
 	"ipc.dureBackend.projectRootWritableByOthers": "다른 사용자가 프로젝트 폴더에 쓸 수 있어 Dure가 여기에서 에이전트를 실행하지 않습니다. chmod go-w <project-folder>로 쓰기 권한을 제거한 뒤 다시 시도하세요. 그룹 쓰기는 폴더 그룹이 개인 그룹일 때만 허용됩니다.",
-	"ipc.dureBackend.stoppedOnTheWay": "점프 호스트를 거쳐 백엔드에 연결하지 못했습니다. 설정 → 서버에서 이유를 볼 수 있습니다.",
+	"ipc.dureBackend.stoppedOnTheWay": "점프 호스트를 거쳐 백엔드에 연결하지 못했습니다. 설정 → {page}에서 이유를 볼 수 있습니다.",
 	"ipc.dureCoordinator.bindingMismatch": "코디네이터 바인딩 응답이 현재 pane과 일치하지 않습니다.",
 	"ipc.dureDelegation.invalidResponse": "Dure 백엔드가 올바르지 않은 위임 응답을 반환했습니다.",
 	"ipc.dureDelegation.receiptMismatch": "Dure 백엔드가 요청과 일치하지 않는 위임 영수증을 반환했습니다.",

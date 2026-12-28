@@ -10,7 +10,9 @@ use hmux_client::{
     SessionSelector, VersionRange,
 };
 
-use super::observer::{project_agent_runtime_state, project_provider_conversation_identity};
+use super::observer::{
+    project_agent_runtime_state, project_provider_conversation_identity, ObserverQuestionRequest,
+};
 use super::retirement::project_receipt;
 use super::session::{
     project_exact_session_inspection, project_session, project_session_with_health,
@@ -104,6 +106,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         activity: AgentRuntimeActivity::Waiting,
         attention,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         progress: None,
@@ -115,6 +118,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     }
 }
 
@@ -425,9 +429,8 @@ fn agent_runtime_state_projection_carries_the_question_in_camel_case() {
             multi_select: true,
             other_answer: true,
         }],
-        dialog: None,
-        drawing: None,
         dialog_name: Some("answer: Which checks should run? (Lint · Tests)".into()),
+        ..Default::default()
     };
     let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
         attention_id: Some("attention-9".into()),
@@ -447,6 +450,24 @@ fn agent_runtime_state_projection_carries_the_question_in_camel_case() {
     );
 }
 
+/// Only a question that takes the person's answers whole says so: a chat
+/// then sends them, and otherwise picks an option by its key as before.
+#[test]
+fn agent_runtime_state_projection_says_when_a_question_takes_answers() {
+    let projected = |takes_answers| {
+        let request = hmux_client::AgentQuestionRequest {
+            takes_answers,
+            ..Default::default()
+        };
+        serde_json::to_value(ObserverQuestionRequest::from(request)).unwrap()
+    };
+    assert_eq!(
+        projected(true),
+        serde_json::json!({ "questions": [], "takesAnswers": true })
+    );
+    assert_eq!(projected(false), serde_json::json!({ "questions": [] }));
+}
+
 #[test]
 fn agent_runtime_state_projection_says_when_the_attention_began() {
     let projected = |attention_since_unix_ms| {
@@ -463,6 +484,24 @@ fn agent_runtime_state_projection_says_when_the_attention_began() {
     );
     // An older Host doesn't say.
     assert!(projected(None).get("attentionSinceUnixMs").is_none());
+}
+
+#[test]
+fn agent_runtime_state_projection_says_why_the_turn_failed() {
+    let projected = |turn_failure| {
+        serde_json::to_value(project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            attention_id: Some("attention-9".into()),
+            turn_failure,
+            ..runtime_state(AgentRuntimeAttention::Error)
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        projected(Some(hmux_session_protocol::AgentTurnFailure::RateLimit))["turnFailure"],
+        "rate_limit"
+    );
+    // An older Host doesn't say.
+    assert!(projected(None).get("turnFailure").is_none());
 }
 
 #[test]

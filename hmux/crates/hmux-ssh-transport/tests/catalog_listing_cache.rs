@@ -9,8 +9,9 @@ use hmux_session_protocol::{
 };
 use hmux_ssh_transport::{
     CatalogError, FAILURE_CATALOG_VERSION, FAILURE_LISTING_REQUEST_VERSION, HostKeyPolicy,
-    RemoteSessionFailure, SshAuthentication, SshEndpoint, SshExecConfig,
-    list_sessions_with_facts_over_ssh,
+    RemoteSessionFailure, SESSION_PRESENCE_REQUEST_VERSION, SshAuthentication, SshEndpoint,
+    SshExecConfig, list_sessions_with_facts_over_ssh, list_sessions_with_standalone_exit_over_ssh,
+    session_ended_over_ssh,
 };
 use russh::keys::{Algorithm, HashAlg, PrivateKey, ssh_key};
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Server, Session, VerifiedPublicKey};
@@ -27,9 +28,18 @@ const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum GatewayMode {
+    Lookup { reply: ExitReply, listed: bool },
     ServeOnly(u16),
     RefuseAuth,
     RefuseAllVersions,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExitReply {
+    Ended,
+    Unknown,
+    Refused,
+    Late,
 }
 
 #[derive(Clone)]
@@ -78,9 +88,30 @@ impl ServerState {
             .push(version);
         let mode = *self.mode.lock().expect("mode lock");
         match mode {
-            GatewayMode::RefuseAuth => (
+            GatewayMode::Lookup { listed, .. } if version == FAILURE_LISTING_REQUEST_VERSION => {
+                let listing = catalog_document_for_request_version(version);
+                if listed {
+                    let mut row: serde_json::Value = serde_json::from_slice(&listing[4..]).unwrap();
+                    row["session"]["host_liveness"] = "absent".into();
+                    (framed_document(row), 0)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            GatewayMode::Lookup {
+                reply: ExitReply::Refused,
+                ..
+            }
+            | GatewayMode::RefuseAuth => (
                 error_frame(ErrorCode::AuthorizationDenied, "authorization denied"),
                 1,
+            ),
+            GatewayMode::Lookup { reply, .. } => (
+                framed_document(serde_json::json!({
+                    "session": shell(),
+                    "ended": reply != ExitReply::Unknown,
+                })),
+                0,
             ),
             GatewayMode::RefuseAllVersions => (
                 error_frame(
@@ -202,6 +233,10 @@ fn catalog_document_for_request_version(request_version: u16) -> Vec<u8> {
         }),
         other => panic!("unexpected listing version {other}"),
     };
+    framed_document(value)
+}
+
+fn framed_document(value: serde_json::Value) -> Vec<u8> {
     let payload = serde_json::to_vec(&value).expect("catalog document encodes");
     let mut framed = Vec::with_capacity(payload.len() + 4);
     framed.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -300,14 +335,32 @@ impl Handler for MultiExecGateway {
 
         let request: serde_json::Value =
             serde_json::from_slice(&payload).expect("gateway request JSON");
-        assert_eq!(request["request"], "list_sessions");
         let version = u16::try_from(
             request["gateway_request_version"]
                 .as_u64()
                 .expect("gateway_request_version"),
         )
         .expect("version fits u16");
+        if version == SESSION_PRESENCE_REQUEST_VERSION {
+            assert_eq!(
+                request["request"],
+                serde_json::json!({"session_presence": shell()})
+            );
+        } else {
+            assert_eq!(request["request"], "list_sessions");
+        }
         let (reply, status) = self.state.reply_for(version);
+        if version == SESSION_PRESENCE_REQUEST_VERSION
+            && matches!(
+                *self.state.mode.lock().unwrap(),
+                GatewayMode::Lookup {
+                    reply: ExitReply::Late,
+                    ..
+                }
+            )
+        {
+            tokio::time::sleep(TRANSACTION_TIMEOUT).await;
+        }
         session.data(channel, reply)?;
         session.exit_status_request(channel, status)?;
         session.eof(channel)?;
@@ -411,6 +464,84 @@ impl GatewayFixture {
         config.connect_timeout = TRANSACTION_TIMEOUT;
         config
     }
+}
+
+fn shell() -> hmux_client::SessionCatalogIdentity {
+    hmux_client::SessionCatalogIdentity::new("workspace-1", "session-1").unwrap()
+}
+
+#[test]
+fn an_older_gateway_leaves_a_missing_session_unconfirmed() {
+    let fixture = GatewayFixture::start(GatewayMode::ServeOnly(FAILURE_LISTING_REQUEST_VERSION));
+    assert!(
+        !session_ended_over_ssh(fixture.fresh_config("older"), &shell(), TRANSACTION_TIMEOUT)
+            .unwrap()
+    );
+    assert_eq!(fixture.state.take_requested_versions(), [18]);
+}
+
+#[test]
+fn remote_hmux_catalog_propagates_a_refused_or_late_second_request() {
+    for (reply, code) in [
+        (ExitReply::Refused, "hmux_gateway_catalog_refused"),
+        (ExitReply::Late, "hmux_gateway_catalog_response_invalid"),
+    ] {
+        let fixture = GatewayFixture::start(GatewayMode::Lookup {
+            reply,
+            listed: false,
+        });
+        let error = list_sessions_with_standalone_exit_over_ssh(
+            fixture.fresh_config("missing"),
+            Some(&shell()),
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert_eq!(fixture.state.take_requested_versions(), [17, 18]);
+        if reply == ExitReply::Late {
+            assert!(
+                error
+                    .to_string()
+                    .contains("no Hmux frame arrived over SSH before the deadline")
+            );
+        }
+        assert_eq!(error.code(), code, "{error}");
+    }
+}
+
+#[test]
+fn remote_hmux_catalog_checks_a_missing_shell() {
+    for reply in [ExitReply::Unknown, ExitReply::Ended] {
+        let fixture = GatewayFixture::start(GatewayMode::Lookup {
+            reply,
+            listed: false,
+        });
+        let (sessions, ended) = list_sessions_with_standalone_exit_over_ssh(
+            fixture.fresh_config("standalone"),
+            Some(&shell()),
+            TRANSACTION_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(fixture.state.take_requested_versions(), [17, 18]);
+        assert_eq!(ended, reply == ExitReply::Ended);
+        assert!(sessions.is_empty());
+    }
+}
+
+#[test]
+fn remote_hmux_catalog_keeps_a_ready_row_without_a_second_command() {
+    let fixture = GatewayFixture::start(GatewayMode::Lookup {
+        reply: ExitReply::Refused,
+        listed: true,
+    });
+    let result = list_sessions_with_standalone_exit_over_ssh(
+        fixture.fresh_config("ready"),
+        Some(&shell()),
+        TRANSACTION_TIMEOUT,
+    );
+    assert_eq!(fixture.state.take_requested_versions(), [17]);
+    let (sessions, ended) = result.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(!ended);
 }
 
 #[test]

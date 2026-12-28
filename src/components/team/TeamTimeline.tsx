@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -9,12 +9,13 @@ import { teamPictures } from "@/components/team/TeamAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
+import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
-import { askedMessagePlace } from "@/lib/team/askedMessage";
+import { askedMessagePlace, askedMessageRow } from "@/lib/team/askedMessage";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { ConversationKey } from "@/lib/team/teamModel";
-import { noticeKey } from "@/lib/team/teamNotices";
+import type { ConversationKey, TeamNotice } from "@/lib/team/teamModel";
+import { noticeText } from "@/lib/team/teamNotices";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 import { showToast } from "@/lib/toast";
@@ -24,6 +25,8 @@ export const JUMP_MARK_MS = 1800;
 /** How long a page of earlier messages may take before the timeline says it
  * is being read. */
 export const EARLIER_QUIET_MS = 300;
+/** Fewer rows than this may not fill the view. */
+const FEW_ROWS = 10;
 
 /** A line across the timeline with its words at the start: a day, how many
  * replies follow a thread's root, or where the reader's unread messages
@@ -70,6 +73,8 @@ export function TeamTimeline({
 	onOpenThread,
 	onLatestShown,
 	rowsAtEnd = false,
+	messageLineHeight,
+	groupedMessagePadding,
 	extra,
 }: {
 	conversation: ConversationKey;
@@ -81,12 +86,17 @@ export function TeamTimeline({
 	onLatestShown?: (shown: boolean) => void;
 	/** A few messages sit above the box they are answered in. */
 	rowsAtEnd?: boolean;
+	messageLineHeight?: number;
+	/** Extra space above a continuation, measured as part of the virtual row. */
+	groupedMessagePadding?: number;
 	/** Shown only while its message is among the rows, when it names one. */
 	extra?: TimelineExtraRow;
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
 	const { snapshot, actions } = useTeamChannels();
+	const { personalPage } = useWorkspaceSettings();
+	const failureText = useEffectEvent((notice: TeamNotice) => noticeText(notice, personalPage));
 	// The message the person asked to see (`goToMessage`). The timeline that
 	// can bring it takes the request and sees it through: a thread once the
 	// message is among its rows, a conversation once it holds messages. A
@@ -114,14 +124,15 @@ export function TeamTimeline({
 	// Among the rows it is brought on screen once, and marked for a moment.
 	const wanted = going?.conversation === conversation ? going : undefined;
 	const place = wanted && askedMessagePlace(rows, wanted.seq, earlier);
-	const [marked, setMarked] = useState<{ key: string; focus: boolean } | null>(null);
+	const [marked, setMarked] = useState<{ key: string; seq: number; focus: boolean } | null>(null);
+	const wantedRow = wanted && place === "here" ? askedMessageRow(rows, wanted.seq) : undefined;
 	const showRow = useMemo(
-		() => (wanted && place === "here" ? { key: `message:${wanted.seq}`, token: wanted.token } : undefined),
-		[wanted, place],
+		() => (wanted && wantedRow !== undefined ? { key: wantedRow, token: wanted.token } : undefined),
+		[wanted, wantedRow],
 	);
 	useEffect(() => {
 		if (!showRow || !wanted) return;
-		setMarked({ key: showRow.key, focus: !wanted.focusStays });
+		setMarked({ key: showRow.key, seq: wanted.seq, focus: !wanted.focusStays });
 		setGoing(null);
 	}, [showRow, wanted]);
 	// A click on what names a message never does nothing. One before the
@@ -140,7 +151,7 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			if (!current) return;
 			if (outcome.taken && outcome.came) setPagesRead((pages) => pages + 1);
-			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason, outcome.notice.profile)));
+			else end(outcome.taken ? t("team.message.notHere") : failureText(outcome.notice));
 		});
 		return () => {
 			current = false;
@@ -155,17 +166,24 @@ export function TeamTimeline({
 	// lands; one that comes at once shows nothing.
 	const [startShown, setStartShown] = useState<string>();
 	const [readingEarlier, setReadingEarlier] = useState(false);
+	// Where most of what is held is folded, the rows may not fill the view,
+	// and nobody can scroll up to the first. A page that folded whole left
+	// the first row as it was, and is followed too.
+	const shownRows = rows.filter((row) => row.kind === "message");
+	const foldedCount = shownRows.reduce((all, { versions }) => all + (versions?.messages.length ?? 0), 0);
+	const first = startShown ?? (foldedCount > 0 && shownRows.length < FEW_ROWS ? shownRows[0]?.key : undefined);
+	const startOf = first === undefined ? undefined : `${first} ${foldedCount}`;
 	useEffect(() => {
-		if (startShown === undefined || !earlier) return;
+		if (startOf === undefined || !earlier) return;
 		const slow = setTimeout(() => setReadingEarlier(true), EARLIER_QUIET_MS);
 		void actions.showEarlier(conversation).then((outcome) => {
 			clearTimeout(slow);
 			setReadingEarlier(false);
-			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason, outcome.notice.profile)));
+			if (!outcome.taken) showToast(failureText(outcome.notice));
 		});
 		// Away from the start before then: nothing is said of it.
 		return () => clearTimeout(slow);
-	}, [startShown, earlier, actions, conversation]);
+	}, [startOf, earlier, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
@@ -234,6 +252,7 @@ export function TeamTimeline({
 						ref={highlighted && marked.focus ? focusMarked : undefined}
 						tabIndex={-1}
 						data-highlighted={highlighted ? "true" : undefined}
+						style={{ lineHeight: messageLineHeight, paddingTop: row.grouped ? groupedMessagePadding : undefined }}
 						className={
 							highlighted
 								? "rounded-md bg-glass-tint-selected/70 outline-none transition-colors"
@@ -245,6 +264,9 @@ export function TeamTimeline({
 							message={row.message}
 							grouped={row.grouped}
 							thread={row.thread}
+							versions={row.versions}
+							newer={row.newer}
+							asked={highlighted ? marked.seq : undefined}
 							granted={granted}
 							inThread={inThread}
 							onOpenThread={onOpenThread}
@@ -253,7 +275,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked, messageLineHeight, groupedMessagePadding]);
 	// The lines before the first message stand above the list, not in it.
 	// The list keeps the row at its top where it is when rows come before
 	// it, and a day's line stays first when earlier messages of that day
@@ -265,7 +287,9 @@ export function TeamTimeline({
 		if (!extra) return listed;
 		const row = { key: extra.key, content: extra.content };
 		if (extra.beforeSeq === undefined) return [...listed, row];
-		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq) - head;
+		// A message folded under its newer version is in that one's row.
+		const before = askedMessageRow(rows, extra.beforeSeq);
+		const at = rows.findIndex((each) => each.key === before) - head;
 		return at < 0 ? listed : [...listed.slice(0, at), row, ...listed.slice(at)];
 	}, [items, rows, extra, head]);
 	const pictures = useMemo(
@@ -273,7 +297,7 @@ export function TeamTimeline({
 			teamPictures(
 				actions,
 				conversation,
-				rows.flatMap((row) => (row.kind === "message" ? [row.message] : [])),
+				rows.flatMap((row) => (row.kind === "message" ? [...(row.versions?.messages ?? []), row.message] : [])),
 			),
 		[actions, conversation, rows],
 	);

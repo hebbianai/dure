@@ -4,9 +4,9 @@
 //! the other, as the box would. The screen link's tests reach the same boxes
 //! through a screen.
 
+pub(crate) use super::remote_box_fixtures::*;
 use super::*;
 use crate::catalog::HubBox;
-use crate::layout::{LayoutState, SidebarLayout};
 use crate::server::{CatalogSource, HubServices, LocalSessions};
 use crate::terminal_width::TerminalWidths;
 use crate::test_hub::{BOX_ID, PhoneStream, TestHub};
@@ -17,8 +17,6 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 
-pub(crate) const REMOTE_BOX: &str = "gate";
-pub(crate) const SILENT_BOX: &str = "away";
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Longer than a frame takes to cross, shorter than [`PATIENCE`].
@@ -43,124 +41,13 @@ impl RemoteBoxes for OneRemoteBox {
         host: &RemoteHost,
         writable: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         assert!(writable, "the phone asked for a writable attach");
         let stream = (host.id == REMOTE_BOX)
             .then(|| self.gateway.lock().unwrap().take())
             .flatten()
-            .ok_or("no route to the box")?;
+            .ok_or_else(|| "no route to the box".to_string())?;
         Ok(RemoteGateway::over(stream, ()).unwrap())
-    }
-}
-
-/// A host that lists [`REMOTE_BOX`]'s rows and nothing more: it opens no
-/// gateway and takes no paste.
-pub(crate) struct RowsOnly;
-
-impl RemoteBoxes for RowsOnly {
-    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
-        rows_of(&host.id).map(ListedBox::from)
-    }
-
-    fn gateway(
-        &self,
-        _: &RemoteHost,
-        _: bool,
-        _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        Err("no gateway here".to_string())
-    }
-}
-
-/// This box, with no session of its own.
-pub(crate) struct NoSessions;
-
-impl LocalBox for NoSessions {
-    fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {
-        unreachable!("no test opens a session of this box")
-    }
-
-    fn census(&self, _budget: Duration) -> Result<Vec<SessionDescriptor>, String> {
-        Ok(Vec::new())
-    }
-
-    fn process_started_unix_ms(&self, _process_id: u32) -> Option<u64> {
-        None
-    }
-}
-
-/// The account [`OneRemoteBox`] reads [`REMOTE_BOX`]'s rows as.
-pub(crate) fn remote_account() -> HostMachine {
-    HostMachine {
-        user: "dev".to_string(),
-        host_key_fingerprints: vec![dure_hub_protocol::fingerprint::of_der(b"gate's host key")],
-    }
-}
-
-/// What [`REMOTE_BOX`] lists. No other box is reached.
-pub(crate) fn rows_of(host_id: &str) -> Result<Vec<HubCatalogEntry>, String> {
-    if host_id != REMOTE_BOX {
-        return Err("no route to the box".to_string());
-    }
-    Ok(vec![row("seated"), row("unseated")])
-}
-
-fn row(session_id: &str) -> HubCatalogEntry {
-    serde_json::from_value(serde_json::json!({
-        "session_id": session_id,
-        "session_name": null,
-        "workspace_id": "workspace",
-        "session_class": "standalone",
-        "lifecycle": "ready",
-        "provider_id": "shell",
-        "runner_principal": "user",
-        "runner_instance": "runner",
-        "channel_epoch": "1",
-        "host_instance_id": "host",
-        "terminal_epoch": "terminal",
-        "capabilities": [],
-        "box_id": REMOTE_BOX,
-        "box_label": "Gate",
-    }))
-    .unwrap()
-}
-
-fn remote_host(id: &str, name: &str) -> RemoteHost {
-    RemoteHost {
-        id: id.into(),
-        name: name.into(),
-        ssh: None,
-    }
-}
-
-/// The sessions a phone lists when `remotes` reaches the two remote boxes.
-pub(crate) fn sessions_reaching(remotes: Arc<dyn RemoteBoxes>) -> LocalSessions {
-    let seat = serde_json::json!({
-        "desktop": "Workspace", "project": "dure", "title": "Seated", "order": 0,
-    });
-    let layout = Arc::new(LayoutState::default());
-    layout.set(SidebarLayout {
-        placements: [("seated".to_string(), serde_json::from_value(seat).unwrap())].into(),
-        desktop_order: vec!["Workspace".into()],
-        remote_hosts: vec![
-            remote_host(REMOTE_BOX, "Gate"),
-            remote_host(SILENT_BOX, "Away"),
-        ],
-        ..Default::default()
-    });
-    LocalSessions {
-        box_id: BOX_ID.into(),
-        box_label: "Laptop".into(),
-        chats: Arc::clone(&layout) as Arc<dyn ChatAgents>,
-        layout,
-        local: Arc::new(NoSessions),
-        remotes,
-        unplaced: Arc::new(NoUnplacedAgents),
-        rows: None,
-        live_states: false,
-        recovery: Arc::new(crate::host::NoAgentRecovery),
-        reads: None,
-        questions: Default::default(),
     }
 }
 
@@ -195,6 +82,7 @@ pub(crate) fn attach(
         .observing_terminal_widths(widths)
     });
     let phone = hub.ask(HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: REMOTE_BOX.into(),
     });
@@ -245,7 +133,9 @@ fn a_remote_box_lists_its_rows_where_the_layout_seats_them() {
     // read names none (#2247).
     assert_eq!(
         catalog.boxes,
-        [HubBox::checked(REMOTE_BOX.into(), remote_account()).unwrap()]
+        [HubBox::checked(REMOTE_BOX.into(), remote_account())
+            .unwrap()
+            .with_label("Gate")]
     );
 }
 
@@ -268,7 +158,7 @@ fn a_server_without_rows_is_named_by_the_account_the_app_proved() {
     assert_eq!(
         sessions.catalog().boxes,
         [
-            named(REMOTE_BOX, remote_account()),
+            named(REMOTE_BOX, remote_account()).with_label("Gate"),
             named(SILENT_BOX, proved()),
             named("chats-alone", proved()),
         ]
@@ -343,8 +233,13 @@ fn a_removed_phones_terminal_ends_at_once_and_no_other() {
             _: &RemoteHost,
             _: bool,
             _: &crate::permission::PhonePermission,
-        ) -> Result<RemoteGateway, String> {
-            let stream = self.0.lock().unwrap().pop().ok_or("no more")?;
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
+            let stream = self
+                .0
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "no more".to_string())?;
             Ok(RemoteGateway::over(stream, ()).unwrap())
         }
     }
@@ -360,6 +255,7 @@ fn a_removed_phones_terminal_ends_at_once_and_no_other() {
     assert_eq!(read_exactly(&mut of_first, typed.len()), typed);
     let other = hub.registry().register("another phone".into()).unwrap();
     let attach = HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: REMOTE_BOX.into(),
     };
@@ -396,7 +292,7 @@ fn a_terminal_that_opens_after_its_phone_was_removed_is_closed() {
             _: &RemoteHost,
             _: bool,
             asked: &crate::permission::PhonePermission,
-        ) -> Result<RemoteGateway, String> {
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
             assert!(asked.holds());
             self.began.send(()).unwrap();
             self.goes_on.lock().unwrap().recv().unwrap();
@@ -483,8 +379,13 @@ impl RemoteBoxes for Opens {
         _: &RemoteHost,
         _: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        let link = self.0.lock().unwrap().take().ok_or("no more")?;
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+        let link = self
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| "no more".to_string())?;
         Ok(link.gateway())
     }
 }
@@ -545,6 +446,7 @@ fn a_session_here_gets_nothing_more_from_a_removed_phone() {
         ..services
     });
     let mut phone = hub.ask(HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: BOX_ID.into(),
     });
@@ -592,6 +494,7 @@ fn a_removed_phones_terminal_here_is_ended_by_the_hub() {
         ..services
     });
     let _phone = hub.ask(HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: BOX_ID.into(),
     });
@@ -605,4 +508,176 @@ fn a_removed_phones_terminal_here_is_ended_by_the_hub() {
     wait("it never began", &|| began.exists());
     hub.remove_phone_now();
     wait("it goes on", &|| hub.connections().len() == 0);
+}
+
+// Send the actual new greeting through the relay, independently of the hub's decoder.
+pub(crate) fn ask_outcome(hub: &TestHub, box_id: &str) -> PhoneStream {
+    use dure_hub_protocol::{frame as wire, hello};
+    let greeting = wire::encode(
+        &serde_json::json!({
+            "hub_hello_version": hello::HUB_HELLO_VERSION, "token": hub.token(),
+            "request": {"kind":"attach", "writable":true, "box_id":box_id, "attach_outcome":true}
+        }),
+        wire::MAX_HELLO_BYTES,
+    )
+    .unwrap();
+    let mut phone = hub.send(&greeting);
+    let ack: serde_json::Value = wire::read(&mut phone, wire::MAX_HELLO_BYTES).unwrap();
+    assert_eq!(ack["attach_outcome"], true);
+    phone
+}
+
+pub(crate) fn failed(mut phone: PhoneStream, code: &str) {
+    let expected = frame(format!(r#"{{"kind":"failed","code":"{code}"}}"#).as_bytes());
+    assert_eq!(read_exactly(&mut phone, expected.len()), expected);
+    assert_ended(&mut phone);
+}
+
+#[test]
+fn attach_outcome_precedes_the_exact_terminal_bytes_only_when_requested() {
+    let (sessions, mut far) = two_remote_boxes();
+    let hub = TestHub::start(|services| HubServices {
+        source: Arc::new(sessions),
+        ..services
+    });
+    let mut phone = ask_outcome(&hub, REMOTE_BOX);
+    let opened = frame(br#"{"kind":"opened"}"#);
+    assert_eq!(read_exactly(&mut phone, opened.len()), opened);
+    let data = frame(br#"{"kind":"failed","code":"verify"}"#);
+    far.write_all(&data).unwrap();
+    assert_eq!(read_exactly(&mut phone, data.len()), data);
+    drop(far);
+    assert_ended(&mut phone);
+    assert_ended(&mut ask_outcome(&hub, "unknown"));
+}
+
+#[test]
+fn attach_outcome_is_silent_after_the_phone_loses_permission() {
+    let (began, started) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let hub = TestHub::start(|mut services| {
+        services.gateway = services.gateway.map(|gateway| {
+            gateway.verified_by(Arc::new(move || {
+                began.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+                Err("private path".into())
+            }))
+        });
+        services
+    });
+    let mut phone = ask_outcome(&hub, BOX_ID);
+    started.recv_timeout(PATIENCE).unwrap();
+    hub.connections().let_go_of_all();
+    resume.send(()).unwrap();
+    assert_ended(&mut phone);
+    hub.connections().permit_nothing(true);
+    assert_ended(&mut ask_outcome(&hub, BOX_ID));
+    hub.remove_phone_now();
+    let request = HubRequest::Attach {
+        writable: true,
+        box_id: BOX_ID.into(),
+        attach_outcome: true,
+    };
+    let hello = dure_hub_protocol::hello::encode_phone_hello_for(hub.token(), request).unwrap();
+    assert_ended(&mut hub.send(&hello));
+}
+
+#[test]
+fn attach_outcome_for_wrong_program_is_absent_for_an_older_phone() {
+    let hub = TestHub::start(|mut services| {
+        services.gateway = services
+            .gateway
+            .map(|gateway| gateway.verified_by(Arc::new(|| Err("private path".into()))));
+        services
+    });
+    use dure_hub_protocol::hello;
+    let greeting = hello::encode_hello_for(
+        hub.token(),
+        HubRequest::Attach {
+            attach_outcome: false,
+            writable: true,
+            box_id: BOX_ID.into(),
+        },
+    )
+    .unwrap();
+    let mut phone = hub.send(&greeting);
+    let ack = hello::encode_ack(hub.phone_id(), "test phone").unwrap();
+    assert_eq!(read_exactly(&mut phone, ack.len()), ack);
+    assert_ended(&mut phone);
+    failed(ask_outcome(&hub, BOX_ID), "verify");
+}
+
+fn local_failure(script: Option<&str>, code: &str) {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("gateway");
+    if let Some(script) = script {
+        program_of(&program, script);
+    }
+    let hub = TestHub::start(|services| HubServices {
+        gateway: Some(crate::server::GatewayProcess::new(
+            BOX_ID.into(),
+            program,
+            folder.path().into(),
+        )),
+        ..services
+    });
+    failed(ask_outcome(&hub, BOX_ID), code);
+}
+
+#[test]
+fn attach_outcome_for_a_missing_program() {
+    local_failure(None, "capabilities");
+}
+
+#[test]
+fn attach_outcome_for_a_silent_program() {
+    local_failure(Some("exec sleep 30"), "capabilities");
+}
+
+#[test]
+fn attach_outcome_when_the_gateway_cannot_start_after_the_probe() {
+    local_failure(Some(r#"chmod -x "$0""#), "start");
+}
+
+#[test]
+fn attach_outcome_carries_only_the_closed_server_reasons() {
+    use crate::own_boxes::Unreached::*;
+    struct CannotReach(crate::own_boxes::Unreached);
+    impl RemoteBoxes for CannotReach {
+        fn catalog(&self, _: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+            unreachable!()
+        }
+        fn gateway(
+            &self,
+            _: &RemoteHost,
+            _: bool,
+            _: &crate::permission::PhonePermission,
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
+            Err(self.0.into())
+        }
+    }
+    for (why, code) in [
+        (Unreachable, "unreachable"),
+        (LoginRefused, "login_refused"),
+        (OtherHostKey, "other_host_key"),
+        (NotTold, "not_told"),
+        (Password, "password"),
+        (RsaHostKey, "rsa_host_key"),
+        (RsaLogin, "rsa_login"),
+        (NoKeyFile, "no_key_file"),
+        (KeyLocked, "key_locked"),
+        (KeyUnusable, "key_unusable"),
+        (Untrusted, "untrusted"),
+        (Revoked, "revoked"),
+        (Route, "route"),
+        (Failed("private details"), "other_host"),
+    ] {
+        let sessions = sessions_reaching(Arc::new(CannotReach(why)));
+        let hub = TestHub::start(|services| HubServices {
+            source: Arc::new(sessions),
+            ..services
+        });
+        failed(ask_outcome(&hub, REMOTE_BOX), code);
+    }
 }

@@ -10,16 +10,16 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Titled } from "@/components/ui/tooltip";
-import {
-	AccountMenuLabel,
-	type AccountMenuLimit,
-	accountMenuLimitDescription,
-} from "@/components/usage/AccountMenuLabel";
+import { AccountMenuLabel } from "@/components/usage/AccountMenuLabel";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { providerSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import {
+	type AccountMenuLimit,
+	accountMenuLimitDescription,
+} from "@/lib/usage/accountMenuLimit";
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
@@ -107,7 +107,7 @@ export function UsageAccountMenu({
 		{
 			id: undefined,
 			dir: undefined,
-			name: t("common.default"),
+			name: t("agents.account.defaultCli"),
 			account: undefined,
 		},
 		...accounts
@@ -123,9 +123,9 @@ export function UsageAccountMenu({
 	const terminal = useSignInDialog();
 	if (profiles.length === 1) {
 		return (
-			<div className="flex h-7 min-w-0 items-center px-2 text-xs">
+			<div className="flex min-h-7 min-w-0 items-center px-2 text-xs">
 				<Titled title={activeLabel}>
-					<span className="truncate">{activeLabel}</span>
+					<span className="whitespace-normal [overflow-wrap:anywhere]">{activeLabel}</span>
 				</Titled>
 			</div>
 		);
@@ -139,10 +139,10 @@ export function UsageAccountMenu({
 						variant="ghost"
 						size="sm"
 						aria-label={t("usage.account.switch", { provider: title })}
-						className="w-full min-w-0 justify-between gap-2 px-2 font-normal transition-colors"
+						className="h-auto min-h-7 w-full min-w-0 justify-between gap-2 px-2 font-normal transition-colors"
 					>
 						<Titled title={activeLabel}>
-							<span className="min-w-0 truncate">{activeLabel}</span>
+							<span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{activeLabel}</span>
 						</Titled>
 						<ChevronDown
 							aria-hidden="true"
@@ -157,6 +157,7 @@ export function UsageAccountMenu({
 					collisionBoundary={menuBoundary ?? undefined}
 					className={cn(
 						OPAQUE_SURFACE_CLASS,
+						"[&_[data-slot=account-menu-label]]:whitespace-normal [&_[data-slot=account-menu-label]]:[overflow-wrap:anywhere]",
 						"w-(--radix-dropdown-menu-trigger-width) max-w-(--radix-dropdown-menu-content-available-width)",
 					)}
 				>

@@ -25,8 +25,80 @@ pub struct AccountUsageSnapshot<R> {
     /// login, after a check it could not make until then, and how it went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewal: Option<LoginRenewal>,
+    /// When the check first saw this login signed out since its last
+    /// successful reading, and the last signed-out fact it saw. Cleared on a
+    /// successful reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<SnapshotSignedOut>,
     #[serde(flatten)]
     pub reading: R,
+}
+
+/// The last signed-out fact Dure observed for a login. Facts only — never a
+/// guess about why the sign-in ended.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignedOutObservation {
+    /// The provider refused the sign-in (HTTP 401 or agent auth failure).
+    LoginRefused,
+    /// The provider reported the sign-in expired.
+    LoginExpired,
+    /// The provider's own status check reported the account is not signed in.
+    NotSignedIn,
+    /// No stored sign-in was found for this account.
+    NoStoredLogin,
+    /// An observation a newer app recorded.
+    #[serde(other)]
+    Other,
+}
+
+impl SignedOutObservation {
+    /// Maps a usage check error code to the signed-out fact it proves, if any.
+    /// `claude_usage_login_expired` is intentionally excluded: Claude's access
+    /// token expires routinely until Claude Code renews it.
+    pub fn from_check_error(code: &str) -> Option<Self> {
+        match code {
+            "claude_usage_login_rejected" => Some(Self::LoginRefused),
+            "codex_usage_login_expired" => Some(Self::LoginExpired),
+            "grok_usage_not_signed_in" => Some(Self::NotSignedIn),
+            "claude_usage_not_signed_in"
+            | "codex_usage_not_signed_in"
+            | "antigravity_usage_not_signed_in" => Some(Self::NoStoredLogin),
+            _ => None,
+        }
+    }
+
+    /// Precedence when combining multiple observations of one signed-out
+    /// stretch: an active refusal or expiry outranks a later missing-login
+    /// poll after the provider cleared its credential store.
+    fn priority(self) -> u8 {
+        match self {
+            Self::LoginRefused => 4,
+            Self::LoginExpired => 3,
+            Self::NotSignedIn => 2,
+            Self::NoStoredLogin => 1,
+            Self::Other => 0,
+        }
+    }
+
+    /// Keeps whichever observation says more directly what Dure saw.
+    pub fn prefer(self, other: Self) -> Self {
+        if other.priority() >= self.priority() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// When an unbroken signed-out stretch started in the periodic usage check,
+/// and the most informative signed-out fact observed during it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotSignedOut {
+    /// Epoch seconds when the stretch was first observed.
+    pub since: u64,
+    pub last_seen: SignedOutObservation,
 }
 
 /// How one renewal of an account's login went.
@@ -166,4 +238,23 @@ pub struct AntigravityUsageBucket {
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityUsageReading {
     pub buckets: Vec<AntigravityUsageBucket>,
+}
+
+/// What Grok Build's check read: the use of the plan of the person's own
+/// login, and whose plan it is.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrokUsageReading {
+    /// The login's email, when the program named it in the same check.
+    pub email: Option<String>,
+    /// The plan's name, as the program shows it.
+    pub plan: Option<String>,
+    /// How often the plan's allowance starts over, such as `weekly`.
+    pub period: Option<String>,
+    /// Always present in a successful reading.
+    pub used_percent: Option<f64>,
+    /// Epoch seconds; `None` when the program reports no reset.
+    pub resets_at: Option<u64>,
+    /// The account goes on past its plan without a limit, paid by use.
+    pub unlimited_past_plan: bool,
 }

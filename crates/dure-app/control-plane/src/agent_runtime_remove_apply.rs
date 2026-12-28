@@ -1,14 +1,19 @@
 use dure_app::{
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1,
     AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeTransitionStore as _,
-    SessionCheckoutIdentityV1, SessionCheckoutOwnerV1, WorkflowSessionGenerationV1,
+    AgentSpawnParentClientV1, SessionCheckoutIdentityV1, SessionCheckoutOwnerV1,
+    WorkflowSessionGenerationV1,
 };
 use dure_session_runtime::CheckoutSessionRuntime;
 use serde_json::{Value, json};
 
 use crate::agent_runtime_stop_boundary::source_retained;
+use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::{BackendDispatchError, ServiceState, agent_runtime_close_apply, now_ms};
-use agent_runtime_close_apply::{AgentRuntimeStopBodyV1, CloseDriveOutcome, store_error};
+use agent_runtime_close_apply::{
+    AgentRuntimeStopBodyV1, CloseDriveOutcome, resolve_stop_requester, store_error,
+    validate_stop_caller,
+};
 
 /// The Agent is there, but a removal already owns it.
 pub(super) const NOT_REMOVABLE: &str = "agent_runtime_not_removable";
@@ -19,7 +24,17 @@ pub(super) async fn apply(
     attempt_id: &str,
     body: AgentRuntimeStopBodyV1,
 ) -> Result<Value, BackendDispatchError> {
-    apply_from(state, attempt_id, body, None).await
+    apply_by(state, attempt_id, body, None, None).await
+}
+
+pub(super) async fn apply_by(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeStopBodyV1,
+    caller: Option<CallerAgentClaimV1>,
+    caller_client: Option<AgentSpawnParentClientV1>,
+) -> Result<Value, BackendDispatchError> {
+    apply_with(state, attempt_id, body, None, caller, caller_client).await
 }
 
 /// [`apply`], where `requested_by` names the paired phone that asked. The
@@ -32,7 +47,20 @@ pub(super) async fn apply_from(
     body: AgentRuntimeStopBodyV1,
     requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
 ) -> Result<Value, BackendDispatchError> {
-    if body.schema_version != 1 {
+    apply_with(state, attempt_id, body, requested_by, None, None).await
+}
+
+async fn apply_with(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeStopBodyV1,
+    requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
+    caller: Option<CallerAgentClaimV1>,
+    caller_client: Option<AgentSpawnParentClientV1>,
+) -> Result<Value, BackendDispatchError> {
+    if body.schema_version != 1
+        || validate_stop_caller(caller.as_ref(), caller_client.as_ref()).is_err()
+    {
         return Err(BackendDispatchError::terminal(
             "agent_runtime_remove_request_invalid",
         ));
@@ -41,6 +69,7 @@ pub(super) async fn apply_from(
     if let Some(requested_by) = requested_by {
         admit_phone(state, &body.agent_id, requested_by).await?;
     }
+    let stopped_by = resolve_stop_requester(state, caller.as_ref(), caller_client.as_ref()).await;
     let intent = agent_runtime_close_apply::prepare_close_intent(state, attempt_id, &body).await?;
     let plan = match state
         .store
@@ -53,7 +82,7 @@ pub(super) async fn apply_from(
     };
     let close = state
         .store
-        .admit_agent_runtime_removal_from(&intent, &plan, requested_by)
+        .admit_agent_runtime_removal_from_by(&intent, &plan, requested_by, stopped_by.as_ref())
         .await
         .map_err(store_error)?;
     state.agent_runtime_recovery_wake.notify_one();
@@ -152,6 +181,7 @@ pub(super) async fn finish_locked(
     else {
         return Ok(());
     };
+    state.rehost_watches.forget(&close.intent.source.agent_id);
     if removal.completed_at_ms.is_some() {
         return Ok(());
     }

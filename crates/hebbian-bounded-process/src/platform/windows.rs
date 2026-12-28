@@ -10,6 +10,7 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, IntoRawHa
 use std::os::windows::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, GENERIC_READ, GENERIC_WRITE, HANDLE,
     HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -30,13 +31,18 @@ use windows_sys::Win32::System::Threading::{
 mod executable;
 
 const JOB_TERMINATION_EXIT_CODE: u32 = 1;
+const JOB_RETIREMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) fn spawn(
     specification: &CommandSpec,
 ) -> Result<impl SupervisedProcess + Send, CommandFailure> {
     let job = WindowsJob::create(None).map_err(|_| CommandFailure::Spawn)?;
     let spawned = spawn_suspended(specification)?;
-    complete_handoff(OwnedWindowsProcess::new(spawned, job))
+    complete_handoff(OwnedWindowsProcess::new(
+        spawned,
+        job,
+        specification.may_leave_a_service(),
+    ))
 }
 
 trait SuspendedLaunch {
@@ -215,19 +221,21 @@ struct OwnedWindowsProcess {
     stdout: Option<File>,
     stderr: Option<File>,
     job: WindowsJob,
+    leaves_a_service: bool,
     assigned: bool,
     status: Option<ExitStatus>,
     finished: bool,
 }
 
 impl OwnedWindowsProcess {
-    fn new(spawned: SpawnedProcess, job: WindowsJob) -> Self {
+    fn new(spawned: SpawnedProcess, job: WindowsJob, leaves_a_service: bool) -> Self {
         Self {
             process: spawned.process,
             primary_thread: Some(spawned.primary_thread),
             stdout: Some(spawned.stdout),
             stderr: spawned.stderr,
             job,
+            leaves_a_service,
             assigned: false,
             status: None,
             finished: false,
@@ -250,12 +258,20 @@ impl OwnedWindowsProcess {
         Ok(())
     }
 
+    /// Ends every process of the command. Windows says yes before they are gone,
+    /// and until then they keep their files open, so this gives them a moment.
+    fn end_job(&self) -> io::Result<()> {
+        self.job.terminate(JOB_TERMINATION_EXIT_CODE)?;
+        let _ = self.job.wait_empty(JOB_RETIREMENT_TIMEOUT);
+        Ok(())
+    }
+
     fn terminate(&mut self) -> io::Result<()> {
         if self.finished {
             return Ok(());
         }
         let result = if self.assigned {
-            self.job.terminate(JOB_TERMINATION_EXIT_CODE)
+            self.end_job()
         } else if unsafe { TerminateProcess(self.process.raw(), JOB_TERMINATION_EXIT_CODE) } == 0 {
             Err(io::Error::last_os_error())
         } else {
@@ -370,9 +386,12 @@ impl SupervisedProcess for OwnedWindowsProcess {
     }
 
     fn finish(&mut self) -> Result<ExitStatus, CommandFailure> {
-        self.job
-            .terminate(JOB_TERMINATION_EXIT_CODE)
-            .map_err(|_| CommandFailure::Cleanup)?;
+        if self.leaves_a_service {
+            self.job.release()
+        } else {
+            self.end_job()
+        }
+        .map_err(|_| CommandFailure::Cleanup)?;
         self.finished = true;
         self.status.ok_or(CommandFailure::ProcessWait)
     }

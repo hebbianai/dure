@@ -1,6 +1,7 @@
 import { RotateCw, Undo2 } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { useAgentRestart } from "@/components/agents/useAgentUpdate";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { sayRestartAsked } from "@/lib/agents/agentRestartToast";
 import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
@@ -23,19 +24,22 @@ export function AgentRestartItem({
 	Item,
 }: {
 	agent: Agent;
-	Item: ComponentType<{ onSelect: () => void; children: ReactNode }>;
+	Item: ComponentType<{ onSelect: () => void; disabled?: boolean; children: ReactNode }>;
 }) {
 	const { restart, cancel } = useAgentRestart(agent);
-	if (cancel) {
+	const finish = useFinishAgentRestart(agent);
+	if (cancel && !finish) {
 		return (
 			<Item onSelect={cancel}>
 				<Undo2 /> {t("agents.restart.cancel")}
 			</Item>
 		);
 	}
-	return restart ? (
-		<Item onSelect={() => restartAgent(restart)}>
-			<RotateCw /> {t("agents.restart.action")}
+	if (finish && !finish.action) return null;
+	const onSelect = finish?.finish ?? (restart && (() => restartAgent(restart)));
+	return onSelect ? (
+		<Item onSelect={onSelect} disabled={finish?.busy}>
+			<RotateCw /> {finish?.action ?? t("agents.restart.action")}
 		</Item>
 	) : null;
 }

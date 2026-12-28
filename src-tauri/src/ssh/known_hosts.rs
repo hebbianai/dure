@@ -4,7 +4,6 @@
 
 use super::refusal::{record, HostRefusal, Reason};
 use hmux_ssh_transport::{KnownHost, Untrusted};
-#[cfg(not(windows))]
 use hmux_ssh_transport::{SavedAlias, SshEndpoint};
 
 pub(crate) use hmux_ssh_transport::types_of;
@@ -12,17 +11,16 @@ pub(crate) use hmux_ssh_transport::types_of;
 /// The pins for a Host saved as `user` at `endpoint` with what it `reached`
 /// through its SSH config alias, which logs in with `auth`.
 /// They are looked up as OpenSSH looks them up for it, through that alias when
-/// it has one. Only remote Hmux asks, which the Windows build does not have.
-#[cfg(not(windows))]
+/// it has one.
 pub(crate) fn host_fingerprints(
     endpoint: &SshEndpoint,
     user: &str,
     auth: &str,
     ssh_config_alias: Option<&str>,
     reached: SavedAlias<'_>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, super::route::ConfigError> {
     let saved = super::route::saved_host(endpoint, user, reached, Some(auth));
-    super::route::Local::of_user().host_fingerprints(saved, ssh_config_alias)
+    super::route::Local::of_user().pins_for_config(saved, ssh_config_alias)
 }
 
 /// Why no key is trusted for `known_host`, with the way to trust one, as

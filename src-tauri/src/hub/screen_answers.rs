@@ -13,10 +13,10 @@ use dure_phone_hub::host::{ListedBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::screen_link::screen::Answers;
 use dure_phone_hub::screen_link::server_messages::{self, ServerMessages};
+use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::{chats, folder_questions, key_asks, remote_boxes, wire};
 use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use dure_phone_hub::terminal_width::Snapshot;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +54,7 @@ impl Answers for ScreenAnswers {
             wire::CHAT_WATCH,
             wire::SERVER_MESSAGES,
             wire::SERVER_MESSAGES_WATCH,
+            wire::SERVER_MESSAGES_READS,
             wire::SSH_KEY_ANSWER,
             wire::FOLDER_ANSWER,
         ]
@@ -61,7 +62,7 @@ impl Answers for ScreenAnswers {
         .into()
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         match serves {
             wire::REMOTE_ATTACH => {
                 remote_boxes::answer_attach(stream, |host_id, writable, within, permission| {
@@ -115,13 +116,14 @@ impl Answers for ScreenAnswers {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use dure_phone_hub::agent_chat::{BackendFailure, ChatChanges};
     use dure_phone_hub::layout::SidebarLayout;
     use serde_json::{json, Value};
     use std::net::TcpListener;
+    use std::os::unix::net::UnixStream;
     use std::process::Command;
     use std::time::Instant;
 
@@ -310,8 +312,6 @@ mod tests {
         // Sooner, it was refused before it was asked.
         assert!((within..within * 8).contains(&took), "{took:?}: {listed:?}");
 
-        // A terminal that the hub no longer asks for, as its phone was removed, is
-        // given up at once.
         use dure_hub_protocol::frame;
         use std::io::Write as _;
         let question = wire::RemoteAttachRequest {
@@ -319,10 +319,31 @@ mod tests {
             writable: true,
             within_ms: 12_000,
         };
+        // The server is trusted, but neither credential can be read. No
+        // connection is needed and no part of the target may cross the link.
+        let question = frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap();
+        let original = screen.layout.get();
+        for (auth, code) in [("password", "password"), ("key", "no_key_file")] {
+            let mut changed = original.clone();
+            let ssh = changed.remote_hosts[0].ssh.as_mut().unwrap();
+            ssh.auth = auth.into();
+            ssh.key_path = None;
+            screen.layout.set(changed);
+            let (mut backend, app) = UnixStream::pair().unwrap();
+            backend.write_all(&question).unwrap();
+            screen.answer(wire::REMOTE_ATTACH, app);
+            let bytes = frame::read_bytes(&mut backend, wire::MAX_REQUEST_BYTES).unwrap();
+            assert_eq!(
+                bytes,
+                format!(r#"{{"type":"refused","detail":"","code":"{code}"}}"#).as_bytes()
+            );
+        }
+        screen.layout.set(original);
+
+        // A terminal that the hub no longer asks for, as its phone was removed, is
+        // given up at once.
         let (mut hub_end, screen_end) = UnixStream::pair().unwrap();
-        hub_end
-            .write_all(&frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap())
-            .unwrap();
+        hub_end.write_all(&question).unwrap();
         let asked = Instant::now();
         std::thread::scope(|scope| {
             let answers = scope.spawn(|| screen.answer(wire::REMOTE_ATTACH, screen_end));

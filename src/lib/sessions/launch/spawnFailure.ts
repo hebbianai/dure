@@ -11,6 +11,7 @@
  * standing in the person's way.
  */
 
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import type { SpawnReceipt } from "@/lib/ipc/spawn";
 import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 
@@ -25,6 +26,6 @@ export function spawnFailureMessage(receipt: SpawnReceipt): string {
 				: latest,
 		undefined,
 	);
-	const message = failed?.error?.message;
-	return hostToolsSentence(message) ?? message ?? receipt.state;
+	const message = failed?.error?.message ?? receipt.state;
+	return hostToolsSentence(message) ?? serverSignInNeeded(message) ?? message;
 }

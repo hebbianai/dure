@@ -18,7 +18,7 @@ pub(crate) use one_machine::OneMachine;
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
-    declared_form, operation_body_capability, window_may_send, WindowRefusal,
+    declared_form, operation_body_capability, schedule_progress, window_may_send, WindowRefusal,
 };
 pub(crate) use proven_servers::ProvenServer;
 
@@ -40,7 +40,7 @@ pub use dure_backend_client::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{broadcast, Mutex, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
 /// Removes the temporary SSH folders earlier runs left, of backend connections
@@ -62,6 +62,8 @@ const SUBSCRIBE_CAPABILITY: &str = "agent_conversation.subscribe.v7";
 
 const MAX_QUEUE_COUNT: usize = 32;
 const MAX_QUEUE_KIB: usize = 2 * 1024;
+/// Removals of backends a waiting request may fall behind on.
+const MAX_REMOVED_NOTICES: usize = 16;
 
 struct CachedConnection {
     selected: SelectedProfile,
@@ -97,6 +99,8 @@ pub struct DureBackendTransportState {
     queue_bytes: Arc<Semaphore>,
     connections: StdMutex<BTreeMap<(String, Line), ConnectionCell>>,
     subscriptions: Arc<subscription::ActiveSubscriptions>,
+    /// The profiles of each backend that a removal has just stopped.
+    removed: broadcast::Sender<Arc<[String]>>,
     proven: proven_servers::ProvenServers,
     config: RuntimeConfig,
     recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle,
@@ -109,6 +113,7 @@ impl Default for DureBackendTransportState {
             queue_bytes: Arc::new(Semaphore::new(MAX_QUEUE_KIB)),
             connections: StdMutex::new(BTreeMap::new()),
             subscriptions: Arc::new(subscription::ActiveSubscriptions::default()),
+            removed: broadcast::channel(MAX_REMOVED_NOTICES).0,
             proven: proven_servers::ProvenServers::default(),
             config: RuntimeConfig::default(),
             recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::disabled(),
@@ -184,13 +189,13 @@ impl<'a> SupportedOperation<'a> {
         selected: &SelectedProfile,
         body: &Value,
     ) -> Result<Vec<&'static str>, DureBackendTransportError> {
-        let mut required = required_capabilities(
-            selected,
-            declared_form(self.capability, &selected.profile.expected.capabilities),
-        )?;
-        // Account choice extends the start operation. The backend checks both.
-        if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
-            let choice = launch_account_capability(body);
+        let declared = &selected.profile.expected.capabilities;
+        let mut required =
+            required_capabilities(selected, declared_form(self.capability, declared))?;
+        if let Some(progress) = schedule_progress(self.name, declared) {
+            required.push(progress);
+        }
+        if let Some(choice) = launch_choice_capability(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);
         }
@@ -211,6 +216,17 @@ impl<'a> SupportedOperation<'a> {
             input_origin: None,
             wanted: None,
         })
+    }
+}
+
+/// Waits until the backend of `profile_id` is one that a removal has stopped.
+async fn backend_removed(notices: &mut broadcast::Receiver<Arc<[String]>>, profile_id: &str) {
+    loop {
+        match notices.recv().await {
+            Ok(removed) if removed.iter().any(|removed| removed == profile_id) => return,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+        }
     }
 }
 
@@ -248,17 +264,37 @@ impl DureBackendTransportState {
     /// copy without the key refuses.
     pub(crate) async fn end_links_of_withdrawn_profiles(&self, profile_ids: &[String]) {
         subscription::connect_again_without_withdrawn_keys(&self.subscriptions, profile_ids);
-        let cells = {
-            let mut connections = self
-                .connections
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            profile_ids
-                .iter()
-                .flat_map(|profile_id| Line::ALL.map(|line| (profile_id.clone(), line)))
-                .filter_map(|kept| connections.remove(&kept))
-                .collect::<Vec<_>>()
-        };
+        for cell in self.take_connection_cells(profile_ids) {
+            retire_connection(&mut *cell.lock().await).await;
+        }
+    }
+
+    fn take_connection_cells(&self, profile_ids: &[String]) -> Vec<ConnectionCell> {
+        let mut connections = self
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        profile_ids
+            .iter()
+            .flat_map(|profile_id| Line::ALL.map(|line| (profile_id.clone(), line)))
+            .filter_map(|kept| connections.remove(&kept))
+            .collect()
+    }
+
+    /// Ends this app's own links to the backend of `profile_id`, which a
+    /// removal has just stopped (#2245). What serves them on the server runs
+    /// from the release that the removal deletes next, and an older one ends
+    /// only with its link. Nothing there answers any more, so a request still
+    /// waiting on one ends too. The other profiles under `root` that reach the
+    /// same account go with it, as the removal takes them all.
+    pub(crate) async fn end_links_of_removed_backend(&self, root: &Path, profile_id: &str) {
+        let profile_ids: Arc<[String]> = profiles_of_same_account(root, profile_id).into();
+        // Taken before the notice: a request that has one of these heard it, and
+        // a later one connects anew, to a backend that no longer answers.
+        let cells = self.take_connection_cells(&profile_ids);
+        // No receiver: no request waits.
+        let _ = self.removed.send(Arc::clone(&profile_ids));
+        subscription::connect_again_without_withdrawn_keys(&self.subscriptions, &profile_ids);
         for cell in cells {
             retire_connection(&mut *cell.lock().await).await;
         }
@@ -389,6 +425,35 @@ impl DureBackendTransportState {
             .await
     }
 
+    /// Waits while this computer's backend starts, unless `route` leads to a
+    /// server, which doesn't depend on it (#4418).
+    async fn join_start(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+    ) -> Result<(), DureBackendTransportError> {
+        if dure_backend_client::names_server(root, &self.config, route.profile_id()) {
+            return Ok(());
+        }
+        self.recovery
+            .wait_for_startup()
+            .await
+            .map_err(coordinator_error)
+    }
+
+    /// The exact backend `route` leads to now. A backend that still starts may
+    /// come up as another one, after an update for example, so what is asked
+    /// for during the start is answered with the one that started.
+    async fn assert_route(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+    ) -> Result<DureBackendRouteAuthorityV1, DureBackendTransportError> {
+        self.join_start(root, route).await?;
+        let selected = route_authority::select(root, &self.config, route)?;
+        Ok(route_authority::authority_for(&selected))
+    }
+
     async fn request_while(
         &self,
         root: &Path,
@@ -411,10 +476,7 @@ impl DureBackendTransportState {
                 "the backend request body is invalid",
             ));
         }
-        self.recovery
-            .wait_for_startup()
-            .await
-            .map_err(coordinator_error)?;
+        self.join_start(root, route).await?;
         let mut selected = route_authority::select(root, &self.config, route)?;
         // A single-use submission retains its identity across local recovery.
         let alone_id = served_alone(operation.name).then(request_id).transpose()?;
@@ -493,6 +555,8 @@ impl DureBackendTransportState {
         self.prune_connection_cells(&selected.catalog_profile_ids)?;
         self.proven
             .keep_only(selected, &selected.catalog_profile_ids);
+        // Before it has a connection that a removal may end.
+        let mut removed = self.removed.subscribe();
         let connection = self.connection_cell(&selected.profile.id, Line::of(operation.name))?;
         let deadline = Instant::now() + selected.profile.deadline();
         let queue_slot = timeout_at(deadline, Arc::clone(&self.queue_slots).acquire_owned())
@@ -558,11 +622,23 @@ impl DureBackendTransportState {
                 }
                 return Err(not_wanted());
             }
-            let exchange = cached
+            let connection = &mut cached
                 .as_mut()
                 .expect("connection was initialized")
-                .connection
-                .exchange(&request_source, deadline);
+                .connection;
+            let exchange = async {
+                tokio::select! {
+                    biased;
+                    response = connection.exchange(&request_source, deadline) => (response, false),
+                    () = backend_removed(&mut removed, &selected.profile.id) => (
+                        Err(DureBackendTransportError::new(
+                            "backend_transport_unavailable",
+                            "the backend was removed while the request waited",
+                        )),
+                        true,
+                    ),
+                }
+            };
             let response = match operation.wanted.filter(|_| fresh) {
                 None => Some(exchange.await),
                 Some(wanted) => tokio::select! {
@@ -571,7 +647,7 @@ impl DureBackendTransportState {
                     response = exchange => Some(response),
                 },
             };
-            let Some(response) = response else {
+            let Some((response, was_removed)) = response else {
                 // What still waits in it goes with it.
                 retire_connection(&mut cached).await;
                 return Err(not_wanted());
@@ -592,6 +668,7 @@ impl DureBackendTransportState {
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
                     let retry = (attempt == 0 || missed)
+                        && !was_removed
                         && Instant::now() < deadline
                         && error.code != BACKEND_REPLACED_CODE
                         && !error.of_route();
@@ -667,7 +744,7 @@ impl DureBackendTransportState {
         }))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn close(&self) {
         let connections = self
             .connections
@@ -680,7 +757,7 @@ impl DureBackendTransportState {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn has_cached_connection(&self, profile_id: &str) -> bool {
         let connection = self
             .connections
@@ -730,6 +807,30 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
                 "the Dure application root is unavailable",
             )
         })
+}
+
+/// `profile_id`, and the other profiles under `root` that reach the same account
+/// on the same server.
+fn profiles_of_same_account(root: &Path, profile_id: &str) -> Vec<String> {
+    let destination = |profile: &BackendProfile| match &profile.transport {
+        ProfileTransport::Ssh {
+            host, port, user, ..
+        } => Some((host.clone(), *port, user.clone())),
+        ProfileTransport::Local { .. } => None,
+    };
+    let profiles = read_catalog(root).map_or_else(|_| Vec::new(), |catalog| catalog.profiles);
+    let removed = profiles
+        .iter()
+        .find(|profile| profile.id() == profile_id)
+        .and_then(destination);
+    let others = profiles
+        .iter()
+        .filter(|profile| profile.id() != profile_id)
+        .filter(|profile| removed.is_some() && destination(profile) == removed)
+        .map(|profile| profile.id().to_owned());
+    std::iter::once(profile_id.to_owned())
+        .chain(others)
+        .collect()
 }
 
 /// Whether the app still has the profile `profile_id`. Also while the list can't
@@ -880,16 +981,14 @@ pub async fn dure_backend_request<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn dure_backend_route_assert(
+pub async fn dure_backend_route_assert(
     state: State<'_, DureBackendTransportState>,
     route: DureBackendRouteV1,
 ) -> Result<DureBackendRouteAuthorityV1, DureBackendTransportError> {
-    let root = app_root()?;
-    let selected = route_authority::select(&root, &state.config, &route)?;
-    Ok(route_authority::authority_for(&selected))
+    state.assert_route(&app_root()?, &route).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     mod concurrency;
     mod ssh_profiles;
@@ -1031,7 +1130,8 @@ mod tests {
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary["takesFolderAnswers"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 7);
+        assert_eq!(summary["offersProviderChoice"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 8);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one
@@ -1167,6 +1267,14 @@ mod tests {
     }
 
     #[test]
+    fn what_holds_a_waiting_change_is_asked_of_a_backend_that_keeps_one() {
+        assert_eq!(
+            operation_capability("agent_runtime.at_rest.inspect"),
+            Some("agent_runtime.transition.at_rest.v1")
+        );
+    }
+
+    #[test]
     fn agent_runtime_lifecycle_uses_its_exact_negotiated_capabilities() {
         for operation in [
             "agent_runtime.native_rehost.reconcile",
@@ -1199,22 +1307,22 @@ mod tests {
     }
 
     #[test]
-    fn versioned_inspection_refuses_local_and_ssh_profiles_without_its_capability() {
+    fn an_operation_with_its_own_capability_is_refused_to_local_and_ssh_profiles_without_it() {
         for operation in [
             "agent_runtime.projection.inspect",
             "agent_runtime.repair_intent.inspect.v1",
+            // All answers of an ask at once; the key for one stays (#2359).
+            "agent_runtime.native.answer_questions",
         ] {
             let operation = operation_capability(operation).unwrap();
+            let missing = Some(json!({ "capability": operation }));
             let remote = ssh_selected(ProfileEndpoint::Tcp {
                 host: "127.0.0.1".into(),
                 port: 4681,
             });
             let remote_error = required_capabilities(&remote, operation).unwrap_err();
             assert_eq!(remote_error.code, "backend_transport_capability_missing");
-            assert_eq!(
-                remote_error.details,
-                Some(json!({ "capability": operation }))
-            );
+            assert_eq!(remote_error.details, missing);
 
             let mut local = remote;
             local.profile.transport = ProfileTransport::Local {
@@ -1228,10 +1336,7 @@ mod tests {
             local.ssh_references = None;
             let local_error = required_capabilities(&local, operation).unwrap_err();
             assert_eq!(local_error.code, "backend_transport_capability_missing");
-            assert_eq!(
-                local_error.details,
-                Some(json!({ "capability": operation }))
-            );
+            assert_eq!(local_error.details, missing);
         }
     }
 
@@ -1781,6 +1886,13 @@ mod tests {
             premature.is_err(),
             "the original status request must remain pending until startup publishes readiness"
         );
+        // The first attempt was not ready in the CLI's 15 s, and is repeated.
+        recovery.start_attempt_failed_for_test();
+        let refused = tokio::time::timeout(Duration::from_millis(50), &mut request).await;
+        assert!(
+            refused.is_err(),
+            "a request must not fail while the start is repeated"
+        );
 
         write_catalog(root, local_profile(&socket_path));
         let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
@@ -1812,6 +1924,61 @@ mod tests {
         assert_eq!(result.backend_id, "dure-local");
         server.await.unwrap();
         state.close().await;
+    }
+
+    /// An update replaces the backend, so a new agent sent while it starts must
+    /// go to the one that started, not to the one the catalog still names. A
+    /// server is asked at once.
+    #[tokio::test]
+    async fn a_route_read_during_the_start_names_the_backend_that_started() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-route-during-start-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut old = local_profile(&root.join("backend.sock"));
+        old["expected"]["generation"] = json!("local-v1-00000000000000000000000000000000");
+        write_catalog_profiles(root, vec![old, remote_profile("server", false)]);
+        let recovery =
+            crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::starting_for_test();
+        let state = DureBackendTransportState {
+            recovery: recovery.clone(),
+            ..DureBackendTransportState::default()
+        };
+        // Its key may be withdrawn or unread: it is a server all the same.
+        let server: BackendProfile =
+            serde_json::from_value(remote_profile("server", false)).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            state
+                .join_start(root, &selected_route("server"))
+                .await
+                .unwrap();
+            assert!(recovery.wait_before_request(&server).await.is_ok());
+        })
+        .await
+        .expect("a server doesn't wait for this computer's backend");
+
+        let route = selected_route("local");
+        let asserted = state.assert_route(root, &route);
+        tokio::pin!(asserted);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut asserted)
+                .await
+                .is_err(),
+            "the route is not known before the start is over"
+        );
+        replace_catalog(root, local_profile(&root.join("backend.sock")));
+        let selected = route_authority::select(root, &RuntimeConfig::default(), &route).unwrap();
+        recovery.complete_startup_for_test(selected.profile);
+        let authority = tokio::time::timeout(Duration::from_secs(1), &mut asserted)
+            .await
+            .expect("the route is read once the backend started")
+            .unwrap();
+        assert_eq!(
+            json!(authority)["backend"]["generation"],
+            "local-v1-11111111111111111111111111111111"
+        );
     }
 
     #[tokio::test]

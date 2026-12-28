@@ -41,6 +41,7 @@ mod pairing;
 #[cfg(unix)]
 mod process_inspection;
 mod remote_managed_attach;
+mod resume_settings;
 mod resurrection;
 #[cfg(unix)]
 mod route_end;
@@ -256,6 +257,10 @@ enum Command {
     #[command(name = "internal-discovery-census", hide = true)]
     DiscoveryCensus,
 
+    /// Say what model and effort a conversation goes on with, for its restart.
+    #[command(name = hmux_client::resume_launch::RESUME_SETTINGS_SUBCOMMAND, hide = true)]
+    ResumeSettings(resume_settings::ResumeSettingsArgs),
+
     /// Create or replay one journaled standalone session operation.
     #[cfg(unix)]
     #[command(name = "internal-standalone-create-operation", hide = true)]
@@ -288,7 +293,13 @@ enum SessionCommand {
     List(session_list::ListArgs),
 
     /// Show one exact Hmux session descriptor.
-    Show(session_inspection::ExactSessionArgs),
+    Show {
+        #[command(flatten)]
+        target: session_inspection::ExactSessionArgs,
+        /// Check the first prompt held for this terminal epoch.
+        #[arg(long, value_name = "EPOCH", requires = "workspace")]
+        first_prompt: Option<String>,
+    },
 
     /// Say which sessions run, or last ran, one exact provider conversation.
     Conversation(conversation_sessions::ConversationSessionsArgs),
@@ -371,6 +382,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             std::io::stdin().lock(),
             std::io::stdout().lock(),
         )?),
+        Command::ResumeSettings(args) => {
+            resume_settings::execute(&args, catalog()?.discovery_root())
+        }
         #[cfg(unix)]
         Command::StandaloneCreateOperation => Ok(standalone_create_operation::serve(
             &catalog()?,
@@ -428,7 +442,20 @@ fn execute_session_command(
         #[cfg(unix)]
         SessionCommand::RouteFiles(args) => session_file_route::execute(args, catalog),
         SessionCommand::List(args) => session_list::execute(args, catalog, json),
-        SessionCommand::Show(args) => session_inspection::show(args, catalog, json),
+        SessionCommand::Show {
+            target,
+            first_prompt,
+        } => match first_prompt {
+            Some(epoch) => semantic_input::report_prompt(
+                catalog,
+                &target.session_id,
+                target.workspace.as_deref().unwrap_or_default(),
+                &epoch,
+                None,
+                json,
+            ),
+            None => session_inspection::show(target, catalog, json),
+        },
         SessionCommand::Conversation(args) => conversation_sessions::execute(args, catalog, json),
         SessionCommand::Probe(args) => session_inspection::probe(args, catalog, json),
         SessionCommand::ProbeBatch(args) => exact_probe_batch::execute(args, catalog, json),

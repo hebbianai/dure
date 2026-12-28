@@ -3,14 +3,16 @@
 //! whether account recovery continues the Run by itself.
 use super::child_result_delivery_tests::{
     ChatConversation, PARENT_SESSION, PARENT_WORKSPACE, move_child_to_chat, parent_message,
-    report_child, spawn_linked_child,
+    report_child, report_claude_child, spawn_child_linked_to,
 };
 use super::*;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
 use dure_app::{
+    AgentNativeFailureObservationV1, AgentNativeTurnFailureV1, AgentRecoveryStopV1,
     AgentRecoveryStore as _, AgentSpawnJournalReceiptV1, AgentSpawnParentV1,
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelineMutationV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    AgentTimelineMutationV1, AgentTurnFailureReasonV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore as _,
 };
 
 const MINUTE_MS: i64 = 60 * 1_000;
@@ -55,6 +57,36 @@ pub(super) fn limited_turn(
     rows
 }
 
+/// The rows of a turn a lost connection cut off at `cut_at_ms`, as the Claude
+/// bridge commits them: why, what Claude said, then the failure.
+pub(super) fn cut_off_turn(
+    chat: &ChatConversation,
+    cut_at_ms: i64,
+) -> Vec<AgentTimelineMutationV1> {
+    let cause = dure_app::AgentTurnFailureCauseV1 {
+        error: Some("server_error".into()),
+        status: None,
+        required_runtime_version: None,
+    };
+    let words = AgentTimelineItemBodyV1::Error {
+        code: dure_app::AGENT_PROVIDER_ERROR_CODE_V1.into(),
+        message: "Connection error.".into(),
+    };
+    let mut rows = vec![
+        chat.message("cut-user", AgentTimelineMessageRoleV1::User, "Fix #12"),
+        chat.row("cut-cause", cause.into_body("provider.claude")),
+        chat.row("cut-words", words),
+        chat.lifecycle("cut-failed", AgentTimelineLifecycleStateV1::TurnFailed),
+    ];
+    for row in &mut rows {
+        let AgentTimelineMutationV1::Append { item } = row else {
+            unreachable!()
+        };
+        item.created_at_ms = cut_at_ms;
+    }
+    rows
+}
+
 /// A terminal lead and the Run it started, with what the lead was told of it.
 struct LimitedChild {
     _root: TempDir,
@@ -68,13 +100,30 @@ struct LimitedChild {
 
 impl LimitedChild {
     async fn new() -> Self {
-        let (root, state, _launcher, prompts) = fixture_with_delivery(
+        Self::of("codex").await
+    }
+
+    /// A Run of `provider`.
+    async fn of(provider: &str) -> Self {
+        let (root, mut state, _launcher, prompts) = fixture_with_delivery(
             vec![LaunchOutcome::Succeed],
             vec![DeliveryOutcome::Succeed; 4],
         )
         .await;
         let (context, _) = prepare_exact_session_run(&state).await;
-        let (child, repository) = spawn_linked_child(&state).await;
+        if provider == "claude" {
+            state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+                provider, "/bin/sh", false,
+            ));
+        }
+        let (child, repository) = spawn_child_linked_to(
+            &state,
+            json!({
+                "parent": { "sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE },
+                "providerId": provider,
+            }),
+        )
+        .await;
         let deliveries = ChildResultDeliveries::new(&state);
         Self {
             _root: root,
@@ -85,6 +134,34 @@ impl LimitedChild {
             prompts,
             deliveries,
         }
+    }
+
+    async fn authority(&self) -> AgentCheckpointBindingAuthorityV1 {
+        self.state
+            .store
+            .agent_checkpoint_binding_authority(&self.child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The Host of the Claude child shows a turn that settled on a provider
+    /// error; its outcome's marker.
+    async fn shows_a_provider_error(&self) -> String {
+        let authority = self.authority().await;
+        let attention = ("error", Some("attention-3"));
+        report_claude_child(&self.state, &authority, "3", attention, "0");
+        let shown = self
+            .state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", authority.binding.session_id));
+        let mut host: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+        host["agentRuntimeState"]["turn_failure"] = json!("provider_error");
+        host["capabilities"] =
+            json!([hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY]);
+        fs::write(&shown, host.to_string()).unwrap();
+        format!("error:{}:0:attention-3", authority.terminal_epoch)
     }
 
     async fn in_chat(&self) -> ChatConversation {
@@ -174,6 +251,42 @@ async fn a_lead_hears_when_the_limit_that_stopped_its_child_resets() {
     assert_eq!(run.told(), 1);
 }
 
+/// A client reads which login a limit is about beside the page, so that the
+/// Agent's move to another one never credits it there (#4493). A failure no
+/// account answers names none.
+#[tokio::test]
+async fn a_read_names_the_login_a_limit_is_about() {
+    for (reason, named) in [("usage_limit", true), ("provider_error", false)] {
+        let run = LimitedChild::new().await;
+        let mut chat = run.in_chat().await;
+        chat.commit(&run.state, limited_turn(&chat, "1", reason, None))
+            .await;
+        let read = crate::child_result_notices::serve(
+            &run.state,
+            crate::agent_conversation_api::READ_OPERATION,
+            &json!({
+                "schemaVersion": 1,
+                "interactionSessionId": chat.binding.interaction_session_id,
+                "direction": "tail",
+                "cursor": null,
+                "limit": 1,
+            }),
+            crate::agent_conversation_api::ReadForm::V10,
+            None,
+        )
+        .await
+        .expect("a read is the conversation's to answer")
+        .expect("reads");
+
+        assert_eq!(read["read"]["page"]["latestFailure"]["reason"], reason);
+        let login = json!({
+            "providerId": chat.binding.provider_id,
+            "credentialReferenceId": chat.binding.execution_profile.reference_id(),
+        });
+        assert_eq!(read.get("failedOn"), named.then_some(&login), "{reason}");
+    }
+}
+
 /// A failure that is no limit reads as it did.
 #[tokio::test]
 async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
@@ -188,6 +301,73 @@ async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
         body.starts_with("Your child Run **fix-12** stopped on an error and is waiting.\n"),
         "{body}"
     );
+}
+
+/// A Claude terminal's provider error may be one recovery goes on after, so
+/// its lead hears of it only once recovery had the time to take it up.
+#[tokio::test]
+async fn a_lead_hears_of_a_claude_terminals_error_once_recovery_left_it() {
+    let mut run = LimitedChild::of("claude").await;
+    let marker = run.shows_a_provider_error().await;
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+    run.deliveries.minutes_later(1);
+    run.tick().await;
+    let (title, _) = run.message(&marker).await;
+    assert_eq!(title, "fix-12 stopped on an error");
+    assert_eq!(run.told(), 1);
+}
+
+/// While recovery goes on after the error the lead hears nothing, and once
+/// when it gives up (#4529).
+#[tokio::test]
+async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
+    let mut run = LimitedChild::of("claude").await;
+    let marker = run.shows_a_provider_error().await;
+    run.tick().await;
+    let now = now_ms().unwrap();
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: run.authority().await.terminal_epoch,
+        attention_id: "attention-3".into(),
+        reason: AgentTurnFailureReasonV1::ProviderError,
+        observed_at_ms: now,
+        turn_completed_count: Some(0),
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    let attempt = run
+        .state
+        .store
+        .prepare_agent_recovery(
+            &run.child.plan.agent_id,
+            now,
+            Some(
+                AgentNativeFailureObservationV1 {
+                    passes: true,
+                    ..(&failure).into()
+                }
+                .into(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    run.deliveries.minutes_later(5);
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+
+    run.state
+        .store
+        .stop_agent_recovery(attempt.attempt_id(), &AgentRecoveryStopV1::Exhausted)
+        .await
+        .unwrap();
+    run.deliveries.minutes_later(1);
+    for _ in 0..2 {
+        run.tick().await;
+        assert_eq!(run.told(), 1);
+    }
+    let (title, _) = run.message(&marker).await;
+    assert_eq!(title, "fix-12 stopped on an error");
 }
 
 /// With recovery on, what it does with the stop decides what the lead
@@ -353,4 +533,28 @@ async fn a_terminal_child_at_its_limit_names_the_reset_this_machine_read() {
         assert!(body.contains(&reset), "{body}");
         assert!(body.contains("`dure read fix-12`"), "{body}");
     }
+}
+
+/// A Chat child that a passing fault cut off is no news while recovery gets to
+/// repair it (#4529). When it doesn't, its lead hears once, though nothing in
+/// the conversation changed.
+#[tokio::test]
+async fn a_lead_hears_once_of_a_cut_off_chat_nobody_repairs() {
+    let mut run = LimitedChild::new().await;
+    let mut chat = run.in_chat().await;
+    let ends_ms = now_ms().unwrap() + 1_000;
+    let cut_at_ms = ends_ms - dure_app::PASSING_FAULT_DECIDED_WITHIN_MS;
+    let rows = cut_off_turn(&chat, cut_at_ms);
+    chat.commit(&run.state, rows).await;
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    // A computer that just woke gets to ask the provider first.
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+    run.deliveries.minutes_later(1);
+    run.tick().await;
+    run.tick().await;
+    assert_eq!(run.told(), 1);
 }

@@ -1,4 +1,11 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"{account} の Antigravity の初期設定が完了していません。このアカウントでタスクなしのエージェントを起動し、ターミナルで質問に答えるか、このエージェントを Chat として起動してください。その後、もう一度お試しください。",
+	"ipc.dureRun.antigravityUnchanged":
+		"変更はありません。{account} の Antigravity の初期設定が完了していません。このアカウントでタスクなしのエージェントを起動し、ターミナルで質問に答えてから、もう一度お試しください。",
+	"ipc.dureRun.antigravitySchedule": "Antigravity の初期設定が完了していません。",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"{account} の Antigravity の初期設定が完了していません。エージェントのターミナルで質問に答えてください。タスクは再送しないでください。",
 	"ipc.dureRun.providerNotFound":
 		"このエージェントを実行する場所に CLI がインストールされていないか、PATH にありません。インストールしてから、もう一度お試しください。",
 	"ipc.dureRun.providerNotExecutable":
@@ -28,7 +35,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "このバージョンのDureではこの操作を実行できません。Dureをアップデートしてから、もう一度お試しください。",
 	"ipc.dureBackend.projectRootUnsafe": "プロジェクトフォルダーは、自分が所有し、シンボリックリンクを含まない実際のパスで指定され、他のユーザーが書き込めないディレクトリである必要があります。フォルダーを修正するか別のフォルダーを選んでから再試行してください。",
 	"ipc.dureBackend.projectRootWritableByOthers": "他のユーザーがこのプロジェクトフォルダーに書き込めるため、Dureはここでエージェントを実行しません。chmod go-w <project-folder> で書き込み権限を削除してから再試行してください。グループ書き込みは、フォルダーのグループが自分のプライベートグループである場合のみ許可されます。",
-	"ipc.dureBackend.stoppedOnTheWay": "踏み台ホストを経由してバックエンドに接続できませんでした。理由は「設定」→「サーバー」で確認できます。",
+	"ipc.dureBackend.stoppedOnTheWay": "踏み台ホストを経由してバックエンドに接続できませんでした。理由は「設定」→「{page}」で確認できます。",
 	"ipc.dureCoordinator.bindingMismatch": "コーディネーターバインディングの応答が現在のペインと一致しません。",
 	"ipc.dureDelegation.invalidResponse": "Dureバックエンドが無効な委任応答を返しました。",
 	"ipc.dureDelegation.receiptMismatch": "Dureバックエンドがリクエストと一致しない委任レシートを返しました。",

@@ -6,10 +6,12 @@
 //! loads it again (`session/load`), and a Dure turn is one `session/prompt`,
 //! whose answer ends it. The agent's updates stream into the timeline, and
 //! its approvals become the conversation's permission cards. It takes no
-//! forms, so the agent asks its questions in its reply. A reattach
+//! forms, so the agent asks its questions in its reply. A turn whose last
+//! message tells a failure ends failed, with those words. A reattach
 //! learns how a turn it did not see end ended from the driver's prompt
 //! receipt, and reads what the agent did meanwhile from the newest turn of
-//! the load's replay; older turns are the timeline's already.
+//! the load's replay. With no turn running, it adds the turns the replay has
+//! after those the timeline holds, which ran in a terminal ([`history`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -44,9 +46,12 @@ use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
 };
 
+mod dure_tools;
+mod history;
 mod projection;
 #[cfg(test)]
 mod tests;
+use dure_tools::DureTools;
 use projection::*;
 
 /// What a `session/load` replays before its answer, at most.
@@ -125,7 +130,14 @@ pub(crate) async fn attach<S>(
 where
     S: AgentTimelineStore + 'static,
 {
-    attach_inner(binding, endpoint, cwd, login, settings, service)
+    // An attach that only stops the agent gives it nothing.
+    let tools = async {
+        match login {
+            AttachLogin::Serves { .. } => DureTools::installed(binding.provider_id.as_str()).await,
+            AttachLogin::StopsOnly { .. } => None,
+        }
+    };
+    attach_inner(binding, endpoint, cwd, login, settings, service, tools)
         .await
         .map_err(|error| {
             StructuredProviderRuntimeErrorV1::new(
@@ -143,6 +155,7 @@ async fn attach_inner<S>(
     login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
+    tools: impl Future<Output = Option<DureTools>> + Send,
 ) -> Result<AttachedProviderConnection, Error>
 where
     S: AgentTimelineStore + 'static,
@@ -151,21 +164,24 @@ where
         .await
         .map_err(agent_error)?;
     let early = incoming.collect_early(&client, MAX_REPLAY_BYTES);
-    client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {"readTextFile": false, "writeTextFile": false},
-                    "terminal": false,
-                },
-                "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        )
-        .await
-        .map_err(agent_error)?;
-    let opening = json!({"cwd": cwd, "mcpServers": []});
+    let initialize = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+            },
+            "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
+        }),
+    );
+    let (_, tools) = tokio::try_join!(async { initialize.await.map_err(agent_error) }, async {
+        Ok(tools.await)
+    },)?;
+    let mut opening = json!({"cwd": cwd, "mcpServers": []});
+    if let Some(tools) = tools {
+        tools.give_to(&mut opening, &binding.agent_id, service.backend_home());
+    }
     let (session, opened, replayed_through) = match &binding.provider_conversation_ref {
         Some(session) => {
             let mut load = opening;
@@ -191,7 +207,9 @@ where
     let reported = apply_settings(&client, &session, &opened, settings).await?;
     let journal = ProviderTimelineJournal::new(Arc::clone(&service), binding).await?;
     let existing = journal.existing_rows().await?;
-    let active = existing.active_turn.as_ref().map(|turn| TurnContext {
+    let active = existing.active_turn.as_ref();
+    let active = active.filter(|turn| !history::is_replayed(&turn.turn_id));
+    let active = active.map(|turn| TurnContext {
         turn_id: turn.turn_id.clone(),
         client_message_id: turn.client_message_id.clone(),
     });
@@ -236,6 +254,20 @@ where
     let mut projected = 0;
     {
         let mut state = bridge.state.lock().await;
+        if active.is_none() {
+            let replay = handed.early.iter().filter(|event| {
+                event.sequence <= replayed_through && event.method == "session/update"
+            });
+            let replay = replay.map(|event| &event.params);
+            let rows = history::missing_rows(
+                &session,
+                &binding.timeline_epoch,
+                replay,
+                &existing,
+                now_ms()?,
+            )?;
+            bridge.journal.append_once(rows).await?;
+        }
         // Only a turn that reached the agent ran while nobody listened.
         let newest = if matches!(receipt, Some(Receipt::Pending | Receipt::Answered(_))) {
             newest_turn(&handed.early, &session, replayed_through)
@@ -606,7 +638,8 @@ where
             return Ok(());
         }
         let at = now_ms()?;
-        let changes = state.projection.end_turn(at);
+        let finished = matches!(&answer, Ok(result) if result["stopReason"] == "end_turn");
+        let (changes, failure) = state.projection.end_turn(finished, at)?;
         self.apply(changes).await?;
         // What the agent asked in the turn ends with it, in words when the
         // person didn't answer it.
@@ -621,12 +654,12 @@ where
         self.journal.append_once(closed).await?;
         // The conversation itself ends a turn whose start failed.
         if self.journal.runs_turn(&turn.client_message_id).await? {
-            let (boundary, error) = turn_end(&answer);
+            let (boundary, bodies) = turn_end(&answer, failure);
             let mut rows = Vec::new();
-            if let Some(body) = error {
+            for (name, body) in bodies {
                 rows.push(item(
                     &self.session,
-                    &format!("error:{}", turn.turn_id),
+                    &format!("{name}:{}", turn.turn_id),
                     Some(turn),
                     body,
                     at,
@@ -666,18 +699,28 @@ where
                 Some(Ended(turn, through, answer))
             }),
             Watch::Receipt(turn) => Box::pin(async move {
+                let mut pause = RECEIPT_INTERVAL;
+                tokio::time::sleep(RECEIPT_INTERVAL).await;
                 loop {
-                    tokio::time::sleep(RECEIPT_INTERVAL).await;
-                    let reply = client
+                    let reply = match client
                         .request_ordered(
                             PROMPT_STATUS_METHOD,
                             json!({"clientMessageId": turn.client_message_id}),
                         )
                         .await
-                        .ok()?;
+                    {
+                        Ok(reply) => reply,
+                        Err(e) if client.retry_read(&e.code, &mut pause).await => continue,
+                        Err(_) => return None,
+                    };
+                    pause = RECEIPT_INTERVAL;
+
                     let answer = match reply.result["status"].as_str() {
                         Some("answered") => receipt_answer(&reply.result["answer"]),
-                        Some("pending") => continue,
+                        Some("pending") => {
+                            tokio::time::sleep(RECEIPT_INTERVAL).await;
+                            continue;
+                        }
                         _ => Err(lost()),
                     };
                     return Some(Ended(turn, reply.incoming_before, answer));

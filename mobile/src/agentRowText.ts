@@ -11,6 +11,7 @@ import type {
 	AgentRecoveryNote,
 	AgentRowStatus,
 } from "@/lib/agents/agentRowModel";
+import { limitResets } from "@/lib/agents/chat/turnFailureReason";
 import { restedFor } from "@/lib/agents/restedFor";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDurationIn } from "@/lib/ui/compactDuration";
@@ -69,16 +70,17 @@ const HELD_TEXT: Readonly<
 > = {
 	pinned: "home.row.heldPinned",
 	unlisted: "home.row.heldUnlisted",
+	outside_group: "home.row.heldOutsideGroup",
 	other_organization: "home.row.heldOtherOrganization",
 };
 
 /** That the agent rests and for how long (#3928), or what its recovery does by itself, in the desktop's words: when
  * it continues after its usage limit resets (the time alone today, with the
  * weekday on another day) and, when recovery keeps it on its account, which
- * account and, for another organization, why; or that it is switching
- * account; undefined when the note says neither. The time comes first, so a
- * narrow row cuts the account or the reason, never the time. A pin is the
- * row's lock (`homeSessionRow.ts`), not words. */
+ * account and why; or that it is switching account; undefined when the note
+ * says neither. The time leads the sentence, and a stopped Work row shows the
+ * whole line without clamping. A pin is the row's lock (`homeSessionRow.ts`),
+ * not words. */
 export function recoveryText(
 	note: AgentRecoveryNote,
 	nowMs: number,
@@ -107,4 +109,12 @@ export function recoveryText(
 				time,
 			})
 		: t("home.row.continuesAt", { time });
+}
+
+/** When the usage limit that stopped an agent's turn resets, as its card says
+ * it under why; nothing once that time has passed (#4588). */
+export function limitResetsText(resetsAtMs: number | undefined, nowMs = Date.now()): string | undefined {
+	if (resetsAtMs === undefined || resetsAtMs <= nowMs) return undefined;
+	const { key, vars } = limitResets(resetsAtMs, currentLanguage(), nowMs);
+	return t(key, vars);
 }

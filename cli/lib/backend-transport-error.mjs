@@ -3,7 +3,7 @@
 // importing the whole transport.
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
-import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+import { accountFolderSentence, firstSetupLogin } from "./contracts/account-preparation-check.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
@@ -38,6 +38,8 @@ const MESSAGES = Object.freeze({
   backend_transport_jump_host_untrusted:
     "a jump host on the route this backend profile follows isn't trusted yet",
   backend_transport_malformed_response: "the backend response is malformed",
+  backend_transport_other_rights:
+    "the Dure backend or this command runs as administrator and the other does not; start both the same way",
   backend_transport_output_limit:
     "the backend response exceeded its byte bound",
   backend_transport_peer_untrusted: "the local backend peer is not trusted",
@@ -174,7 +176,7 @@ export function remoteRefusalDetails(profile, error) {
   const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
-  const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
+  const remoteMessage = firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
     provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
@@ -239,4 +241,21 @@ function transportErrorMessage(code, details) {
       ? `${message}: ${details.context}`
       : message;
   return typeof details?.nextStep === "string" ? `${stated}. ${details.nextStep}` : stated;
+}
+
+function firstSetupRefusal({ code, details }) {
+  if (code !== "antigravity_first_setup_open") return;
+  const login = firstSetupLogin(details ?? {}) ?? (validTransportToken(details?.accountId) ? details.accountId : "the default account");
+  const reason = "Antigravity's first setup is still open for " + login + ".";
+  return details?.unchanged
+    ? "Nothing changed. " + reason + " Start an agent on it without a task and answer its questions in its terminal. Then try again."
+    : reason + " Start this one as a Chat (--runtime chat).";
+}
+
+/** Null for a backend that gave no answer, which a later try can still get.
+ * One that refuses this command's rights runs, and only the person can start
+ * both the same way, so that error goes on to them. */
+export function noAnswer(error) {
+  if (error?.code === "backend_transport_other_rights") throw error;
+  return null;
 }

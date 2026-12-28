@@ -734,10 +734,10 @@ describe("ChatComposer queueing", () => {
 		expect((composer as HTMLTextAreaElement).value).toBe("");
 	});
 
-	it("sends a follow-up to Claude Cloud without offering a local interrupt", () => {
+	it("sends a follow-up without offering an interrupt where the provider has none", () => {
 		const value = session("claude");
 		if (!value.page) throw new Error("expected page fixture");
-		value.page.place = { kind: "cloud" };
+		value.page.stops = false;
 		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
 		value.queuedMessages = [
 			{ clientMessageId: "queue-1", sequence: 1, preview: "Add tests" },
@@ -1986,6 +1986,150 @@ describe("ChatComposer launch-selection controls", () => {
 
 		expect(mocks.launch.dismissError).toHaveBeenCalledOnce();
 		expect(mocks.launch.switchSelection).not.toHaveBeenCalled();
+	});
+
+	it("keeps context usage beyond the newest 128 rows until the conversation or evidence changes", () => {
+		const value = session("codex");
+		const page = value.page!;
+		const row = (sequence: number, kind: string, evidence: unknown): AgentTimelineRowV1 => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: { ...page.rows[0]!.item, itemId: String(sequence), body: {
+				type: "provider_evidence", namespace: "provider.codex", kind, value: evidence,
+			} },
+		});
+		const model = (name: string) => ({ model: name, phase: "ran" });
+		const usage = row(2, "context_usage", { usedTokens: 1, capacityTokens: 2 });
+		const tail = Array.from({ length: 128 }, (_, index) => row(index + 3, "prompt_state", {}));
+		const pane = (rows: AgentTimelineRowV1[], timelineEpoch = "timeline-1", replacing = false) =>
+			<ChatComposer disabled={false} replacing={replacing} session={{ ...value, page: { ...page, rows,
+				binding: { ...page.binding, timelineEpoch },
+				finalCursor: rows[rows.length - 1]?.cursor ?? { epoch: timelineEpoch, sequence: 0 },
+			} }} />;
+		const view = render(pane(tail));
+		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
+		expect(ring()).toBeNull();
+		for (const boundary of [
+			row(134, "conversation_summary", {}),
+			row(134, "turn_settings", model("luna")),
+			row(134, "context_usage", {}),
+			null,
+		]) {
+			view.rerender(pane([row(1, "turn_settings", model("sol")), usage]));
+			expect(ring()).not.toBeNull();
+			// Beside Send, an arc that moves would read as work in progress.
+			expect(ring()!.querySelector('[data-slot="usage-meter-ring-value"]')!.getAttribute("class")).not.toContain("transition");
+			view.rerender(pane([usage, ...tail.slice(0, 127)]));
+			view.rerender(pane(tail));
+			expect(ring()).not.toBeNull();
+			view.rerender(pane([sessionLifecycleRow(131, "session_exited", null)], "timeline-1", true));
+			view.rerender(pane([sessionLifecycleRow(132, "session_ready", null)]));
+			expect(ring()).not.toBeNull();
+			view.rerender(pane([row(133, "turn_settings", model("sol"))]));
+			expect(ring()).not.toBeNull();
+			view.rerender(boundary ? pane([boundary]) : pane([], "timeline-2"));
+			expect(ring()).toBeNull();
+			view.rerender(pane(tail));
+			expect(ring()).toBeNull();
+		}
+	});
+
+	it("keeps context usage when the installed CLI resolves the model menu differently", async () => {
+		const value = session("claude");
+		const page = value.page!;
+		const model = (resolvedModel: string, displayName: string) => ({
+			value: "opus", resolvedModel, displayName, supportsEffort: false, supportedEffortLevels: [],
+		});
+		const pinned = "claude-opus-5-5[1m]";
+		const first = page.rows[0]!;
+		const row = (sequence: number, kind: string, evidence: unknown): AgentTimelineRowV1 => ({
+			cursor: { ...first.cursor, sequence },
+			item: { ...first.item, itemId: kind, body: {
+				type: "provider_evidence", namespace: "provider.claude", kind, value: evidence,
+			} },
+		});
+		page.rows = [
+			row(1, "provider_catalog", { models: [model(pinned, "Pinned Opus")] }),
+			row(2, "context_usage", { usedTokens: 1, capacityTokens: 2, model: pinned }),
+		];
+		page.finalCursor = page.rows[1]!.cursor;
+		const load = async () => ({ models: [model("claude-opus-5-6", "Installed Opus")] });
+		const view = render(<PaneChatComposer session={value} disabled={false}
+			launch={{ ...mocks.launch, model: "opus" }} catalogSource={{ key: "local", load }} />);
+		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
+		expect(ring()).not.toBeNull();
+		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		await screen.findByRole("option", { name: "Installed Opus" });
+		expect(ring()).not.toBeNull();
+	});
+
+	it("keeps context usage for a Claude alias after the catalog leaves the page", () => {
+		const value = session("claude");
+		const page = value.page!;
+		const row = (kind: string, evidence: unknown): AgentTimelineRowV1 => ({
+			...page.rows[0]!, item: { ...page.rows[0]!.item, itemId: kind, body: {
+				type: "provider_evidence", namespace: "provider.claude", kind, value: evidence,
+			} },
+		});
+		const usage = row("context_usage", { usedTokens: 1, capacityTokens: 2, model: "claude-opus-5-5[1m]" });
+		const pane = (model: string, rows = [usage]) =>
+			<PaneChatComposer disabled={false} launch={{ ...mocks.launch, model }}
+				session={{ ...value, page: { ...page, rows } }} />;
+		const view = render(pane("opus"));
+		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
+		expect(ring()).not.toBeNull();
+		view.rerender(pane("claude-haiku-5"));
+		expect(ring()).toBeNull();
+		const catalog = row("provider_catalog", { models: [
+			{ value: "opus", resolvedModel: "claude-opus-5-5[1m]", displayName: "Opus" },
+			{ value: "haiku", resolvedModel: "claude-haiku-5", displayName: "Haiku" },
+		] });
+		view.rerender(pane("haiku", [catalog, usage]));
+		expect(ring()).toBeNull();
+		view.rerender(pane("opus", [catalog, usage]));
+		expect(ring()).not.toBeNull();
+		view.rerender(pane("opus"));
+		expect(ring()).not.toBeNull();
+		view.rerender(pane("haiku"));
+		expect(ring()).toBeNull();
+		view.rerender(pane("haiku", [row("provider_catalog", { models: [] }), usage]));
+		expect(ring()).not.toBeNull();
+	});
+
+	it("keeps context usage on its own Chat when two agents share one account", async () => {
+		const language = currentLang();
+		onTestFinished(() => setLang(language));
+		await ensureLangLoaded("en");
+		setLang("en");
+		const chat = (id: string, usedTokens: number) => {
+			const value = session("codex");
+			const page = value.page!;
+			const identity = { agentId: id, interactionSessionId: `chat-${id}` };
+			Object.assign(page.binding, identity);
+			const catalog = page.rows[0]!;
+			page.rows.push({
+				cursor: { ...catalog.cursor, sequence: 2 },
+				item: { ...catalog.item, itemId: "usage", body: {
+					type: "provider_evidence", namespace: "provider.codex", kind: "context_usage",
+					value: { usedTokens, capacityTokens: 200_000, model: mocks.launch.model },
+				} },
+			});
+			return { ...value, draftIdentity: { ...value.draftIdentity, ...identity } };
+		};
+		const first = chat("a", 124_000);
+		const second = chat("b", 170_000);
+		const pane = (value: AgentChatSessionView) =>
+			<PaneChatComposer session={value} launch={{ ...mocks.launch }} disabled={false} />;
+		const view = render(pane(first));
+		const ring = () => screen.queryByRole("img", { name: /^Context:/ });
+		expect(ring()?.getAttribute("aria-label")).toBe("Context: 62% used. 124k of 200k tokens in this conversation");
+		expect(ring()?.closest("button")).toBeNull();
+		view.rerender(pane({ ...second, page: first.page }));
+		expect(ring()).toBeNull();
+		view.rerender(pane(second));
+		expect(ring()?.getAttribute("aria-label")).toContain("85%");
+		mocks.launch.model = "gpt-5.6-luna";
+		view.rerender(pane(second));
+		expect(ring()).toBeNull();
 	});
 
 	it("shows the committed model and effort as picker values", () => {

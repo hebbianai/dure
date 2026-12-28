@@ -381,11 +381,14 @@ objective the backend continues across segments of the same conversation, and
 it introduces no tracker and no mandatory next-work Decision. Touch them only
 when the user asked for a goal.
 
-A goal needs a structured conversation, such as the app's chat. An agent that
-runs a native CLI — a provider terminal started by `dure run` or a terminal
-pane — has none, and `agent_goal_put` refuses it with
-`agent_goal_interaction_profile_unsupported` (terminal). Tell the user goals are
-unavailable for that agent and carry on without one; resending cannot succeed.
+Goals go on only in Chat (a structured conversation). In a terminal (native CLI,
+such as a session started by `dure run` or switched to a terminal pane),
+starting a first goal or setting one `active` is refused with
+`agent_goal_interaction_profile_unsupported` (terminal). If the agent already
+has a goal, you can still mark it `complete` or `paused` here; to continue an
+active goal, tell the user so they can switch the agent back to Chat if they
+want. Do not switch the agent yourself or resend the refused request, as
+retrying cannot succeed.
 
 ```jsonc
 // agent_goal_get

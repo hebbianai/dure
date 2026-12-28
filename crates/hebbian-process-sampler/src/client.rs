@@ -3,7 +3,8 @@
 //! build.
 
 use crate::census::{
-    LiveProcessSource, ProcessSource, SharedSamplerState, complete_snapshot_max_age_ms,
+    LiveProcessSource, MAX_OBSERVATION_STALENESS, ProcessSource, SharedSamplerState,
+    complete_snapshot_max_age_ms,
 };
 use crate::os::process_start_time;
 use crate::server::serve;
@@ -29,7 +30,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_FRESHNESS: Duration = Duration::from_millis(500);
 /// Bound consecutive timeouts or unavailable replies before deferring peer probes.
 const MAX_UNRESPONSIVE_ATTEMPTS: u32 = 3;
-pub(crate) const PEER_RECOVERY_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const PEER_RECOVERY_INTERVAL: Duration = MAX_OBSERVATION_STALENESS;
 /// How often one sampler may repeat a private census for ordinary observation.
 ///
 /// Peers stop serving together when a machine is busy, so every Host falls back

@@ -82,6 +82,11 @@ async fn a_restored_session_is_told_once_what_its_records_say_it_may_have_missed
         "{handoff}"
     );
     assert!(dure_app::agent_provider_launch_prompt_is_valid(handoff));
+    // Dure saw neither what the last session ran nor how it ended (#4681).
+    assert!(
+        handoff.ends_with(agent_runtime_transition_apply::left_work::NOT_KNOWN),
+        "{handoff}"
+    );
 
     // Restored again before a session took it: the session that replaced
     // the one holding it is sent the same notice, which its Host holds.
@@ -152,4 +157,66 @@ async fn a_second_restore_adds_no_notice_while_the_first_waits_in_the_inbox() {
     )
     .await;
     assert_eq!(deliverer.requests().len(), 2);
+}
+
+/// A restored session with cut-off workflows (and no cron jobs or wakeup) is
+/// still told the gap and each cut-off workflow's run ID (#4645).
+#[tokio::test]
+async fn a_restored_session_with_cut_off_workflows_alone_is_told_their_run_ids() {
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    let (selection, authority) = restored(&state).await;
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms().unwrap() - 60_000)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    append_records(
+        root.path(),
+        &[
+            json!({
+                "type": "assistant",
+                "timestamp": at,
+                "message": {
+                    "id": "m-wf",
+                    "role": "assistant",
+                    "content": [{ "type": "tool_use", "id": "tu-wf", "name": "Workflow", "input": { "script": "x" } }]
+                }
+            }),
+            json!({
+                "type": "user",
+                "timestamp": at,
+                "message": {
+                    "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": "tu-wf", "content": "ok" }]
+                },
+                "toolUseResult": {
+                    "status": "async_launched",
+                    "taskId": "task-wf",
+                    "runId": "wf_restore-1",
+                    "workflowName": "nightly-audit"
+                }
+            }),
+        ],
+    );
+    let started = u64::try_from(now_ms().unwrap()).unwrap();
+    agent_runtime_transition_apply::tell_restored_session(&state, &selection, &authority, started)
+        .await;
+    let told = deliverer.requests();
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0]
+            .handoff
+            .contains(" later: a cron job due in between may not have fired."),
+        "{}",
+        told[0].handoff
+    );
+    assert!(
+        told[0].handoff.ends_with(&format!(
+            " These workflows were cut off: wf_restore-1 (nightly-audit). Their journals are \
+             kept; check what is done before you run them again.{}",
+            agent_runtime_transition_apply::left_work::NOT_KNOWN
+        )),
+        "{}",
+        told[0].handoff
+    );
 }

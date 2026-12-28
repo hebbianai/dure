@@ -44,7 +44,8 @@ import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
 import { conversationKey } from "@/lib/team/teamModel";
 import { needYouOnly, teamUnreadCount } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
-import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/workNeedsPerson";
+import { isFinishedWorkRow } from "@/lib/work/finishedAgents";
+import { needsPersonOnWork, unansweredBy, workNeedsPerson } from "@/lib/work/workNeedsPerson";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
@@ -84,10 +85,16 @@ describe("needsPersonOnWork", () => {
 	});
 });
 
-describe("messageWaitsOn", () => {
+describe("unansweredBy", () => {
 	it("names the agents whose conversation ends with the person's own words", () => {
 		const unnamed = { ...talk("x", "person"), with: [] };
-		expect([...messageWaitsOn([talk("asked", "person"), talk("answered", "agent"), unnamed])]).toEqual(["asked"]);
+		expect([...unansweredBy([talk("asked", "person"), talk("answered", "agent"), unnamed])]).toEqual(["asked"]);
+	});
+
+	it("names one that received the message too: its exit cut the answer off (#4436)", () => {
+		const received = { ...talk("received", "person"), messagesReceived: true as const };
+		expect([...unansweredBy([received])]).toEqual(["received"]);
+		expect([...workNeedsPerson(new Map([["received", EXIT]]), [received]).keys()]).toEqual(["received"]);
 	});
 });
 
@@ -270,6 +277,76 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		});
 		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked"]);
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
+	});
+
+	it("keeps the start of another agent's order that failed, and counts it for nobody (#4436)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("lost", "agent")];
+		const start = { agentId: "lost", name: "lost" } as FailedStart;
+		useFailedStarts.setState({ starts: new Map([["local\nlost", start]]) });
+		const lost = readWorkConversationList().rows.find(({ key }) => key === "local\nlost")!;
+		expect(lost.waits).toBe(false);
+		expect(nextUp()).toEqual(["approval", "asked"]);
+		expect(waitingCount()).toBe(2);
+		// The row, its menu and the conversation read Try again from here.
+		expect(useFailedStarts.getState().starts.get(lost.key)).toBe(start);
+		expect(isFinishedWorkRow(lost, noChoices, {}, new Set())).toBe(false);
+	});
+
+	it("counts another agent's order that stopped at a sign-in or a folder question, which only the person can answer (#4436)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("lost", "agent"), talk("held", "agent")];
+		const start = { agentId: "lost", name: "lost", login: { provider: "claude" } } as FailedStart;
+		useFailedStarts.setState({
+			starts: new Map([["local\nlost", start]]),
+			waits: new Map([["local\nheld", { agentId: "held", name: "held" }]]),
+		});
+		expect(readWorkNeedsPerson().get("lost")).toEqual({ reason: "start_failed", sinceMs: 5_000 });
+		expect(readWorkNeedsPerson().get("held")).toEqual({ reason: "folder_trust", sinceMs: 5_000 });
+		expect(nextUp()).toEqual(["approval", "asked", "held", "lost"]);
+		expect(waitingCount()).toBe(4);
+	});
+
+	it("counts no start whose folder the person declined, and hides it until a new start (#4391)", () => {
+		seed();
+		const declined = (startFailedAtMs: number, patch: Partial<FailedStart> = {}) => useFailedStarts.setState({
+			starts: new Map([["local\nlost", {
+				agentId: "lost", name: "lost", onlyRemove: true, folderDeclined: true, startFailedAtMs, ...patch,
+			} as FailedStart]]),
+		});
+		const read = () => readWorkConversationList().rows.find(({ key }) => key === "local\nlost")!;
+		mocks.rows = [...mocks.rows, { ...talk("lost", "person"), unread: 0 }];
+		declined(10);
+		expect(read().waits).toBe(false);
+		expect(orange()).toEqual(["approval", "asked"]);
+		expect([nextUp().length, waitingCount()]).toEqual([2, 2]);
+		const choices = changeRow(noChoices, read(), { operation: "hide" });
+		expect(choices.hidden["local\nlost"]).toMatch(/@10$/);
+		expect(rowChoices(read(), choices).hidden).toBe(true);
+		// The app doesn't know of the start yet, as after a restart.
+		useFailedStarts.setState({ starts: new Map() });
+		expect(rowChoices(read(), choices).hidden).toBe(true);
+		declined(11);
+		expect(rowChoices(read(), choices).hidden).toBe(false);
+		// Nor does a child of an agent, which has no conversation.
+		declined(12, { agentId: "child", unlisted: { profile: "local", sinceMs: 12 } });
+		expect(readWorkNeedsPerson().has("child")).toBe(false);
+	});
+
+	it("leaves the unread words of a hidden declined start out of the count (#4391)", () => {
+		mocks.workspaces = { local: "here" };
+		const row = { ...told("lost", "local"), unread: 2 };
+		mocks.rows = [row];
+		useTeamUnread.setState({
+			channels: 0, agents: 2, unreadFrom: ["lost"],
+			personal: new Map([[conversationKey("here", row.conversation), { unread: 2, lastSeq: row.newest.seq, agentId: "lost" }]]),
+		});
+		useFailedStarts.setState({
+			starts: new Map([["local\nlost", { agentId: "lost", name: "lost", onlyRemove: true, folderDeclined: true, startFailedAtMs: 10 } as FailedStart]]),
+		});
+		expect(waitingCount()).toBe(2);
+		useWorkListChoices.setState(changeRow(noChoices, readWorkConversationList().rows[0], { operation: "hide" }));
+		expect(waitingCount()).toBe(0);
 	});
 
 	it("retires only the child's recovered login across Work, Next up and the app count", async () => {

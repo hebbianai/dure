@@ -139,6 +139,7 @@ fn every_command(team: &mut Team) -> Vec<Command> {
             client_id: id("c-post"),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         },
         Command::Upload {
@@ -306,6 +307,7 @@ fn queries() -> Vec<Query> {
         },
         Query::Search {
             text: "spam".to_string(),
+            kinds: Vec::new(),
             conversation: None,
             before: None,
             limit: 20,
@@ -444,6 +446,7 @@ fn revoked_comes_before_frozen() {
         client_id: ClientId::new("c-late").expect("an id"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let sent = team.run("theo", &post);

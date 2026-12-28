@@ -1,7 +1,7 @@
 //! Whether Dure moved a provider conversation to another account.
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentRuntimeTransitionRecordV1, AgentSpawnJournalReceiptV1,
     DomainStoreErrorV1, ProviderIdV1,
 };
 use serde::de::DeserializeOwned;
@@ -12,6 +12,10 @@ use crate::error::{map_sqlx, serialization};
 const COMMITTED_TRANSITIONS: &str = "SELECT record_json FROM agent_runtime_transitions \
     WHERE state = 'committed' \
     AND json_extract(record_json, '$.intent.providerConversationRef') = ?1";
+/// The first change committed after an instant, by the revision it replaced.
+const LEFT_SINCE: &str = "SELECT record_json FROM agent_runtime_transitions \
+    WHERE agent_id = ?1 AND state = 'committed' AND updated_at_ms > ?2 \
+    ORDER BY json_extract(record_json, '$.intent.source.revision') LIMIT 1";
 const SPAWNS: &str = "SELECT receipt_json FROM agent_spawn_receipts \
     WHERE json_extract(receipt_json, '$.plan.request.providerConversationRef') = ?1";
 
@@ -67,6 +71,45 @@ impl SqliteDomainStore {
         Ok(left)
     }
 
+    /// The provider and login `agent_id` ran on at `at_ms`, such as when a
+    /// turn of it failed: what the first change committed since then left, or
+    /// what it runs on now when none was. No committed change is ever
+    /// removed, so this holds however often the Agent moved since. `None`
+    /// where it came to that login only later: the instant is from before this
+    /// Agent, in a conversation it resumed, or a native rehost, which keeps no
+    /// such record, replaced the login.
+    pub async fn agent_login_at(
+        &self,
+        agent_id: &AgentIdV1,
+        at_ms: i64,
+    ) -> Result<Option<(ProviderIdV1, AgentExecutionProfileV1)>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_login_at", error))?;
+        let left = sqlx::query_scalar::<_, String>(LEFT_SINCE)
+            .bind(agent_id.as_str())
+            .bind(at_ms)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_agent_login_at", error))?;
+        let selection = match left {
+            Some(record) => Some(
+                serde_json::from_str::<AgentRuntimeTransitionRecordV1>(&record)
+                    .map_err(|error| serialization("agent runtime transition", error))?
+                    .intent
+                    .source,
+            ),
+            None => {
+                crate::agent_runtime_transition::selection_on(&mut connection, agent_id).await?
+            }
+        };
+        Ok(selection
+            .filter(|selection| selection.updated_at_ms <= at_ms)
+            .map(|selection| (selection.provider_id, selection.execution_profile)))
+    }
+
     async fn records_of<T: DeserializeOwned>(
         &self,
         query: &'static str,
@@ -85,3 +128,143 @@ impl SqliteDomainStore {
             .collect()
     }
 }
+
+/// A point in a conversation's history. A later selection supersedes it
+/// only for calls from that instant on.
+pub struct UsageBinding {
+    pub agent_id: String,
+    pub name: String,
+    pub conversation: String,
+    pub account: String,
+    pub at: i64,
+}
+
+impl SqliteDomainStore {
+    /// Current assignments in one read. A closed or sleeping runtime still
+    /// has a selection, but has no agent running on that login.
+    pub async fn login_agent_names(
+        &self,
+        provider: &ProviderIdV1,
+    ) -> Result<Vec<(String, String, String)>, DomainStoreErrorV1> {
+        let query = sqlx::AssertSqlSafe(login_agent_query());
+        sqlx::query_as(query)
+            .bind(provider.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("login_agent_names", error))
+    }
+
+    /// A restart replaces the selection timestamp. Earlier selections also
+    /// survive in request, stop and transition receipts. Only a committed
+    /// target is evidence of a change. A completed removal retires the
+    /// Agent even while the store retains its receipts.
+    pub async fn usage_bindings(
+        &self,
+        provider: &ProviderIdV1,
+        limit: i64,
+    ) -> Result<Vec<UsageBinding>, DomainStoreErrorV1> {
+        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(HISTORY)
+            .bind(provider.as_str())
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("usage_bindings", error))?;
+        Ok(rows
+            .into_iter()
+            .map(|(agent_id, name, conversation, account, at)| UsageBinding {
+                agent_id,
+                name,
+                conversation,
+                account,
+                at,
+            })
+            .collect())
+    }
+}
+
+pub(super) fn login_agent_query() -> String {
+    format!(
+        r#"
+            SELECT json_extract(selection_json, '$.executionProfile.reference_id'), selections.agent_id,
+                   COALESCE(a.given_name, a.display_name)
+            FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
+            WHERE selections.provider_id = ?1
+              AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'
+              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes
+                  WHERE {} AND closes.state = 'stopped')
+              AND selections.agent_id NOT IN (
+                  SELECT agent_id FROM agent_runtime_closes
+                  WHERE json_extract(removal_json, '$.completedAtMs') IS NOT NULL)
+              AND selections.agent_id NOT IN (
+                  SELECT agent_id FROM agent_runtime_transitions
+                  WHERE state IN ('source_stopped','repair_required','target_started'))
+            ORDER BY 3, selections.agent_id
+        "#,
+        crate::agent_runtime_close::EFFECTIVE_CLOSE
+    )
+}
+
+pub(super) const HISTORY: &str = r#"
+        WITH current_binding(agent_id, conversation, account, at_ms) AS (
+            SELECT s.agent_id, CASE s.interaction_profile WHEN 'native_cli'
+                THEN b.provider_conversation_id ELSE i.provider_conversation_ref END,
+                json_extract(s.selection_json,'$.executionProfile.reference_id'), s.updated_at_ms
+            FROM agent_runtime_selections s
+            LEFT JOIN session_bindings b USING(agent_id)
+            LEFT JOIN agent_interaction_sessions i USING(agent_id)
+            WHERE s.provider_id = ?1
+            UNION ALL
+            SELECT b.agent_id, b.provider_conversation_id, b.credential_reference_id, b.bound_at_ms
+            FROM session_bindings b JOIN agents a USING(agent_id)
+            WHERE a.provider_id = ?1 AND NOT EXISTS
+                (SELECT 1 FROM agent_runtime_selections s WHERE s.agent_id=b.agent_id)
+            UNION ALL
+            SELECT i.agent_id, i.provider_conversation_ref, json_extract(i.execution_profile_json,'$.reference_id'), i.created_at_ms
+            FROM agent_interaction_sessions i WHERE i.provider_id = ?1 AND NOT EXISTS
+                (SELECT 1 FROM agent_runtime_selections s WHERE s.agent_id=i.agent_id)
+        ), observed(agent_id, selection, authority, conversation) AS (
+            SELECT agent_id, json_extract(record_json,'$.intent.source'),
+                json_extract(record_json,'$.intent.sourceAuthority'), json_extract(record_json,'$.intent.providerConversationRef')
+            FROM agent_runtime_transitions
+            UNION ALL
+            SELECT agent_id, json_extract(record_json,'$.intent.source'),
+                json_extract(record_json,'$.intent.sourceAuthority'), json_extract(record_json,'$.intent.providerConversationRef')
+            FROM agent_runtime_closes
+            UNION ALL
+            SELECT agent_id, json_extract(outcome_json,'$.selection'), json_extract(outcome_json,'$.authority'), NULL
+            FROM agent_runtime_transition_requests WHERE json_extract(outcome_json,'$.kind') = 'unchanged'
+            UNION ALL
+            SELECT agent_id, runtime_selection_json, runtime_authority_json, NULL FROM agent_dispatch_stops
+        ), history(agent_id, conversation, account, at_ms) AS (
+            SELECT * FROM current_binding
+            UNION ALL
+            SELECT agent_id, COALESCE(json_extract(authority,'$.authority.binding.providerConversationId'),
+                json_extract(authority,'$.binding.providerConversationRef'), conversation),
+                json_extract(selection,'$.executionProfile.reference_id'), json_extract(selection,'$.updatedAtMs')
+            FROM observed WHERE json_extract(selection,'$.providerId') = ?1
+            UNION ALL
+            SELECT agent_id, COALESCE(json_extract(record_json,'$.targetAuthority.authority.binding.providerConversationId'),
+                json_extract(record_json,'$.targetAuthority.binding.providerConversationRef'),
+                CASE WHEN json_extract(record_json,'$.intent.targetProviderId') IS NULL
+                    THEN json_extract(record_json,'$.intent.providerConversationRef') END),
+                json_extract(record_json,'$.intent.targetExecutionProfile.reference_id'), updated_at_ms
+            FROM agent_runtime_transitions WHERE state = 'committed'
+              AND COALESCE(json_extract(record_json,'$.intent.targetProviderId'),
+                  json_extract(record_json,'$.intent.source.providerId')) = ?1
+            UNION ALL
+            SELECT json_extract(receipt_json,'$.plan.agentId'), json_extract(receipt_json,'$.plan.request.providerConversationRef'),
+                json_extract(receipt_json,'$.plan.request.executionProfile.reference_id'), created_at_ms
+            FROM agent_spawn_receipts WHERE state = 'succeeded'
+              AND json_extract(receipt_json,'$.plan.request.providerId') = ?1
+        )
+        SELECT DISTINCT h.agent_id, COALESCE(a.given_name, a.display_name), h.conversation, COALESCE(h.account,'default'), h.at_ms
+        FROM history h JOIN agents a ON a.agent_id = h.agent_id
+        LEFT JOIN current_binding active ON active.agent_id = h.agent_id
+        WHERE h.conversation IS NOT NULL
+          -- A /clear on this provider ends the old conversation's association.
+          AND (active.agent_id IS NULL OR active.conversation = h.conversation)
+          AND h.agent_id NOT IN (
+              SELECT agent_id FROM agent_runtime_closes
+              WHERE json_extract(removal_json, '$.completedAtMs') IS NOT NULL)
+        LIMIT ?2
+        "#;

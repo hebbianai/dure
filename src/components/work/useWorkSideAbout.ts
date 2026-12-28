@@ -8,6 +8,7 @@ import {
 import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useAgentRuntimeReplacing } from "@/components/work/useAgentRuntimeReplacing";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	AmbiguousAgentRuntimeTargetError,
@@ -30,6 +31,7 @@ import {
 	workClaimUnsupported,
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { useBackendStart, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
@@ -48,7 +50,7 @@ import {
 	workTeamGithubCache,
 } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { AccountProfile, Agent } from "@/types";
 
 type WorkSideAgentRunState = "working" | "resting" | "ended";
 
@@ -79,10 +81,14 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 
 	const { sessionId, worktreePath } = agent;
 	const [claim, setClaim] = useState<WorkClaimV1 | undefined>(undefined);
+	const [claimFailed, setClaimFailed] = useState(false);
+	const [reads, setReads] = useState(0);
+	useReadAtBackendStart(profile, claimFailed, () => setReads((read) => read + 1));
 
 	useEffect(() => {
 		let cancelled = false;
 		setClaim(undefined);
+		setClaimFailed(false);
 		if (!profile) return;
 		const target = {
 			sessionId,
@@ -103,11 +109,12 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 			.catch((error) => {
 				if (cancelled || workClaimUnsupported(error)) return;
 				setClaim(undefined);
+				setClaimFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [profile, sessionId, worktreePath]);
+	}, [profile, sessionId, worktreePath, reads]);
 
 	const issueNumber = parseClaimIssueNumber(claim?.issue);
 
@@ -149,6 +156,7 @@ export function useWorkSideAboutLaunch(
 	selectedBackendProfileId?: string,
 ): {
 	readonly facts: AboutLaunchFacts;
+	readonly currentModel: string | null;
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
 	readonly kept?: ReturnType<typeof pendingLaunchSelectionChange>;
@@ -159,6 +167,7 @@ export function useWorkSideAboutLaunch(
 	readonly error?: string;
 	readonly errorTitle?: string;
 	readonly onOpenCatalog: () => void;
+	readonly signInAccount?: AccountProfile;
 	readonly onSelectField: (
 		field: "model" | "effort",
 		value: string | null,
@@ -247,8 +256,15 @@ export function useWorkSideAboutLaunch(
 		errorTitle?: string;
 	}>({});
 
+	const [inspectFailed, setInspectFailed] = useState(false);
+	const [inspections, setInspections] = useState(0);
+	useReadAtBackendStart(resolvedProfileId, inspectFailed, () => setInspections((read) => read + 1));
+	const start = useBackendStart(resolvedProfileId);
+	// A backend that is up and fails this read leaves Auto and the choice.
+	const unread = start === "starting" || start === "failed";
 	useEffect(() => {
 		setInspected(undefined);
+		setInspectFailed(false);
 		setFailure({});
 		if (!resolvedProfileId) return;
 		let cancelled = false;
@@ -258,11 +274,12 @@ export function useWorkSideAboutLaunch(
 			})
 			.catch(() => {
 				// Best-effort read; stored selection or Auto still applies.
+				if (!cancelled) setInspectFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [agent.id, agent.sessionId, resolvedProfileId]);
+	}, [agent.id, agent.sessionId, resolvedProfileId, inspections]);
 
 	const catalogSource = useMemo(
 		() =>
@@ -288,6 +305,10 @@ export function useWorkSideAboutLaunch(
 		() => pendingLaunchSelectionChange(storedAgent, selection),
 		[storedAgent, selection],
 	);
+	const signInAccount = useMemo(
+		() => agentLoginAccount(resolvedAgent, resolvedProject, accounts),
+		[resolvedAgent, resolvedProject, accounts],
+	);
 	const facts = useMemo(
 		() =>
 			resolveAboutLaunchFacts({
@@ -297,8 +318,13 @@ export function useWorkSideAboutLaunch(
 				catalog: catalog.catalog,
 				catalogLoading: catalog.loading,
 				catalogError: catalog.error,
+				catalogFailure: catalog.failure,
+				catalogRemote:
+					resolvedProfileId !== undefined &&
+					resolvedProfileId !== LOCAL_BACKEND_PROFILE,
 				editable,
 				busy: switching,
+				unread,
 			}),
 		[
 			agent.provider,
@@ -307,8 +333,11 @@ export function useWorkSideAboutLaunch(
 			catalog.catalog,
 			catalog.loading,
 			catalog.error,
+			catalog.failure,
+			resolvedProfileId,
 			editable,
 			switching,
+			unread,
 		],
 	);
 
@@ -418,6 +447,7 @@ export function useWorkSideAboutLaunch(
 
 	return {
 		facts,
+		currentModel: selection?.model ?? null,
 		computerChoices:
 			launchTarget.kind === "choose_computer"
 				? launchTarget.choices
@@ -431,6 +461,7 @@ export function useWorkSideAboutLaunch(
 		error: failure.error,
 		errorTitle: failure.errorTitle,
 		onOpenCatalog,
+		signInAccount,
 		onSelectField,
 		onCheckUpdates,
 	};

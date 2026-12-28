@@ -9,7 +9,7 @@ use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
 use dure_team::conversation::{Conversation, Delivery, Message, Range};
 use dure_team::decision::Decision;
 use dure_team::file::Upload;
-use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor};
+use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor, Sought};
 use dure_team::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, ResourceKind, RoleName,
@@ -485,6 +485,36 @@ impl HostFacts for Facts<'_> {
         self.found(found.and_then(|message| self.with_files(message)))
     }
 
+    fn newest_version(&self, conversation: &ResourceId, first: u64) -> Option<u64> {
+        let values = params![conversation.as_str(), bound(first)];
+        let seq = |row: &rusqlite::Row<'_>| row::number(row, "seq");
+        self.found(sql::NEWEST_VERSION.one(self.connection, values, seq))
+    }
+
+    fn replaced_after(&self, conversation: &ResourceId, seq: u64) -> u64 {
+        let values = params![conversation.as_str(), bound(seq)];
+        let replaced = sql::REPLACED_AFTER.number(self.connection, values);
+        u64::try_from(self.found(replaced)).unwrap_or(0)
+    }
+
+    fn last_by(&self, conversation: &ResourceId, author: &PrincipalId) -> Option<u64> {
+        let values = [conversation.as_str(), author.as_str()];
+        let seq = |row: &rusqlite::Row<'_>| row::number(row, "seq");
+        self.found(sql::LAST_MESSAGE_BY.one(self.connection, values, seq))
+    }
+
+    fn file_sent_before(
+        &self,
+        conversation: &ResourceId,
+        uploader: &PrincipalId,
+        name: &str,
+        seq: u64,
+    ) -> Option<u64> {
+        let values = params![conversation.as_str(), bound(seq), uploader.as_str(), name];
+        let at = |row: &rusqlite::Row<'_>| row::number(row, "attached_to");
+        self.found(sql::FILE_SENT_BEFORE.one(self.connection, values, at))
+    }
+
     fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {
         let values = params![conversation.as_str(), bound(limit)];
         let seq = |row: &rusqlite::Row<'_>| row::number(row, "seq");
@@ -521,16 +551,40 @@ impl HostFacts for Facts<'_> {
         self.page(conversation, among, range, limit)
     }
 
-    /// There is no index to search yet, and there are messages: finding
-    /// none would not be true.
+    /// Reads what was said in each conversation: a person searches now and
+    /// then, and an index of the words would cost every message a write.
+    /// Only the places of the newest hits are held meanwhile.
     fn search(
         &self,
-        _text: &str,
-        _conversations: &[ResourceId],
-        _before: Option<&SearchCursor>,
-        _limit: usize,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
+        limit: usize,
     ) -> Vec<Message> {
-        self.found(Err(StoreError::NotKept("search index")))
+        let sought = Sought::new(text);
+        let mut newest = BTreeSet::new();
+        for conversation in conversations {
+            let place = |row: &rusqlite::Row<'_>| {
+                let body: String = row.get("body")?;
+                if !sought.is_in(&body) {
+                    return Ok(None);
+                }
+                Ok(Some(SearchCursor {
+                    at_ms: row.get("created_at_ms")?,
+                    conversation: conversation.clone(),
+                    seq: row::number(row, "seq")?,
+                }))
+            };
+            let said = sql::SAID_IN.many(self.connection, [conversation.as_str()], place);
+            let places = self.found(said).into_iter().flatten();
+            newest.extend(places.filter(|place| before.is_none_or(|before| place < before)));
+            while newest.len() > limit {
+                newest.pop_first();
+            }
+        }
+        let hits = newest.iter().rev();
+        hits.filter_map(|place| self.message(&place.conversation, place.seq))
+            .collect()
     }
 
     fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId> {

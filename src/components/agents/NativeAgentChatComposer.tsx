@@ -1,3 +1,5 @@
+import { NativeAgentLoad } from "@/components/agents/chat/AgentLoadLine";
+import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { SquareTerminal } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
@@ -24,7 +26,7 @@ import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelect
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
+import type { AgentRehostSurface } from "@/lib/workspace/window/agentSessionWindowRehost";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
@@ -55,11 +57,12 @@ export function NativeAgentChatComposer({
 	state,
 	chat,
 	notices,
-	paneId,
+	rehost,
 	launchSelection,
 	onContinueInTerminal,
 	placeholder,
 	ariaLabel,
+	hint,
 	hideRequestCards = false,
 }: {
 	agent: Agent;
@@ -69,9 +72,8 @@ export function NativeAgentChatComposer({
 	/** What the conversation above has to say, shown before the composer's
 	 * own notices. */
 	notices?: ReactNode;
-	/** The pane that presents this agent in this window, through which the
-	 * composer can rehost it; absent where it has none. */
-	paneId?: string;
+	/** The source pane's update strip, where it can be reached. */
+	rehost?: AgentRehostSurface;
 	/** The launch selection of the pane that owns the agent's runtime, which
 	 * runs its commands; absent where none is offered. The view gives way to
 	 * the terminal while a runtime transition it knows of runs, so the pills
@@ -87,17 +89,22 @@ export function NativeAgentChatComposer({
 	/** Optional accessible name override so assistive technology distinguishes
 	 * this box from an adjacent conversation box even after text is typed. */
 	ariaLabel?: string;
+	/** Optional quiet helper line above the composer explaining where messages go. */
+	hint?: string;
 	/** Suppresses the inline request card when the host surface pins that same
 	 * answerable card at the top of the panel. */
 	hideRequestCards?: boolean;
 }) {
 	const reasonId = useId();
+	const hintId = useId();
 	// The approval or question the agent waits on, shown until this chat's
 	// answer to it reached the terminal, on the card every surface shows.
 	const requests = useNativeAgentRequests(agent, runtime, chat);
-	// A request only the terminal answers: the card says so and leads there,
-	// so the composer need not repeat it.
-	const { answersHere, answersInTerminal } = requests;
+	// A request only the terminal answers, or one that is answered: the card
+	// says so, so the composer need not repeat it.
+	const { answersHere, answersInTerminal, stage } = requests;
+	const requestSaysMore =
+		answersInTerminal || stage === "sent" || stage === "answered";
 	const send = useNativeAgentPromptSend({
 		agent,
 		runtime,
@@ -132,13 +139,9 @@ export function NativeAgentChatComposer({
 		onAttach: () => setAttachmentError(undefined),
 		onReadyToSubmit: () => void submit(),
 	});
-	const updateAgentId = managedAgentBuildRehostSource(agent);
 	// The reason heads the box with its remedy where the remedy can be
 	// asked for here; otherwise it is the control row's one quiet line.
-	const rehostStrip =
-		reason?.remedy === "rehost" && updateAgentId && paneId
-			? { agentId: updateAgentId, paneId }
-			: undefined;
+	const rehostStrip = reason?.remedy === "rehost" && rehost;
 
 	const submit = async () => {
 		// A paste still being read joins the send once it lands.
@@ -159,6 +162,12 @@ export function NativeAgentChatComposer({
 						/>
 					)}
 					{notices}
+					<NativeAgentLoad
+						agent={agent}
+						runtime={runtime}
+						profile={nativeAgentPromptBackendProfileId(agent)}
+						disabled={sending || chatDraft.moving}
+					/>
 					{error && (
 						<ChatAlert
 							className="mb-2 items-center"
@@ -197,6 +206,15 @@ export function NativeAgentChatComposer({
 							<ActionErrorText presentation={current.notice ?? error} />
 						</ChatAlert>
 					)}
+					{hint && (
+						<p
+							id={hintId}
+							data-slot="composer-hint"
+							className="m-0 mb-1 px-1 text-[11px] leading-4 text-muted-foreground"
+						>
+							{hint}
+						</p>
+					)}
 				</>
 			}
 			header={
@@ -205,7 +223,7 @@ export function NativeAgentChatComposer({
 						<NativeAgentRehostNotice
 							id={reasonId}
 							message={reason.text}
-							{...rehostStrip}
+							surface={rehostStrip}
 						/>
 					)}
 					<ChatComposerAttachments
@@ -229,7 +247,12 @@ export function NativeAgentChatComposer({
 				},
 				readOnly: sending || chatDraft.moving,
 				"aria-describedby":
-					reason && !answersInTerminal ? reasonId : undefined,
+					[
+						reason && !requestSaysMore ? reasonId : undefined,
+						hint ? hintId : undefined,
+					]
+						.filter(Boolean)
+						.join(" ") || undefined,
 			}}
 			controls={
 				<>
@@ -246,7 +269,7 @@ export function NativeAgentChatComposer({
 							onClick={onContinueInTerminal}
 						/>
 					)}
-					{reason && !rehostStrip && !answersInTerminal && (
+					{reason && !rehostStrip && !requestSaysMore && (
 						<ChatComposerReason
 							id={reasonId}
 							// The transcript shows a working agent's one live line;

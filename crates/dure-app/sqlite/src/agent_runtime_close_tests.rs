@@ -203,7 +203,7 @@ async fn connection_scoped_close_admission_rolls_back_with_its_outer_transaction
         .await
         .unwrap();
 
-    let admitted = agent_runtime_close::admit_on(&mut connection, &intent)
+    let admitted = agent_runtime_close::admit_on(&mut connection, &intent, None)
         .await
         .unwrap();
     assert_eq!(admitted.state, AgentRuntimeCloseStateV1::Admitted);
@@ -233,11 +233,11 @@ async fn connection_scoped_close_admission_replays_exactly_before_commit() {
         .await
         .unwrap();
 
-    let admitted = agent_runtime_close::admit_on(&mut connection, &intent)
+    let admitted = agent_runtime_close::admit_on(&mut connection, &intent, None)
         .await
         .unwrap();
     assert_eq!(
-        agent_runtime_close::admit_on(&mut connection, &intent)
+        agent_runtime_close::admit_on(&mut connection, &intent, None)
             .await
             .unwrap(),
         admitted
@@ -590,7 +590,7 @@ async fn retained_close_reopens_the_source_and_preserves_exact_attempt_history()
             schema_version: 1,
             operation_id: first.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 120,
         })
         .await
@@ -1013,7 +1013,7 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_close() {
             schema_version: 1,
             operation_id: intent.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 120,
         })
         .await
@@ -1096,7 +1096,7 @@ async fn verify_migrated_closes(version: i64) {
     for advance in [
         None,
         Some(AgentRuntimeCloseAdvanceV1::Stopped),
-        Some(AgentRuntimeCloseAdvanceV1::SourceRetained),
+        Some(AgentRuntimeCloseAdvanceV1::source_retained(None)),
     ] {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
@@ -1107,7 +1107,9 @@ async fn verify_migrated_closes(version: i64) {
             schema_version: 1,
             operation_id: intent.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: advance.unwrap_or(AgentRuntimeCloseAdvanceV1::Stopped),
+            advance: advance
+                .clone()
+                .unwrap_or(AgentRuntimeCloseAdvanceV1::Stopped),
             advanced_at_ms: 120,
         };
         let original = match advance {
@@ -1140,7 +1142,7 @@ async fn verify_migrated_closes(version: i64) {
             Some(original)
         );
         assert_eq!(migrated.resting_turn_at_close(id).await.unwrap(), None);
-        if advance != Some(AgentRuntimeCloseAdvanceV1::SourceRetained) {
+        if advance != Some(AgentRuntimeCloseAdvanceV1::source_retained(None)) {
             let turn = crate::RestingTurn {
                 turn: "turn_completed:interaction-1:turn-3".into(),
                 heard_turn: None,
@@ -1185,6 +1187,183 @@ async fn unreadable_resting_turn_cannot_withhold_the_stop() {
         assert_eq!(
             store.agent_runtime_close(id).await.unwrap().as_ref(),
             Some(&stopped)
+        );
+    }
+}
+
+#[tokio::test]
+async fn stopped_by_migrates_from_109_and_records_first_requester_on_admission() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("store.sqlite");
+    let store = initialized_store(&path).await;
+    let earlier = close_intent();
+    let admitted = store.admit_agent_runtime_close(&earlier).await.unwrap();
+    sqlx::query("ALTER TABLE agent_runtime_closes DROP COLUMN stopped_by_json")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE store_metadata SET schema_version = 109 WHERE singleton = 1")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        migrated.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(
+        migrated
+            .agent_runtime_close(&earlier.operation_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    assert_eq!(
+        migrated
+            .stopped_by_at_close(&earlier.operation_id)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Record each requester kind outside the wire close record; replay keeps
+    // the first requester even if replayed with another one.
+    let cases = [
+        (
+            "agent-by-agent",
+            crate::StopRequester::Agent {
+                agent_id: AgentIdV1::new("agent-lead").unwrap(),
+            },
+        ),
+        (
+            "agent-by-session",
+            crate::StopRequester::Session {
+                session_id: "session-lead".into(),
+                workspace_id: "workspace-lead".into(),
+            },
+        ),
+        (
+            "agent-by-client",
+            crate::StopRequester::Client {
+                client_id: "client-1".into(),
+                agent_id: AgentIdV1::new("remote-lead").unwrap(),
+            },
+        ),
+    ];
+    for (agent_name, requester) in cases {
+        let agent_id = AgentIdV1::new(agent_name).unwrap();
+        migrated
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                display_name: "Codex".into(),
+                created_at_ms: 30,
+                updated_at_ms: 30,
+            })
+            .await
+            .unwrap();
+        let mut sel = selection();
+        sel.agent_id = agent_id.clone();
+        migrated
+            .initialize_agent_runtime_selection(&sel)
+            .await
+            .unwrap();
+        let mut interaction = binding();
+        interaction.interaction_session_id =
+            AgentInteractionSessionIdV1::new(format!("interaction-{agent_name}")).unwrap();
+        interaction.agent_id = agent_id.clone();
+        migrated
+            .create_agent_interaction(&interaction)
+            .await
+            .unwrap();
+
+        let mut intent = close_intent();
+        intent.operation_id = OperationIdV1::new(format!("op-{agent_name}")).unwrap();
+        intent.idempotency_key = format!("key-{agent_name}");
+        intent.source = sel;
+        intent.source_authority = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: interaction,
+        };
+
+        let created = migrated
+            .admit_agent_runtime_close_by(&intent, Some(&requester))
+            .await
+            .unwrap();
+        let other = crate::StopRequester::Agent {
+            agent_id: AgentIdV1::new("agent-other").unwrap(),
+        };
+        assert_eq!(
+            migrated
+                .admit_agent_runtime_close_by(&intent, Some(&other))
+                .await
+                .unwrap(),
+            created
+        );
+        assert_eq!(
+            migrated
+                .stopped_by_at_close(&intent.operation_id)
+                .await
+                .unwrap(),
+            Some(requester.clone())
+        );
+        // Advancing to stopped preserves stopped_by_json alongside resting_turn_json.
+        let turn = crate::RestingTurn {
+            turn: "turn_completed:epoch:1".into(),
+            heard_turn: None,
+        };
+        migrated
+            .advance_close_with_resting_turn(
+                &AgentRuntimeCloseAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: intent.operation_id.clone(),
+                    expected_journal_revision: created.journal_revision,
+                    advance: AgentRuntimeCloseAdvanceV1::Stopped,
+                    advanced_at_ms: 120,
+                },
+                Some(&turn),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            migrated
+                .stopped_by_at_close(&intent.operation_id)
+                .await
+                .unwrap(),
+            Some(requester)
+        );
+        assert_eq!(
+            migrated
+                .resting_turn_at_close(&intent.operation_id)
+                .await
+                .unwrap(),
+            Some(turn)
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_stopped_by_cannot_silence_a_stop() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&root.path().join("store.sqlite")).await;
+    let intent = close_intent();
+    let admitted = store.admit_agent_runtime_close(&intent).await.unwrap();
+    let id = &intent.operation_id;
+    for bytes in [b"{".as_slice(), b"{}", &[0xff]] {
+        sqlx::query(
+            "UPDATE agent_runtime_closes SET stopped_by_json = CAST(?1 AS TEXT) WHERE operation_id = ?2",
+        )
+        .bind(bytes)
+        .bind(id.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(store.stopped_by_at_close(id).await.unwrap(), None);
+        assert_eq!(
+            store.agent_runtime_close(id).await.unwrap().as_ref(),
+            Some(&admitted)
         );
     }
 }

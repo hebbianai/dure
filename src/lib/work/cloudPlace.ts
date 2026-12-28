@@ -6,10 +6,14 @@ import {
 	cloudChoices,
 	type CloudChoices,
 } from "../../../cli/lib/contracts/cloud-environments.mjs";
+import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-place.mjs";
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
+	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
+import { asRecord } from "@/lib/payloadGuards";
+import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 
@@ -18,12 +22,16 @@ export type { CloudChoices };
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
 interface CloudProvider {
 	name: string;
+	/** What a sentence calls it, where that isn't its name. */
+	calledIn?(): string;
 	reviewIn: string;
 	review(): string;
 	checkoutRequired?(): string;
 	environments?: { setup: string; settings: string };
 	externalSetup?: { url: string; label(): string };
 	requiresProject?: boolean;
+	/** Whether Dure can tell if a task can run there ("if possible"). */
+	decidable?: true;
 	writerCapability?: string;
 	validId(id: string): boolean;
 	failure(code: string): string | undefined;
@@ -55,6 +63,8 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	claude: {
 		name: "Claude Cloud",
+		calledIn: () => t("settings.cloudUse.claude"),
+		decidable: true,
 		externalSetup: {
 			url: "https://claude.ai/code",
 			label: () => t("work.cloud.claudeSetup"),
@@ -83,6 +93,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	codex: {
 		name: "Codex Cloud",
+		decidable: true,
 		reviewIn: "Codex",
 		review() {
 			return t("work.cloud.review", {
@@ -122,10 +133,27 @@ export function cloudWriter(
 	return adapter;
 }
 
+/** The providers whose clouds "Always for owner/name" names and covers. */
+export const CLOUDS_IN_USE: readonly Provider[] = ["codex", "claude"];
+
 export interface CloudPlace {
 	kind: "cloud";
 	environmentId?: string;
 }
+
+/** The cloud a start goes to: the one the person picked or Dure chose. */
+export function startCloud(
+	request: { cloud?: CloudPlace },
+	chosen: ChosenPlace | undefined,
+): CloudPlace | undefined {
+	if (chosen?.kind !== "cloud") return request.cloud;
+	const { environmentId } = chosen;
+	return { kind: "cloud", ...(environmentId === undefined ? {} : { environmentId }) };
+}
+
+/** A kept attempt's place, as this build reads it. */
+export const keptPlace = (value: unknown) =>
+	chosenPlace({ schemaVersion: 1, destination: value });
 
 export function cloudProblem(
 	provider: Provider,
@@ -158,6 +186,87 @@ export function sameCloudPlace(value: unknown, place?: CloudPlace) {
 	);
 }
 
+const localRequester = () =>
+	createDureBackendRequester({
+		profileId: "local",
+		invalidResponseCode: "agent_run_response_invalid",
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "agent_run_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "agent_run_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
+
+/** Asks this computer's backend whether the cloud can run a task; undefined
+ * when this build can't read its answer. */
+export async function chooseCloudPlace(
+	body: Record<string, unknown>,
+): Promise<ChosenPlace | undefined> {
+	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+export interface CloudChoice {
+	/** `owner/name` on GitHub. */
+	repository: string;
+	/** The providers whose clouds its tasks use when possible. */
+	clouds: readonly string[];
+}
+
+/** What the person chose for the project at `place`, as it is now; undefined
+ * for one that isn't on GitHub, and from a backend that can't say. */
+export async function readCloudChoice(place: unknown): Promise<CloudChoice | undefined> {
+	try {
+		const { result } = await localRequester()("agent_spawn.cloud_choice", { schemaVersion: 1, place });
+		const { repository, clouds } = result;
+		return typeof repository === "string" && Array.isArray(clouds)
+			? { repository, clouds: clouds.filter((cloud) => typeof cloud === "string") }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Ends a Run whose agent never got a session; false when it has one, or when
+ * an older backend can't tell. */
+export async function discardStart(operationId: string): Promise<boolean> {
+	try {
+		const { result } = await localRequester()("agent_spawn.discard", { schemaVersion: 1, operationId });
+		const receipt = asRecord(result.receipt);
+		return receipt?.operationId === operationId && receipt.state === "failed";
+	} catch (cause) {
+		if (
+			dureBackendCapabilityMissing(cause, "agent_spawn.discard.v1") ||
+			dureBackendRefused(cause, "agent_spawn_discard_runtime_present")
+		)
+			return false;
+		throw cause;
+	}
+}
+
+/** The agent that started this Run hears nothing of how it ends. */
+export async function tellNoParent(operationId: string): Promise<void> {
+	await localRequester()("agent_spawn.child_result_policy.put", { schemaVersion: 1, operationId, notify: "none" });
+}
+
+/** The environments that `login` has published in the cloud, and the one the
+ * agent was started with; no `catalog` while the provider can't say. */
+export async function readCloudStep(
+	provider: Provider,
+	login: { referenceId: string; credentialGeneration: string },
+	agentId: string,
+): Promise<{ catalog?: CloudChoices["catalog"]; environmentId?: string }> {
+	const { result, routeAuthority } = await localRequester()("agent_spawn.cloud_environments", {
+		schemaVersion: 1,
+		providerId: provider,
+		...login,
+		place: { kind: "no_project" },
+	});
+	const run = await readAgentRun(agentId, routeAuthority);
+	if (!run) return {};
+	const { cloudEnvironmentId } = await readRunLaunch(routeAuthority, agentId, run.operationId);
+	return { catalog: cloudChoices(provider, result).catalog, environmentId: cloudEnvironmentId };
+}
+
 /** Local to this computer. An older backend still supplies recent choices. */
 export async function readCloudEnvironments(
 	provider: Provider,
@@ -166,15 +275,7 @@ export async function readCloudEnvironments(
 	path?: string,
 ): Promise<CloudChoices> {
 	try {
-		const request = createDureBackendRequester({
-			profileId: "local",
-			invalidResponseCode: "agent_run_response_invalid",
-			invalidResponseMessage: "ipc.dureRun.invalidResponse",
-			backendChangedCode: "agent_run_backend_changed",
-			backendChangedMessage: "ipc.dureBackend.generationChanged",
-			requestFailedCode: "agent_run_transport_failed",
-			requestFailedMessage: "ipc.dureRun.requestFailed",
-		});
+		const request = localRequester();
 		const body = {
 			schemaVersion: 1,
 			providerId: provider,

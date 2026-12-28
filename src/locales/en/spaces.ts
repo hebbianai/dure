@@ -67,6 +67,8 @@ export const spacesEnglishTranslations: Record<string, string> = {
 	"spaces.locations.removeFailed": "Failed to remove project",
 	"spaces.locations.add": "Add project",
 	"spaces.locations.removeKeepsDisk": "Project folders and worktrees will not be deleted from disk.",
+	"spaces.locations.removeForgetsKept": "Removing the last local copy from Dure also forgets its kept passwords and keys.",
+	"spaces.locations.removeKeptLeft": "The project was removed, but some of its passwords and keys may still be kept on this computer.",
 	"spaces.locations.removeKillFailed": "Some sessions could not be terminated, so the project was kept.\n{error}",
 	"spaces.locations.noMatches": "No matching projects",
 	"spaces.empty.addFolder": "Add a folder",
@@ -80,5 +82,6 @@ export const spacesEnglishTranslations: Record<string, string> = {
 	"spaces.locations.searchingComputer": "Searching this computer…",
 	"spaces.locations.computerResults": "Projects on this computer",
 	"spaces.locations.searchComputerHint": "Search indexed folders by name, or enter a full folder path. Up to 100 matches.",
+	"spaces.locations.searchServerHint": "Press Enter to connect to “{server}” and look there.",
 	"spaces.locations.searchComputerFailed": "Could not search this computer. Enter a folder path or use Open local folder.",
 };

@@ -2,12 +2,14 @@
 name = "dure-provider-adapter"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# As dure-app, whose code uses let chains.
+rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 description = "Reviewed native coding-agent CLI launch adapters for Dure"
 
 [dependencies]
+dunce = "1.0.5"
 dure-app = { path = ".." }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }

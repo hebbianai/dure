@@ -65,9 +65,6 @@ enum Message {
 pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
     let lines = Lines::new(BoundedLog::unopened(backend_root, LOG_FILE));
     let (sender, receiver) = sync_channel(QUEUE);
-    std::thread::Builder::new()
-        .name("backend-log".into())
-        .spawn(move || write_all(&receiver, lines))?;
     {
         let mut waiting = BEFORE_THE_LOG
             .lock()
@@ -75,6 +72,11 @@ pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
         WRITER
             .set(sender.clone())
             .map_err(|_| ControlPlaneError::Invalid("backend log is already installed"))?;
+        // Only for the process's one log: a second writer, even one that ends
+        // at once, would take the count of lost events with it.
+        std::thread::Builder::new()
+            .name("backend-log".into())
+            .spawn(move || write_all(&receiver, lines))?;
         for (event, at) in waiting.drain(..) {
             hand_over(&sender, Message::Event(event, at));
         }
@@ -170,10 +172,11 @@ pub(crate) fn take_recorded() -> Vec<Event> {
 }
 
 /// Waits until everything recorded so far is written, for at most
-/// [`FLUSH_WAIT`]. For a backend that is ending.
-pub fn flush() {
+/// [`FLUSH_WAIT`], and says whether the writer answered; without a log there is
+/// nothing to wait for. For a backend that is ending.
+pub fn flush() -> bool {
     let Some(writer) = WRITER.get() else {
-        return;
+        return true;
     };
     let deadline = Instant::now() + FLUSH_WAIT;
     let (done, written) = sync_channel(1);
@@ -181,12 +184,14 @@ pub fn flush() {
     // The queue can be full of what is to be written.
     while let Err(TrySendError::Full(returned)) = writer.try_send(message) {
         if Instant::now() >= deadline {
-            return;
+            return false;
         }
         message = returned;
         std::thread::sleep(Duration::from_millis(2));
     }
-    let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    written
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .is_ok()
 }
 
 /// Flushes when the backend ends, however it ends: by returning, by an error

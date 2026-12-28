@@ -48,6 +48,7 @@ function setup() {
 		resolvePlacement: vi.fn(async () => undefined),
 		activeSpaceId: () => desktopId,
 		getDockview: () => api,
+		mountSpace: async () => api,
 		openAndCommit: openAndCommitHmuxStandaloneTerminalOn,
 		preparePaneRemoval: preparePaneProjectionRemoval,
 		waitForActivation: vi.fn<CliHmuxAttachDependencies["waitForActivation"]>(
@@ -82,7 +83,6 @@ function setup() {
 		createStandalone: vi.fn(async () => session),
 		openRemote: vi.fn(),
 		abandonUnpresentedCreation: abandon,
-		windowHidden: () => false,
 	};
 	const run = (kind: "attach" | "create") =>
 		kind === "attach"

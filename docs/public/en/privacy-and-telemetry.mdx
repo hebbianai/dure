@@ -3,7 +3,7 @@ title: "Privacy and usage data"
 description: "What Dure sends when you opt in to anonymous usage data, what it never sends, and how to turn it off."
 ---
 
-Dure sends nothing until you say so. On first launch the main window asks whether to share anonymous usage data; until you answer, and if you decline, no usage event leaves your machine. You can change your answer at any time under **Settings → Privacy and telemetry**.
+Dure sends nothing until you say so. On first launch the main window asks whether to share anonymous usage data; until you answer, and if you decline, no usage event leaves your machine. You can change your answer at any time under **Settings → Privacy & permissions**.
 
 ## What is sent when you opt in
 
@@ -30,7 +30,7 @@ File paths, repository, branch and worktree names, URLs, commit messages, prompt
 
 ## Turn it off
 
-- **Settings → Privacy and telemetry → Anonymous usage data**: turn the switch off. Dure tries to send one final `telemetry_opted_out` event, deletes the install id, and stops.
+- **Settings → Privacy & permissions → Anonymous usage data**: turn the switch off. Dure tries to send one final `telemetry_opted_out` event, deletes the install id, and stops.
 - Set `DO_NOT_TRACK=1` or `DURE_TELEMETRY_DISABLED=1` in the environment Dure starts from. Either overrides the switch without changing it; the Settings page names which one is in effect.
 - Continuous-integration environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `TRAVIS`, `BUILDKITE`, `JENKINS_URL`, `TEAMCITY_VERSION`) never send.
 
@@ -65,6 +65,12 @@ Phone alerts go through the official Dure push service, `https://push.dureai.dev
 - While the file is in effect, **Settings → Phone** names the service. If the file can't be read or is invalid, Dure sends no phone alerts at all, and Settings names the file so you can fix or remove it. Dure never falls back to the official service.
 - The service you name receives what the official one would: the Apple push tokens of every phone paired with this computer, the events described above and this computer's certificate.
 - Apple delivers an alert only with a key from the team that signed the app, so your service also needs your own iPhone build of Dure, with your own APNs key and app identifier. The service's source is in `mobile/push-service` in the repository.
+
+## Cloud agents
+
+If you start an agent in **Codex Cloud** or **Claude cloud**, that repository's code runs in that provider's cloud rather than on your computer. This happens only when you choose a cloud run yourself, delegate it to an agent, or turn on **Always for** a repository in the desktop app. That last choice sends new tasks of that repository to the clouds it names when they suit them, also ones an agent starts. It is off until you turn it on, and you turn it off under **Settings → Agents**. Local and SSH agents that are already running never move to a provider's cloud on their own.
+
+For Claude cloud sessions, disconnecting GitHub at [claude.ai/customize/connectors](https://claude.ai/customize/connectors) deletes the GitHub credentials those cloud sessions use, so cloud sessions lose GitHub access until you connect again (see [Claude Code cloud setup](https://code.claude.com/docs/en/web-quickstart#remove-the-web-setup-token)).
 
 ## The documentation site
 

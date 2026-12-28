@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import type { AgentPart } from "@/lib/settings/settingsNavigation";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Button } from "@/components/ui/button";
 import { PageTitle } from "./PageTitle";
 import { AppUpdatesSection } from "./AppUpdatesSection";
 import { AgentSettings, InterfaceSettings } from "./GeneralPage";
 import { EnvironmentsPage } from "./EnvironmentsPage";
+import { SshHostsSection } from "./SshHostsSection";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AccountsPage } from "@/components/settings/AccountsPage";
-import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
-import { SettingsSection } from "@/components/settings/SettingsSection";
 import { AgentToolingPage } from "@/components/settings/AgentToolingPage";
+import { PluginsSettingsSection } from "@/components/settings/PluginsSettingsSection";
 import { PrivacyPage } from "@/components/settings/PrivacyPage";
 import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
 import { MobileConnectivityPage } from "@/components/settings/MobileConnectivityPage";
@@ -24,6 +25,8 @@ import {
 } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { TerminalPage } from "@/components/settings/TerminalPage";
+import { CloudPushes } from "@/components/settings/CloudPushes";
+import { CloudUses } from "@/components/settings/CloudUses";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
 import { AppearancePage, UsageIndicators } from "@/components/settings/AppearancePage";
 import { ShortcutsPage } from "@/components/settings/ShortcutsPage";
@@ -35,14 +38,13 @@ import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { t } from "@/lib/i18n";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
 import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
-import { useAccountsPageState } from "./useAccountsPageState";
+import { useSettingsAccounts } from "./useAccountsPageState";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
-import { ProvidersPage } from "@/components/settings/ProvidersPage";
-import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
-import { usePersonalSpace, useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { teamSpace } from "@/lib/team/teamSpace";
 import { PersonalSpaceSwitch, TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
@@ -53,7 +55,9 @@ export type { PageId };
 
 type Destination = {
   route: PageId;
+  part?: AgentPart;
   label?: string;
+  focusPage?: boolean;
   server?: string;
   provider?: Provider;
 };
@@ -70,16 +74,14 @@ export function SettingsDialog({
   initialProvider?: Provider;
 }) {
   const mac = isMacPlatform();
-  const flows = useOptionalTeamFlows();
-  const offered = useTeamSpace()?.offered;
-  const personal = usePersonalSpace();
-  const team = Boolean(flows || offered);
+  const { team, personal, personalPage } = useWorkspaceSettings();
   const backends = useBackendsPageShown();
   useEffect(() => {
     teamSpace.look();
     personalSpace.look();
   }, []);
 
+  const [trusted, setTrusted] = useState(false);
   const [query, setQuery] = useState("");
   const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [destination, show] = useState<Destination>({
@@ -87,7 +89,7 @@ export function SettingsDialog({
     server: initialServer,
     provider: initialProvider,
   });
-  const { route, label, server, provider } = destination;
+  const { route, label, server } = destination;
   const previous = useRef({ initialPage, initialServer, initialProvider });
   useEffect(() => {
     if (
@@ -106,23 +108,27 @@ export function SettingsDialog({
     setNarrowNavOpen(false);
   }, [initialPage, initialServer, initialProvider]);
   const providers = useAvailableProviders();
-  const { accounts } = useAccountsPageState();
+  const accounts = useSettingsAccounts();
+  // Search finds the Grok Build switch only while the page has it.
+  const usage = useAccountUsageReport("grok", query !== "");
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts),
-    [mac, team, backends, personal?.offered, providers, accounts],
+    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage),
+    [mac, team, backends, personal?.offered, providers, accounts, usage],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");
   const filteredNav = filterSettingsNavigation(nav, query);
   const items = filteredNav.flatMap(group => group.items);
-  const content = useRef<HTMLDivElement>(null);
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const searching = Boolean(query.trim());
 
   // Only a committed result opens a panel. Typing must not trigger scans or pairing.
   function choose(item: typeof items[number]) {
-    show({ route: item.target ?? item.id, label: searching ? item.label : undefined });
+    show(item.target
+      ? { route: item.target, label: item.label, part: item.part, provider: item.provider }
+      : { route: item.id, focusPage: searching });
     setQuery("");
     setNarrowNavOpen(false);
   }
@@ -138,21 +144,35 @@ export function SettingsDialog({
     return searching ? `settings-result-${items.indexOf(item)}` : `settings-nav-${item.id}`;
   }
 
-  useEffect(() => {
-    const root = content.current;
+  useLayoutEffect(() => {
     if (!root) return;
-    const row = label && Array.from(root.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
-      .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label);
-    const section = Array.from(root.querySelectorAll<HTMLElement>("[data-section]")).find(el => el.dataset.section === route);
-    const target = row || section?.querySelector<HTMLElement>(":scope > summary") || section;
     root.scrollTop = 0;
-    target?.scrollIntoView?.({ block: row ? "center" : "nearest" });
+    // A lower section can share the page's route. Only follow explicit targets.
+    if (route === page && !label) {
+      if (destination.focusPage) root.focus({ preventScroll: true });
+      return;
+    }
+    const section = root.querySelector<HTMLElement>(`[data-section="${route}"]`);
+    const { part } = destination;
+    const installed = root.querySelector<HTMLElement>("[data-provider][data-destination] > details");
+    const scope = installed ?? section ?? root;
+    const agent = part === "install" ? root.querySelector<HTMLElement>("[data-install-agents]")
+      : route === "providers" ? installed?.querySelector<HTMLElement>("[data-provider-details]")
+      : part === "rule" ? scope.querySelector<HTMLElement>('[data-slot="account-recovery-settings"]')
+      : part ? scope.querySelector<HTMLElement>(`[data-part="${part}"]`) : null;
+    const row = label && !agent && Array.from(scope.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
+      .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label);
+    const target = agent || row || installed || section?.querySelector<HTMLElement>(":scope > summary") || section;
+    for (let ancestor = target; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
+      if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
+    }
+    target?.scrollIntoView?.({ block: row || agent ? "center" : page === "agents" ? "start" : "nearest" });
     if (label) {
       const focus = target ?? root;
       if (focus.tabIndex < 0) focus.tabIndex = -1;
       focus.focus({ preventScroll: true });
     }
-  }, [destination, page, label, route]);
+  }, [destination, page, label, route, root]);
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -304,7 +324,7 @@ export function SettingsDialog({
                 </IconButton>
               </DialogClose>
             </div>
-            <div ref={content} tabIndex={-1}
+            <div ref={setRoot} tabIndex={-1}
               data-slot="settings-dialog-scroll-page"
               className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 pt-2 pb-11 [mask-image:linear-gradient(to_bottom,transparent_0,black_16px)] sm:mr-3 sm:pt-4 sm:pr-6 sm:pl-9"
             >
@@ -321,33 +341,26 @@ export function SettingsDialog({
               {page === "agents" && (
                 <>
                   <PageTitle title={t("common.agent")} />
+                  <AgentSettings />
+                  <AccountsPage embedded target={destination} />
+                  <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
+                    summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>
+                  <CloudUses />
+                  <CloudPushes />
                   {([
-                    ["accounts", t("settings.accounts.title"), () => (
-                      <>
-                        <AccountsPage embedded />
-                        <TrustedFolders />
-                        <SettingsSection>
-                          <AccountRecoverySettings
-                            initialBackendId={server}
-                            initialProvider={provider}
-                          />
-                        </SettingsSection>
-                      </>
-                    )],
-                    ["providers", t("settings.providers.title"), () => <ProvidersPage />],
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
+                    ["plugins", t("common.plugin"), () => <PluginsSettingsSection />],
                     ["usage", t("settings.stats.title"), () => <><UsageIndicators /><StatsPage /></>],
                   ] as const).map(([id, title, body]) => (
                     <Disclosure key={id} label={title} data-section={id}
                       open={route === id}
                       onOpenChange={open => {
-                        if (open !== (route === id)) show({ route: open ? id : "agents" });
+                        if (open !== (route === id)) show({ route: open ? id : "agents", server });
                       }}
                       summaryClassName="text-sm" bodyClassName="mt-4 flex flex-col gap-4">
                       {route === id && body()}
                     </Disclosure>
                   ))}
-                  <AgentSettings />
                 </>
               )}
               {page === "appearance" && (
@@ -363,17 +376,25 @@ export function SettingsDialog({
                   <div>
                     <InterfaceSettings />
                     <AppearancePage />
-                    {!team && personal?.offered && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
+                    {personalPage === "appearance" && personal && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
                   </div>
                 </>
               )}
               {page === "terminal" && <TerminalPage />}
               {page === "shortcuts" && <ShortcutsPage />}
               {page === "notifications" && <NotificationsPage />}
-              {page === "mobile" && <MobileConnectivityPage onShowBackend={id => {
-                setQuery("");
-                show({ route: "backends", server: id });
-              }} />}
+              {page === "mobile" && (
+                <MobileConnectivityPage
+                  onShowBackend={id => {
+                    setQuery("");
+                    show({ route: "backends", server: id });
+                  }}
+                  onShowUpdates={() => {
+                    setQuery("");
+                    show({ route: "updates" });
+                  }}
+                />
+              )}
               {page === "workspaces" && <TeamWorkspacesSettings onClose={onClose} />}
               {page === "servers" && (
                 <>
@@ -393,6 +414,7 @@ export function SettingsDialog({
                   ) : (
                     <PageTitle title={t("settings.nav.servers")} />
                   )}
+                  <SshHostsSection first={!backends} onClose={onClose} />
                   <div data-section="environments" className="flex flex-col gap-6"><EnvironmentsPage onClose={onClose} /></div>
                 </>
               )}

@@ -1,6 +1,6 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { readerMessageWaits } from "@/lib/team/recentConversations";
-import type { WorkConversationRow } from "@/lib/work/conversationList";
+import type { ListAgent, WorkConversationRow } from "@/lib/work/conversationList";
 import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 
 /** The app lists no agent for the row, and its backend says the agent was
@@ -39,10 +39,29 @@ export interface WorkFinishFacts {
 	readonly turns: ReadonlyMap<string, boolean>;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Since when nothing was said to or by a row's live agent: its newest word,
+ * the time the row shows. Without a conversation, since it was last active or
+ * came to rest, whichever was first: its backend puts it to rest because it
+ * was quiet, so that rest starts no new day. */
+export function quietSince({ agent, direct, atMs }: WorkConversationRow): number | undefined {
+	if (agent?.session !== "live") return undefined;
+	if (direct) return atMs;
+	const { activityAt, restingSince } = agent;
+	return activityAt === undefined || restingSince === undefined
+		? activityAt ?? restingSince
+		: Math.min(activityAt, restingSince);
+}
+
 export function quietAt(row: WorkConversationRow): number {
-	return row.agent?.session === "live" && row.direct && row.atMs !== undefined
-		? row.atMs + 24 * 60 * 60 * 1000
-		: Infinity;
+	return (quietSince(row) ?? Infinity) + DAY_MS;
+}
+
+/** From when a last turn that can't be read any more keeps the row of an
+ * agent at rest no longer. */
+export function unreadableTurnEndsAt(agent: ListAgent | undefined): number {
+	return (agent?.restingSince ?? Infinity) + 7 * DAY_MS;
 }
 
 /** A selector for the list's shared clock. Between deadlines its snapshot
@@ -57,8 +76,9 @@ export function finishedClock(rows: readonly WorkConversationRow[]) {
 			from = now;
 			until = Infinity;
 			for (const row of rows) {
-				const deadline = quietAt(row);
-				if (deadline > now && deadline < until) until = deadline;
+				for (const deadline of [quietAt(row), unreadableTurnEndsAt(row.agent)]) {
+					if (deadline > now && deadline < until) until = deadline;
+				}
 			}
 		}
 		return from;
@@ -66,7 +86,7 @@ export function finishedClock(rows: readonly WorkConversationRow[]) {
 }
 
 /** Check the cheap facts before requesting a conversation's turn outcome.
- * Only the time shown on the row counts, never a session or process clock. */
+ * Only `quietSince` counts, never another session or process clock. */
 export function finishCandidate(
 	row: WorkConversationRow,
 	choices: WorkListChoices,

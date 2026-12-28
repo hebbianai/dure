@@ -23,6 +23,7 @@ use super::schema::downgrade_workflow_launch_fixture_to_v31;
 mod at_rest;
 mod checkout_handoff;
 mod deferred;
+mod goal;
 mod idle_candidates;
 mod in_place;
 mod older_repairs;
@@ -31,6 +32,7 @@ mod queued_input;
 mod recorded_session_agents;
 mod request_replay;
 mod target_registration_fold;
+mod waiting_messages;
 mod workspace_move;
 
 fn database_path(temp_dir: &TempDir) -> std::path::PathBuf {
@@ -330,6 +332,76 @@ async fn transition_commit_atomically_replaces_the_single_active_selection() {
             .unwrap(),
         Some(committed)
     );
+}
+
+/// A failure stays with the login its turn ran on, also once the Agent runs
+/// on another one (#4493).
+#[tokio::test]
+async fn a_login_is_read_as_of_an_instant_across_a_switch() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&temp_dir)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let home = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-home".into(),
+        credential_generation: Some("home-generation".into()),
+    };
+    let login_at = async |at_ms| {
+        store
+            .agent_login_at(&source.agent_id, at_ms)
+            .await
+            .unwrap()
+            .map(|(_, login)| login)
+    };
+    assert_eq!(login_at(120).await, Some(execution_profile()));
+    // A failure from before this Agent, in a conversation it resumed.
+    assert_eq!(
+        login_at(source.updated_at_ms).await,
+        Some(execution_profile())
+    );
+    assert_eq!(login_at(source.updated_at_ms - 1).await, None);
+
+    let mut plan = intent("transition-1", "switch-agent-1-to-another-account");
+    plan.target_execution_profile = home.clone();
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let mut target_authority = structured_authority();
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &mut target_authority
+    else {
+        unreachable!()
+    };
+    binding.execution_profile = home.clone();
+    let steps = [
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        AgentRuntimeTransitionAdvanceV1::TargetStarted {
+            workspace: None,
+            launch_idempotency_key: None,
+            authority: Box::new(target_authority.clone()),
+        },
+        AgentRuntimeTransitionAdvanceV1::Committed,
+    ];
+    for (revision, step) in (1..).zip(steps) {
+        if revision == 2 {
+            publish_runtime_authority(&store, &target_authority).await;
+        }
+        // Until the switch commits, the Agent runs on the login it leaves.
+        assert_eq!(login_at(125).await, Some(execution_profile()));
+        store
+            .advance_agent_runtime_transition(&advance(
+                &plan.operation_id,
+                revision,
+                step,
+                110 + revision * 10,
+            ))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(login_at(139).await, Some(execution_profile()));
+    assert_eq!(login_at(140).await, Some(home));
+    let nobody = AgentIdV1::new("agent-unknown").unwrap();
+    assert_eq!(store.agent_login_at(&nobody, 140).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -1509,4 +1581,30 @@ async fn keeping_the_login_rolls_back_with_the_receipt_and_refuses_after_stop() 
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn native_usage_reads_the_binding_and_current_name_without_an_agent_probe() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let provider = ProviderIdV1::new("claude").unwrap();
+    let history = store.usage_bindings(&provider, 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].conversation, "conversation-1");
+    assert_eq!(history[0].account, "account-work");
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET given_name = 'Reviewer' WHERE agent_id = 'agent-1'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.login_agent_names(&provider).await.unwrap(),
+        [("account-work".into(), "agent-1".into(), "Reviewer".into())]
+    );
+    let history = store.usage_bindings(&provider, 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].name, "Reviewer");
 }

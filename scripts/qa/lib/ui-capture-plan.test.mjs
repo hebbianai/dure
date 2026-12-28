@@ -19,6 +19,13 @@ describe("ui:capture arguments", () => {
     }
   });
 
+  it("shows the first screen before the backend answers, after it, and after a failed start", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-backend-start"]);
+    for (const scene of ["starting", "up", "failed"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("captures a fixture alone, or before and after a change", () => {
     expect(parseUiCaptureArguments(["app"])).toEqual({ fixture: "app", before: null });
     expect(parseUiCaptureArguments(["app", "--before"])).toEqual({
@@ -57,7 +64,94 @@ describe("ui:capture arguments", () => {
   });
 });
 
+it("shows schedule pauses and their runs in both languages, widths and themes", () => {
+  for (const [name, width] of [["schedule-pauses", 1000], ["schedule-pauses-narrow", 360]]) {
+    const fixture = UI_CAPTURE_FIXTURES[name];
+    expect(fixture?.viewport.width).toBe(width);
+    expect(uiCaptureViews(fixture)).toEqual(
+      ["schedules", "schedules-ko", "runs", "runs-ko"]
+        .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+    );
+  }
+});
+
 describe("ui:capture fixtures", () => {
+  it("shows setup and its terminal in both themes, including narrow French accounts", () => {
+    for (const width of [720, 320]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        (width === 320 ? ["en", "ko", "fr"] : ["en", "ko", "dialog"]).flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows the context ring and its tooltip in wide and narrow Chats", () => {
+    for (const width of [760, 320]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "chat-context-narrow" : "chat-context"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows the messages behind a handover, at 380 px in every language", () => {
+    const { viewport, scenes } = UI_CAPTURE_FIXTURES["agent-kept-messages-narrow"];
+    expect(viewport.width).toBe(380);
+    for (const lang of ["en", "es", "fr", "ja", "ko", "pt", "zh"]) {
+      expect(scenes).toContain(`uncertain-${lang}`);
+      expect(scenes).toContain(`other-${lang}`);
+    }
+    expect(UI_CAPTURE_FIXTURES["agent-kept-messages"].scenes).toContain("long");
+  });
+
+  it("shows the Markdown diagram and source at both panel widths in both themes", () => {
+    for (const width of [380, 960]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 380 ? "markdown-svg-narrow" : "markdown-svg"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["picture", "source", "wide", "tall"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows the old Host update in the large window in both languages, widths and themes", () => {
+    for (const width of [1100, 720]) {
+      const fixture = UI_CAPTURE_FIXTURES[`agent-update-${width}`];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["large-update-en", "large-update-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows the hint on hiding the agent update progress, running and stopped, in both languages, widths and themes", () => {
+    for (const name of ["agent-update-progress", "agent-update-progress-narrow"]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport.width).toBe(name.endsWith("narrow") ? 380 : 1100);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows command messages in both languages at the minimum and a wider window size", () => {
+    for (const width of [900, 1200]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];
+      expect(fixture?.viewport.width).toBe(width);
+      for (const lang of ["en", "ko"]) {
+        for (const state of ["on", "off", "shared", "shared-off", "paired", "absent"]) {
+          expect(uiCaptureViews(fixture)).toContainEqual({ scene: `commands-${lang}-${state}`, theme: "dark" });
+        }
+      }
+    }
+  });
+
   it("covers both transcript lengths, languages, widths and themes for resting terminals in Work", () => {
     for (const name of ["work-resting", "work-resting-narrow"]) {
       const fixture = UI_CAPTURE_FIXTURES[name];
@@ -88,7 +182,7 @@ describe("ui:capture fixtures", () => {
       { scene: null, theme: "dark" },
     ]);
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["ssh-config-routes"])).toContainEqual({
-      scene: "refused",
+      scene: "dialog-refused",
       theme: "dark",
     });
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["chat-cloud"])).toContainEqual({

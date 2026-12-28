@@ -866,7 +866,7 @@ async fn name_waiting(state: &ServiceState, waiting: &mut [link::WaitingFor]) {
 /// Takes back the messages that wait as a Chat agent's queued input and
 /// haven't started a turn, from every profile but those in `holding`, whose
 /// consent holds: once consent stops holding, nothing more from there
-/// reaches an agent. What was taken back was not delivered, as kept here.
+/// reaches an agent. A handoff already in progress may have reached it.
 /// Messages in an inbox stay, as everything delivered does; their wakes stop
 /// ([`reaching_profile_tags`]). Returns whether it did all it found to do.
 pub(crate) async fn withdraw_queued_inputs(
@@ -900,16 +900,20 @@ pub(crate) async fn withdraw_queued_inputs(
             continue;
         };
         // One that started meanwhile has started: it isn't listed again.
-        let canceled = state
-            .agent_conversations
-            .cancel_queued(&dure_app::AgentCancelQueuedTurnV1 {
+        let canceled = crate::agent_inbox::withdraw_queued(
+            state,
+            &dure_app::AgentCancelQueuedTurnV1 {
                 schema_version: 1,
                 interaction_session_id,
                 client_message_id,
                 notice_revision: None,
-            })
-            .await;
+            },
+        )
+        .await;
         let recorded = match (canceled, clock()) {
+            // Delivered means the message reached the inbox or was queued.
+            // Keep that receipt when the provider may already have taken it.
+            (Err(error), _) if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => true,
             (Ok(()), Ok(at_ms)) => state
                 .store
                 .withdraw_client_link_delivery(&digest, at_ms)

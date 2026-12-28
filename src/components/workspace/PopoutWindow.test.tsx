@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
 	closeWindow: vi.fn(async () => undefined),
 	returnPopoutPanels: vi.fn(async () => true),
 	popoutWindowStays: vi.fn(() => false),
+	stopSavingWindowFrame: vi.fn(),
+	startSavingWindowFrame: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -57,12 +59,16 @@ vi.mock("@/lib/workspace/desktop/desktopVisibilityLeaseRuntime", () => ({
 	installDesktopVisibilityLeasePublisher: () => () => undefined,
 }));
 vi.mock("@/lib/workspace/window/windowShellShape", () => ({
+	secondaryTitleInset: () => 82,
 	shellChromeClass: () => "",
 	useWindowShellShape: () => false,
 }));
 vi.mock("@/lib/workspace/window/popout", () => ({
 	returnPopoutPanels: mocks.returnPopoutPanels,
 	popoutWindowStays: mocks.popoutWindowStays,
+}));
+vi.mock("@/lib/workspace/window/windowSavedFrameRuntime", () => ({
+	startSavingWindowFrame: mocks.startSavingWindowFrame,
 }));
 vi.mock("@/lib/workspace/window/useDurableWindowClose", () => ({
 	useDurableWindowClose: mocks.useDurableWindowClose,
@@ -81,6 +87,17 @@ function closing(): DurableWindowCloseOptions {
 }
 
 describe("PopoutWindowRoot", () => {
+	it("saves its size and place while it is open", () => {
+		mocks.startSavingWindowFrame.mockReturnValue(mocks.stopSavingWindowFrame);
+		const { unmount } = render(<PopoutWindowRoot desktopId="popout-1" />);
+
+		expect(mocks.startSavingWindowFrame).toHaveBeenCalledOnce();
+		expect(mocks.stopSavingWindowFrame).not.toHaveBeenCalled();
+
+		unmount();
+		expect(mocks.stopSavingWindowFrame).toHaveBeenCalledOnce();
+	});
+
 	it("asks the window to close when Return is pressed, as its own close button does", () => {
 		closing();
 		fireEvent.click(

@@ -6,11 +6,12 @@ use dure_app::{
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore,
-    ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
-    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderPermissionModeV1,
-    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
-    ProviderRecoveryUsageV1, agent_runtime_transition_identity,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore, ProviderAccountRoomV1,
+    ProviderAccountWeekV1, ProviderCredentialProfileDirectoryNameV1,
+    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
+    ProviderCredentialProfileV1, ProviderPermissionModeV1, ProviderRecoveryAccountV1,
+    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
+    agent_runtime_transition_identity,
 };
 
 /// The login of a profile that names its generation, which needs no lookup.
@@ -70,6 +71,16 @@ async fn initialized_with(
     policy: ProviderRecoveryPolicyPutV1,
     failure: Vec<dure_app::AgentTimelineMutationV1>,
 ) -> SqliteDomainStore {
+    let store = started(path, policy).await;
+    store
+        .apply_agent_provider_event(&provider_event(1, failure))
+        .await
+        .unwrap();
+    store
+}
+
+/// A store whose agent runs its first turn under `policy`.
+async fn started(path: &std::path::Path, policy: ProviderRecoveryPolicyPutV1) -> SqliteDomainStore {
     let store = provision(path).await;
     let binding = interaction_binding();
     store
@@ -94,10 +105,6 @@ async fn initialized_with(
         .unwrap();
     store
         .record_agent_turn_intent(&start_turn(), None)
-        .await
-        .unwrap();
-    store
-        .apply_agent_provider_event(&provider_event(1, failure))
         .await
         .unwrap();
     store
@@ -303,6 +310,185 @@ async fn queued_human_direction_wins_after_the_account_transition() {
         .unwrap();
     assert_eq!(queued.intent.input, human.input);
     assert_eq!(queued.intent.runtime, runtime(2));
+}
+
+/// After a limit nobody presses anything: the recovery gives the agent the
+/// message its failed turn took. A follow-up that the turn's provider refused
+/// as a steer, and that the person has since taken back, is not that message
+/// (#3633).
+#[tokio::test]
+async fn a_recovery_resends_no_follow_up_the_failed_turns_provider_refused() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("refused-follow-up.sqlite"), policy()).await;
+    let follow_up = super::failure::refused_follow_up(&store, 150).await;
+    super::failure::take_back(&store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![super::failure::failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    assert_eq!(record.input, start_turn().input);
+    switch(&store, &record, &record.attempt_id).await;
+    let sent = store
+        .prepare_agent_recovery_turn(&record.attempt_id, 400)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, start_turn().input);
+}
+
+/// A recovery prepared while a follow-up was still on its way to the
+/// provider: the failed turn's newest message is that follow-up.
+async fn prepared_with_a_follow_up_on_its_way(
+    store: &SqliteDomainStore,
+) -> (AgentRecoveryRecordV1, AgentStartTurnIntentV1) {
+    let follow_up = super::failure::follow_up(150);
+    super::failure::steer_from_queue(store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![super::failure::failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(store).await;
+    assert_eq!(record.input, follow_up.input);
+    (record, follow_up)
+}
+
+/// Where the provider then refuses that follow-up and the person takes it
+/// back, the failure is the same one and names the message that opened the
+/// turn. The person was told that the agent goes on by itself, so the
+/// recovery goes on, with that message (#4399).
+#[tokio::test]
+async fn a_recovery_prepared_before_a_follow_up_was_refused_sends_the_turns_message() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("late-refusal.sqlite"), policy()).await;
+    let (record, follow_up) = prepared_with_a_follow_up_on_its_way(&store).await;
+    super::failure::refused(&store, &follow_up).await;
+    super::failure::take_back(&store, &follow_up).await;
+    switch(&store, &record, &record.attempt_id).await;
+    let failure = tail(&store).await.latest_failure;
+    let sent = store
+        .prepare_agent_recovery_turn(&record.attempt_id, 400)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, start_turn().input);
+    let record = store
+        .agent_recovery(&record.attempt_id)
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    assert_eq!(record.stopped, None);
+    assert_eq!(record.input, start_turn().input);
+    assert_eq!(
+        Some(record.failure),
+        failure,
+        "the failure as the store read it"
+    );
+}
+
+/// A refused follow-up that the person leaves in the queue goes first, as
+/// any message that waits does, and the recovery stops: the agent is given
+/// the follow-up once, and not by the recovery.
+#[tokio::test]
+async fn a_refused_follow_up_that_waits_again_goes_before_the_recovery() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("waits-again.sqlite"), policy()).await;
+    let (record, follow_up) = prepared_with_a_follow_up_on_its_way(&store).await;
+    super::failure::refused(&store, &follow_up).await;
+    switch(&store, &record, &record.attempt_id).await;
+    assert!(
+        store
+            .prepare_agent_recovery_turn(&record.attempt_id, 400)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let record = store
+        .agent_recovery(&record.attempt_id)
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Superseded));
+    assert_eq!(record.continuation, None);
+    let binding = tail(&store).await.binding;
+    let queued = store
+        .prepare_queued_agent_turn(&binding.interaction_session_id, &binding.runtime, 410)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.intent.input, follow_up.input);
+    assert!(
+        !store
+            .has_queued_agent_turns(&binding.interaction_session_id)
+            .await
+            .unwrap(),
+        "nothing else waits"
+    );
+}
+
+/// A wait for the reset outlives a turn the provider began by itself, after
+/// which the failure is no longer the conversation's newest turn. The
+/// recovery reads its failure's message again all the same: a follow-up that
+/// was refused meanwhile is not what it sends (#4399).
+#[tokio::test]
+async fn a_wait_that_outlived_a_turn_the_provider_began_sends_no_refused_follow_up() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("outlived.sqlite"), continue_policy()).await;
+    let follow_up = super::failure::follow_up(150);
+    super::failure::steer_from_queue(&store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![
+                reset_evidence(1, start_turn().client_message_id.as_str(), 10_000),
+                super::failure::failure_row(2, Some("usage_limit")),
+            ],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    assert_eq!(record.input, follow_up.input);
+    let resume_at_ms = record.resume_at_ms.unwrap();
+    super::failure::refused(&store, &follow_up).await;
+    super::failure::take_back(&store, &follow_up).await;
+    let own = |item_id: &str, state| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(item_id).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new("own-turn").unwrap()),
+        client_message_id: Some(AgentClientMessageIdV1::new("own-turn").unwrap()),
+        provider_message_id: None,
+        body: AgentTimelineItemBodyV1::Lifecycle {
+            state,
+            detail: None,
+        },
+        created_at_ms: 260,
+    };
+    let started = AgentTimelineMutationV1::StartTurn {
+        item: own("own-started", AgentTimelineLifecycleStateV1::TurnStarted),
+    };
+    let ended = AgentTimelineMutationV1::Append {
+        item: own("own-ended", AgentTimelineLifecycleStateV1::TurnCompleted),
+    };
+    for (sequence, mutation) in [(2, started), (3, ended)] {
+        store
+            .apply_agent_provider_event(&provider_event(sequence, vec![mutation]))
+            .await
+            .unwrap();
+    }
+    assert_eq!(tail(&store).await.latest_failure, None);
+    let sent = store
+        .prepare_agent_recovery_turn(&record.attempt_id, resume_at_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, start_turn().input);
 }
 
 #[tokio::test]
@@ -574,6 +760,445 @@ async fn equal_headroom_prefers_a_login_an_agent_ran_on() {
     assert_eq!(pick(picked), ran.profile.reference_id);
 }
 
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// What a look at the pool found for an account just now: how much of its
+/// limit is used, and its week as (hours left, another model is used up).
+fn room(
+    account: &ProviderRecoveryAccountV1,
+    used_percent: f64,
+    week: Option<(i64, bool)>,
+    now: i64,
+) -> ProviderAccountRoomV1 {
+    ProviderAccountRoomV1 {
+        usage: ProviderRecoveryUsageV1 {
+            profile: account.profile.clone(),
+            used_percent: Some(used_percent),
+            observed_at_ms: now,
+        },
+        week: week.map(|(hours, spares_other_model)| ProviderAccountWeekV1 {
+            ends_at_ms: now + hours * HOUR_MS,
+            spares_other_model,
+        }),
+        login_expires_at_ms: None,
+    }
+}
+
+/// The account recovery takes from `rooms` for `agent`, or for a group that
+/// moves together.
+async fn ranked(
+    store: &SqliteDomainStore,
+    rooms: &[ProviderAccountRoomV1],
+    agent: Option<&AgentIdV1>,
+    now: i64,
+) -> String {
+    use crate::provider_recovery_usage::{Run, open_accounts_on};
+
+    let pool = policy()
+        .accounts
+        .into_iter()
+        .filter(|account| {
+            rooms
+                .iter()
+                .any(|room| room.usage.profile == account.profile)
+        })
+        .collect::<Vec<_>>();
+    let mut connection = store.pool.acquire().await.unwrap();
+    for room in rooms {
+        crate::provider_recovery_usage::observe_on(&mut connection, &room.usage)
+            .await
+            .unwrap();
+    }
+    let source = login(&dure_app::AgentExecutionProfileV1::ProviderDefault);
+    open_accounts_on(&mut connection, &pool, now)
+        .await
+        .unwrap()
+        .usable_from(&source, &[])
+        .with_rooms(rooms)
+        .best_on(&mut connection, agent.map(Run::Agent), now)
+        .await
+        .unwrap()
+        .unwrap()
+        .profile
+        .reference_id
+}
+
+/// Usage that would be lost first is used first, unless too little is left
+/// for real work. Accounts without a week keep the order by use.
+#[tokio::test]
+async fn the_week_that_would_be_lost_first_is_used_first() {
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let week = |hours| Some((hours, false));
+    let spares = |hours| Some((hours, true));
+    for (why, on_b, on_c, expected) in [
+        ("43% for 22 hours", (0.0, week(160)), (57.0, week(22)), c),
+        ("2% for one hour", (40.0, week(100)), (98.0, week(1)), b),
+        ("14% beats 2%", (86.0, week(100)), (98.0, week(1)), b),
+        ("both ends equal", (40.0, week(50)), (30.0, week(50)), c),
+        (
+            "other model used up",
+            (57.0, week(22)),
+            (10.0, spares(160)),
+            c,
+        ),
+        (
+            "used up, but no room",
+            (40.0, week(100)),
+            (95.0, spares(22)),
+            b,
+        ),
+        ("one week unknown", (90.0, week(100)), (98.0, None), b),
+        ("no weeks", (30.0, None), (20.0, None), c),
+        ("no weeks, little room", (99.0, None), (98.0, None), c),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = initialized(&root.path().join("week.sqlite")).await;
+        let now = 1_000 * HOUR_MS;
+        let rooms = [room(b, on_b.0, on_b.1, now), room(c, on_c.0, on_c.1, now)];
+        let picked = ranked(&store, &rooms, None, now).await;
+        assert_eq!(picked, expected.profile.reference_id, "{why}");
+    }
+}
+
+/// Usage that cannot be used after a sign-in ends counts as lost then, just as
+/// when a weekly window resets. In the last hour before sign-in expiry, no new
+/// agent starts there by itself while another login has room.
+#[tokio::test]
+async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_another_has_room() {
+    use crate::provider_recovery_usage::Run;
+
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let now = 1_000 * HOUR_MS;
+    let room_with_expiry = |account: &ProviderRecoveryAccountV1,
+                            used: f64,
+                            week_hours: i64,
+                            expiry_mins: Option<i64>| {
+        ProviderAccountRoomV1 {
+            usage: ProviderRecoveryUsageV1 {
+                profile: account.profile.clone(),
+                used_percent: Some(used),
+                observed_at_ms: now,
+            },
+            week: Some(ProviderAccountWeekV1 {
+                ends_at_ms: now + week_hours * HOUR_MS,
+                spares_other_model: false,
+            }),
+            login_expires_at_ms: expiry_mins.map(|mins| now + mins * 60 * 1000),
+        }
+    };
+
+    // 40% left with sign-in ending in 20h beats 90% left with week ending in 120h.
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("expiry-rank.sqlite")).await;
+    let rooms = [
+        room_with_expiry(b, 10.0, 120, None),
+        room_with_expiry(c, 60.0, 160, Some(20 * 60)),
+    ];
+    assert_eq!(
+        ranked(&store, &rooms, None, now).await,
+        c.profile.reference_id,
+        "usage lost at sign-in end ranks ahead of a longer week"
+    );
+
+    // Even when neither account reports a weekly window (e.g. only 5h usage
+    // observed), comparing on a single scale ensures 90% room expiring in 20h
+    // beats 20% room with no impending sign-in expiry.
+    let no_week_rooms = [
+        ProviderAccountRoomV1 {
+            usage: ProviderRecoveryUsageV1 {
+                profile: b.profile.clone(),
+                used_percent: Some(80.0),
+                observed_at_ms: now,
+            },
+            week: None,
+            login_expires_at_ms: None,
+        },
+        ProviderAccountRoomV1 {
+            usage: ProviderRecoveryUsageV1 {
+                profile: c.profile.clone(),
+                used_percent: Some(10.0),
+                observed_at_ms: now,
+            },
+            week: None,
+            login_expires_at_ms: Some(now + 20 * HOUR_MS),
+        },
+    ];
+    assert_eq!(
+        ranked(&store, &no_week_rooms, None, now).await,
+        c.profile.reference_id,
+        "weekless candidates still compare on one %/hour scale when one has a sign-in end"
+    );
+
+    // For a new agent launch, a login in its last hour (<= 60m) loses to any
+    // other login with room — even one with little room (8% left).
+    let request = dure_app::AgentSpawnPreviewIntentV1 {
+        schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
+        idempotency_key: "req-last-hour".into(),
+        project_id: dure_app::ProjectIdV1::new("proj-1").unwrap(),
+        provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+        execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
+        agent_name: "claude-last-hour".into(),
+        worktree: dure_app::AgentSpawnWorktreePolicyV1::ProjectRoot,
+        provider_conversation_ref: Default::default(),
+        permission_override: None,
+        prompt_digest: None,
+        setup_command: None,
+        model: None,
+        effort: None,
+        interaction_preference: None,
+        parent: None,
+        parent_agent: None,
+        parent_client: None,
+        send_delivery: None,
+        agent_name_supplied: false,
+    };
+    let saved_policy = store
+        .provider_recovery_policy(&policy().provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let launch_rooms = [
+        room_with_expiry(b, 92.0, 160, None),
+        room_with_expiry(c, 10.0, 160, Some(45)),
+    ];
+    let picked = store
+        .best_launch_account(
+            &saved_policy,
+            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+            &[],
+            &launch_rooms,
+            now,
+            Run::Launch(&request),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        picked.profile.reference_id, b.profile.reference_id,
+        "new agent avoids a login in its last hour while another login has room"
+    );
+
+    // When no other login has room, the last-hour login is still chosen.
+    let only_last_hour = [
+        room_with_expiry(b, 100.0, 160, None),
+        room_with_expiry(c, 10.0, 160, Some(45)),
+    ];
+    let fallback = store
+        .best_launch_account(
+            &saved_policy,
+            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+            &[],
+            &only_last_hour,
+            now,
+            Run::Launch(&request),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fallback.profile.reference_id, c.profile.reference_id,
+        "last-hour login still starts when no other login has room"
+    );
+
+    // Cross-provider automatic launch also avoids a provider whose login is in its last hour.
+    let provider_rooms = [
+        dure_app::ProviderLaunchRoomV1 {
+            provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+            account: Some(c.clone()),
+            reading: Some((10.0, now)),
+            week: Some(ProviderAccountWeekV1 {
+                ends_at_ms: now + 160 * HOUR_MS,
+                spares_other_model: false,
+            }),
+            login_expires_at_ms: Some(now + 30 * 60 * 1000),
+        },
+        dure_app::ProviderLaunchRoomV1 {
+            provider_id: dure_app::ProviderIdV1::new("codex").unwrap(),
+            account: None,
+            reading: Some((50.0, now)),
+            week: Some(ProviderAccountWeekV1 {
+                ends_at_ms: now + 160 * HOUR_MS,
+                spares_other_model: false,
+            }),
+            login_expires_at_ms: None,
+        },
+    ];
+    let (provider_index, recent) = store
+        .best_provider_for_launch(Some(&request), &provider_rooms, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((provider_index, recent), (1, true));
+}
+
+/// A reading doesn't show the agents that came after it yet. They count, so
+/// agents that start together don't all land on one account. A group that a
+/// person moves to one account together keeps that account.
+#[tokio::test]
+async fn agents_that_start_together_are_spread_over_the_accounts() {
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let now = 1_000 * HOUR_MS;
+    // How many of the ten the account with this use and week gets: as many as
+    // still have real room there, then in step with the room left on each.
+    for (on_c, expected) in [
+        ((57.0, Some((22, true))), 3),
+        ((0.0, Some((160, true))), 6),
+        ((98.0, Some((1, false))), 0),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = initialized(&root.path().join("spread.sqlite")).await;
+        let rooms = [
+            room(b, 0.0, Some((160, false)), now),
+            room(c, on_c.0, on_c.1, now),
+        ];
+        let group = ranked(&store, &rooms, None, now).await;
+        let mut landed = 0;
+        for index in 0..10 {
+            let agent_id = AgentIdV1::new(format!("worker-{index}")).unwrap();
+            let picked = ranked(&store, &rooms, Some(&agent_id), now).await;
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent_id.clone(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: policy().provider_id,
+                    display_name: format!("Agent {index}"),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                })
+                .await
+                .unwrap();
+            let account = accounts
+                .iter()
+                .find(|account| account.profile.reference_id == picked)
+                .unwrap();
+            store
+                .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                    schema_version: 1,
+                    agent_id,
+                    provider_id: policy().provider_id,
+                    interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                    execution_profile: account.execution_profile(),
+                    permission_mode: ProviderPermissionModeV1::Default,
+                    model: None,
+                    effort: None,
+                    revision: 1,
+                    selected_by_operation_id: None,
+                    updated_at_ms: now + 1,
+                })
+                .await
+                .unwrap();
+            landed += usize::from(picked == c.profile.reference_id);
+        }
+        assert_eq!(landed, expected, "{on_c:?}");
+        assert_eq!(ranked(&store, &rooms, None, now).await, group);
+    }
+}
+
+/// Agents that stop at one limit at once are spread before any has moved.
+#[tokio::test]
+async fn an_account_a_recovery_is_about_to_use_counts_as_taken() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("pending.sqlite")).await;
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let attempt = prepare(&store).await;
+    assert_eq!(attempt.target.as_ref().unwrap().profile, b.profile);
+    let now = 1_000 * HOUR_MS;
+    let week = Some((100, false));
+    let rooms = [room(b, 10.0, week, now), room(c, 20.0, week, now)];
+    let other = AgentIdV1::new("another-agent").unwrap();
+    assert_eq!(
+        ranked(&store, &rooms, Some(&other), now).await,
+        c.profile.reference_id
+    );
+    // The Agent's own attempt doesn't move it off its target.
+    assert_eq!(
+        ranked(&store, &rooms, Some(&attempt.source.agent_id), now).await,
+        b.profile.reference_id
+    );
+}
+
+/// A start counts from its plan on, before its Agent has a login. A receipt
+/// that can't be read leaves the choice without the count.
+#[tokio::test]
+async fn a_planned_start_counts_and_one_that_cannot_be_read_stops_no_choice() {
+    use crate::agent_spawn_tests::{planned, spawn_draft};
+    use dure_app::{AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1};
+
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("planned.sqlite")).await;
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let project = AgentSpawnWorktreePolicyV1::ProjectRoot;
+    let mut draft = spawn_draft("start", "start", false, "starting-agent", project);
+    draft.request.provider_id = policy().provider_id;
+    draft.request.execution_profile = b.execution_profile();
+    let plan = dure_app::create_agent_spawn_plan_v1(draft).unwrap();
+    store
+        .append_agent_spawn_event(&planned(&plan))
+        .await
+        .unwrap();
+    let now = 1_000 * HOUR_MS;
+    let week = Some((100, false));
+    let rooms = [room(b, 10.0, week, now), room(c, 20.0, week, now)];
+    let other = AgentIdV1::new("another-agent").unwrap();
+    for (change, expected) in [
+        ("created_at_ms = 3600000001, updated_at_ms = 3600000001", c),
+        ("created_at_ms = 3599999999", b),
+        ("created_at_ms = 3600000001, state = 'failed'", b),
+        ("state = 'applying'", c),
+        (
+            "receipt_json = json_remove(receipt_json, '$.plan.agentId')",
+            b,
+        ),
+        ("receipt_json = 'not JSON'", b),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE agent_spawn_receipts SET {change}"
+        )))
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            ranked(&store, &rooms, Some(&other), now).await,
+            expected.profile.reference_id,
+            "{change}"
+        );
+    }
+}
+
+/// A move counts from when it began until the account's next reading. What
+/// changes the selection later but keeps the login, such as a restart, doesn't
+/// count.
+#[tokio::test]
+async fn a_move_counts_until_the_next_reading_and_a_restart_never_does() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("moved.sqlite")).await;
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let attempt = prepare(&store).await;
+    switch(&store, &attempt, &attempt.attempt_id).await;
+    for change in [
+        "DELETE FROM agent_recoveries",
+        "UPDATE agent_runtime_selections SET updated_at_ms = 10000",
+    ] {
+        sqlx::query(change).execute(&store.pool).await.unwrap();
+    }
+    let other = AgentIdV1::new("another-agent").unwrap();
+    let week = Some((100, false));
+    for (read_at, expected) in [(305, c), (320, b)] {
+        let rooms = [room(b, 10.0, week, read_at), room(c, 20.0, week, read_at)];
+        assert_eq!(
+            ranked(&store, &rooms, Some(&other), read_at).await,
+            expected.profile.reference_id,
+            "{read_at}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn removing_permission_or_changing_the_goal_prevents_retained_resend() {
     use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore};
@@ -652,7 +1277,19 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
     use dure_app::{
         AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1,
     };
-    for (pause_before_failure, has_client_id) in [(false, true), (false, false), (true, true)] {
+    // `refused`: a follow-up of the person's had joined the goal's turn, its
+    // provider refused it as a steer, and the person took it back (#3633).
+    // `late`: only after the recovery was prepared (#4399).
+    for (pause_before_failure, has_client_id, refused, late) in [
+        (false, true, false, false),
+        (false, false, false, false),
+        (true, true, false, false),
+        (false, true, true, false),
+        (false, false, true, false),
+        (false, true, true, true),
+        (false, false, true, true),
+        (true, true, true, true),
+    ] {
         let root = TempDir::new().unwrap();
         let store = initialized(&root.path().join("goal.sqlite")).await;
         let agent_id = interaction_binding().agent_id;
@@ -689,6 +1326,14 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             .await
             .unwrap()
             .unwrap();
+        let follow_up = super::failure::follow_up(222);
+        if refused {
+            super::failure::steer_from_queue(&store, &follow_up).await;
+        }
+        if refused && !late {
+            super::failure::refused(&store, &follow_up).await;
+            super::failure::take_back(&store, &follow_up).await;
+        }
         if pause_before_failure {
             let goal = store.agent_goal(&agent_id).await.unwrap().unwrap();
             store
@@ -718,15 +1363,11 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             .apply_agent_provider_event(&provider_event(2, vec![failure]))
             .await
             .unwrap();
-        assert!(
-            tail(&store)
-                .await
-                .latest_failure
-                .unwrap()
-                .user_input
-                .is_none()
+        assert_eq!(
+            tail(&store).await.latest_failure.unwrap().user_input,
+            late.then(|| follow_up.input.clone())
         );
-        if pause_before_failure {
+        if pause_before_failure && !late {
             assert!(
                 store
                     .prepare_agent_recovery(&agent_id, 300, None)
@@ -739,18 +1380,53 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             continue;
         }
         let record = prepare(&store).await;
-        assert_eq!(record.input, request.intent.input);
+        let mut held = record.failure.clone();
+        if late {
+            // The follow-up was the failed turn's only message. Once it is
+            // refused the failure names none, and the recovery gives the
+            // agent the goal's own input, as when the refusal came first.
+            assert_eq!(record.input, follow_up.input);
+            super::failure::refused(&store, &follow_up).await;
+            super::failure::take_back(&store, &follow_up).await;
+            held.user_input = None;
+        } else {
+            assert_eq!(record.input, request.intent.input);
+        }
         switch(&store, &record, &record.attempt_id).await;
         assert_eq!(
             tail(&store).await.latest_failure,
-            Some(record.failure.clone()),
+            Some(held),
             "replacement must preserve a turn-ID-only terminal failure"
         );
+        if pause_before_failure {
+            // This recovery was for the person's follow-up. With that
+            // refused, what is left is the paused goal's turn: nothing is
+            // sent.
+            assert!(
+                store
+                    .prepare_agent_recovery_turn(&record.attempt_id, 400)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                store
+                    .agent_recovery(&record.attempt_id)
+                    .await
+                    .unwrap()
+                    .and_then(AgentRecoveryAttemptV1::into_conversation)
+                    .unwrap()
+                    .stopped,
+                Some(AgentRecoveryStopV1::Superseded)
+            );
+            continue;
+        }
         let resumed = store
             .prepare_agent_recovery_turn(&record.attempt_id, 400)
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(resumed.intent.input, request.intent.input);
         assert!(
             tail(&store)
                 .await
@@ -1046,7 +1722,7 @@ mod native {
         native: AgentNativeFailureObservationV1<'_>,
     ) -> Option<AgentNativeRecoveryRecordV1> {
         match store
-            .prepare_agent_recovery(&agent(), 300, Some(native))
+            .prepare_agent_recovery(&agent(), 300, Some(native.into()))
             .await
             .unwrap()
         {
@@ -1177,6 +1853,7 @@ mod native {
                 .reselect_agent_recovery_target(
                     &record.attempt_id,
                     &AgentRecoverySetAsideV1::default(),
+                    &[],
                     None,
                     now,
                     None,
@@ -1702,7 +2379,12 @@ mod native {
         let retained = admit_close(&store, &source, "retained-close").await;
         assert_eq!(candidates(&store).await, Vec::new());
         // A close that could not stop the runtime leaves the Agent open.
-        settle_close(&store, retained, AgentRuntimeCloseAdvanceV1::SourceRetained).await;
+        settle_close(
+            &store,
+            retained,
+            AgentRuntimeCloseAdvanceV1::source_retained(None),
+        )
+        .await;
         assert_eq!(candidates(&store).await, vec![(agent(), false)]);
 
         let stopped = admit_close(&store, &source, "stopped-close").await;
@@ -2021,6 +2703,122 @@ mod native {
         );
     }
 
+    async fn prepare_passing_fault(
+        store: &SqliteDomainStore,
+        attention: &str,
+        observed_at_ms: i64,
+        last_turn_finished_at_ms: Option<i64>,
+    ) -> AgentNativeRecoveryRecordV1 {
+        let failure = AgentNativeTurnFailureV1 {
+            observed_at_ms,
+            ..failure(AgentTurnFailureReasonV1::ProviderError, attention)
+        };
+        prepare_observed(
+            store,
+            AgentNativeFailureObservationV1 {
+                failure: &failure,
+                last_turn_finished_at_ms,
+                passes: true,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A Host with a cron job scheduled counts no turn as completed; the
+    /// conversation's records still say that one finished between two faults.
+    #[tokio::test]
+    async fn a_finished_turn_ends_the_row_of_passing_faults() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("faults.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            continue_policy(),
+        )
+        .await;
+        let first = prepare_passing_fault(&store, "cut-1", 1_000, None).await;
+        let resumed_at_ms = first.resume_at_ms.unwrap();
+        assert!((16_000..=26_000).contains(&resumed_at_ms), "{first:?}");
+        deliver(&store, &first.attempt_id).await;
+        let second = prepare_passing_fault(&store, "cut-2", 100_000, Some(resumed_at_ms)).await;
+        let resumed_at_ms = second.resume_at_ms.unwrap();
+        assert!((160_000..=170_000).contains(&resumed_at_ms), "{second:?}");
+        deliver(&store, &second.attempt_id).await;
+        let after_finished =
+            prepare_passing_fault(&store, "cut-3", 300_000, Some(resumed_at_ms + 1)).await;
+        let resumed_at_ms = after_finished.resume_at_ms.unwrap();
+        assert!(
+            (315_000..=325_000).contains(&resumed_at_ms),
+            "{after_finished:?}"
+        );
+    }
+
+    /// No attempt is ever deleted: only an error the Agent's own terminal can
+    /// still show is listed.
+    #[tokio::test]
+    async fn a_settled_fault_is_listed_while_its_agent_has_that_terminal() {
+        let root = TempDir::new().unwrap();
+        for closes in [true, false] {
+            let store = native_store(
+                &root.path().join(format!("settled-{closes}.sqlite")),
+                AgentInteractionProfileV1::NativeCli,
+                continue_policy(),
+            )
+            .await;
+            let fault = prepare_passing_fault(&store, "cut-1", 1_000, None).await;
+            assert_eq!(store.settled_passing_faults().await.unwrap(), Vec::new());
+            assert!(
+                store
+                    .settle_passing_fault(&agent(), &fault.attempt_id, false, 2_000)
+                    .await
+                    .unwrap()
+            );
+            let listed = store.settled_passing_faults().await.unwrap();
+            assert_eq!(listed.len(), 1, "left stopped in its living terminal");
+            assert_eq!(listed[0].attempt_id(), fault.attempt_id);
+            if closes {
+                let source = selection(AgentInteractionProfileV1::NativeCli);
+                let close = admit_close(&store, &source, "stopped-close").await;
+                assert_eq!(store.settled_passing_faults().await.unwrap(), listed);
+                settle_close(&store, close, AgentRuntimeCloseAdvanceV1::Stopped).await;
+            } else {
+                store
+                    .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                        binding: SessionBindingRecordV1 {
+                            binding_generation: 2,
+                            ..authority().binding
+                        },
+                        terminal_epoch: "terminal-epoch-2".into(),
+                        updated_at_ms: 3_000,
+                        ..authority()
+                    })
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(store.settled_passing_faults().await.unwrap(), Vec::new());
+        }
+    }
+
+    /// Going on after a passing fault waited for no reset: a limit the same
+    /// turn meets then still has its one wait.
+    #[tokio::test]
+    async fn a_limit_after_a_passing_fault_still_waits_for_its_reset() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("fault-then-limit.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            continue_policy(),
+        )
+        .await;
+        let fault = prepare_passing_fault(&store, "cut-1", 1_000, None).await;
+        deliver(&store, &fault.attempt_id).await;
+        let limited = prepare_native(&store, &reset_failure("attention-4", 400_000))
+            .await
+            .unwrap();
+        assert_eq!(limited.stopped, None);
+        assert!(limited.resume_at_ms.is_some_and(|at| at > 400_000));
+    }
+
     #[tokio::test]
     async fn a_native_limit_with_a_recorded_reset_waits_once_in_its_terminal() {
         let root = TempDir::new().unwrap();
@@ -2036,6 +2834,7 @@ mod native {
         let candidate = |unfinished_attempt| {
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt,
                 recovers: true,
                 reads_quota_groups: false,
@@ -2082,6 +2881,8 @@ mod native {
             agent_id: agent(),
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
+            repairs_passing_fault: false,
+            fault_cause: None,
         };
         assert_eq!(store.agent_recovery_waits().await.unwrap(), vec![wait]);
         deliver(&store, &record.attempt_id).await;
@@ -2112,6 +2913,7 @@ mod native {
             AgentNativeFailureObservationV1 {
                 failure: &reset_failure("attention-6", 400_000),
                 last_turn_finished_at_ms: Some(resume_at_ms),
+                passes: false,
             },
         )
         .await
@@ -2125,6 +2927,7 @@ mod native {
             AgentNativeFailureObservationV1 {
                 failure: &reset_failure("attention-7", 400_000),
                 last_turn_finished_at_ms: Some(resume_at_ms + 1),
+                passes: false,
             },
         )
         .await
@@ -2241,6 +3044,7 @@ mod native {
                 .reselect_agent_recovery_target(
                     &record.attempt_id,
                     &unusable([profile.clone()]),
+                    &[],
                     Some("agent_recovery_target_signed_out"),
                     300,
                     None,
@@ -2278,6 +3082,7 @@ mod native {
                     .reselect_agent_recovery_target(
                         &again.attempt_id,
                         &unusable([profile.clone()]),
+                        &[],
                         Some("agent_recovery_target_signed_out"),
                         300,
                         last_turn_finished_at_ms,
@@ -2356,6 +3161,7 @@ mod native {
             .reselect_agent_recovery_target(
                 &record.attempt_id,
                 &AgentRecoverySetAsideV1::default(),
+                &[],
                 None,
                 300,
                 None,
@@ -2451,6 +3257,7 @@ mod native {
             .reselect_agent_recovery_target(
                 &record.attempt_id,
                 &AgentRecoverySetAsideV1::default(),
+                &[],
                 None,
                 300,
                 None,
@@ -2469,6 +3276,8 @@ mod native {
                 agent_id: agent(),
                 attempt_id: record.attempt_id.clone(),
                 resume_at_ms,
+                repairs_passing_fault: false,
+                fault_cause: None,
             }]
         );
 
@@ -2490,6 +3299,7 @@ mod native {
         let store = antigravity_store(&root.path().join("agy-listed.sqlite"), None).await;
         let listed = vec![crate::NativeRecoveryCandidateV1 {
             agent_id: agent(),
+            provider_id: dure_app::ProviderIdV1::new("antigravity").unwrap(),
             unfinished_attempt: false,
             recovers: false,
             reads_quota_groups: true,
@@ -2691,6 +3501,7 @@ mod native {
             .reselect_agent_recovery_target(
                 &record.attempt_id,
                 &unusable([claude_login("credential.account-b")]),
+                &[],
                 None,
                 300,
                 None,
@@ -2905,6 +3716,7 @@ mod native {
             candidates,
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt: true,
                 recovers: true,
                 reads_quota_groups: false,
@@ -3036,7 +3848,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .await
         .unwrap();
     let reordered = store
-        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300, None)
+        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), &[], None, 300, None)
         .await
         .unwrap();
     assert!(reordered.unusable_targets().is_empty());
@@ -3051,6 +3863,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .reselect_agent_recovery_target(
             &first.attempt_id,
             &unusable([profiles[2].profile.clone()]),
+            &[],
             Some("agent_runtime_repair_required"),
             300,
             None,
@@ -3082,6 +3895,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .reselect_agent_recovery_target(
             &first.attempt_id,
             &unusable([profiles[1].profile.clone()]),
+            &[],
             Some("agent_runtime_repair_required"),
             320,
             None,
@@ -3097,7 +3911,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     );
     assert_eq!(
         reopened
-            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330, None)
+            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), &[], None, 330, None)
             .await
             .unwrap(),
         stopped,
@@ -3115,6 +3929,7 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
+            &[],
             None,
             300,
             None,
@@ -3279,6 +4094,255 @@ async fn a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice
     assert_ne!(again.attempt_id, record.attempt_id);
     assert_eq!(again.resume_at_ms, None);
     assert_eq!(again.stopped, Some(AgentRecoveryStopV1::Exhausted));
+}
+
+/// The end of the turn `input` began, cut off at `cut_at_ms` by an error
+/// with `status`.
+fn cut_off(
+    sequence: i64,
+    input: &str,
+    status: Option<u16>,
+    cut_at_ms: i64,
+) -> Vec<dure_app::AgentTimelineMutationV1> {
+    let row = |id: &str, body| dure_app::AgentTimelineMutationV1::Append {
+        item: dure_app::AgentTimelineItemDraftV1 {
+            item_id: dure_app::AgentTimelineItemIdV1::new(format!("{id}-{sequence}")).unwrap(),
+            turn_id: None,
+            client_message_id: Some(AgentClientMessageIdV1::new(input).unwrap()),
+            provider_message_id: None,
+            body,
+            created_at_ms: cut_at_ms,
+        },
+    };
+    let cause = dure_app::AgentTurnFailureCauseV1 {
+        error: Some("server_error".into()),
+        status,
+        required_runtime_version: None,
+    };
+    vec![
+        row("cause", cause.into_body("provider.claude")),
+        row(
+            "failure",
+            dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
+                detail: Some("provider_error".into()),
+            },
+        ),
+    ]
+}
+
+/// A Chat whose turn a lost connection cut off goes on by itself (#4529), with
+/// no recovery policy on: it is told to continue, in Dure's own words, and
+/// waits longer after each try in a row. After the last one it stops.
+#[tokio::test]
+async fn a_chat_goes_on_after_a_passing_fault_until_its_tries_are_over() {
+    let root = TempDir::new().unwrap();
+    let off = ProviderRecoveryPolicyPutV1 {
+        continue_after_reset: false,
+        ..continue_policy()
+    };
+    let store = started(&root.path().join("fault.sqlite"), off).await;
+    let agent = interaction_binding().agent_id;
+    let mut input = start_turn().client_message_id.as_str().to_owned();
+    let mut cut_at_ms = 1_000;
+    for (sequence, wait_ms) in (1..).zip([15_000, 60_000, 300_000, 900_000, 1_800_000]) {
+        store
+            .apply_agent_provider_event(&provider_event(
+                sequence,
+                cut_off(sequence, &input, None, cut_at_ms),
+            ))
+            .await
+            .unwrap();
+        let attempt = store
+            .prepare_agent_recovery(&agent, cut_at_ms, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(attempt.repairs_passing_fault());
+        assert_eq!(attempt.stopped(), None);
+        let due = attempt.resume_at_ms().unwrap();
+        assert!(
+            (wait_ms..=wait_ms + 10_000).contains(&(due - cut_at_ms)),
+            "{sequence}: {due}"
+        );
+        let waits = store.agent_recovery_waits().await.unwrap();
+        assert_eq!(
+            waits[0].fault_cause,
+            Some(dure_app::AgentPassingFaultCauseV1::ConnectionLost)
+        );
+        let id = attempt.attempt_id();
+        let early = store.prepare_agent_recovery_turn(id, due - 1).await;
+        assert!(early.unwrap().is_none());
+        let sent = store
+            .prepare_agent_recovery_turn(id, due)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.intent.input, dure_app::CONTINUE_AFTER_FAULT_V1);
+        input = sent.intent.client_message_id.as_str().to_owned();
+        cut_at_ms = due + 1_000;
+    }
+    store
+        .apply_agent_provider_event(&provider_event(6, cut_off(6, &input, None, cut_at_ms)))
+        .await
+        .unwrap();
+    let last = store
+        .prepare_agent_recovery(&agent, cut_at_ms, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+}
+
+/// The failed turn's row a page shows, and until when it is no news.
+async fn held_until_ms(store: &SqliteDomainStore) -> Option<i64> {
+    let page = read_page(store, AgentTimelineReadDirectionV1::Tail, None, 1).await;
+    page.latest_failure.unwrap().held_until_ms
+}
+
+/// A page says until when a cut-off turn is no error, however few rows it
+/// reads: while recovery gets to take it up, then while its attempt repairs
+/// it. Stopping ends that, and an error that lasts is one at once.
+#[tokio::test]
+async fn a_page_holds_a_passing_fault_while_recovery_repairs_it() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let cut = async |name: &str, status| {
+        let failure = cut_off(1, input.as_str(), status, 1_000);
+        initialized_with(&root.path().join(name), continue_policy(), failure).await
+    };
+    assert_eq!(
+        held_until_ms(&cut("lasts.sqlite", Some(400)).await).await,
+        None
+    );
+    let store = cut("held.sqlite", None).await;
+    assert_eq!(held_until_ms(&store).await, Some(46_000));
+    let attempt = store
+        .prepare_agent_recovery(&agent, 1_000, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let due = attempt.resume_at_ms().unwrap();
+    assert_eq!(held_until_ms(&store).await, Some(due + 60 * 60_000));
+    let left = store.settle_passing_fault(&agent, attempt.attempt_id(), false, 2_000);
+    assert!(left.await.unwrap());
+    assert_eq!(held_until_ms(&store).await, None);
+}
+
+/// A wait after a passing fault is none for a reset: the limit the same work
+/// meets next still has its one wait, and a fault after that wait doesn't
+/// give it a second one.
+#[tokio::test]
+async fn a_chats_faults_neither_use_up_nor_renew_its_wait_for_a_reset() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let store = initialized_with(
+        &root.path().join("mixed.sqlite"),
+        continue_policy(),
+        cut_off(1, input.as_str(), None, 1_000),
+    )
+    .await;
+    // Goes on after the attempt's wait, and is stopped again by `next`.
+    let mut now_ms = 1_000;
+    let mut sequence = 1;
+    let mut stopped_again = async |limited: bool| {
+        let attempt = store
+            .prepare_agent_recovery(&agent, now_ms, None)
+            .await
+            .unwrap()
+            .unwrap();
+        now_ms = attempt.resume_at_ms().unwrap();
+        let sent = store
+            .prepare_agent_recovery_turn(attempt.attempt_id(), now_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        let input = sent.intent.client_message_id;
+        sequence += 1;
+        now_ms += 1_000;
+        let mut rows = cut_off(sequence, input.as_str(), None, now_ms);
+        if limited {
+            rows = vec![
+                reset_evidence(sequence * 10, input.as_str(), now_ms + 60_000),
+                limit_failure(sequence * 10, input.as_str()),
+            ];
+            for row in &mut rows {
+                let dure_app::AgentTimelineMutationV1::Append { item } = row else {
+                    unreachable!()
+                };
+                item.created_at_ms = now_ms;
+            }
+        }
+        store
+            .apply_agent_provider_event(&provider_event(sequence, rows))
+            .await
+            .unwrap();
+        store
+            .prepare_agent_recovery(&agent, now_ms, None)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let limit = stopped_again(true).await;
+    assert_eq!(limit.stopped(), None);
+    assert!(limit.resume_at_ms().is_some());
+    let fault = stopped_again(false).await;
+    assert!(fault.repairs_passing_fault());
+    assert_eq!(fault.stopped(), None);
+    let limit = stopped_again(true).await;
+    assert_eq!(limit.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+}
+
+/// The person's choice for a waiting Chat: go on now, once, or leave it
+/// stopped, which is listed until a newer attempt. An error that lasts, and
+/// a fault of long ago, make no attempt.
+#[tokio::test]
+async fn a_chats_wait_after_a_fault_is_the_persons_to_settle() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let cut = async |name: &str, status, observed_at_ms| {
+        let store = initialized_with(
+            &root.path().join(name),
+            continue_policy(),
+            cut_off(1, input.as_str(), status, 1_000),
+        )
+        .await;
+        let attempt = store
+            .prepare_agent_recovery(&agent, observed_at_ms, None)
+            .await
+            .unwrap();
+        (store, attempt)
+    };
+    assert_eq!(cut("refused.sqlite", Some(400), 1_000).await.1, None);
+    assert_eq!(cut("old.sqlite", None, 3_700_000).await.1, None);
+    for go_on in [true, false] {
+        let (store, attempt) = cut(&format!("settled-{go_on}.sqlite"), Some(503), 1_000).await;
+        let attempt = attempt.unwrap();
+        let id = attempt.attempt_id();
+        assert!(
+            store
+                .settle_passing_fault(&agent, id, go_on, 2_000)
+                .await
+                .unwrap()
+        );
+        let sent = store.prepare_agent_recovery_turn(id, 2_000).await.unwrap();
+        assert_eq!(sent.is_some(), go_on);
+        assert!(
+            !store
+                .settle_passing_fault(&agent, id, false, 3_000)
+                .await
+                .unwrap()
+        );
+        let left = store.settled_passing_faults().await.unwrap();
+        let left: Vec<_> = left
+            .iter()
+            .map(AgentRecoveryAttemptV1::attempt_id)
+            .collect();
+        assert_eq!(left, if go_on { vec![] } else { vec![id] });
+    }
 }
 
 /// A Chat's pick of `effort`, committed in place on the runtime the
@@ -3561,6 +4625,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
+            &[],
             Some("agent_recovery_target_signed_out"),
             300,
             None,
@@ -3586,6 +4651,8 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
             agent_id: record.source.agent_id.clone(),
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
+            repairs_passing_fault: false,
+            fault_cause: None,
         }]
     );
     // Once due, the same account resends the failed turn.
@@ -3622,6 +4689,7 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
+            &[],
             Some("agent_runtime_repair_required"),
             300,
             None,
@@ -3655,6 +4723,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
                 unusable: Vec::new(),
                 other_organization: vec![profiles[1].profile.clone()],
             },
+            &[],
             None,
             300,
             None,
@@ -3667,6 +4736,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[2].profile.clone()]),
+            &[],
             None,
             300,
             None,
@@ -3682,6 +4752,229 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
     assert_eq!(
         held.held(),
         Some(dure_app::AgentRecoveryHoldV1::OtherOrganization)
+    );
+    assert_eq!(
+        store.agent_recovery_held(&record.attempt_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::OtherOrganization)
+    );
+}
+
+/// Recovery groups are a closed boundary: when a group refuses a target, or
+/// when every mate in the source's group is off the recovery list,
+/// `agent_recovery_held` reports `OutsideGroup` with no extra stored field,
+/// and `agent_signed_out_switches` never promises a move across the group
+/// boundary (#4643).
+#[tokio::test]
+async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("outside-group.sqlite")).await;
+    let provider_id = interaction_binding().provider_id;
+    let profiles = policy().accounts;
+    let make_selection = |execution_profile| AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: interaction_binding().agent_id,
+        provider_id: provider_id.clone(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 100,
+    };
+    let make_authority = |reference_id: &str| dure_app::AgentCheckpointBindingAuthorityV1 {
+        schema_version: dure_app::AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: dure_app::SessionBindingRecordV1 {
+            agent_id: interaction_binding().agent_id,
+            runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: "hmux-session-1".into(),
+            provider_conversation_id: Some("conversation-1".into()),
+            credential_reference_id: Some(reference_id.into()),
+            binding_generation: 2,
+            bound_at_ms: 4,
+        },
+        runtime_workspace_id: "workspace-1".into(),
+        runner_principal: "runner-principal-1".into(),
+        runner_instance: "runner-instance-1".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "host-instance-1".into(),
+        terminal_epoch: "epoch-1".into(),
+        updated_at_ms: 100,
+    };
+    // Put profiles[0] (source) in a group with profiles[2], leaving
+    // profiles[1] outside the group.
+    let current = store
+        .provider_recovery_policy(&provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider_id.clone(),
+                expected_revision: current.revision,
+                idempotency_key: "group-source-and-mate".into(),
+                enabled: true,
+                accounts: vec![profiles[0].clone(), profiles[1].clone()],
+                continue_after_reset: false,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Org X".into(),
+                    accounts: vec![
+                        profiles[0].profile.reference_id.clone(),
+                        profiles[2].profile.reference_id.clone(),
+                    ],
+                }],
+            },
+            250,
+        )
+        .await
+        .unwrap();
+    // Prepare on profiles[0]; the only other listed account is profiles[1],
+    // which is outside the group.
+    let record = prepare(&store).await;
+    let held = store
+        .reselect_agent_recovery_target(
+            &record.attempt_id,
+            &AgentRecoverySetAsideV1 {
+                unusable: Vec::new(),
+                other_organization: vec![profiles[1].profile.clone()],
+            },
+            &[],
+            None,
+            300,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.target(), None);
+    assert_eq!(
+        store.agent_recovery_held(&record.attempt_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::OutsideGroup)
+    );
+    // Even with no outside account on the list, an agent in a group whose
+    // mates are all off the recovery list reports `OutsideGroup` and is not
+    // promised a signed-out switch.
+    let native_store_path = root.path().join("outside-group-native.sqlite");
+    let native_store = provision(&native_store_path).await;
+    let native_selection = make_selection(profiles[0].execution_profile());
+    native_store
+        .initialize_agent_runtime_selection(&native_selection)
+        .await
+        .unwrap();
+    native_store
+        .upsert_agent_checkpoint_binding_authority(&make_authority(
+            &profiles[0].profile.reference_id,
+        ))
+        .await
+        .unwrap();
+    let grouped_policy = ProviderRecoveryPolicyPutV1 {
+        schema_version: 1,
+        provider_id: provider_id.clone(),
+        expected_revision: 0,
+        idempotency_key: "native-group-boundary".into(),
+        enabled: true,
+        accounts: vec![profiles[0].clone(), profiles[1].clone()],
+        continue_after_reset: false,
+        groups: vec![dure_app::ProviderRecoveryGroupV1 {
+            name: "Org X".into(),
+            accounts: vec![
+                profiles[0].profile.reference_id.clone(),
+                profiles[2].profile.reference_id.clone(),
+            ],
+        }],
+    };
+    native_store
+        .put_provider_recovery_policy(&grouped_policy, 100)
+        .await
+        .unwrap();
+    // Source is profiles[0] (in group with unlisted profiles[2]); listed
+    // profiles[1] is outside the group -> no signed-out switch promised.
+    assert!(
+        native_store
+            .agent_signed_out_switches(200)
+            .await
+            .unwrap()
+            .is_empty(),
+        "must not promise a signed-out switch across a group boundary"
+    );
+    // Symmetrically, an ungrouped source on profiles[1] must not be promised
+    // a signed-out switch into grouped profiles[0].
+    let reverse_path = root.path().join("outside-group-reverse.sqlite");
+    let reverse_store = provision(&reverse_path).await;
+    let reverse_selection = make_selection(profiles[1].execution_profile());
+    reverse_store
+        .initialize_agent_runtime_selection(&reverse_selection)
+        .await
+        .unwrap();
+    reverse_store
+        .upsert_agent_checkpoint_binding_authority(&make_authority(
+            &profiles[1].profile.reference_id,
+        ))
+        .await
+        .unwrap();
+    reverse_store
+        .put_provider_recovery_policy(&grouped_policy, 100)
+        .await
+        .unwrap();
+    assert!(
+        reverse_store
+            .agent_signed_out_switches(200)
+            .await
+            .unwrap()
+            .is_empty(),
+        "must not promise a signed-out switch into another account's group"
+    );
+    // When only profiles[0] is on the list and its group mate profiles[2] is
+    // off the list, a stopped native attempt reports `OutsideGroup`.
+    let only_a_path = root.path().join("outside-group-only-a.sqlite");
+    let only_a = provision(&only_a_path).await;
+    only_a
+        .initialize_agent_runtime_selection(&native_selection)
+        .await
+        .unwrap();
+    only_a
+        .upsert_agent_checkpoint_binding_authority(&make_authority(
+            &profiles[0].profile.reference_id,
+        ))
+        .await
+        .unwrap();
+    only_a
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                accounts: vec![profiles[0].clone()],
+                ..grouped_policy
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    let native_failure = dure_app::AgentNativeTurnFailureV1 {
+        terminal_epoch: "epoch-1".into(),
+        attention_id: "signed-out-1".into(),
+        reason: dure_app::AgentTurnFailureReasonV1::AuthenticationFailed,
+        observed_at_ms: 200,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    let attempt = only_a
+        .prepare_agent_recovery(
+            &interaction_binding().agent_id,
+            200,
+            Some((&native_failure).into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.target(), None);
+    assert_eq!(
+        only_a
+            .agent_recovery_held(attempt.attempt_id())
+            .await
+            .unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::OutsideGroup)
     );
 }
 
@@ -3863,4 +5156,125 @@ async fn an_unlisted_source_is_not_held_when_switching_is_off() {
     let agent_id = interaction_binding().agent_id;
     assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
     assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
+}
+
+/// Reading held reasons for 50 waiting Agents on one provider reads that
+/// provider's recovery policy, registered accounts, and account names once
+/// rather than once per waiting Agent (#4643).
+#[tokio::test]
+async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("fifty-waits.sqlite")).await;
+    let provider_id = interaction_binding().provider_id;
+    let profiles = policy().accounts;
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider_id.clone(),
+                expected_revision: 0,
+                idempotency_key: "fifty-waits-policy".into(),
+                enabled: true,
+                accounts: vec![profiles[0].clone()],
+                continue_after_reset: true,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Org X".into(),
+                    accounts: vec![
+                        profiles[0].profile.reference_id.clone(),
+                        profiles[2].profile.reference_id.clone(),
+                    ],
+                }],
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    for index in 0..50usize {
+        let agent_id = AgentIdV1::new(format!("waiting-agent-{index:02}")).unwrap();
+        store
+            .upsert_agent(&dure_app::AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: provider_id.clone(),
+                display_name: format!("Waiter {index}"),
+                created_at_ms: 10 + index as i64,
+                updated_at_ms: 10 + index as i64,
+            })
+            .await
+            .unwrap();
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                provider_id: provider_id.clone(),
+                interaction_profile: AgentInteractionProfileV1::NativeCli,
+                execution_profile: profiles[0].execution_profile(),
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 100,
+            })
+            .await
+            .unwrap();
+        let binding = dure_app::SessionBindingRecordV1 {
+            agent_id: agent_id.clone(),
+            runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: format!("session-{index}"),
+            provider_conversation_id: Some(format!("conversation-{index}")),
+            credential_reference_id: Some(profiles[0].profile.reference_id.clone()),
+            binding_generation: 1,
+            bound_at_ms: 4,
+        };
+        store.upsert_session_binding(&binding).await.unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(
+                &dure_app::AgentCheckpointBindingAuthorityV1 {
+                    schema_version: dure_app::AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+                    binding,
+                    runtime_workspace_id: "workspace-1".into(),
+                    runner_principal: "runner-principal-1".into(),
+                    runner_instance: "runner-instance-1".into(),
+                    channel_epoch: "1".into(),
+                    host_instance_id: "host-instance-1".into(),
+                    terminal_epoch: format!("epoch-{index}"),
+                    updated_at_ms: 100,
+                },
+            )
+            .await
+            .unwrap();
+        let failure = dure_app::AgentNativeTurnFailureV1 {
+            terminal_epoch: format!("epoch-{index}"),
+            attention_id: format!("limit-{index}"),
+            reason: dure_app::AgentTurnFailureReasonV1::UsageLimit,
+            observed_at_ms: 200,
+            turn_completed_count: None,
+            limit_resets_at_ms: Some(1_000_000),
+            source_credential_generation: None,
+        };
+        let attempt = store
+            .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(attempt.resume_at_ms().is_some());
+    }
+
+    let (holds, policy_reads, account_reads, name_reads) =
+        store.wait_holds_with_read_counts().await.unwrap();
+    assert_eq!(holds.len(), 50);
+    assert!(holds.iter().all(|hold| {
+        hold.reason == dure_app::AgentRecoveryHoldV1::OutsideGroup
+            && hold.account.as_deref() == Some(profiles[0].name.as_str())
+    }));
+    assert_eq!(policy_reads, 1, "policy must be read once per provider");
+    assert_eq!(
+        account_reads, 1,
+        "registered accounts must be read once per provider"
+    );
+    assert_eq!(
+        name_reads, 1,
+        "account names must be read once per provider"
+    );
 }

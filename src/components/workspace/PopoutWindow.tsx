@@ -29,7 +29,12 @@ import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/
 import { t } from "@/lib/i18n";
 import { PopoutResizeHandles } from "@/components/workspace/PopoutResizeHandles";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
-import { shellChromeClass, useWindowShellShape } from "@/lib/workspace/window/windowShellShape";
+import { startSavingWindowFrame } from "@/lib/workspace/window/windowSavedFrameRuntime";
+import {
+  secondaryTitleInset,
+  shellChromeClass,
+  useWindowShellShape,
+} from "@/lib/workspace/window/windowShellShape";
 import { cn } from "@/lib/utils";
 
 export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
@@ -56,6 +61,8 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
     const state = useStore.getState();
     if (state.activeSpaceId !== desktopId) state.setActiveSpace(desktopId, "reveal");
   }, [desktopId]);
+  // The window comes back where the person left it, at the size they gave it.
+  useEffect(() => startSavingWindowFrame(), []);
   // 이 창에도 pane 단축키를 단다 — 창마다 keydown 리스너가 별개라 App에만
   // 설치하면 분리 창에서는 ⌘W·⌘D·⌥⌘화살표·폰트 조절이 전부 죽는다.
   // 대상 데스크탑을 명시해 다른 창의 pane을 조작하는 사고를 막는다.
@@ -75,14 +82,15 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
       console.error("[popout] durable close transaction failed", error),
   });
 
-  // 상단 드래그 스트립 — 신호등(overlay) 자리 82px 비움. 드래그는 네이티브
+  // 상단 드래그 스트립 — 신호등(overlay) 자리는 secondaryTitleInset. 드래그는 네이티브
   // drag-region 속성 + JS startDragging 이중화(속성은 자식 요소엔 적용되지
   // 않아 JS 폴백이 제목 글자 위 드래그를 받는다). desktop이 사라진 뒤에도
   // 헤더는 유지 — 창을 옮기고 닫을 수단이 없어지면 안 된다(사용자 피드백).
   const header = (
     <header
       data-tauri-drag-region
-      className="flex h-9 shrink-0 items-center gap-2 pr-2 pl-[82px]"
+      className="flex h-9 shrink-0 items-center gap-2 pr-2"
+      style={{ paddingLeft: secondaryTitleInset() }}
       onMouseDown={windowChromeDragHandler()}
     >
       <span className="pointer-events-none min-w-0 flex-1 truncate text-xs font-medium">

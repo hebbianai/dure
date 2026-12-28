@@ -18,6 +18,7 @@ import {
 } from "@/components/usage/ProviderUsageReadout";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
+import { supportsAccounts } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
@@ -104,7 +105,7 @@ export function ProviderUsagePopoverContent({
 					<UsageAccountMenu
 						provider={provider}
 						title={title}
-						activeLabel={identity?.email ?? active?.name ?? t("common.default")}
+						activeLabel={identity?.email ?? active?.name ?? t("agents.account.defaultCli")}
 						accountLimit={accountLimit}
 						menuBoundary={menuBoundary}
 					/>
@@ -126,30 +127,38 @@ export function ProviderUsagePopoverContent({
 				<UsageDivider />
 				<ProviderUsageReadout provider={provider} view={view} />
 			</div>
-			<UsageDivider />
-			<Popover.Close asChild>
-				<UsageActionRow
-					label={t("settings.accounts.add")}
-					detail={
-						<Plus aria-hidden="true" className="size-3 text-muted-foreground" />
-					}
-					onClick={onAddAccount}
-				/>
-			</Popover.Close>
-			{/* 이름 변경·제거는 설정 → 계정 한 곳에 둔다 — 팝업에 같은 확인 절차를
-			    두 벌 만들지 않는다. */}
-			<Popover.Close asChild>
-				<UsageActionRow
-					label={t("usage.action.manageAccounts")}
-					detail={
-						<UserCog
-							aria-hidden="true"
-							className="size-3 text-muted-foreground"
+			{/* Dure keeps no accounts of the other providers to add to or manage. */}
+			{supportsAccounts(provider) && (
+				<>
+					<UsageDivider />
+					<Popover.Close asChild>
+						<UsageActionRow
+							label={t("settings.accounts.add")}
+							detail={
+								<Plus
+									aria-hidden="true"
+									className="size-3 text-muted-foreground"
+								/>
+							}
+							onClick={onAddAccount}
 						/>
-					}
-					onClick={() => openSettingsPage("accounts")}
-				/>
-			</Popover.Close>
+					</Popover.Close>
+					{/* Renaming and removing live in Settings → Accounts alone, so the
+					    popover needs no second copy of their confirmation. */}
+					<Popover.Close asChild>
+						<UsageActionRow
+							label={t("usage.action.manageAccounts")}
+							detail={
+								<UserCog
+									aria-hidden="true"
+									className="size-3 text-muted-foreground"
+								/>
+							}
+							onClick={() => openSettingsPage("accounts", { provider })}
+						/>
+					</Popover.Close>
+				</>
+			)}
 			{/* Only where that page has something about this provider. */}
 			{isUsageScope(provider) && (
 				<Popover.Close asChild>

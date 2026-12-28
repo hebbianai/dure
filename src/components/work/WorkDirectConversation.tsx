@@ -1,8 +1,9 @@
+import { AgentLoadInMainConversation } from "@/components/agents/chat/AgentLoadLine";
+import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
-import { WorkAccount } from "@/components/work/WorkAccount";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { launchAccountNote } from "@/lib/work/launchAccountNotice";
+import { startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -51,7 +52,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useFindWorkConversation, WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -60,6 +61,7 @@ import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
+import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
@@ -75,6 +77,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { giveKept, keptFor } from "@/lib/ipc/keptValues";
 import { secretCalls } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createSecretActions } from "@/lib/team/client/secretActions";
@@ -95,11 +98,7 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
-/** The new Work screen's main area (#2651): the person's conversation with
- * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent writes to the person, Work shows the agent's own work
- * where Conversation is offered. Otherwise the first send opens their
- * conversation (#3111). */
+/** Work's conversation with the agent or its first-write view (#2651). */
 export function WorkDirectConversation({
 	row,
 	reading = false,
@@ -118,24 +117,19 @@ export function WorkDirectConversation({
 			</section>
 		</WorkConversationArea>
 	);
-	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} name={name} />;
+	if (!row.direct && agent) return <FindConversation row={row} agent={agent} name={name} />;
 	return <ConversationArea row={row} name={name} />;
 }
 
-/** An agent that has not written to the person: its own box where its
- * provider shows one here, else the box that writes to it first. */
-function NotWrittenYet({
-	row,
-	agent,
-	name,
-}: {
+function FindConversation({ row, agent: listed, name }: {
 	row: WorkRow;
-	agent: Agent;
+	agent: NonNullable<WorkRow["agent"]>;
 	name: string;
 }) {
+	const agent = listed.app;
 	const { runtime } = useNativeAgentResponseState(agent);
-	// Judged from what is known at mount, so a moment without the runtime's
-	// state doesn't swap one box for the other.
+	const finding = useFindWorkConversation(listed.profile, listed.id);
+	if (finding) return <WorkConversationWait profile={listed.profile} onAgain={finding} />;
 	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
 		return <AgentWork row={row} agent={agent} name={name} />;
 	}
@@ -318,7 +312,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									name={name}
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
-									sideOpen={Boolean(side?.open)} workShown={workShown}
+									sideOpen={Boolean(side?.open)}
 									onOpenTerminal={terminalShown ? null : answerInTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
@@ -339,6 +333,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				)}
 			</section>
 			{agent && side?.open && (
+				<AgentLoadInMainConversation value={!!row.direct}>
 				<WorkSide
 					key={row.key}
 					rowKey={row.key}
@@ -366,6 +361,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
 				/>
+				</AgentLoadInMainConversation>
 			)}
 		</WorkConversationArea>
 	);
@@ -645,6 +641,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
 			secrets={there.secrets}
+			keepsSecrets={there.keepsSecrets}
 		>
 			{children}
 		</ClientSource>
@@ -665,6 +662,7 @@ function ClientSource({
 	server,
 	decisions,
 	secrets,
+	keepsSecrets,
 	children,
 }: {
 	client: TeamClient;
@@ -683,6 +681,7 @@ function ClientSource({
 	/** That backend, this computer's, takes a value for an agent's command
 	 * (#2843). */
 	secrets?: SecretSupport;
+	keepsSecrets?: true;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -708,9 +707,9 @@ function ClientSource({
 	const actions = useMemo(
 		() => ({
 			...directConversationActions(store, client, files),
-			...(secrets ? { secrets: createSecretActions(secretCalls, secrets) } : {}),
+			...(secrets ? { secrets: createSecretActions(secretCalls, secrets, keepsSecrets && { list: keptFor, give: giveKept }) } : {}),
 		}),
-		[store, client, files, secrets],
+		[store, client, files, secrets, keepsSecrets],
 	);
 	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
 	// The same snapshot while the people hold every party by its name in the
@@ -748,7 +747,7 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
-	sideOpen, workShown,
+	sideOpen,
 	onOpenTerminal,
 	reviewAction,
 	fileContext,
@@ -759,7 +758,6 @@ function DirectTimeline({
 	name: string;
 	asking?: Agent;
 	sideOpen: boolean;
-	workShown: boolean;
 	onOpenTerminal?: (() => void) | null;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
@@ -789,13 +787,12 @@ function DirectTimeline({
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
 		!(messages ?? []).some((message) =>
-			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
+			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
-	const account = startedHere ? started.accountNotice : undefined;
-	const reset = account?.notice.reason === "limit" ? account.notice.limit.resetsAtMs : undefined;
+	const reset = startedHere ? startNoteReset(started) : undefined;
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
-	const notice = startedHere && account && launchAccountNote(
-		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
+	const notice = startedHere && startNote(
+		started, (messages ?? []).some((message) => message.seq > started.seq), expired,
 	);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
@@ -837,32 +834,26 @@ function DirectTimeline({
 					onOpenThread={noThread}
 					onLatestShown={setLatest}
 					rowsAtEnd
+					messageLineHeight={Math.max(lineHeight, 1.65)}
+					// Adjacent rows already contribute 2px each to the 12px gap.
+					groupedMessagePadding={8}
 					extra={steps}
 				/>
 			)}
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks
 				agent={asking}
-				workBeside={workShown}
 				title={name}
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && (
-				<div className="px-4 pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-					{t("work.new.started", { name: name || started.name, place: started.place })}
-					{notice && (
-						<div className="mt-1">
-							<span role="status">
-								{notice.text}
-								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
-							</span>{" "}
-							{notice.suggestion && row.agent?.app && (
-								<WorkAccount agent={row.agent.app} suggestion={notice.suggestion} />
-							)}
-						</div>
-					)}
-				</div>
+				<WorkStartedBanner
+					started={started}
+					name={name}
+					agent={row.agent?.app}
+					notice={notice || undefined}
+				/>
 			)}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
@@ -871,6 +862,11 @@ function DirectTimeline({
 				<KeptClear className="flex flex-col">
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
+					{!failedStart && row.agent && (
+						<div className="px-2 @2xl/chat:px-3">
+							<WorkAgentLoad key={row.key} profile={profile} agent={row.agent.app} />
+						</div>
+					)}
 					{/* Its start ended with the person's answer: no message reaches it. */}
 					{!failedStart?.folderDeclined && (
 						<TeamComposer
@@ -881,6 +877,7 @@ function DirectTimeline({
 								<WorkGiveSecret
 									key={recipient}
 									prepare={() => offer(key, recipient)}
+									kept={actions.secrets?.kept && (async () => actions.secrets?.kept?.(key, { agentId: recipient }))}
 									refresh={() => void actions.refreshMessages?.(key)}
 								/>
 							)}

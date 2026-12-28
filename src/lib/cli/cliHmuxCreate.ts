@@ -13,7 +13,6 @@ import {
 	type CliSpaceOwnerRoute,
 	routeCliRequestToSpaceOwner,
 } from "@/lib/cli/cliSpaceOwnerRouting";
-import { HmuxPaneAttachmentTimeoutError } from "@/lib/hmux/hmuxPaneAttachment";
 import {
 	openRemoteHmuxTerminal,
 	RemoteHmuxOpenError,
@@ -27,8 +26,8 @@ import {
 import type { TerminalDefaultColors } from "@/lib/terminal/state/terminalDefaultColors";
 import { terminalEnvironmentParam } from "@/lib/terminal/terminalEnvironmentParam";
 import { currentTerminalDefaultColors } from "@/lib/theme/themePreference";
+import { mountSpace } from "@/lib/workspace/desktop/mountSpace";
 import { resolvePaneReference } from "@/lib/workspace/dock";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openAndCommitHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
 import { preparePaneProjectionRemoval } from "@/lib/workspace/pane/paneCloseCoordinator";
 import {
@@ -70,7 +69,7 @@ export interface CliHmuxCreateDependencies {
 		params: Record<string, unknown>,
 	): Promise<CliHmuxCreatePlacement | undefined>;
 	activeSpaceId(): string;
-	getDockview(desktopId: string): DockviewApi | undefined;
+	mountSpace(desktopId: string): Promise<DockviewApi | undefined>;
 	homeDir(): Promise<string>;
 	terminalDefaultColors(): TerminalDefaultColors;
 	createStandalone(
@@ -86,8 +85,6 @@ export interface CliHmuxCreateDependencies {
 		sessionId: string,
 		workspaceId: string,
 	): Promise<HmuxPaneDepartureReceipt>;
-	/** Whether this window's document is hidden (minimized or covered). */
-	windowHidden(): boolean;
 }
 
 const defaultDependencies: CliHmuxCreateDependencies = {
@@ -99,7 +96,7 @@ const defaultDependencies: CliHmuxCreateDependencies = {
 	resolvePlacement: (params) =>
 		resolveCliHmuxPlacement(params, resolvePaneReference),
 	activeSpaceId: () => useStore.getState().activeSpaceId,
-	getDockview,
+	mountSpace: (desktopId) => mountSpace(desktopId),
 	homeDir,
 	terminalDefaultColors: currentTerminalDefaultColors,
 	createStandalone: (request) => hmux.createStandalone(request),
@@ -110,7 +107,6 @@ const defaultDependencies: CliHmuxCreateDependencies = {
 	preparePaneRemoval: preparePaneProjectionRemoval,
 	abandonUnpresentedCreation: (sessionId, workspaceId) =>
 		hmux.abandonUnpresentedCreation(sessionId, workspaceId),
-	windowHidden: () => document.visibilityState === "hidden",
 };
 
 /** What a failed local create left behind. Only a confirmed rollback makes a
@@ -130,7 +126,6 @@ const ROLLED_BACK =
 function creationRecovery(
 	rollback: CreationRollback,
 	created: CliHmuxCreatedSession,
-	hiddenActiveSpace: boolean,
 ): CreationRecovery {
 	if (!rollback.confirmed) {
 		return {
@@ -144,13 +139,7 @@ function creationRecovery(
 	}
 	return {
 		retryable: true,
-		// The active Space defers terminal attachment while its window is hidden
-		// (VisibilityRetainedStructuredTerminal), so this create could not finish.
-		nextAction: hiddenActiveSpace
-			? `${ROLLED_BACK} The Dure window is hidden, and the active Space ` +
-				"attaches a new terminal only while the window is visible. Show the " +
-				"Dure window, then create the terminal again."
-			: `${ROLLED_BACK} Creating the terminal again is safe.`,
+		nextAction: `${ROLLED_BACK} Creating the terminal again is safe.`,
 	};
 }
 
@@ -234,13 +223,13 @@ export async function handleCliHmuxCreate(
 		if (route.kind === "elsewhere") return null;
 		if (!(await claim())) return null;
 		const desktopId = route.spaceId ?? dependencies.activeSpaceId();
-		const api = dependencies.getDockview(desktopId);
 		if (!dependencies.spaceExists(desktopId)) {
 			throw new PaneCommandError(
 				"pane_not_found",
 				`desktop ${desktopId} is not mounted`,
 			);
 		}
+		const api = await dependencies.mountSpace(desktopId);
 		if (!api) throw spaceNotMountedError(desktopId);
 		const cwd = params.cwd ? String(params.cwd) : undefined;
 		const placement = await dependencies.resolvePlacement(params);
@@ -305,7 +294,6 @@ export async function handleCliHmuxCreate(
 			recovery = creationRecovery(
 				await abandonCreatedSession(dependencies, created),
 				created,
-				false,
 			);
 			throw presentationError;
 		}
@@ -325,14 +313,9 @@ export async function handleCliHmuxCreate(
 				workspaceId: created.workspaceId,
 			});
 		} catch (presentationError) {
-			const hiddenActiveSpace =
-				presentationError instanceof HmuxPaneAttachmentTimeoutError &&
-				paneDesktopId === dependencies.activeSpaceId() &&
-				dependencies.windowHidden();
 			recovery = creationRecovery(
 				await compensateCommittedPane(dependencies, created, removePane),
 				created,
-				hiddenActiveSpace,
 			);
 			throw presentationError;
 		}

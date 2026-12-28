@@ -127,6 +127,9 @@ impl ProviderRuntimeIntegrationV1 {
 /// The hook runs inside the turn, so a slow Host must not hold the turn up.
 pub const CLAUDE_HOOK_TIMEOUT_SECONDS_V1: u64 = 3;
 
+/// One deadline for the transcript search in the native and Python hooks.
+pub const CLAUDE_PRE_COMPACT_SEARCH_MS_V1: u64 = 300;
+
 /// The same for `SessionStart`. Claude reports its start once, and a resumed
 /// Claude at rest reports nothing after it: without this report the Host
 /// refuses every message to the session (#3458). On a busy machine the report
@@ -135,27 +138,75 @@ pub const CLAUDE_HOOK_TIMEOUT_SECONDS_V1: u64 = 3;
 /// compaction, which can come inside a turn.
 pub const CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1: u64 = 30;
 
-/// The managed Claude settings: every hook event runs `hook_command`, which
-/// hands the event to the Host's state-report broker. The app and a backend
-/// without one publish the same settings, each with its own hook.
+/// The same for a question Claude asks. Its hook waits for the person's
+/// answers (#2359), up to a day, while the dialog in the terminal takes them
+/// as well. Without a limit here Claude would end the hook after ten minutes.
+pub const CLAUDE_QUESTION_HOOK_TIMEOUT_SECONDS_V1: u64 = 24 * 60 * 60;
+
+/// Claude runs the hooks of every `PermissionRequest` group whose matcher
+/// fits the tool, so the group of all other tools leaves this one out: one
+/// report for each question. A matcher of a plain name is that exact name, any
+/// other a regular expression.
+const CLAUDE_QUESTION_MATCHER: &str = "AskUserQuestion";
+const CLAUDE_OTHER_TOOLS_MATCHER: &str = "^(?!AskUserQuestion$)";
+
+/// The app and a standalone backend publish the same Claude settings.
+/// The hook handles PreCompact locally and reports lifecycle events to the Host.
 pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value {
-    let hook_group_within = |timeout_seconds: u64| {
-        serde_json::json!([{ "hooks": [{
+    claude_settings_running(
+        hook_command,
+        &["claude", "--managed-direct", "--terminal-events"],
+    )
+}
+
+/// The managed Claude settings of a computer with Windows, which runs no
+/// script by itself: the hook is the control plane at `control_plane`, and its
+/// arguments say what [`claude_native_hook_shim_v1`] says elsewhere.
+pub fn claude_program_hook_settings_v1(
+    control_plane: &Path,
+    hmux_runtime: &Path,
+) -> Result<serde_json::Value, ProviderRuntimeIntegrationContractErrorV1> {
+    Ok(claude_settings_running(
+        absolute_executable(control_plane)?,
+        &[
+            "managed-claude-hook",
+            "--hmux-runtime",
+            absolute_executable(hmux_runtime)?,
+        ],
+    ))
+}
+
+fn claude_settings_running(program: &str, arguments: &[&str]) -> serde_json::Value {
+    let hooks_within = |timeout_seconds: u64| {
+        serde_json::json!([{
             "type": "command",
-            "command": hook_command,
-            "args": ["claude", "--managed-direct", "--terminal-events"],
+            "command": program,
+            "args": arguments,
             "timeout": timeout_seconds,
-        }] }])
+        }])
     };
+    let hook_group_within =
+        |timeout_seconds: u64| serde_json::json!([{ "hooks": hooks_within(timeout_seconds) }]);
     let hook_group = || hook_group_within(CLAUDE_HOOK_TIMEOUT_SECONDS_V1);
     serde_json::json!({
         "hooks": {
             "SessionStart": hook_group_within(CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1),
             "UserPromptSubmit": hook_group(),
+            "PreCompact": hook_group(),
             "PreToolUse": hook_group(),
             // The permission prompt's content: tool, input and offered
-            // answers. It only reports; it never answers the prompt.
-            "PermissionRequest": hook_group(),
+            // answers. It only reports an approval, and never answers one;
+            // for a question it also waits for the person's answers.
+            "PermissionRequest": [
+                {
+                    "matcher": CLAUDE_QUESTION_MATCHER,
+                    "hooks": hooks_within(CLAUDE_QUESTION_HOOK_TIMEOUT_SECONDS_V1),
+                },
+                {
+                    "matcher": CLAUDE_OTHER_TOOLS_MATCHER,
+                    "hooks": hooks_within(CLAUDE_HOOK_TIMEOUT_SECONDS_V1),
+                },
+            ],
             "Stop": hook_group(),
             // A turn that ends on an API error fires StopFailure instead of
             // Stop; a failed sign-in is the one the Host must show.
@@ -326,6 +377,7 @@ mod tests {
             [
                 "Notification",
                 "PermissionRequest",
+                "PreCompact",
                 "PreToolUse",
                 "SessionStart",
                 "Stop",
@@ -333,11 +385,31 @@ mod tests {
                 "UserPromptSubmit",
             ]
         );
-        for (event, group) in hooks {
-            assert_eq!(group[0]["hooks"][0]["command"], "/managed/hook.sh");
-            // Only the start report, which nothing repeats, may take longer.
-            let timeout = if event == "SessionStart" { 30 } else { 3 };
-            assert_eq!(group[0]["hooks"][0]["timeout"], timeout, "{event}");
+        for (event, groups) in hooks {
+            // Only the start report, which nothing repeats, may take longer,
+            // and the hook of a question, which waits for the person. The
+            // matchers are proven as Claude reads them beside the vector's
+            // other readers, in `fake-claude-readiness.test.mjs`.
+            let expected = match event.as_str() {
+                "SessionStart" => vec![(None, 30)],
+                "PermissionRequest" => vec![
+                    (Some("AskUserQuestion"), 86_400),
+                    (Some("^(?!AskUserQuestion$)"), 3),
+                ],
+                _ => vec![(None, 3)],
+            };
+            let groups: Vec<_> = groups
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|group| {
+                    assert_eq!(group["hooks"].as_array().unwrap().len(), 1, "{event}");
+                    let hook = &group["hooks"][0];
+                    assert_eq!(hook["command"], "/managed/hook.sh");
+                    (group["matcher"].as_str(), hook["timeout"].as_u64().unwrap())
+                })
+                .collect();
+            assert_eq!(groups, expected, "{event}");
         }
     }
 
@@ -351,6 +423,30 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(claude_managed_hook_settings_v1("/managed/hook.sh"), vector);
+    }
+
+    #[test]
+    fn a_program_is_the_same_hook_with_other_arguments() {
+        let folder = std::env::current_dir().unwrap();
+        let (program, runtime) = (folder.join("a program.exe"), folder.join("hmux.exe"));
+        let settings = claude_program_hook_settings_v1(&program, &runtime).unwrap();
+        let arguments = serde_json::json!(["managed-claude-hook", "--hmux-runtime", runtime]);
+        let mut script = claude_managed_hook_settings_v1(program.to_str().unwrap());
+        for groups in script["hooks"].as_object_mut().unwrap().values_mut() {
+            for group in groups.as_array_mut().unwrap() {
+                group["hooks"][0]["args"] = arguments.clone();
+            }
+        }
+        assert_eq!(settings, script);
+        for (program, runtime) in [
+            (Path::new("dure.exe"), &*runtime),
+            (&*program, Path::new("hmux.exe")),
+        ] {
+            assert_eq!(
+                claude_program_hook_settings_v1(program, runtime),
+                Err(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
+            );
+        }
     }
 
     #[cfg(unix)]

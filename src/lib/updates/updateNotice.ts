@@ -1,3 +1,4 @@
+import type { Provider } from "@/types";
 import { type DeferredText, DeferredTextError } from "@/lib/i18n";
 import { createBroadcast } from "@/lib/state/broadcast";
 
@@ -7,6 +8,15 @@ interface UpdateNoticeAction {
 	disabled?: boolean;
 	completion: "resolve" | "retain";
 	run: () => void | Promise<void>;
+}
+
+interface AppRelease {
+	version: string;
+	installed: boolean;
+}
+
+export function appReleaseMessageKey(release: AppRelease) {
+	return release.installed ? "platform.updater.installed" : "platform.updater.reminder";
 }
 
 /** A notice stays up across a language switch, so its copy is DeferredText
@@ -20,6 +30,9 @@ export interface UpdateNotice {
 	details?: DeferredText;
 	/** Application releases surface ahead of optional tool maintenance. */
 	importance?: "application" | "maintenance";
+	/** The rail and reminder need the release without parsing card copy or revision. */
+	appRelease?: AppRelease;
+	providerUpdates?: readonly Provider[];
 	progress?: { label: DeferredText; percent?: number };
 	primaryAction: UpdateNoticeAction;
 	/** Stops the running action, while it still can be. */

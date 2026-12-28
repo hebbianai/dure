@@ -746,6 +746,7 @@ pub(crate) async fn pass(
                         route.reply_failed(agent, &count, Some(key), "reply_skipped");
                     }
                     passed.moved |= finished.posted;
+                    passed.waiting |= finished.reading;
                     if finished.unanswered
                         && !finished.posted
                         && matches!(&reading, Reading::Waiting { .. })
@@ -763,7 +764,10 @@ pub(crate) async fn pass(
                         route.replying.insert(agent.clone());
                         // Held notes have no pending delivery to rediscover
                         // on Resume. Keep the reply, asleep until then.
-                        if !finished.posted && matches!(reading, Reading::Exited) {
+                        if !finished.posted
+                            && !finished.reading
+                            && matches!(reading, Reading::Exited)
+                        {
                             route.asleep.insert(agent.clone());
                         }
                     } else {
@@ -820,8 +824,10 @@ pub(crate) async fn pass(
         };
         if here && busy {
             route.live.insert(agent.clone());
-        } else {
-            route.live.remove(agent);
+        } else if route.live.remove(agent) {
+            // Its turn on what it was given ended, or the agent did. The
+            // Work list reads again whether it has the person's message.
+            state.phone_hub.personal_progress.invalidate();
         }
     }
     for (delivery, agent) in pending {
@@ -988,10 +994,36 @@ impl Typing<'_> {
             .map_err(super::personal_ops::personal_error)
     }
 
+    /// What a later answer about this attempt settles.
+    pub(crate) fn attempt(&self) -> TypingAttempt {
+        TypingAttempt(self.mention.item.delivery.clone())
+    }
+
     /// Clear the notice in the same transaction as Taken. Clearing it
     /// earlier would let a restart replay a confirmed write.
     pub(crate) fn confirmed(self) {
         self.at_home.push(self.mention.typing(false));
+    }
+}
+
+/// An attempt to type a Work message that its agent's Host still holds.
+pub(crate) struct TypingAttempt(DeliveryId);
+
+impl TypingAttempt {
+    /// The agent got it: takes the stored attempt off the message, so that a
+    /// backend started later doesn't take it for one nobody knows the result
+    /// of. The route keeps the delivery right after it handed it on, and only
+    /// then may the attempt go ([`Typing::confirmed`]).
+    pub(crate) async fn arrived(self, state: &ServiceState) {
+        const TRIES: usize = 20;
+        for _ in 0..TRIES {
+            if let Ok((opened, _)) = super::personal_ops::opened(state, None).await
+                && let Ok(true) = opened.typing_arrived(self.0.clone()).await
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 }
 
@@ -1033,7 +1065,13 @@ async fn give(
         at_home,
     };
     inbox
-        .deliver_with(state, message, false, Some(typing))
+        .deliver_with(
+            state,
+            message,
+            false,
+            Some(crate::agent_inbox::Typing::Work(typing)),
+            None,
+        )
         .await
 }
 
@@ -1166,13 +1204,10 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => {
-            let how = how_to_answer(auto_reply);
-            format!(
-                "The person is waiting for your answer. {how} If the answer takes longer \
-                 than about a minute, first say in one line what you are going to check."
-            )
-        }
+        (None, Author::Person) => format!(
+            "The person is waiting for your answer. {}",
+            how_to_answer(auto_reply)
+        ),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
     // One that says which message it answers may answer a question of the

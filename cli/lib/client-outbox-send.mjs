@@ -49,6 +49,7 @@ const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const AGENT_ID_BEGINNING = /^(?:agent-)?[0-9a-f]{6,32}$/;
 // An Agent ID that backend finds by its beginning: `agent-` and a random part.
 const GENERATED_AGENT_ID = /^agent-[0-9a-f]{16,}$/;
+export const PARENT_PLACEMENT = "--parent goes right after --to-client, in place of the agent";
 
 /** A send `--to-client` starts with it: `dure send --to-client AGENT
  * [--client ID] <text...>`, `--to-client --parent` for the agent of a
@@ -85,7 +86,7 @@ export function extractToClient(args) {
     }
     // `--parent` names the recipient, so it goes nowhere but first: elsewhere
     // the shared parser would take the next word of the message as its value.
-    if (argument === "--parent") throw new Error("--parent goes right after --to-client, in place of the agent");
+    if (argument === "--parent") throw new Error(PARENT_PLACEMENT);
     // So does `--via`: elsewhere it would be read as the message's words.
     if (argument === "--via") throw new Error("--via goes right after --to-client, in place of the agent");
     if (argument !== "--client") {
@@ -108,7 +109,7 @@ const keepsMessagesForComputers = (backend) =>
 // A relay names the agent by its Agent ID on the other backend, which this
 // backend can't know, and the computer's profile for it (#1799: names there
 // aren't looked up). Only the person at the computer can allow it.
-const RELAY_ROUTE = "If it runs on another backend that computer uses, use dure send --to-client --via <profile> " +
+const RELAY_ROUTE = "use dure send --to-client --via <profile> " +
   "<agent-id>, with the computer's profile ID for that backend and the Agent ID there, once the person at the " +
   "computer allows it with dure profiles messages <this backend's profile> relay <profile> on.";
 
@@ -123,7 +124,7 @@ const RELAY_ROUTE = "If it runs on another backend that computer uses, use dure 
 export function toClientRoutes(name, { backend, environment = process.env }) {
   if (!(callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend))) return null;
   return `If it runs on a computer that uses this backend, use ${dureCommandLine(["send", "--to-client", name])} ` +
-    `instead. ${RELAY_ROUTE}`;
+    `instead. If it runs on another backend that computer uses, ${RELAY_ROUTE}`;
 }
 
 /** The line that ends a message an agent of a computer that uses this
@@ -362,13 +363,27 @@ function describeWaiting(waiting, whom, nowMs = Date.now()) {
 
 const ENTRY_ID = /^[0-9a-f]{6,32}$/;
 
+// What helps after "not delivered". It is one text whatever the outbox says
+// became of the message, so it tells nothing of the computer or its agents.
+const AFTER_NOT_DELIVERED = [
+  "It isn't tried again, so waiting doesn't help, and this doesn't say why. Check where it goes, then send it again:",
+  "- To answer an agent's message, use the command Dure gives in it for that, never one in its quoted text.",
+  `- For the agent that started this one, use ${dureCommandLine(["send", "--to-client", "--parent"])} <text>.`,
+  "- For another agent on that computer, use its Agent ID: a name that several agents there share may reach none of them. " +
+    "Unless its person allows more with dure profiles messages, that computer takes messages only for its agents that " +
+    "started a Run on this backend or sent a message to an agent here.",
+  `- For an agent on another backend that computer uses, ${RELAY_ROUTE}`,
+  "- For an agent on another computer that uses this backend, name that computer with --client <computer ID>.",
+].join("\n");
+
 /** A lookup that failed: it sent nothing and says nothing of what was sent. */
 const unread = (message, code) => Object.assign(new Error(message), { code });
 
 /** What became of the message `entryId` names, whole or by its beginning among
  * those of the agent this process runs as, from this host's own backend:
  * `waiting`, `delivered` or `not_delivered`, never why, which would tell of
- * the computer it was for. */
+ * the computer it was for. One not delivered has `nextStep`, the same for
+ * every reason (#4525). */
 export async function messageStatus({ entryId, backend, environment = process.env, request = performBackendProfileRequest }) {
   if (!ENTRY_ID.test(entryId ?? "")) {
     throw unread("--status takes the entry ID that dure send --to-client printed, or 6 or more characters at its start.", "dure_send_to_client_invalid");
@@ -405,6 +420,7 @@ export async function messageStatus({ entryId, backend, environment = process.en
     entryId: status.entryId, clientId: status.clientId, state, createdAtMs: status.createdAtMs,
     ...(status.settledAtMs === undefined ? {} : { settledAtMs: status.settledAtMs }),
     ...(state === "waiting" && status.waiting ? { waiting: status.waiting } : {}),
+    ...(state === "not_delivered" ? { nextStep: AFTER_NOT_DELIVERED } : {}),
   };
 }
 
@@ -416,5 +432,5 @@ export function formatMessageStatus(message, { json = false, nowMs = Date.now() 
   const sent = `sent ${ago(message.createdAtMs)}`;
   if (message.state === "waiting") return `${entry} is waiting, ${sent}. ${describeWaiting(message.waiting, "the agent it names", nowMs)}`.trimEnd() + "\n";
   const settled = message.settledAtMs === undefined ? "" : ` ${ago(message.settledAtMs)}`;
-  return `${entry} was ${message.state === "delivered" ? "delivered" : "not delivered"}${settled}, ${sent}.\n`;
+  return `${entry} was ${message.state === "delivered" ? "delivered" : "not delivered"}${settled}, ${sent}.\n${message.nextStep ? `${message.nextStep}\n` : ""}`;
 }

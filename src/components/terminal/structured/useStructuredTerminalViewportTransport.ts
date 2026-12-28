@@ -8,10 +8,11 @@ import {
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { observeStructuredPaneClose } from "@/lib/terminal/structuredPaneCloseLifetime";
 import { setTerminalCellLimit } from "@/lib/terminal/geometry/terminalCellLimit";
-import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
 import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structuredAgentRuntimeProjection";
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
 import {
+	endedTerminalViewport,
+	shouldHoldExitTail,
 	type InstalledTerminalViewportFrame,
 	primeStructuredTerminalViewport,
 	reduceStructuredTerminalViewportRecord,
@@ -23,6 +24,7 @@ import {
 	createTerminalIntentReceiptSequence,
 	terminalIntentReceiptPendingKinds,
 } from "@/lib/terminal/state/terminalIntentReceiptSequence";
+import { encodeTerminalViewportFollowTailIntent } from "@/lib/terminal/state/terminalViewportIntent";
 import { runTerminalRecordDelivery } from "@/lib/terminal/state/terminalRecordDelivery";
 import type { DecodedTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import {
@@ -87,9 +89,6 @@ export function useStructuredTerminalViewportTransport({
 		workspaceActive ? "writer" : "hidden",
 	);
 	const attachmentKey = structuredTerminalAttachmentKey(binding);
-	const hostHealthy = useStore((state) =>
-		managedLocalRuntimeLiveness(binding, state.hmuxSessionMetadata) === "alive",
-	);
 	const presentationRoleRef = useRef(presentationRole);
 	presentationRoleRef.current = presentationRole;
 	const observerIdRef = useRef<string | undefined>(undefined);
@@ -97,6 +96,7 @@ export function useStructuredTerminalViewportTransport({
 	const [replica, setReplica] = useState<
 		TerminalViewportFrameReplica<InstalledTerminalViewportFrame>
 	>(() => createTerminalViewportFrameReplica(surfaceId));
+	const endedTailRef = useRef<typeof replica | undefined>(undefined);
 	const replicaRef = useRef(replica);
 	const readLatestCompleteFrame = useCallback(
 		() => replicaRef.current.frame,
@@ -135,10 +135,7 @@ export function useStructuredTerminalViewportTransport({
 	);
 	const onWorkingDirectoryRef = useRef(onWorkingDirectory);
 	const onHeldDraftRef = useRef(onHeldDraft);
-	const callbacksRef = useRef({
-		onInputReceipt,
-		onViewportFrameReceived,
-	});
+	const callbacksRef = useRef({ onInputReceipt, onViewportFrameReceived });
 	const onExitRef = useRef(onExit);
 	const onAttachmentStartedRef = useRef(onAttachmentStarted);
 	const onPaneConnectionStateRef = useRef(onPaneConnectionState);
@@ -192,7 +189,7 @@ export function useStructuredTerminalViewportTransport({
 		pendingRecoveryFailureRef,
 		upstreamSequenceRef,
 	});
-	const retireSettledWriter = useStructuredTerminalWriterRetirement({
+	const { retireSettledWriter, onScreen } = useStructuredTerminalWriterRetirement({
 		workspaceActive,
 		hasRetainedInteraction,
 		hasRefusal: failure.hasRefusal,
@@ -201,25 +198,6 @@ export function useStructuredTerminalViewportTransport({
 		attachedObserverRef,
 		setAccess,
 	});
-	const reconnectRequestedRef = useRef<string | undefined>(undefined);
-	const reconnect = useCallback(async () => {
-		if (
-			attachmentContextRef.current.attachmentToken !== attachmentToken ||
-			!connectionFailed
-		) {
-			throw new Error("terminal_reconnect_observation_changed");
-		}
-		if (reconnectRequestedRef.current !== attachmentToken) {
-			reconnectRequestedRef.current = attachmentToken;
-			recoveryHighWaterRef.current = { state: "armed" };
-			attachReconnectRef.current = { attachmentKey, failures: 0 };
-			pendingRecoveryFailureRef.current = null;
-			failure.clear();
-			onPaneConnectionStateRef.current?.("recovering");
-			setAttachmentGeneration((generation) => generation + 1);
-		}
-		return { state: "reconnecting", sessionId: binding.sessionId };
-	}, [attachmentToken, attachmentKey, binding.sessionId, connectionFailed, failure]);
 	const { queue: presentationQueue, publishPace } =
 		useStructuredTerminalPresentationPace({
 			presentationRole,
@@ -246,31 +224,24 @@ export function useStructuredTerminalViewportTransport({
 		setAttachmentGeneration,
 	});
 	const {
+		reconnect,
 		handleAttachFailure,
 		reportAttachmentFailure,
 		reportRecoverableFailure,
 		resolveFailureWithCompleteFrame,
 	} = useStructuredTerminalAttachmentRecovery({
 		attachmentKey,
-		hostHealthy,
-		connectionFailed: connectionFailed && attachedObserverRef.current === undefined,
+		attachmentToken,
+		attachmentContextRef,
+		binding,
+		connectionFailed,
+		attached: attachedObserverRef.current !== undefined,
+		clearFailure: failure.clear,
+		recoveryHighWaterRef,
 		onAttachPhaseRef,
 		isCurrentAttachment,
 		recoverAttachment,
-		// Mirrors the live stream's exit record delivery below — one receipt
-		// shape, whichever side of the attach the exit fact arrived on. Only a
-		// managed pane has an exited presentation to converge into, and only a
-		// surface that consumes exit receipts can carry the fact.
-		presentSessionExit: useCallback(
-			(_attachment: StructuredTerminalAttachmentIdentity, reason: string) => {
-				if (binding.runtime !== "hmux_managed_v1") return false;
-				const onExit = onExitRef.current;
-				if (!onExit) return false;
-				onExit({ reason });
-				return true;
-			},
-			[binding.runtime],
-		),
+		onExitRef,
 		reportFailureForAttachment: failure.reportForAttachment,
 		reportTerminalForAttachment: failure.reportTerminalForAttachment,
 		resolveFailureForAttachment: failure.resolveWithCompleteFrame,
@@ -329,9 +300,15 @@ export function useStructuredTerminalViewportTransport({
 				correlationId: observerId,
 			});
 		};
+		// Keep the writer pinned until Exit. A broken stream has no Exit to
+		// consume the marked picture, so present it before retiring the reader.
+		let exitTail: typeof replica | undefined;
 		const finalizeAttachment = (): Promise<void> => {
 			runtimeObservation.dispose();
 			if (attachmentLive) {
+				if (exitTail && commitPresentation(attachment, exitTail)) {
+					replicaRef.current = exitTail;
+				}
 				attachmentLive = false;
 				attachmentAbortController.abort();
 				cancelPendingPresentation(attachment);
@@ -397,10 +374,8 @@ export function useStructuredTerminalViewportTransport({
 			failed: false,
 		};
 		eventCursorRef.current = createTerminalViewportEventCursor();
-		const freshReplica =
-			createTerminalViewportFrameReplica<InstalledTerminalViewportFrame>(
-				observerId,
-			);
+		const freshReplica = createTerminalViewportFrameReplica<InstalledTerminalViewportFrame>(observerId);
+		endedTailRef.current = undefined;
 		replicaRef.current = freshReplica;
 		if (!retainLastCompletePresentation) {
 			presentedAttachmentTokenRef.current = attachmentToken;
@@ -506,6 +481,11 @@ export function useStructuredTerminalViewportTransport({
 				}
 				if (reduction.status === "invalid") throw new Error(reduction.reason);
 				if (reduction.status === "applied") {
+					exitTail = undefined;
+					if (shouldHoldExitTail(replicaRef.current, reduction.replica, selectedCapabilitiesRef.current)) {
+						exitTail = reduction.replica;
+						return true;
+					}
 					const firstCompleteFrame = replicaRef.current.frame === null;
 					const immediateResizePresentation =
 						present && sequence.resizePresentationPending;
@@ -663,8 +643,13 @@ export function useStructuredTerminalViewportTransport({
 			// Nothing follows these records, so a frame still waiting for its
 			// paint is the session's last screen: show it before the end.
 			const exited = record.kind === "control" && record.body?.kind === "exit";
+			if (exitTail && (exited || record.kind === "closed")) {
+				if (exited && onScreen()) endedTailRef.current = endedTerminalViewport(exitTail);
+				else replicaRef.current = exitTail;
+				exitTail = undefined;
+			}
 			if ((exited || record.kind === "closed") && replicaRef.current.frame) {
-				commitPresentation(attachment, replicaRef.current);
+				commitPresentation(attachment, exited ? endedTerminalViewport(replicaRef.current) : replicaRef.current);
 			}
 			if (record.kind === "provider_conversation_identity") {
 				const { sessionId, providerId } = record.identity;
@@ -695,11 +680,10 @@ export function useStructuredTerminalViewportTransport({
 				return false;
 			} else if (record.kind === "control" && record.body?.kind === "error") {
 				// Deliberately not retirable: a control error body carries only
-				// `kind` and `message` (structuredTerminalRecordAdapter.ts:331).
-				// A Host refusal that ends the stream arrives as a `closed`
-				// record instead and does carry its posture; this branch is what
-				// is left when one does not, so reporting it as permanent stays
-				// the safe reading.
+				// `kind` and `message`. A Host refusal that ends the stream
+				// arrives as a `closed` record instead and does carry its posture;
+				// this branch is what is left when one does not, so reporting it
+				// as permanent stays the safe reading.
 				reportAttachmentFailure(
 					attachment,
 					record.body.message ?? "structured terminal Host error",
@@ -742,6 +726,8 @@ export function useStructuredTerminalViewportTransport({
 				requireInitialViewportFrame,
 				signal: attachmentAbortController.signal,
 				isCurrent: () => attachmentLive && isCurrentAttachment(attachment),
+				onScreen,
+				takesExit: onExitRef.current !== undefined,
 			});
 		};
 		const startAttach = () =>
@@ -871,6 +857,7 @@ export function useStructuredTerminalViewportTransport({
 		reportRecoverableFailure,
 		publishPace,
 		recoveryAdmission,
+		onScreen,
 		resolveFailureWithCompleteFrame,
 		retireSettledWriter,
 		schedulePresentation,
@@ -887,10 +874,23 @@ export function useStructuredTerminalViewportTransport({
 		errorMessageId,
 		dismissError,
 		recoveryAvailable, signInRequired,
-		reconnect: connectionFailed ? reconnect : undefined,
+		reconnect,
 		observerIdRef,
 		attachedObserverRef,
 		sendInput,
+		scrollToBottom: () => {
+			const tail = endedTailRef.current;
+			const shown = lastGoodPresentationRef.current;
+			if (tail && shown?.attachmentToken === attachmentToken &&
+				shown.replica.attachmentId === tail.attachmentId) {
+				endedTailRef.current = undefined;
+				lastGoodPresentationRef.current = { ...shown, replica: tail };
+				replicaRef.current = tail;
+				setReplica(tail);
+				return;
+			}
+			sendViewportIntent(encodeTerminalViewportFollowTailIntent);
+		},
 		sendViewportIntent,
 		requestViewportRows,
 		supportsCapability,

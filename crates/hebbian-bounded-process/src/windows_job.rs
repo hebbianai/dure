@@ -9,7 +9,8 @@ use std::ptr::null;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
@@ -17,7 +18,8 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE};
 
 /// The last handle kills the entire Job, including background descendants.
-/// No breakaway permission is enabled. Assign a child before releasing its
+/// Nothing may leave it, except after [`WindowsJob::let_leave_on_request`] or
+/// from [`WindowsJob::of_one`]. Assign a child before releasing its
 /// suspended thread or cooperative launch barrier.
 pub struct WindowsJob(OwnedHandle);
 
@@ -36,11 +38,36 @@ impl WindowsJob {
                 "Job already exists",
             ));
         }
+        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        Ok(job)
+    }
+
+    /// A Job that ends `process` with this one, as if both were one process.
+    /// What `process` starts from now on stays outside this Job.
+    pub fn of_one(process: BorrowedHandle<'_>) -> io::Result<Self> {
+        let job = Self::create(None)?;
+        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)?;
+        job.assign(process)?;
+        Ok(job)
+    }
+
+    /// Lets a program leave the Job that is started to do so. Dure's backend is
+    /// when an agent's command starts it, since other agents need it longer.
+    pub fn let_leave_on_request(&self) -> io::Result<()> {
+        self.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+    }
+
+    /// Lets what is still in the Job run on once its last handle closes.
+    pub fn release(&self) -> io::Result<()> {
+        self.limit(0)
+    }
+
+    fn limit(&self, flags: u32) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
         let configured = unsafe {
             SetInformationJobObject(
-                job.0.as_raw_handle(),
+                self.0.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast::<c_void>(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -49,7 +76,7 @@ impl WindowsJob {
         if configured == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(job)
+        Ok(())
     }
 
     /// Opens the existing kernel object; absence never creates a replacement.
@@ -125,4 +152,103 @@ fn wide_name(name: &OsStr) -> io::Result<Vec<u16>> {
     }
     name.push(0);
     Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::os::windows::io::AsHandle as _;
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+
+    /// How the program that is in the Job starts another one.
+    const FLAGS: &str = "WINDOWS_JOB_TEST_FLAGS";
+
+    /// The program in the Job. It waits for a line first, so that nothing is
+    /// started before the Job is there.
+    #[test]
+    fn starts_another() {
+        let Ok(flags) = std::env::var(FLAGS) else {
+            return;
+        };
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        Command::new("ping.exe")
+            .args(["-n", "5", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | flags.parse::<u32>().unwrap())
+            .spawn()
+            .unwrap()
+            .wait()
+            .unwrap();
+    }
+
+    type NewJob = fn(BorrowedHandle<'_>) -> WindowsJob;
+
+    /// Whether what a program in the Jobs starts lives on once they are gone.
+    fn outlives(jobs: &[NewJob], flags: u32) -> bool {
+        let mut program = Command::new(std::env::current_exe().unwrap());
+        program.args([
+            "--exact",
+            "windows_job::tests::starts_another",
+            "--nocapture",
+        ]);
+        let mut program = crate::without_console_window(&mut program)
+            .env(FLAGS, flags.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let jobs = jobs.iter().map(|job| job(program.as_handle()));
+        let jobs: Vec<_> = jobs.collect();
+        program.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let mut output = BufReader::new(program.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("127.0.0.1") {
+            line.clear();
+            assert_ne!(output.read_line(&mut line).unwrap(), 0, "ping didn't start");
+        }
+        drop(jobs);
+        program.wait().unwrap();
+        let mut rest = Vec::new();
+        output.read_to_end(&mut rest).unwrap();
+        String::from_utf8_lossy(&rest).matches("127.0.0.1").count() >= 4
+    }
+
+    fn plain(process: BorrowedHandle<'_>) -> WindowsJob {
+        let job = WindowsJob::create(None).unwrap();
+        job.assign(process).unwrap();
+        job
+    }
+
+    fn of_an_agent(process: BorrowedHandle<'_>) -> WindowsJob {
+        let job = plain(process);
+        job.let_leave_on_request().unwrap();
+        job
+    }
+
+    fn of_one(process: BorrowedHandle<'_>) -> WindowsJob {
+        WindowsJob::of_one(process).unwrap()
+    }
+
+    #[test]
+    fn a_job_ends_what_was_started_in_it_and_lets_go_only_what_it_says() {
+        let asked = CREATE_BREAKAWAY_FROM_JOB;
+        let cases: [(&[NewJob], u32, bool); 6] = [
+            (&[plain], 0, false),
+            (&[of_an_agent], 0, false),
+            (&[of_an_agent], asked, true),
+            (&[of_one], 0, true),
+            (&[of_an_agent, of_one], 0, false),
+            (&[of_an_agent, of_one], asked, true),
+        ];
+        std::thread::scope(|scope| {
+            for (number, (jobs, flags, lives_on)) in cases.into_iter().enumerate() {
+                scope.spawn(move || {
+                    assert_eq!(outlives(jobs, flags), lives_on, "case {number}");
+                });
+            }
+        });
+    }
 }

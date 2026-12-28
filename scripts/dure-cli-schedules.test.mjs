@@ -18,6 +18,7 @@ import {
   collectScheduleCommand,
   collectScheduleUpdate,
   formatScheduleCommand,
+  MAX_SCHEDULE_OCCURRENCES,
 } from "../cli/lib/schedule-client.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -74,7 +75,13 @@ const occurrence = {
   createdAtMs: 1700000040000,
   updatedAtMs: 1700000040001,
 };
-if (request.operation === "schedule.inspect") occurrence.run = {
+const progress = request.expected.requiredCapabilities.includes("schedule.progress_v1");
+if (progress) {
+  schedule.enabled = false;
+  schedule.autoPause = { reason: "sign_in", atMs: 1700000640000 };
+  occurrence.blockedReason = "sign_in";
+}
+if (!progress && request.operation === "schedule.inspect") occurrence.run = {
   runId: "run-fixture", taskId: "task-fixture", dispatchId: "dispatch-fixture",
   generation: 1, workspaceId: "workspace-fixture", completed: true,
 };
@@ -91,7 +98,7 @@ const result = request.operation === "agent_spawn.list"
     : request.operation === "schedule.run_once"
       ? { schemaVersion: 1, occurrence }
       : request.operation === "schedule.inspect"
-        ? { schemaVersion: 1, occurrence, resultMarkdown: "Retained daily review report." }
+        ? { schemaVersion: 1, occurrence, resultMarkdown: progress ? null : "Retained daily review report." }
         : { schemaVersion: 1, schedule };
 process.stdout.write(JSON.stringify({
   schemaVersion: 1,
@@ -172,6 +179,115 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure schedule", () => {
+  it("advertises the opt-in progress fields to a current schedule reader", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"));
+    expect(manifest.identity.capabilities).toContain("schedule.progress_v1");
+  });
+
+  it.each([
+    ["no_turn", "no turn started within 10 minutes"],
+    ["sign_in", "sign-in required"],
+    ["usage_limit", "provider usage limit reached"],
+    ["question", "provider waiting for an answer or approval"],
+    ["folder_trust", "folder trust required"],
+    ["start_failed", "agent failed to start"],
+  ])("explains %s on the occurrence line", (blockedReason, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked: ${words}`);
+  });
+
+  it.each([
+    ["start_failed", "hmux_managed_runtime_failed", "Start failed: hmux_managed_runtime_failed; inspect with dure runs show spawn-1"],
+    ["sign_in", "codex_app_server_credential_unavailable", "the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again"],
+    ["folder_trust", "agent_spawn_folder_not_trusted", "Not started: the person didn't trust its folder in Dure"],
+    ["folder_trust", "schedule_skipped_folder_question", "Skipped: an earlier run was waiting for the person's answer about its folder"],
+  ])("keeps the recovery advice for %s (%s)", (blockedReason, errorCode, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "failed", operationId: "spawn-1", blockedReason, errorCode };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked: ${words}`);
+  });
+
+  it.each([
+    ["no_turn", "none", "no turn started within 10 minutes"],
+    ["usage_limit", "error", "provider usage limit reached"],
+  ])("keeps the Chat inspection command for %s", (blockedReason, attention, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", operationId: "spawn-1", blockedReason,
+      runtime: { state: "unavailable", errorCode: "schedule_runtime_not_native", conversation: { activity: "waiting", attention } } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe(`run — Blocked: ${words}; inspect with dure runs show spawn-1`);
+  });
+
+  it.each(["unknown", "a_later_reason", "constructor"])("still lists schedules and runs for the reason %s", async (reason) => {
+    const ask = (action) => collectScheduleCommand({
+      action,
+      backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: ["schedule.progress_v1"] } } },
+      requestBackend: async () => ({ backend: { id: "local" }, result: action === "list"
+        ? { schemaVersion: 1, complete: true, schedules: [{ schemaVersion: 1, scheduleId: "daily", revision: 2, name: "Daily",
+          enabled: false, expression: "0 9 * * *", timezone: "UTC", createdAtMs: 1, updatedAtMs: 2, autoPause: { reason, atMs: 2 },
+          runTemplate: { projectId: "dure", providerId: "codex", prompt: "Review", permissionMode: "default" } }] }
+        : { schemaVersion: 1, occurrences: [{ schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1, trigger: { kind: "manual" },
+          idempotencyKey: "run", launchState: "started", operationId: "spawn", createdAtMs: 1, updatedAtMs: 1, blockedReason: reason }] } }),
+    });
+    expect(formatScheduleCommand(await ask("list"))).toContain("made no progress (reason unknown to this version of Dure). Off since");
+    expect(formatScheduleCommand(await ask("occurrences"))).toContain("Blocked: reason unknown to this version of Dure");
+  });
+
+  it("names the usage limit behind a terminal input dialog", () => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "usage_limit",
+      runtime: { state: "observed", attention: "input_required" } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe("run — Blocked: provider usage limit reached. Waiting for input; awaiting report");
+  });
+
+  it("keeps the question on a blocked run", () => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "question",
+      runtime: { state: "observed", attention: "approval_required" } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe("run — Blocked: Waiting for approval; awaiting report");
+  });
+
+  it.each(["help", "README.md", "skills/dure/GUIDE.md"])("explains automatic pauses in %s", (source) => {
+    const text = (source === "help"
+      ? spawnSync(process.execPath, [cliPath, "schedule", "--help"], { encoding: "utf8" }).stdout
+      : readFileSync(new URL(`../cli/${source}`, import.meta.url), "utf8")).replace(/\s+/gu, " ");
+    expect(text).toContain("three timed runs in a row");
+    expect(text).toContain("10 minutes");
+    expect(text).toContain("before its first turn");
+    expect(text).toContain("even after a turn");
+    expect(text).toContain("doesn't report turns to Dure");
+    expect(text).toContain("counts only if it fails to start or waits for folder trust");
+    expect(text).toContain("the waiting run starts");
+    expect(text).toContain("the schedule stays off");
+    expect(text).toContain("dure schedule set ID --enabled --expected-revision N");
+  });
+
+  it.each([
+    ["list", [], "schedules"],
+    ["show", ["morning-triage"], "schedule"],
+    ["runs", ["morning-triage"], "occurrences"],
+    ["inspect", ["schedule-run-fixture"], "occurrence"],
+  ])("explains a blocked schedule in %s and its JSON", (command, args, key) => {
+    const fixture = installRemoteFixture({ capabilities: ["schedule.progress_v1"] });
+    const read = (...flags) => {
+      const result = spawnSync(process.execPath, [cliPath, "schedule", command, ...args, "--backend", "remote", ...flags], {
+        encoding: "utf8",
+        env: { ...process.env, DURE_APP_CHANNEL: "stable", DURE_HOME: fixture.root,
+          DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const text = read();
+    const report = JSON.parse(read("--json"))[key];
+    const item = Array.isArray(report) ? report[0] : report;
+    if (key.startsWith("schedule")) {
+      expect(text.split("\n")).toContain("morning-triage paused itself after 3 runs made no progress (sign-in required). Off since 2023-11-14T22:24:00.000Z. Resume with dure schedule set morning-triage --expected-revision 1 --enabled --backend remote");
+      expect(item).toMatchObject({ enabled: false, autoPause: { reason: "sign_in", atMs: 1700000640000 } });
+    } else {
+      expect(text).toContain("Blocked: sign-in required");
+      expect(item).toMatchObject({ launchState: "started", blockedReason: "sign_in" });
+    }
+  });
+
   it.each([false, true])("negotiates optional runtime observation without changing older requests (%s)", async (capable) => {
     let request;
     const report = await collectScheduleCommand({
@@ -223,6 +339,12 @@ describe("dure schedule", () => {
     }
     expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence: { ...occurrence, run: { completed: true } } }))
       .toContain("Report received");
+  });
+
+  it("says that a schedule list is not complete", () => {
+    const list = { kind: "dure.schedules.list", schedules: [], complete: false };
+    expect(formatScheduleCommand(list)).toBe("Not all schedules are shown.");
+    expect(formatScheduleCommand({ ...list, complete: true })).toBe("No Dure schedules.");
   });
 
   it("names a chat-runtime run's conversation state and a sleeping or stopped run", () => {
@@ -313,6 +435,24 @@ describe("dure schedule", () => {
       error: { code: "backend_schedule_request_invalid" },
     });
   });
+
+  it.each([[MAX_SCHEDULE_OCCURRENCES - 1, true], [MAX_SCHEDULE_OCCURRENCES, false]])(
+    "reports whether occurrence history is complete with %i results", async (length, complete) => {
+      const occurrences = Array.from({ length }, (_, index) => ({
+        schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1, trigger: { kind: "manual" },
+        idempotencyKey: `run-${index}`, launchState: "started", operationId: `spawn-${index}`,
+        createdAtMs: 1000 - index, updatedAtMs: 1000 - index,
+      }));
+      const report = await collectScheduleCommand({
+        action: "occurrences", scheduleId: "daily",
+        backend: { profile: { id: "remote", transport: { kind: "ssh" } }, transportOptions: {} },
+        requestBackend: async () => ({ backend: { id: "remote-backend" }, result: { schemaVersion: 1, occurrences } }),
+      });
+      expect(report.occurrences).toHaveLength(length);
+      expect(report.complete).toBe(complete);
+      expect(formatScheduleCommand(report).includes("Read the newest 256 occurrences only")).toBe(!complete);
+    },
+  );
 
   it("rejects occurrence outcomes that violate the control-plane contract", async () => {
     const report = await collectScheduleCommand({
@@ -796,6 +936,7 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       prompt("sent", { launchState: "started", operationId: "schedule-prompt-1" }),
       prompt("merged", notSent("schedule_prompt_merged")),
       prompt("withdrawn", notSent("schedule_prompt_withdrawn")),
+      prompt("unconfirmed", notSent("agent_conversation_turn_unconfirmed")),
       prompt("outdated", notSent("schedule_prompt_outdated")),
       prompt("ended", notSent("schedule_agent_ended")),
       prompt("gone", notSent("schedule_agent_not_found")),
@@ -823,6 +964,7 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       "Sent to agent agent-work-3",
       "Merged into an earlier prompt of this schedule that still waited for agent agent-work-3",
       "Not sent: it was withdrawn from the queue of agent agent-work-3 before a turn took it",
+      "Message to agent agent-work-3: delivery is uncertain",
       "Not sent: while it waited for agent agent-work-3, its schedule was turned off or deleted, or came to send something else",
       "Not sent: agent agent-work-3 was ended or removed, so its schedule is off",
       "Not sent: the backend has no agent agent-work-3 to send to, so its schedule is off",
@@ -858,6 +1000,37 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
   const selecting = ["agent_spawn.list", "agent_runtime.projection.inspect"];
   const checkIn = ["--id", "check-in", "--cron", "0 * * * *", "--backend", "remote"];
 
+  it.each([
+    ["create", "--cron", "0 * * * *", "run tests"],
+    ["put", "--cron", "0 * * * *", "run tests"],
+    ["set", "check-in", "--expected-revision", "1", "--disabled"],
+    ["delete", "check-in", "--expected-revision", "1"],
+    ["run-once", "check-in", "--expected-revision", "1"],
+  ])("refuses an empty or missing retry key before schedule %s", (...args) => {
+    const fixture = installRemoteFixture();
+    for (const value of [[], [""], ["--json"]]) {
+      const result = run(fixture, [...args, "--backend", "remote", "--idempotency-key", ...value]);
+      expect(requested(fixture).map(({ operation }) => operation)).toEqual([]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("--idempotency-key needs a nonempty key.");
+    }
+  });
+
+  it.each([
+    ["create", "--space", "api"],
+    ["put", "--setup-command", "echo setup"],
+    ["create", "--branch", "topic"],
+    ["set", "--space", "api"],
+  ])("refuses a foreign flag in schedule %s instead of dropping %s and its value", (action, flag, value) => {
+    const fixture = installRemoteFixture();
+    const args = action === "set" ? ["check-in", "--expected-revision", "1", "--prompt", "run tests"]
+      : ["--cron", "0 * * * *", "run", "tests"];
+    const result = run(fixture, [action, "--backend", "remote", ...args, flag, value]);
+    expect(requested(fixture).map(({ operation }) => operation)).toEqual([]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(`Unknown flag ${flag}.`);
+  });
+
   it("selects the agent as the other backend commands do and saves its whole ID", () => {
     const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
     const result = run(fixture, ["create", "--agent", "work-3", ...checkIn, "--json", "How", "is", "it", "going?"]);
@@ -869,6 +1042,25 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
     expect(requests[1]).toMatchObject({ expected: { requiredCapabilities: [AGENT_TARGETS, "schedule.put"] },
       body: { scheduleId: "check-in", enabled: true, agentPrompt: sends.agentPrompt } });
     expect(requests[1].body).not.toHaveProperty("runTemplate");
+  });
+
+  it("keeps the generated schedule ID when create is retried with the printed key", () => {
+    const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
+    const args = ["create", "--agent", "work-3", "--cron", "0 * * * *", "--backend", "remote", "How is it going?"];
+    const first = run(fixture, args);
+    expect(first.status, first.stderr).toBe(0);
+    const key = first.stderr.match(/Retry key: (\S+)/)?.[1];
+    expect(key).toBeTruthy();
+    const retry = run(fixture, [...args, "--idempotency-key", key]);
+    expect(retry.status, retry.stderr).toBe(0);
+    const fresh = run(fixture, args);
+    expect(fresh.status, fresh.stderr).toBe(0);
+
+    const puts = requested(fixture).filter(({ operation }) => operation === "schedule.put");
+    expect(puts).toHaveLength(3);
+    expect(puts[0].body.idempotencyKey).toBe(key);
+    expect(puts[1].body).toEqual(puts[0].body);
+    expect(puts[2].body.scheduleId).not.toBe(puts[0].body.scheduleId);
   });
 
   it("saves nothing for an agent the backend doesn't have, and says so", () => {

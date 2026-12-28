@@ -7,6 +7,7 @@ import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
@@ -28,7 +29,12 @@ vi.mock("@/lib/ipc", () => ({
 		codex: {},
 	})),
 }));
+const suggestion = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: () => ({ suggestion }),
+}));
 afterEach(cleanup);
+type HandoffInput = Parameters<typeof useUsageLimitHandoff>[0];
 let sequence = 0;
 function input(
 	performAccountSwitch = vi.fn().mockResolvedValue({
@@ -82,6 +88,49 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
+});
+
+it("offers the account the agent's backend takes first, and the one with the lowest use where it can't say", async () => {
+	const other = { id: "account-first", provider: "codex" as const, name: "First", dir: "/fixture/codex-first" };
+	suggestion
+		// The backend may name the login by its folder.
+		.mockResolvedValueOnce({ providerId: "codex", referenceId: "codex-first", credentialGeneration: "generation-1" })
+		.mockResolvedValueOnce(null)
+		.mockRejectedValueOnce(new Error("capability"));
+	for (const targetCredentialId of ["account-first", "account-next", "account-next"]) {
+		const props = input();
+		const pool = [...props.pool, other];
+		const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool, backendProfileId: "local" }));
+		await waitFor(() =>
+			expect(pane.result.current.view).toMatchObject({ kind: "decided", decision: { kind: "handoff", targetCredentialId } }),
+		);
+	}
+	expect(suggestion).toHaveBeenCalledTimes(3);
+});
+
+it("doesn't offer an account that is signed out", async () => {
+	const props = input();
+	const pool = props.pool.map((account) => ({
+		...account,
+		reading: { signedIn: false, usage: null },
+	}));
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool }));
+	await waitFor(() =>
+		expect(pane.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "refused", code: "no_other_account" },
+		}),
+	);
+});
+
+it("doesn't go on with another provider's login that is signed out", async () => {
+	const props = input();
+	const signedOut = props.pool.map((account) => ({ ...account, reading: { signedIn: false, usage: null } }));
+	const pane = renderHook(() =>
+		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn() } }),
+	);
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	expect(pane.result.current.providerMove).toBeUndefined();
 });
 
 it("leaves the failed turn open when the completed switch doesn't say it continues it", async () => {
@@ -198,6 +247,19 @@ it("says why recovery kept the conversation on its account instead of no account
 			t("agents.recovery.heldOtherOrganization", { account: "Personal" }),
 		],
 		[
+			{ reason: "outside_group", account: "Account A" },
+			t("agents.recovery.heldOutsideGroup", { account: "Account A" }),
+		],
+		[
+			{
+				reason: "outside_group",
+				account: "Account A",
+				detail:
+					"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list).",
+			},
+			"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list).",
+		],
+		[
 			{ reason: "pinned", account: "Personal" },
 			t("agents.recovery.heldPinned", { account: "Personal" }),
 		],
@@ -206,6 +268,39 @@ it("says why recovery kept the conversation on its account instead of no account
 			useUsageLimitHandoff({ ...props, recovery: exhausted, held }),
 		);
 		expect(view.result.current.view).toMatchObject({ kind: "failed", error });
+		await act(async () => {});
+		view.unmount();
+	}
+	// A signed-out group mate causes a `failed` stop with `outside_group` held detail.
+	const signedOutStop = {
+		...recovery(null),
+		target: null,
+		stopped: { kind: "failed", code: "agent_recovery_target_signed_out" },
+	} as const;
+	const detail =
+		"Account C isn't in a group with Account A. Accounts in its group: Account D (signed out).";
+	const failedGroupView = renderHook(() =>
+		useUsageLimitHandoff({
+			...props,
+			recovery: signedOutStop,
+			held: { reason: "outside_group", account: "Account A", detail },
+		}),
+	);
+	expect(failedGroupView.result.current.view).toMatchObject({
+		kind: "failed",
+		error: detail,
+	});
+	await act(async () => {});
+	failedGroupView.unmount();
+});
+
+it("says nothing of accounts once Dure gave up on a passing fault, or the person left it stopped (#4529)", async () => {
+	const props = { ...input(), failure: { itemId: "failed-row", createdAtMs: Date.now(), reason: "provider_error" } satisfies LatestTurnFailure };
+	for (const stopped of [{ kind: "exhausted" }, { kind: "failed", code: "agent_recovery_left_stopped" }] as const) {
+		const view = renderHook(() =>
+			useUsageLimitHandoff({ ...props, recovery: { ...recovery(null), target: null, stopped } }),
+		);
+		expect(view.result.current.view).toEqual({ kind: "none" });
 		await act(async () => {});
 		view.unmount();
 	}
@@ -356,7 +451,15 @@ it.each([
 		offeredAgain: true,
 	},
 	{
-		kind: "no answer from the backend",
+		kind: "a busy agent, which another press may get past",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: true,
+		busy: true,
+	},
+	// One no read answered after it comes as one Dure couldn't learn of in
+	// time, below.
+	{
+		kind: "a lost answer after which a read answered",
 		failure: { kind: "transport" } as const,
 		offeredAgain: true,
 	},
@@ -388,11 +491,12 @@ it.each([
 		offeredAgain: false,
 		underWay: true,
 	},
-	// One Dure couldn't learn of in time may have gone ahead.
+	// One Dure couldn't learn of in time may have gone ahead, or not: it is
+	// offered again, since a press reads the agent first (#2662).
 	{
 		kind: "a switch Dure couldn't learn of in time, which may have gone ahead",
 		failure: { kind: "operation", disposition: "retry_same" } as const,
-		offeredAgain: false,
+		offeredAgain: true,
 		unsure: true,
 	},
 ])("keeps the pressed move on screen while it moves, and says why after $kind", async ({
@@ -401,6 +505,7 @@ it.each([
 	worded,
 	underWay,
 	unsure,
+	busy,
 }) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
@@ -446,7 +551,9 @@ it.each([
 						why,
 						refusal,
 					)
-				: refusal;
+				: busy
+					? new DureAgentRuntimeSourceActiveError(refusal)
+					: refusal;
 	await act(async () => {
 		refuse(said);
 		await pressed?.catch(() => undefined);
@@ -473,6 +580,254 @@ it.each([
 	}
 	// Nothing moved by itself.
 	expect(perform).toHaveBeenCalledOnce();
+});
+
+// A move whose request a backend that was down never answered may not have
+// gone ahead: its sentence says to check, and the move is offered again. A
+// press that then finds the agent there moves nothing, as its backend answers
+// a request for what an agent runs on already, and that answers the failure
+// (#2662).
+it("offers a move Dure couldn't tell of again, and a press that finds the agent there answers the failure", async () => {
+	const lost = new AccountSwitchFailure(
+		"account_switch_unconfirmed",
+		"Dure couldn't tell in time whether the switch to “Next” went ahead. Check the account it runs on before choosing again.",
+		new DureBackendRequestError(
+			"backend_transport_unavailable",
+			"The Dure backend is not running.",
+			{ kind: "transport" },
+		),
+	);
+	const perform = vi
+		.fn()
+		.mockRejectedValueOnce(lost)
+		.mockResolvedValueOnce({
+			kind: "completed",
+			conversationId: "codex-thread",
+			runtime: {},
+		});
+	const props = claudeInput("usage_limit", perform);
+	const hook = renderHook(() => useUsageLimitHandoff(props));
+	const offer = {
+		provider: "codex",
+		targetCredentialId: "account-next",
+		targetName: "Next",
+	};
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toEqual({
+		provider: "codex",
+		error: lost.message,
+		failed: false,
+	});
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+
+	await act(async () => {
+		await hook.result.current.requestProviderMove();
+	});
+	expect(hook.result.current.view.kind).toBe("handled");
+	expect(hook.result.current.providerMove).toBeUndefined();
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+	expect(perform).toHaveBeenCalledTimes(2);
+	expect(perform).toHaveBeenLastCalledWith("account-next");
+});
+
+// A press that may still get there leaves its failure open, and its line,
+// only until the agent runs where it asked: then the move answered it, as its
+// receipt would have said (#2662). So does one that failed, once the person
+// takes the agent there.
+it.each([
+	{ kind: "under way", code: "account_switch_under_way" },
+	{ kind: "not learnt of in time", code: "account_switch_unconfirmed" },
+])("answers the failure once a move $kind gets there by itself", async ({
+	code,
+}) => {
+	const said = new AccountSwitchFailure(code, "It may still go ahead.");
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(said));
+	const initialProps: HandoffInput = props;
+	const hook = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
+	await act(async () => {
+		await hook.result.current.requestProviderMove().catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toMatchObject({
+		failed: false,
+	});
+
+	// Another login of that provider isn't where it asked.
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-other",
+	});
+	await act(async () => {});
+	expect(hook.result.current.providerMoveFailure).toMatchObject({
+		failed: false,
+	});
+	expect(hook.result.current.view.kind).not.toBe("handled");
+
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	});
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+	expect(hook.result.current.providerMove).toBeUndefined();
+	expect(props.moveTo.perform).toHaveBeenCalledOnce();
+});
+
+it.each([
+	{
+		kind: "under way gets there by itself",
+		error: new AccountSwitchFailure(
+			"account_switch_under_way",
+			"It finishes by itself.",
+		),
+	},
+	{
+		kind: "that failed is taken there by hand",
+		error: new Error("account unavailable"),
+	},
+])("answers the failure once an account switch $kind", async ({ error }) => {
+	const props = input(vi.fn().mockRejectedValue(error));
+	const hook = renderHook((current) => useUsageLimitHandoff(current), {
+		initialProps: props,
+	});
+	await waitFor(() => expect(hook.result.current.view.kind).toBe("decided"));
+	await act(async () => {
+		await hook.result.current.requestHandoff().catch(() => undefined);
+	});
+	expect(hook.result.current.view).toMatchObject({
+		kind: "failed",
+		error: error.message,
+	});
+	hook.rerender({ ...props, currentCredentialId: "account-next" });
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+});
+
+it("answers the failure when the agent got there before the move's error came back", async () => {
+	let refuse: (error: Error) => void = () => {};
+	const perform = vi.fn().mockImplementation(
+		() =>
+			new Promise((_, reject) => {
+				refuse = reject;
+			}),
+	);
+	const props = claudeInput("usage_limit", perform);
+	const initialProps: HandoffInput = props;
+	const hook = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(hook.result.current.providerMove).toBeDefined());
+	let pressed: Promise<void> | undefined;
+	act(() => {
+		pressed = hook.result.current.requestProviderMove();
+	});
+	hook.rerender({
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	});
+	await act(async () => {
+		refuse(
+			new AccountSwitchFailure(
+				"account_switch_under_way",
+				"It finishes by itself.",
+			),
+		);
+		await pressed?.catch(() => undefined);
+	});
+	await waitFor(() =>
+		expect(hook.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+});
+
+it("answers the failure on a surface opened after the press, once the agent got there", async () => {
+	const said = new AccountSwitchFailure(
+		"account_switch_under_way",
+		"It finishes by itself.",
+	);
+	const props = claudeInput("usage_limit", vi.fn().mockRejectedValue(said));
+	const first = renderHook(() => useUsageLimitHandoff(props));
+	await waitFor(() => expect(first.result.current.providerMove).toBeDefined());
+	await act(async () => {
+		await first.result.current.requestProviderMove().catch(() => undefined);
+	});
+	first.unmount();
+	const arrived: HandoffInput = {
+		...props,
+		provider: "codex",
+		currentCredentialId: "account-next",
+	};
+	const next = renderHook(() => useUsageLimitHandoff(arrived));
+	await waitFor(() =>
+		expect(next.result.current.view).toEqual({
+			kind: "handled",
+			answered: false,
+		}),
+	);
+});
+
+// The limit a failure reports is the login's it was seen on: an agent that
+// then runs on another login, by a switch of any kind, doesn't mark that one
+// as at its limit for the next decision (#2662).
+it("keeps a limit on the login it was seen on once the agent runs on another", async () => {
+	const props = input();
+	const initialProps: HandoffInput = props;
+	const moved = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
+	moved.rerender({ ...props, currentCredentialId: "account-next" });
+	await act(async () => {});
+	moved.unmount();
+	const other = renderHook(() => useUsageLimitHandoff(input()));
+	await waitFor(() =>
+		expect(other.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "account-next" },
+		}),
+	);
+});
+
+// After a reload nothing here saw the failure on its own login, so only its
+// backend can say which one that was (#4493).
+it("credits a limit first seen after the move to the login its backend names", async () => {
+	const props = input();
+	const failure = { ...props.failure, login: { provider: "codex", credentialId: "account-old" } };
+	const moved = renderHook(() =>
+		useUsageLimitHandoff({ ...props, failure, currentCredentialId: "account-next" }),
+	);
+	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
+	moved.unmount();
+	const other = renderHook(() => useUsageLimitHandoff(input()));
+	await waitFor(() =>
+		expect(other.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "account-next" },
+		}),
+	);
 });
 
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {
@@ -507,4 +862,234 @@ it("offers no other provider where an account of its own has room, or for a sign
 		}),
 	);
 	expect(expired.result.current.providerMove).toBeUndefined();
+});
+
+/** agy's own sentence for a used-up quota, which speaks of the model that ran. */
+const modelQuota = (): LatestTurnFailure => ({
+	...input().failure,
+	cause: { error: "model_quota_exhausted", status: null, words: null, requiredRuntimeVersion: null },
+});
+
+it("offers an Antigravity account by the quota group of the agent's model (#1925)", async () => {
+	const at = Date.now();
+	const quota = (group: string, usedPercent: number) => ({
+		group,
+		window: "5h",
+		usedPercent,
+		resetsAtMs: at + 3_600_000,
+		capturedAtMs: at - 60_000,
+	});
+	const readings = (gemini: number) =>
+		({
+			antigravityLogins: [
+				{
+					credentialId: "agy-next",
+					usage: {
+						capturedAtMs: at - 60_000,
+						groupWindows: [quota("Gemini Models", gemini), quota("Claude and GPT models", 10)],
+						quotaGroups: ["Gemini Models", "Claude and GPT models"],
+					},
+				},
+			],
+		}) as unknown as Awaited<ReturnType<typeof usageRecent>>;
+	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
+	const pool = [account("agy-old"), account("agy-next")];
+	const decided = async (currentCredentialId: string, model: string) => {
+		const props = { ...input(), failure: modelQuota(), provider: "antigravity" as const, currentCredentialId, model, pool };
+		const pane = renderHook(() => useUsageLimitHandoff(props));
+		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+		const { view } = pane.result.current;
+		pane.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	// The other account's Gemini models are used up too, its Claude ones not.
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(100));
+	expect(await decided("agy-old", "gemini-4-neon")).toMatchObject({ kind: "refused", code: "no_available_account" });
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(100));
+	expect(await decided("agy-old", "claude-sonnet-5")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-next" });
+	// The first account has now met the limits of both groups, so nothing goes
+	// back there: neither the same model nor another of the same group.
+	for (const model of ["gemini-4-neon", "gemini-3.1-pro", "claude-sonnet-5", "gpt-6"]) {
+		vi.mocked(usageRecent).mockResolvedValueOnce(readings(10));
+		expect(await decided("agy-next", model), model).toMatchObject({ kind: "refused", code: "no_available_account" });
+	}
+});
+
+it("offers an unread Antigravity account after a limit of its other group, and the one with most room first (#1925)", async () => {
+	const at = Date.now();
+	const usage = (credentialId: string, gemini: number) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 60_000,
+			groupWindows: ["Gemini Models", "Claude and GPT models"].map((group) => ({
+				group,
+				window: "5h",
+				usedPercent: group === "Gemini Models" ? gemini : 0,
+				resetsAtMs: at + 3_600_000,
+				capturedAtMs: at - 60_000,
+			})),
+			quotaGroups: ["Gemini Models", "Claude and GPT models"],
+		},
+	});
+	vi.mocked(usageRecent).mockResolvedValue({
+		antigravityLogins: [usage("agy-b", 90), usage("agy-c", 10)],
+	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
+	const pool = ["agy-a", "agy-b", "agy-c"].map(account);
+	const base = { ...input(), failure: modelQuota(), provider: "antigravity" as const, pool };
+	// The model is learned only after the agent moved on: the limit stays the
+	// first account's.
+	const props: HandoffInput = { ...base, currentCredentialId: "agy-a", model: null };
+	const pane = renderHook((current: HandoffInput) => useUsageLimitHandoff(current), { initialProps: props });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.rerender({ ...props, currentCredentialId: "agy-b", model: "gemini-4-neon" });
+	await waitFor(() =>
+		expect(pane.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-c" } }),
+	);
+	pane.unmount();
+	const next = async (currentCredentialId: string, model: string, from = pool) => {
+		const other = { ...input(), failure: modelQuota(), provider: "antigravity" as const, pool: from, currentCredentialId, model };
+		const shown = renderHook(() => useUsageLimitHandoff(other));
+		await waitFor(() => expect(shown.result.current.view.kind).toBe("decided"));
+		const { view } = shown.result.current;
+		shown.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	// agy-b was never at its limit; agy-a, unread, was with its Gemini models.
+	const two = [account("agy-a"), account("agy-b")];
+	expect(await next("agy-c", "gemini-4-neon", [account("agy-c"), ...two])).toMatchObject({ targetCredentialId: "agy-b" });
+	expect(await next("agy-b", "gpt-6", two)).toMatchObject({ kind: "handoff", targetCredentialId: "agy-a" });
+	expect(await next("agy-b", "gemini-3.1-pro", two)).toMatchObject({ kind: "refused" });
+});
+
+it("offers no model a way back to an Antigravity account the provider stopped as a whole (#1925)", async () => {
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-whole", "agy-other"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const at = async (currentCredentialId: string, model: string) => {
+		const props = { ...input(), provider: "antigravity" as const, pool, currentCredentialId, model };
+		const pane = renderHook(() => useUsageLimitHandoff(props));
+		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+		const { view } = pane.result.current;
+		pane.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	expect(await at("agy-whole", "gemini-4-neon")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-other" });
+	expect(await at("agy-other", "claude-sonnet-5")).toMatchObject({ kind: "refused", code: "no_available_account" });
+});
+
+it("keeps an Antigravity limit to its model group once the failure's cause is read (#1925)", async () => {
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-late", "agy-free"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const base = { ...input(), provider: "antigravity" as const, pool };
+	// The page with the failure is read before the one with its cause.
+	const props: HandoffInput = { ...base, currentCredentialId: "agy-late", model: "gemini-4-neon" };
+	const pane = renderHook((current: HandoffInput) => useUsageLimitHandoff(current), { initialProps: props });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.rerender({ ...props, failure: { ...modelQuota(), createdAtMs: props.failure?.createdAtMs ?? 0 } });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.unmount();
+	const other = { ...base, failure: modelQuota(), currentCredentialId: "agy-free", model: "claude-sonnet-5" };
+	const claude = renderHook(() => useUsageLimitHandoff(other));
+	await waitFor(() =>
+		expect(claude.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-late" } }),
+	);
+	claude.unmount();
+});
+
+it.each(["terminal", "chat"])("keeps a %s agent's limit without a cause to its model's group where the login has groups (#4621)", async (kind) => {
+	const at = Date.now();
+	const [full, free] = [`agy-${kind}-full`, `agy-${kind}-free`];
+	// Read before the stop, so the stop outranks it for what it stopped.
+	const usage = (credentialId: string, gemini: number, claude: number) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 600_000,
+			groupWindows: ([["Gemini Models", gemini], ["Claude and GPT models", claude]] as const).map(([group, usedPercent]) => ({
+				group, window: "5h", usedPercent, resetsAtMs: at + 3_600_000, capturedAtMs: at - 600_000,
+			})),
+			quotaGroups: ["Gemini Models", "Claude and GPT models"],
+		},
+	});
+	vi.mocked(usageRecent).mockResolvedValue({
+		antigravityLogins: [usage(full, kind === "terminal" ? 100 : 60, 10), usage(free, 10, 100)],
+	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = [full, free].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const failure = { itemId: `stop-${kind}`, createdAtMs: at - 60_000, reason: "usage_limit" as const };
+	const at1 = { ...input(), agentId: `agent-${kind}-1`, provider: "antigravity" as const, pool, failure, currentCredentialId: full, model: "gemini-4-neon" };
+	const first = renderHook(() => useUsageLimitHandoff(at1));
+	await waitFor(() => expect(first.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: free } }));
+	first.unmount();
+	const at2 = { ...at1, agentId: `agent-${kind}-2`, currentCredentialId: free, model: "claude-opus-5.5" };
+	const second = renderHook(() => useUsageLimitHandoff(at2));
+	await waitFor(() => expect(second.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: full } }));
+	second.unmount();
+});
+
+it("keeps the limits of two agents that stopped on one login, each to its group (#4621)", async () => {
+	const at = Date.now();
+	const quotaGroups = ["Gemini Models", "Claude and GPT models"];
+	const usage = (credentialId: string) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 600_000,
+			groupWindows: quotaGroups.map((group) => ({ group, window: "5h", usedPercent: 40, resetsAtMs: at + 3_600_000, capturedAtMs: at - 600_000 })),
+			quotaGroups,
+		},
+	});
+	// The login both stopped on isn't read; another names the groups.
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [usage("agy-two-other")] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-two", "agy-two-other"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const stopped = (agentId: string, model: string, createdAtMs: number, currentCredentialId = "agy-two") => ({
+		...input(), agentId, model, currentCredentialId, provider: "antigravity" as const, pool,
+		failure: { itemId: agentId, createdAtMs, reason: "usage_limit" as const },
+	});
+	const gemini = stopped("two-gemini", "gemini-4-neon", at - 60_000);
+	const claude = stopped("two-claude", "claude-opus-5.5", at - 50_000);
+	const both = renderHook(() => [useUsageLimitHandoff(gemini), useUsageLimitHandoff(claude)] as const);
+	await waitFor(() => {
+		for (const { view } of both.result.current) expect(view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-two-other" } });
+	});
+	both.unmount();
+	for (const model of ["gemini-4-neon", "claude-opus-5.5"]) {
+		const next = stopped(`two-next-${model}`, model, at - 40_000, "agy-two-other");
+		const shown = renderHook(() => useUsageLimitHandoff(next));
+		await waitFor(() => expect(shown.result.current.view, model).toMatchObject({ decision: { kind: "refused" } }));
+		shown.unmount();
+	}
+});
+
+it("keeps a stop to the group it was in once the agent goes on with the other group's model (#4621)", async () => {
+	const at = Date.now();
+	const quotaGroups = ["Gemini Models", "Claude and GPT models"];
+	const usage = (credentialId: string, gemini: number, claude: number) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 600_000,
+			groupWindows: quotaGroups.map((group, index) => ({
+				group, window: "5h", usedPercent: index === 0 ? gemini : claude, resetsAtMs: at + 3_600_000, capturedAtMs: at - 600_000,
+			})),
+			quotaGroups,
+		},
+	});
+	vi.mocked(usageRecent).mockResolvedValue({
+		antigravityLogins: [usage("agy-went-on", 10, 60), usage("agy-gemini-full", 100, 10)],
+	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-went-on", "agy-gemini-full"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const stopped = {
+		...input(), agentId: "went-on", provider: "antigravity" as const, pool, currentCredentialId: "agy-went-on", model: "claude-opus-5.5",
+		failure: {
+			itemId: "went-on", createdAtMs: at - 60_000, reason: "usage_limit" as const,
+			cause: { error: "model_quota_exhausted", status: null, words: null, requiredRuntimeVersion: null },
+		},
+	};
+	const { result, rerender, unmount } = renderHook((props: typeof stopped) => useUsageLimitHandoff(props), { initialProps: stopped });
+	await waitFor(() => expect(result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-gemini-full" } }));
+	// The same stop, once "Go on with" changed the model.
+	rerender({ ...stopped, model: "gemini-4-neon" });
+	await waitFor(() => expect(result.current.view).toMatchObject({ decision: { kind: "refused" } }));
+	unmount();
+	const other = { ...stopped, agentId: "gemini-stop", currentCredentialId: "agy-gemini-full", model: "gemini-4-neon", failure: { ...stopped.failure, itemId: "gemini-stop" } };
+	const second = renderHook(() => useUsageLimitHandoff(other));
+	await waitFor(() => expect(second.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-went-on" } }));
+	second.unmount();
 });

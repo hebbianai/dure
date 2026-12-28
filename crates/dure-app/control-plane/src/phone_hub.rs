@@ -59,8 +59,11 @@
 //! is paired or may still redeem a code (`kept_boxes.rs`).
 
 mod alerts;
+mod answer_block;
+pub(crate) mod answer_files;
 mod chat_watch;
 mod chats;
+pub(crate) mod fault_choices;
 mod held_pushes;
 mod home;
 mod inbox_wakes;
@@ -91,6 +94,7 @@ mod recorded_conversations;
 pub(crate) mod recovery;
 mod registrations;
 mod removals;
+pub(crate) mod resumes;
 mod screen;
 pub(crate) mod signed_answers;
 mod team_ops;
@@ -221,6 +225,7 @@ fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
         features.extend([
             notices::FEATURE,
             dure_hub_protocol::notice::LIMIT_COUNT_FEATURE,
+            dure_hub_protocol::notice::LIMIT_FACTS_FEATURE,
         ]);
     }
     if switch.offered.is_some() {
@@ -272,6 +277,14 @@ const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
 /// Refused: alert choices, or whom the person allows to answer, told to a hub
 /// whose app says so itself.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
+
+/// Whether phones can come to this computer. On Windows the hub's files and its
+/// tests aren't ready yet (#1954). Only a hub that was turned on has an identity
+/// and dials the relay, so both are refused there. The person's own workspace
+/// is hosted beside it and needs neither.
+const PHONES: bool = cfg!(not(windows));
+/// Refused where [`PHONES`] can't come yet. Also Codex's answer there.
+const UNSUPPORTED_ON_WINDOWS: &str = "unsupported_on_windows";
 
 /// The operations this service answers.
 pub(crate) const OPERATIONS: [&str; 21] = [
@@ -374,6 +387,8 @@ pub(crate) struct PhoneHubService {
     pub(crate) secrets: personal_secret::Secrets,
     /// Quiet interim progress updates for unanswered direct conversations (#3568).
     pub(crate) personal_progress: personal_progress::PersonalProgressStore,
+    /// The files agents' answers carry, while they are read (#4479).
+    pub(crate) answer_files: answer_files::Reads,
     /// The clock of the rows the hub's readers keep: the wall clock, but in
     /// a test.
     rows_clock: watched_rows::Clock,
@@ -689,6 +704,8 @@ impl Hosting {
     fn link_wanted(&self) -> bool {
         let still = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
         let may_come = match self.state {
+            // Also not for a home that was copied here from another computer.
+            _ if !PHONES => return false,
             HomeState::Absent => return false,
             // Nothing is started there, and it had no phone (`tend_link`).
             HomeState::Broken(_) => self.codes.any_open(),
@@ -817,6 +834,7 @@ impl PhoneHubService {
             notices: notices::Notices::new(dure_home, notices::offered()),
             secrets: personal_secret::Secrets::default(),
             personal_progress: personal_progress::PersonalProgressStore::new(dure_home),
+            answer_files: answer_files::Reads::default(),
             rows_clock: Arc::new(alerts::now_ms),
         }
     }
@@ -847,6 +865,14 @@ impl PhoneHubService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The chat agents whose last turn in a cloud the hub's feed told as
+    /// unconfirmed ([`WatchedRows::unconfirmed`]).
+    fn unconfirmed_cloud_turns(&self) -> Vec<String> {
+        self.alerting()
+            .map(|alerting| alerting.rows.unconfirmed())
+            .unwrap_or_default()
     }
 
     /// The name the person knows one of this backend's Agents by (#3088),
@@ -1083,6 +1109,9 @@ impl PhoneHubService {
                 self.open_home(hosting);
                 hosting.screen.listen();
                 Ok(status(hosting, &self.push))
+            }
+            ENABLE | START_OVER if !PHONES => {
+                Err(BackendDispatchError::from(UNSUPPORTED_ON_WINDOWS))
             }
             ENABLE => self.enable(hosting, body).await,
             DISABLE => {
@@ -1699,8 +1728,11 @@ impl PhoneHubService {
         let inbox = Arc::clone(&own_chats);
         // This backend keeps its agents' read marks: the hub raises them.
         let reads = Arc::clone(&own_chats);
+        let resumes = Arc::clone(&own_chats);
         // And holds their mutes.
         let mutes = Arc::clone(&own_chats);
+        // And takes a phone's choice for those that go on after a fault.
+        let faults = Arc::clone(&own_chats);
         // And removes its own agents when asked from a paired phone.
         let removals = Arc::clone(&own_chats);
         // And keeps what they say to the person.
@@ -1743,7 +1775,9 @@ impl PhoneHubService {
         )
         .serving_agent_spawn(new_agents)
         .marking_reads(reads)
+        .resuming_sessions(resumes)
         .holding_mutes(mutes)
+        .settling_faults(faults)
         .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
@@ -2021,7 +2055,7 @@ fn persons_ssh(dure_home: &Path) -> PersonsSsh {
 }
 
 fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(crate::person_home::VARIABLE)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }

@@ -39,14 +39,26 @@ export interface AccountUsageCheck {
 }
 
 /** Where a usage report keeps each provider's accounts as it serves them. */
-const SERVED_LOGINS: Record<
+export const SERVED_LOGINS: Record<
 	UsageRefreshProvider,
 	(report: UsageRecentReport) => readonly AccountLoginUsage[] | undefined
 > = {
 	claude: (report) => report.claudeLogins,
 	codex: (report) => report.codexLogins,
 	antigravity: (report) => report.antigravityLogins,
+	grok: (report) => report.grokLogins,
 };
+
+/** Whether a report holds a reading of any of a provider's accounts. */
+export function hasAccountReading(
+	report: UsageRecentReport | null,
+	provider: UsageRefreshProvider,
+): boolean {
+	const logins = (report && SERVED_LOGINS[provider](report)) ?? [];
+	return logins.some(
+		(login) => parseLoginUsage(login.usage)?.capturedAtMs != null,
+	);
+}
 
 /** When the account usage check last tried any of a provider's accounts in
  * a report, in epoch seconds; null when it never did. */

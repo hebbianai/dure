@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +17,7 @@ use dure_app::{
     ProviderCredentialProfileStore, ProviderIdV1, ProviderPermissionModeV1, SessionBindingRecordV1,
     WorkflowSessionGenerationV1,
 };
+use dure_private_files::Entry;
 use hmux_client::{
     LocalProcessGenerationStatus, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     ManagedAgentStateReporter, ManagedCreateAdvanceResolution, ManagedCreateChainResolution,
@@ -32,17 +32,20 @@ use tokio::sync::Mutex;
 use tokio::time::{Duration, Instant};
 
 use crate::agent_conversation::{AgentConversationErrorV1, AgentConversationService};
+use crate::backend_runtime_root::endpoint_in;
 use crate::claude_conversation_host::{
     ClaudeConversationAttachmentV1, ClaudeConversationHost, ClaudeConversationHostErrorV1,
     ClaudeConversationProcessBindingV1, NO_ROOM_REASON, PROGRAM_CHANGED_REASON,
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
+use crate::exact_path;
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::launch_failures::{LaunchFailures, STARTS_FAILED};
 use crate::managed_conversation_identity::{
     ManagedSessionConversationReporter, ProviderConversationObserver,
 };
 use crate::managed_stop::stop_until_known;
+use crate::private_driver_socket::is_listening;
 use crate::provider_credential_profile::{
     AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
@@ -367,7 +370,7 @@ impl PreparedClaudeRuntime {
     /// Whether the relay is still waiting for its one host connection. It
     /// removes its endpoint and launch capability once it accepts one.
     fn relay_is_unclaimed(&self) -> bool {
-        self.capability.is_some() && relay_is_ready(&self.files.endpoint)
+        self.capability.is_some() && relay_waits(&self.files.endpoint, &self.journal)
     }
 }
 
@@ -436,6 +439,11 @@ where
     claude_code_version: Option<String>,
     launch_failures: LaunchFailures,
 }
+
+/// What starts, attaches or opens a runtime. It is boxed so that a program that
+/// awaits it does not compile the whole start again.
+pub type ClaudeStructuredRuntimeFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, ClaudeStructuredRuntimeErrorV1>> + Send + 'a>>;
 
 impl<S> ClaudeStructuredRuntimeManager<S>
 where
@@ -647,7 +655,11 @@ where
             ClaudeRuntimeLaunchStateV1::Prepared => {
                 cursor.committed_through_sequence == 0 && prepared.capability.is_some()
             }
-            ClaudeRuntimeLaunchStateV1::RelayReady => prepared.capability.is_some(),
+            // On Windows a relay that ended meanwhile left its pipe's name to
+            // anyone, so the launch starts again under a new name.
+            ClaudeRuntimeLaunchStateV1::RelayReady => {
+                !cfg!(windows) && prepared.capability.is_some()
+            }
             ClaudeRuntimeLaunchStateV1::Attached => self.attached_relay_is_live(&prepared).await?,
             ClaudeRuntimeLaunchStateV1::QueryRetired
             | ClaudeRuntimeLaunchStateV1::StopCleanupPending
@@ -703,7 +715,7 @@ where
             ClaudeRuntimeLaunchStateV1::Attached => {
                 if self.attached_query_is_live(&journal).await? {
                     SourceDriver::Running
-                } else if relay_is_ready(&files.endpoint) {
+                } else if relay_waits(&files.endpoint, &journal) {
                     // No host has connected to this relay yet.
                     SourceDriver::Unknown
                 } else {
@@ -1155,9 +1167,7 @@ where
     ) -> Result<PreparedClaudeRuntime, ClaudeStructuredRuntimeErrorV1> {
         let files = runtime_files(&self.configuration, binding)?;
         let capability = random_capability()?;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&files.runtime_directory)
+        dure_private_files::create_private_directory(&files.runtime_directory)
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
         write_owner_file(&files.capability_file, capability.as_bytes())?;
         let journal = ClaudeRuntimeLaunchJournalV1::prepared(
@@ -1177,25 +1187,27 @@ where
         })
     }
 
-    pub async fn launch(
+    pub fn launch(
         &self,
         request: ClaudeStructuredLaunchRequestV1,
-    ) -> Result<ClaudeStructuredLaunchReceiptV1, ClaudeStructuredRuntimeErrorV1> {
-        let context = self
-            .runtime_context(&request.interaction_session_id)
-            .await?
-            .ok_or(ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
-        let launch_options = self
-            .committed_launch_options(&context)
-            .await?
-            .unwrap_or_default();
-        self.launch_context(
-            context,
-            launch_options,
-            LaunchCredential::Found(AccountLookup::Bound),
-        )
-        .await
-        .map_err(|failure| failure.error)
+    ) -> ClaudeStructuredRuntimeFuture<'_, ClaudeStructuredLaunchReceiptV1> {
+        Box::pin(async move {
+            let context = self
+                .runtime_context(&request.interaction_session_id)
+                .await?
+                .ok_or(ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
+            let launch_options = self
+                .committed_launch_options(&context)
+                .await?
+                .unwrap_or_default();
+            self.launch_context(
+                context,
+                launch_options,
+                LaunchCredential::Found(AccountLookup::Bound),
+            )
+            .await
+            .map_err(|failure| failure.error)
+        })
     }
 
     async fn launch_with_options(
@@ -1509,14 +1521,16 @@ where
     /// conversation. A live relay keeps its exact runtime generation; a relay
     /// proven dead is replaced through the same launch journal while preserving
     /// the logical interaction and provider conversation.
-    pub async fn attach_existing(
-        &self,
-        selection: &AgentRuntimeSelectionV1,
-        binding: &AgentInteractionBindingV1,
-    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
-        self.attach_existing_with_detail(selection, binding)
-            .await
-            .map_err(|failure| failure.error)
+    pub fn attach_existing<'a>(
+        &'a self,
+        selection: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> ClaudeStructuredRuntimeFuture<'a, AgentInteractionBindingV1> {
+        Box::pin(async move {
+            self.attach_existing_with_detail(selection, binding)
+                .await
+                .map_err(|failure| failure.error)
+        })
     }
 
     /// `attach_existing`, keeping what an unavailable account lacked so the
@@ -1791,13 +1805,15 @@ where
         Ok(replacement)
     }
 
-    pub async fn open(
+    pub fn open(
         &self,
         request: ClaudeStructuredOpenRequestV1,
-    ) -> Result<ClaudeStructuredOpenReceiptV1, ClaudeStructuredRuntimeErrorV1> {
-        self.open_with_detail(request)
-            .await
-            .map_err(|failure| failure.error)
+    ) -> ClaudeStructuredRuntimeFuture<'_, ClaudeStructuredOpenReceiptV1> {
+        Box::pin(async move {
+            self.open_with_detail(request)
+                .await
+                .map_err(|failure| failure.error)
+        })
     }
 
     /// `open`, keeping the failing layer's evidence for the spawn receipt.
@@ -2925,7 +2941,7 @@ fn replacement_dispatch(
             != AgentInteractionProfileV1::StructuredProtocol
         || transition.intent.target_execution_profile != request.execution_profile
         || request.provider_conversation_ref.as_deref()
-            != transition.intent.provider_conversation_ref.as_option()
+            != transition.intent.target_conversation_plan().as_option()
         || transition.intent.effective_permission_mode() != request.permission_mode
         || launch.model.as_ref() != request.model.as_ref()
         || launch.effort.as_ref() != request.effort.as_ref()
@@ -3005,7 +3021,8 @@ fn prepared_claude_environment(
     for (key, value) in mutation.values() {
         environment.insert(key.clone(), value.clone());
     }
-    if !environment.contains_key("HOME") || !environment.contains_key("PATH") {
+    if !environment.contains_key(crate::person_home::VARIABLE) || !environment.contains_key("PATH")
+    {
         return Err(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable);
     }
     validate_environment(&environment)?;
@@ -3372,12 +3389,10 @@ fn runtime_files(
     binding: &AgentInteractionBindingV1,
 ) -> Result<ClaudeRuntimeFiles, ClaudeStructuredRuntimeErrorV1> {
     let identity = runtime_identity(binding);
-    let runtime_directory = configuration.state_root.join(format!("r.{identity}"));
-    let endpoint = configuration
-        .address_root
-        .join(format!("r.{identity}"))
-        .join("relay.sock");
-    if endpoint.as_os_str().as_bytes().len() >= 100 {
+    let directory = format!("r.{identity}");
+    let runtime_directory = configuration.state_root.join(&directory);
+    let endpoint = endpoint_in(&configuration.address_root, &directory, "relay.sock");
+    if endpoint.as_os_str().len() >= 100 {
         return Err(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable);
     }
     Ok(ClaudeRuntimeFiles {
@@ -3393,16 +3408,12 @@ fn runtime_files(
 /// Whether a runtime's directory exists. Anything there but an owner-only
 /// directory of this account is not one this manager made.
 fn runtime_directory_exists(directory: &Path) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
-    let metadata = match fs::symlink_metadata(directory) {
-        Ok(metadata) => metadata,
+    let entry = match Entry::kept_at(directory) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed),
     };
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-    {
+    if !entry.metadata().is_dir() || !entry.owner_only() {
         return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
     }
     Ok(true)
@@ -3551,27 +3562,30 @@ fn is_exact_replacement_target(
             candidate.binding_revision,
         )
         && &candidate.runtime == target_runtime
-        && failed
-            .replacement_timeline_epoch(
+        && (if request.provider_conversation_ref.is_none()
+            && failed.provider_conversation_ref.is_some()
+        {
+            failed.new_timeline_epoch(target_runtime, "")
+        } else {
+            failed.replacement_timeline_epoch(
                 request.provider_conversation_ref.as_deref(),
                 target_runtime,
             )
-            .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
+        })
+        .is_ok_and(|epoch| candidate.timeline_epoch == epoch)
         && candidate.created_at_ms == failed.created_at_ms
         && candidate.updated_at_ms >= failed.updated_at_ms
 }
 
 fn read_owner_capability(path: &Path) -> Result<Option<String>, ClaudeStructuredRuntimeErrorV1> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let entry = match Entry::kept_at(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed),
     };
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-        || !(16..=256).contains(&metadata.len())
+    if !entry.metadata().is_file()
+        || !entry.owner_only()
+        || !(16..=256).contains(&entry.metadata().len())
     {
         return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
     }
@@ -3585,28 +3599,35 @@ fn read_owner_capability(path: &Path) -> Result<Option<String>, ClaudeStructured
     Ok(Some(capability))
 }
 
-fn relay_is_ready(endpoint: &Path) -> bool {
-    fs::symlink_metadata(endpoint).is_ok_and(|metadata| metadata.file_type().is_socket())
-}
-
 fn relay_generation_is_absent(
     descriptor: &SessionDescriptor,
 ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
-    for process in [&descriptor.host_process, &descriptor.provider_process] {
-        if probe_local_process_generation(process)
-            .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?
-            != LocalProcessGenerationStatus::Absent
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(relay_process_is_absent(&descriptor.host_process)?
+        && relay_process_is_absent(&descriptor.provider_process)?)
+}
+
+fn relay_process_is_absent(
+    process: &hmux_client::ProcessDescriptor,
+) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    probe_local_process_generation(process)
+        .map(|status| status == LocalProcessGenerationStatus::Absent)
+        .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)
+}
+
+/// Whether a started relay still waits at its endpoint. On Windows the name is
+/// free once the relay ended, so whoever listens there then is a stranger.
+fn relay_waits(endpoint: &Path, journal: &ClaudeRuntimeLaunchJournalV1) -> bool {
+    is_listening(endpoint)
+        && !(cfg!(windows)
+            && journal.descriptor().is_some_and(|relay| {
+                relay_process_is_absent(&relay.provider_process).unwrap_or(false)
+            }))
 }
 
 async fn wait_for_relay(endpoint: &Path) -> Result<(), ()> {
     let deadline = Instant::now() + RELAY_READY_TIMEOUT;
     loop {
-        if relay_is_ready(endpoint) {
+        if is_listening(endpoint) {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -3686,11 +3707,7 @@ async fn stop_exact_or_confirm_absent(
 }
 
 fn write_owner_file(path: &Path, source: &[u8]) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let mut file = dure_private_files::create_private_file(path)
         .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
     file.write_all(source)
         .and_then(|_| file.sync_all())
@@ -3736,40 +3753,20 @@ fn exact_stop_identity(descriptor: &SessionDescriptor) -> String {
 }
 
 fn exact_executable(path: &Path) -> Result<PathBuf, ClaudeStructuredRuntimeErrorV1> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
-    if !path.is_absolute()
-        || !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.permissions().mode() & 0o111 == 0
-        || metadata.permissions().mode() & 0o022 != 0
-    {
-        return Err(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable);
-    }
-    path.canonicalize()
-        .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)
+    exact_path::program(path)
+        .and_then(|_| dunce::canonicalize(path).ok())
+        .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)
 }
 
 fn exact_owner_directory(path: &Path) -> Result<PathBuf, ClaudeStructuredRuntimeErrorV1> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
-    if !path.is_absolute()
-        || !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-    {
-        return Err(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable);
-    }
-    path.canonicalize()
-        .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)
+    exact_path::owner_directory(path).ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)
 }
 
 fn exact_directory(path: &Path) -> Result<PathBuf, ClaudeStructuredRuntimeErrorV1> {
     if !path.is_absolute() {
         return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
     }
-    let canonical = path.canonicalize().map_err(|error| {
+    let canonical = dunce::canonicalize(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ClaudeStructuredRuntimeErrorV1::WorkspaceUnavailable
         } else {

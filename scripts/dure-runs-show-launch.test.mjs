@@ -30,8 +30,8 @@ function shown(receipt, { runtime, status } = {}) {
     }
   });
   const backend = { profile: { id: "local", transport: { kind: "local" } } };
-  const collect = (action = "show", opts = {}) => collectRunsCommand({ opts: { rest: [action, entry.name], ...opts },
-    resolveBackend: async () => backend, resolveTarget: async () => ({ state: "selected", spaceId: "desk" }),
+  const collect = (action = "show", opts = {}, expected) => collectRunsCommand({ opts: { rest: [action, entry.name], ...opts },
+    resolveBackend: async () => (expected ? { profile: { ...backend.profile, expected } } : backend), resolveTarget: async () => ({ state: "selected", spaceId: "desk" }),
     requestBackend, run: vi.fn() });
   const operations = () => requestBackend.mock.calls.map(([, request]) => request.operation);
   return { entry, collect, operations, requestBackend };
@@ -82,8 +82,10 @@ describe("dure runs show says how far a launch got", () => {
       { error_code: "agent_spawn_waiting_for_folder_trust", error_detail: detail });
     const report = await shown(waiting).collect();
     const { message } = report.launch.error;
-    expect(message).toMatch(/^The agent has not started: Dure is asking the person, in its window or on their paired phone, /u);
-    expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\./u);
+    expect(message).toMatch(/^The agent has not started: Dure is asking the person whether to trust its folder, /u);
+    // A phone hears of a server's folder from that app (#4448).
+    expect(message).toMatch(/for a server in the app on the computer that added it, once that app is connected, /u);
+    expect(message).toMatch(/only they can answer\. They answer in .* or on the phone paired with that computer\. Once they trust it, the agent starts by itself\./u);
     // Its account may have gone by the time someone looks: the app then offers only to end it.
     expect(message).toMatch(/they can only end this start there\.$/u);
     // A schedule or a workflow may have started it, and this is runs show already.
@@ -170,6 +172,67 @@ describe("dure runs show says how far a launch got", () => {
     expect(commands(text)).toHaveLength(3);
   });
 
+  describe("says what became of the prompt its Host held (#4363)", () => {
+    const CAPABILITY = "agent_spawn.first_prompt.v1";
+    const RECEIPT = "Launch: prompt_delivery_uncertain at prompt_delivery\nError: agent_spawn_prompt_behind_workspace_trust\n";
+    /** `dure runs show` where the backend answers `firstPrompt`, if it can. */
+    async function read(firstPrompt, { capabilities = [CAPABILITY], opts } = {}) {
+      const gated = trustGatedNativeReceipt();
+      const f = shown(gated, { runtime: launchedRuntime(gated), status: () => ({ result: { schemaVersion: 1, receipt: gated,
+        ...(firstPrompt === undefined ? {} : { firstPrompt }) } }) });
+      const report = await f.collect("show", { ...opts }, { capabilities });
+      const [, request] = f.requestBackend.mock.calls.find(([, { operation }]) => operation === "agent_spawn.status");
+      return { report, request, text: formatRunsCommand(report) };
+    }
+    const SEND = "Send it again: dure send codex-1 --file PROMPT_FILE (a file with the prompt's text, of which Dure keeps no copy)";
+
+    it.each([
+      ["person_prompt", ["codex-1 didn't get its first prompt: something was typed in its terminal before it could be sent. " +
+        "Send it again if you still want it.", SEND]],
+      ["agent_exited", ["codex-1 didn't get its first prompt: it ended before it could take it. Resume it, then send it again.",
+        "Resume it: dure runs resume codex-1", SEND]],
+      ["write_failed", ["codex-1 didn't get its first prompt: Dure couldn't type it into its terminal. Send it again.", SEND]],
+    ])("names why the agent never got it, and the command that sends it again: %s", async (reason, lines) => {
+      const { report, request, text } = await read({ state: "let_go", reason });
+      expect(request).toMatchObject({ body: { observeFirstPrompt: true } });
+      expect(request.requiredCapabilities).toContain(CAPABILITY);
+      expect(report.launch.firstPrompt).toEqual({ state: "let_go", reason });
+      // Beside the old receipt, which stays as it was.
+      expect(text).toContain(RECEIPT);
+      expect(text).toContain(`\n${lines.join("\n")}\n`);
+    });
+
+    it("says that it still holds it, that it typed it, or that nobody can tell", async () => {
+      const held = await read({ state: "held" });
+      expect(held.text).toContain("First prompt: Dure still holds it and types it once the agent can take it.\n");
+      const written = await read({ state: "written" });
+      expect(written.text).toContain("First prompt: it has been typed into the agent's terminal since.\n");
+      for (const { text } of [held, written]) expect(text).not.toContain("Send it again");
+      const unknown = await read({ state: "unknown" });
+      expect(unknown.report.launch.firstPrompt).toEqual({ state: "unknown" });
+      expect(unknown.text).toContain(`codex-1 may not have received its first prompt. You can send it again.\n${SEND}\n`);
+      expect(unknown.text).not.toContain("didn't get");
+    });
+
+    it.each([[undefined], [null], ["let_go"], [{ state: "handed_over" }], [{ state: "let_go" }],
+      [{ state: "let_go", reason: "moon_phase" }], [{ state: "let_go", reason: ["person_prompt"] }]])(
+      "shows what it always did for an answer it doesn't know: %j", async (firstPrompt) => {
+        const { report, text } = await read(firstPrompt);
+        expect(report.ok).toBe(true);
+        expect(report.launch).not.toHaveProperty("firstPrompt");
+        expect(text).toContain(RECEIPT);
+        expect(text).not.toMatch(/first prompt|Send it again/iu);
+      });
+
+    it("asks nothing new of an older backend", async () => {
+      const { report, request } = await read(undefined, { capabilities: [] });
+      expect(request.body).not.toHaveProperty("observeFirstPrompt");
+      expect(request.requiredCapabilities).toEqual(["agent_spawn.status"]);
+      expect(report.launch).toMatchObject({ state: "prompt_delivery_uncertain" });
+      expect(report.launch).not.toHaveProperty("firstPrompt");
+    });
+  });
+
   it("reads no receipt for a launch that succeeded", async () => {
     const succeeded = succeededNativeReceipt();
     const f = shown(succeeded, { runtime: launchedRuntime(succeeded) });
@@ -212,4 +275,52 @@ describe("dure runs show says how far a launch got", () => {
     expect(text).toContain("Launch: retry_required; its stage and error could not be read now (backend_transport_timeout)\n");
     expect(commands(text)).toEqual([]);
   });
+});
+
+it("lists a lost first prompt beside the original launch state", async () => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({ result: { schemaVersion: 1, receipt, firstPrompt } }) });
+  const report = await f.collect("list", { rest: ["list"] }, { capabilities: ["agent_spawn.first_prompt.v1"] });
+  expect(report.runs[0]).toMatchObject({ launchState: "prompt_delivery_uncertain", firstPrompt });
+  report.runs.push(...["written", "held", "unknown"].map(state => ({ ...report.runs[0], name: state, firstPrompt: { state } })));
+  const lines = formatRunsCommand(report).split("\n");
+  expect(lines.slice(0, 5).every(line => line.includes("\t"))).toBe(true);
+  expect(lines.join("\n")).not.toContain("First prompt:");
+  expect(lines.join("\n")).toContain("may not have received");
+  expect(formatRunsCommand(report)).toContain("Dure couldn't type it");
+  expect(formatRunsCommand(report)).toContain("dure send");
+});
+
+it("does not suggest resending a lost first prompt while the agent works", async () => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({
+    result: { schemaVersion: 1, receipt, firstPrompt, settlement: { state: "working" } },
+  }) });
+  const report = await f.collect("list", { rest: ["list"] }, { capabilities: ["agent_spawn.first_prompt.v1"] });
+  expect(report.runs[0].firstPrompt).toEqual(firstPrompt);
+  expect(formatRunsCommand(report)).not.toContain("dure send");
+});
+
+it("offers to send a lost first prompt again only while the start still needs it", async () => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const status = () => ({ result: { schemaVersion: 1, receipt, firstPrompt, settlement: { state: "launch_failed" } } });
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status });
+  for (const action of ["show", "list"]) {
+    const report = await f.collect(action, action === "list" ? { rest: ["list"] } : {}, { capabilities: ["agent_spawn.first_prompt.v1"] });
+    expect(formatRunsCommand(report)).toContain("dure send");
+  }
+});
+
+it.each(["unavailable", "working", "turn_completed"])("does not invite a resend on an unknown start while %s", async state => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "unknown", settlement: { state } };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({ result: { schemaVersion: 1, receipt, firstPrompt } }) });
+  for (const action of ["list", "show"]) {
+    const report = await f.collect(action, action === "list" ? { rest: ["list"] } : {}, { capabilities: ["agent_spawn.first_prompt.v1"] });
+    expect(formatRunsCommand(report)).not.toMatch(/send it again|dure send/i);
+    expect((report.runs?.[0] ?? report.launch).settlement).toEqual({ state });
+  }
 });

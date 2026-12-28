@@ -1,10 +1,9 @@
-#![cfg(not(windows))]
-
 mod accounts;
 mod resources;
 mod agent_naming;
 mod agent_notice;
 mod agent_registry;
+mod awake;
 mod app_channel;
 mod app_instance;
 mod app_update;
@@ -19,11 +18,14 @@ mod account_usage_collector;
 mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
+mod cloud_push;
+mod cloud_use;
 mod codex_usage_reader;
 mod codex_trust;
 mod conv;
 mod conversation_commands;
 mod design_mode;
+mod dictation;
 mod mobile_simulator;
 mod screen_capture;
 mod webview_storage;
@@ -52,7 +54,7 @@ mod files;
 #[path = "../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod folder_trust;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop_notifications;
 mod full_window;
 mod presented_media;
@@ -73,17 +75,19 @@ mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod webview_recovery;
 mod conversation_account;
+mod keystore;
 mod launch_answers;
 mod launch_features;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod disposable_launch_home;
 mod launch_environment;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 mod appimage_launcher;
 mod login_shell;
 mod login_identity;
 #[cfg(target_os = "macos")]
 mod app_bundle_location;
+mod app_resources;
 #[cfg(target_os = "macos")]
 mod macos_dev_bundle;
 #[cfg(target_os = "macos")]
@@ -131,6 +135,7 @@ mod scm_write;
 mod remote_hmux_install;
 mod remote_path;
 mod remote_provider_runtime;
+mod remote_resume_settings;
 mod remote_github;
 mod remote_platform;
 mod remote_ports;
@@ -163,8 +168,10 @@ mod usage_launch;
 mod usage_recent_runtime;
 mod volume_identity;
 mod working_directory;
-#[cfg(test)]
-mod windows_managed_provider_launch;
+#[cfg(any(windows, test))]
+mod windows_notifications;
+#[cfg(any(windows, test))]
+mod windows_reopen;
 
 #[cfg(test)]
 mod capabilities_tests;
@@ -225,6 +232,8 @@ const APP_FEATURES: &[&str] = &[
     // accepts or declines it (#1787).
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
+    "cloud-push.allowed-v1",
+    "cloud-use.allowed-v1",
     "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -691,7 +700,7 @@ fn prepare_local_managed_create_launch(
     terminal_environment
         .validate()
         .map_err(|error| error.to_string())?;
-    let home = std::env::var("HOME").map_err(|error| error.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     let selected_provider_state_environment = accounts::prepare_managed_provider_profile(
         &provider_id,
         &home,
@@ -1211,45 +1220,26 @@ fn volume_space(paths: Vec<String>) -> Vec<Option<resources::VolumeSpace>> {
     resources::volume_spaces(&paths)
 }
 
-/// Image bytes read straight from the OS clipboard, base64 for the webview.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ClipboardImage {
-    data_b64: String,
-    ext: String,
-}
+#[cfg(target_os = "linux")]
+mod clipboard_files;
 
-#[cfg(target_os = "macos")]
-mod clipboard_image;
-
-#[cfg(target_os = "macos")]
-fn clipboard_image_png() -> Option<Vec<u8>> {
-    clipboard_image::read_png()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clipboard_image_png() -> Option<Vec<u8>> {
-    None
-}
-
-/// Read the image on the OS clipboard, bypassing the webview's own snapshot.
-///
-/// WKWebView builds `ClipboardEvent.clipboardData` from a copy of the pasteboard
-/// its web content process took, and a process that was not running when the
-/// pasteboard last changed keeps serving the older copy. So an image captured
-/// before the agent window opened pastes as whatever was copied before it. The
-/// app process reads NSPasteboard itself and always sees current contents.
-///
-/// Returns None when the platform has no native reader or the clipboard holds
-/// no image; callers then fall back to the webview's bytes.
+/// Read copied files or a pasted picture from the Linux GTK clipboard when
+/// WebKitGTK hides them from `ClipboardEvent.clipboardData.files` (#3031).
+/// macOS and Windows deliver copied files and pictures on the paste event
+/// directly, so this returns empty there.
 #[tauri::command(async)]
-fn read_clipboard_image() -> Option<ClipboardImage> {
-    use base64::Engine;
-    let png = clipboard_image_png()?;
-    Some(ClipboardImage {
-        data_b64: base64::engine::general_purpose::STANDARD.encode(png),
-        ext: "png".to_string(),
-    })
+fn read_clipboard_files(
+    app: tauri::AppHandle,
+) -> Result<Vec<dropped_files::DroppedFilePayload>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        clipboard_files::read(&app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Ok(Vec::new())
+    }
 }
 
 /// Save pasted image bytes to a temp file, return its path (local paste).
@@ -1432,20 +1422,29 @@ async fn usage_stats(days: u64) -> Result<usage::UsageStats, String> {
         .map_err(|error| format!("usage stats task failed: {error}"))
 }
 
+#[derive(Serialize)]
+struct AccountDirectory {
+    dir: String,
+    created: bool,
+}
+
 /// 프로바이더 계정 프로필용 설정 디렉토리 생성.
 /// Claude/Codex overlay는 accounts 모듈의 검토된 allowlist만 canonical과
 /// 공유한다. Kimi는 기존 whole-directory alias를 유지한다.
 #[tauri::command(async)]
-fn create_account_dir(provider: String, name: String) -> Result<String, String> {
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+fn create_account_dir(provider: String, name: String) -> Result<AccountDirectory, String> {
+    let home = crate::app_home::person_home_text()?;
     let (app_root, _) = app_home::app_root_resolution()?;
-    let dir = accounts::create_account_profile_directory_at_app_root(
+    let (dir, created) = accounts::create_account_profile_directory_with_status(
         &provider,
         &app_root,
         std::path::Path::new(&home),
         &name,
     )?;
-    Ok(dir.to_string_lossy().into_owned())
+    Ok(AccountDirectory {
+        dir: dir.to_string_lossy().into_owned(),
+        created,
+    })
 }
 
 // ---------- macOS 권한 (설정 창) ----------
@@ -1778,7 +1777,7 @@ fn copy_claude_session_command(from_cwd: String, to_cwd: String, conv_id: String
 
 #[tauri::command]
 fn home_dir() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+    app_home::person_home_text().unwrap_or_else(|_| "/".into())
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -1794,12 +1793,12 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_caps, create_account_dir, prepare_local_managed_create_launch, APP_FEATURES,
-        APP_PROTOCOL_VERSION,
+        app_caps, prepare_local_managed_create_launch, APP_FEATURES, APP_PROTOCOL_VERSION,
     };
     #[cfg(target_os = "macos")]
     use super::macos_permissions;
 
+    #[cfg(unix)]
     #[test]
     fn account_profile_creation_honors_dure_home_override() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1811,10 +1810,14 @@ mod tests {
             ("DURE_HOME", &dure_home),
         ]);
 
-        let profile = create_account_dir("codex".into(), "work".into()).unwrap();
+        let profile = super::create_account_dir("codex".into(), "work".into()).unwrap();
 
+        assert!(profile.created);
+        let kept = super::create_account_dir("codex".into(), "work".into()).unwrap();
+        assert!(!kept.created);
+        assert_eq!(kept.dir, profile.dir);
         assert_eq!(
-            std::path::PathBuf::from(profile),
+            std::path::PathBuf::from(profile.dir),
             std::fs::canonicalize(dure_home.join("accounts/codex-work")).unwrap(),
         );
         assert!(home.join(".codex").is_dir());
@@ -2054,8 +2057,15 @@ fn ssh_copy_account(
     provider: String,
     local_dir: String,
     remote_dir: String,
+    shared_sign_in_chosen: bool,
 ) -> Result<Vec<String>, String> {
-    remote_accounts::copy_account(&opts, &provider, &local_dir, &remote_dir)
+    remote_accounts::copy_account(
+        &opts,
+        &provider,
+        &local_dir,
+        &remote_dir,
+        shared_sign_in_chosen,
+    )
 }
 
 /// 외부 `dure` CLI가 읽는 에이전트 레지스트리를 ~/.dure/agents.json에
@@ -2138,6 +2148,30 @@ fn migrate_legacy_app_identity_data() {
     }
 }
 
+#[cfg(windows)]
+fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
+    let mut requests = match windows_reopen::listen(name) {
+        Ok(requests) => requests,
+        Err(error) => {
+            eprintln!("[app-startup] cannot listen for another launch: {error}");
+            return;
+        }
+    };
+    // Leave the Win32 callback before asking Tauri to build a WebView.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while requests.recv().await.is_some() {
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || full_window::reopen_main(&handle))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
 pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
@@ -2184,14 +2218,22 @@ pub fn run() {
     )
     .expect("failed to launch the macOS development app from Dure.app");
     // Claim before any migration, CLI bootstrap, coordinator, descriptor/hook
-    // publication or window construction. A duplicate launch never activates
-    // the incumbent or steals focus.
-    let app_instance = match app_channel::current_for_bundle(&context.config().identifier)
-        .and_then(app_instance::claim_startup)
-    {
+    // publication or window construction. Only the owner starts the app.
+    let channel = app_channel::current_for_bundle(&context.config().identifier);
+    #[cfg(windows)]
+    let reopen = channel.as_ref().ok().and_then(|channel| {
+        windows_reopen::listener_name(&channel.name, &channel.app_root, |key| {
+            std::env::var_os(key).is_some()
+        })
+    });
+    let app_instance = match channel.and_then(app_instance::claim_startup) {
         Ok(Some(instance)) => instance,
         Ok(None) => {
             eprintln!("[app-startup] app_channel_in_use");
+            #[cfg(windows)]
+            if let Some(name) = &reopen {
+                windows_reopen::notify(name);
+            }
             return;
         }
         Err(error) => {
@@ -2268,6 +2310,7 @@ pub fn run() {
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
+    let builder = dictation::configure(builder);
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     let builder = webview_recovery::configure(builder);
@@ -2276,6 +2319,11 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            #[cfg(windows)]
+            if let Some(name) = &reopen {
+                listen_for_reopen(app.handle(), name);
+            }
+            awake::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
@@ -2299,8 +2347,9 @@ pub fn run() {
                 app.state::<account_usage_collector::AccountUsageCollector>()
                     .follow(backend_coordinator.handle()),
             );
+            let resources = app_resources::resource_dir(app)?;
             backend_coordinator
-                .start(app.path().resource_dir()?, app_instance, move || {
+                .start(resources, app_instance, move || {
                     if !notification_click_qa {
                         server::start(app_handle, cli_request_broker, app_instance);
                     }
@@ -2332,6 +2381,9 @@ pub fn run() {
             quick_message::capture::quick_message_capture_ask,
             quick_message::capture::quick_message_capture_settings,
             quick_message::capture::quick_message_capture_target,
+            mobile_pairing::mobile_pairing_supports_host_ids,
+            mobile_pairing::mobile_pairing_access,
+            mobile_pairing::mobile_pairing_set_access,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2344,6 +2396,8 @@ pub fn run() {
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
+            hub::kept_values::kept_values,
+            hub::kept_values::kept_value_give,
             hub::team_commands::hub_team_create,
             hub::team_commands::hub_team_delete,
             hub::team_commands::hub_team_list,
@@ -2521,6 +2575,8 @@ pub fn run() {
             dure_cli_install::previous_backend::dure_previous_backend_check,
             dure_cli_install::previous_backend::dure_previous_backend_end,
             dure_cli_install::backend_actions::dure_backend_profile_remove,
+            dure_cli_install::backend_actions::dure_backend_removal_plan,
+            dure_cli_install::backend_actions::dure_backend_remove,
             run_shell,
             provision_worktree,
             provision_worktree_command,
@@ -2547,7 +2603,12 @@ pub fn run() {
             copy_claude_session_command,
             home_dir,
             ssh_copy_account,
-            read_clipboard_image,
+            read_clipboard_files,
+            dictation::dictation_status,
+            dictation::dictation_model_download,
+            dictation::dictation_start,
+            dictation::dictation_cancel,
+            dictation::dictation_finish,
             save_temp_image,
             dropped_files::save_temp_file,
             dropped_files::save_file_as,
@@ -2599,11 +2660,18 @@ pub fn run() {
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,
             codex_trust::trust_project_folder,
+            cloud_push::cloud_push_allow,
+            cloud_push::cloud_push_grants,
+            cloud_push::cloud_push_take_back,
+            cloud_use::cloud_use_allow,
+            cloud_use::cloud_use_grants,
+            cloud_use::cloud_use_take_back,
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
             folder_trust::phone::folder_question_names,
             folder_trust::server::server_folder_trust_give,
+            folder_trust::server::server_projects_trust,
             folder_trust::server::server_folder_trust_given,
             folder_trust::server::server_folder_trust_take_back,
             design_mode::design_mode_open_browser,
@@ -2616,6 +2684,8 @@ pub fn run() {
             telemetry::telemetry_track,
             claude_collector::claude_collector_install,
             login_identity::account_login_identity,
+            accounts::codex_sign_in_warning,
+            accounts::antigravity_setup_command,
             create_account_dir,
             provider_wiring::provider_wiring_status,
             provider_wiring::provider_wiring_file,
@@ -2694,11 +2764,14 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
             hub::commands::stop_open_invites(app);
+            dictation::end(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
             // The process ends without dropping the backend connections it
             // was still opening.
             dure_backend_transport::remove_held_ssh_folders();
-            // Nor the routes of its connections through jump hosts.
+            // Nor the routes of its connections through jump hosts, which Dure
+            // does not follow on Windows.
+            #[cfg(unix)]
             hmux_ssh_transport::end_routes();
         }
         #[cfg(target_os = "macos")]

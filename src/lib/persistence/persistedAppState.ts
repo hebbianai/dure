@@ -1,5 +1,6 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
 import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
+import { normalizeAppUpdateReminder } from "@/lib/updates/appUpdateReminder";
 import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
@@ -37,7 +38,10 @@ import {
 } from "@/lib/terminal/terminalPrefs";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
 import { seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
-import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
+import {
+  RAIL_VIEWS_EXPLICIT_VERSION,
+  normalizeRailViewMarks,
+} from "@/lib/sidebar/railViews";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
 import { normalizePersistedThemeScheme } from "@/lib/theme/themeIdCompatibility";
 import { normalizePersistedPaneLayouts } from "@/lib/workspace/layout/persistedPaneLayout";
@@ -266,8 +270,11 @@ function normalizeCanonicalPersistedState(
   const uiPrefs = { ...recordValue(raw.uiPrefs) };
   if (uiPrefs.firstStartHintsSeen !== undefined)
     uiPrefs.firstStartHintsSeen = seenFirstStartHints({ firstStartHintsSeen: uiPrefs.firstStartHintsSeen, onboardingDismissed: uiPrefs.onboardingDismissed === true });
-  const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
-  uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
+  uiPrefs.railViews = normalizeRailViewMarks(
+    uiPrefs.railViews,
+    uiPrefs.railViewsVersion,
+  );
+  uiPrefs.railViewsVersion = RAIL_VIEWS_EXPLICIT_VERSION;
   // Preferences of features that are gone.
   delete uiPrefs.surfaceOpacity;
   delete uiPrefs.slackTeamProfileId;
@@ -276,6 +283,9 @@ function normalizeCanonicalPersistedState(
   else delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   if (typeof uiPrefs.appUpdateBeta !== "boolean") delete uiPrefs.appUpdateBeta;
+  const reminder = normalizeAppUpdateReminder(uiPrefs.appUpdateReminder);
+  if (reminder) uiPrefs.appUpdateReminder = reminder;
+  else delete uiPrefs.appUpdateReminder;
   const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
   if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
   else delete uiPrefs.agentUpdateAsks;

@@ -19,6 +19,7 @@ import {
 } from "@/lib/ipc/dureBackendRoute";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
+import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import type { SshHostConfig } from "@/types";
 
 /** A backend profile as a picker names it. */
@@ -49,6 +50,8 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	protocolSupported: boolean;
 	/** A server whose backend takes this app's answers about folders (#3460). */
 	takesFolderAnswers?: true;
+	/** The host declared both the read-only suggestion and the Auto start. */
+	offersProviderChoice?: true;
 }
 
 const MAX_MISSING_CAPABILITIES = 1024;
@@ -132,6 +135,7 @@ export async function listDureBackendProfiles(): Promise<
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
 			...(entry.takesFolderAnswers === true && { takesFolderAnswers: true as const }),
+			...(entry.offersProviderChoice === true && { offersProviderChoice: true as const }),
 		};
 	});
 }
@@ -170,6 +174,25 @@ export type ProfileHostEvidence = Pick<
 	DureBackendProfileSummary,
 	"id" | "target" | "hostLinkUnread"
 >;
+
+/** Group by the address the profile dials, even if its Host was edited. */
+export function backendProfileIds(
+	profileId: string,
+	profiles: readonly ProfileHostEvidence[],
+): ReadonlySet<string> {
+	const own = profiles.find(({ id }) => id === profileId)?.target;
+	return new Set([
+		profileId,
+		...profiles
+			.filter(
+				({ target }) =>
+					own?.source === "ssh" &&
+					target.source === "ssh" &&
+					sameSshAddress(own.remote, target.remote),
+			)
+			.map(({ id }) => id),
+	]);
+}
 
 /** The registered SSH Host `profile` was pinned for, as the CLI recorded it;
  * undefined for one it recorded none for. */

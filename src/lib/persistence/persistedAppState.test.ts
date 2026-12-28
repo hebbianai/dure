@@ -20,26 +20,55 @@ describe("resource monitor preference", () => {
   });
 });
 
-describe("rail view marks (#2847)", () => {
-  it("start empty on a new install and stay empty once it saved", () => {
+describe("rail view marks (#2847, #4620)", () => {
+  it("start empty at v2 on a new install and stay empty once saved", () => {
     const fresh = normalizePersistedState(undefined);
     expect(fresh.uiPrefs.railViews).toEqual({});
-    expect(normalizePersistedState(persistedSlice(fresh)).uiPrefs.railViews).toEqual({});
+    expect(fresh.uiPrefs.railViewsVersion).toBe(2);
+    const reloaded = normalizePersistedState(persistedSlice(fresh));
+    expect(reloaded.uiPrefs.railViews).toEqual({});
+    expect(reloaded.uiPrefs.railViewsVersion).toBe(2);
   });
 
-  it("keep every icon of an install that saved before the rail had marks", () => {
-    const restored = normalizePersistedState({ uiPrefs: { theme: "light" } });
-    expect(restored.uiPrefs.railViews).toMatchObject({
-      recovery: "shown",
-      ssh: "shown",
-      automations: "shown",
+  it("clears legacy auto-shown marks once on upgrade while keeping hidden marks and subsequent explicit pins", () => {
+    const legacyPreMarks = normalizePersistedState({ uiPrefs: { theme: "light" } });
+    expect(legacyPreMarks.uiPrefs.railViews).toEqual({});
+    expect(legacyPreMarks.uiPrefs.railViewsVersion).toBe(2);
+
+    const legacyV1 = normalizePersistedState({
+      uiPrefs: {
+        railViews: {
+          work: "shown",
+          spaces: "shown",
+          recovery: "shown",
+          ssh: "shown",
+          extension: "hidden",
+          files: "hidden",
+        },
+      },
     });
-    // Saved once, the kept marks are the person's from then on.
+    expect(legacyV1.uiPrefs.railViews).toEqual({ files: "hidden" });
+    expect(legacyV1.uiPrefs.railViewsVersion).toBe(2);
+
+    // Explicit pins saved after upgrading to v2 persist across reloads,
+    // while retired ssh/recovery/extension marks are dropped.
     const saved = persistedSlice({
-      ...restored,
-      uiPrefs: { ...restored.uiPrefs, railViews: { ssh: "hidden" } },
+      ...legacyV1,
+      uiPrefs: {
+        ...legacyV1.uiPrefs,
+        railViews: {
+          files: "hidden",
+          spaces: "shown",
+          ssh: "shown",
+          recovery: "hidden",
+          extension: "shown",
+        },
+      },
     });
-    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({ ssh: "hidden" });
+    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({
+      files: "hidden",
+      spaces: "shown",
+    });
   });
 });
 
@@ -561,6 +590,20 @@ describe("normalizePersistedState — 새 영속 필드", () => {
     expect(state.spaceVisits).toEqual({});
     expect(state.pinnedPanes).toEqual({});
     expect(state.shortcutOverrides).toEqual({});
+  });
+
+  it.each([[undefined, []], ["build", []], [{ build: true }, []], [["build", 42, "", null, "build"], ["build"]]])(
+    "reads only server IDs from the stored list of command messages (%j)", (value, off) => {
+      const notifyPrefs = { terminalBell: false, ...(value === undefined ? {} : { commandMessagesOff: value }) };
+      expect(normalizePersistedState({ notifyPrefs }).notifyPrefs)
+        .toMatchObject({ commandMessagesOff: off, terminalBell: false });
+    },
+  );
+
+  it("round-trips the servers with command messages off", () => {
+    const notifyPrefs = { commandMessagesOff: ["build", "gpu"] };
+    const saved = persistedSlice(normalizePersistedState({ notifyPrefs }));
+    expect(normalizePersistedState(saved).notifyPrefs.commandMessagesOff).toEqual(["build", "gpu"]);
   });
 
   it("구버전 빈 알림음은 시스템 기본음으로 정규화하고 명시적 무음은 보존한다", () => {

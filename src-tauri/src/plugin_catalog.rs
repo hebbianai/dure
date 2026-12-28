@@ -1,10 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 #[cfg(test)]
 use std::sync::Arc;
@@ -37,9 +36,8 @@ use crate::plugin_installed_package_source::INSTALLED_PLUGIN_PACKAGES_DIRECTORY;
 use crate::plugin_permission_commands::DurePluginPermissionRuntime;
 #[cfg(test)]
 use crate::plugin_bundled_package::{
-    bundled_contribution_resources, BUNDLED_BEADS_ISSUE_TRACKER, BUNDLED_BEADS_MANIFEST,
-    BUNDLED_BEADS_SETTINGS, BUNDLED_BEADS_VIEWS, BUNDLED_CORE_MANIFEST,
-    BUNDLED_CORE_WORKFLOWS, bundled_core_contribution_resources,
+    bundled_core_contribution_resources, BUNDLED_CORE_CANDIDATE_ID, BUNDLED_CORE_MANIFEST,
+    BUNDLED_CORE_WORKFLOWS,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -48,8 +46,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 const BUNDLED_PLUGIN_SOURCE_ID: &str = "dure.bundled";
 const BUNDLED_PLUGIN_AUTHORITY_ID: &str = "dure.release";
 const INSTALLED_PLUGIN_SOURCE_ID: &str = "dure.installed";
-#[cfg(test)]
-use crate::plugin_bundled_package::{BUNDLED_BEADS_CANDIDATE_ID, BUNDLED_CORE_CANDIDATE_ID};
 const PLUGIN_CATALOG_SCHEMA_VERSION_V2: u16 = 2;
 const SUPPORTED_WORKFLOW_KINDS_V1: &[&str] = &["workflow.delegate_once"];
 const SETTINGS_DIRECTORY: &str = "plugin-settings";
@@ -430,6 +426,39 @@ pub(crate) fn bundled_permission_plan(
 }
 
 #[cfg(test)]
+pub(crate) fn fixture_bundled_permission_plan(
+    plugin_id: &PluginIdV2,
+    workspace_identity: PluginWorkspaceIdentityV2,
+) -> Result<PluginPermissionPlanV2, String> {
+    let mut manifest = tests::renamed_fixture_manifest(plugin_id.as_str(), "Fixture Tracker");
+    manifest.agent_integrations.clear();
+    let resources = tests::fixture_contribution_resources_for(plugin_id.as_str());
+    let package = PluginPackageCatalogSnapshotV2::try_new(manifest, resources)
+        .map_err(|error| error.to_string())?;
+    let source = InMemoryPluginPackageSourceV2::new(vec![package]);
+    let registration = PluginPackageSourceRegistrationV2::trusted_bundled(
+        PluginPackageSourceIdV2::new(BUNDLED_PLUGIN_SOURCE_ID)
+            .expect("test source ID is static and valid"),
+        &source,
+        BUNDLED_PLUGIN_AUTHORITY_ID,
+    )
+    .map_err(|error| error.to_string())?;
+    let registry = PluginPackageRegistryV2::from_sources(&[registration]);
+    let package = registry
+        .package(plugin_id)
+        .map_err(|error| error.to_string())?;
+    let package = PluginBundledPermissionPackageV2::from_registered(package)
+        .map_err(|error| error.to_string())?;
+    canonicalize_plugin_permission_plan(
+        &package,
+        &host_contract(),
+        workspace_identity,
+        &permission_policy()?,
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
 pub(crate) fn bundled_permission_plan_with_exact_review_bytes(
     workspace_identity: PluginWorkspaceIdentityV2,
     plugin_id: &PluginIdV2,
@@ -442,7 +471,13 @@ pub(crate) fn bundled_permission_plan_with_exact_review_bytes(
         plugin_id: &PluginIdV2,
         padding_lengths: &[usize],
     ) -> Result<PluginPermissionPlanV2, String> {
-        let mut manifest = serde_json::from_slice::<PluginManifestV2>(BUNDLED_BEADS_MANIFEST)
+        let mut manifest = tests::fixture_manifest();
+        let publisher = plugin_id
+            .as_str()
+            .split_once('.')
+            .map(|(publisher, _)| publisher)
+            .ok_or_else(|| "plugin id must include a publisher prefix".to_owned())?;
+        manifest.publisher = dure_app::PluginPublisherIdV2::new(publisher)
             .map_err(|error| error.to_string())?;
         manifest.id = plugin_id.clone();
         manifest.activation.clear();
@@ -456,7 +491,7 @@ pub(crate) fn bundled_permission_plan_with_exact_review_bytes(
         manifest.contributions = vec![contribution];
         manifest.agent_integrations.clear();
         manifest.permissions.clear();
-        let mut resources = bundled_contribution_resources();
+        let mut resources = tests::fixture_contribution_resources();
         for (index, padding_length) in padding_lengths.iter().copied().enumerate() {
             let prefix = format!("./review-padding/{index:03}-");
             let resource = PluginResourcePathV2::new(format!(
@@ -1095,12 +1130,6 @@ fn bundled_plugin_entry(plugin_id: &PluginIdV2) -> Result<DurePluginCatalogEntry
     catalog_entry_v2(registry, package).map_err(|rejection| rejection.message)
 }
 
-#[cfg(test)]
-fn bundled_beads() -> Result<DurePluginCatalogEntryV2, String> {
-    let plugin_id = PluginIdV2::new("dure.beads").expect("bundled plugin ID is static and valid");
-    bundled_plugin_entry(&plugin_id)
-}
-
 #[tauri::command]
 pub fn dure_plugin_catalog_v2(
     state: State<'_, DurePluginState>,
@@ -1171,16 +1200,19 @@ fn agent_claim_statuses(
 }
 
 fn agent_claim_policies_for_snapshot(
+    registry: &PluginPackageRegistryV2,
     snapshot: &DurePluginSettingsSnapshot,
 ) -> Result<Vec<(String, bool)>, String> {
     if snapshot.scope != PluginSettingScopeV1::Workspace {
         return Ok(Vec::new());
     }
-    let registry = bundled_plugin_registry();
     let schema = catalog_settings_schema(registry, &snapshot.target)?;
     let mut values = schema.defaults(PluginSettingScopeV1::Workspace);
     values.extend(snapshot.values.clone());
-    let entry = bundled_plugin_entry(&snapshot.target.plugin_id)?;
+    let package = registry
+        .package(&snapshot.target.plugin_id)
+        .map_err(|error| error.to_string())?;
+    let entry = catalog_entry_v2(registry, package).map_err(|rejection| rejection.message)?;
     let mut policies = BTreeMap::<String, bool>::new();
     for contribution in &entry.view_contributions {
         for view in &contribution.views.views {
@@ -1214,10 +1246,11 @@ fn agent_claim_policies_for_snapshot(
 type AgentClaimPolicyUpdate = (PathBuf, Vec<(String, bool)>);
 
 fn resolved_agent_claim_policy_update(
+    registry: &PluginPackageRegistryV2,
     snapshot: &DurePluginSettingsSnapshot,
     canonical_workspace_root: Option<&Path>,
 ) -> Result<Option<AgentClaimPolicyUpdate>, String> {
-    let policies = agent_claim_policies_for_snapshot(snapshot)?;
+    let policies = agent_claim_policies_for_snapshot(registry, snapshot)?;
     if policies.is_empty() {
         return Ok(None);
     }
@@ -1580,37 +1613,8 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err("plugin settings file cannot be a symlink".into());
     }
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    let temporary = path.with_extension(format!("tmp-{}-{nonce}", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let write_result = (|| {
-        let mut file = options
-            .open(&temporary)
-            .map_err(|error| error.to_string())?;
-        file.write_all(bytes).map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
-        drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
-                .map_err(|error| error.to_string())?;
-        }
-        std::fs::rename(&temporary, path).map_err(|error| error.to_string())
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    write_result
+    crate::managed_hooks::write_owner_only_file(parent, path, bytes, 0o600)
+        .map_err(|error| error.to_string())
 }
 
 fn save_snapshot(
@@ -1778,6 +1782,7 @@ pub async fn dure_plugin_settings_get(
                     &resolved_scope,
                 )?;
                 let update = resolved_agent_claim_policy_update(
+                    state.registry(),
                     &snapshot,
                     resolved_scope.canonical_workspace_root.as_deref(),
                 )?;
@@ -1831,6 +1836,7 @@ pub async fn dure_plugin_settings_update(
                 )?;
                 ensure_settings_revision_matches(&snapshot, &previous)?;
                 let next_update = resolved_agent_claim_policy_update(
+                    state.registry(),
                     &snapshot,
                     resolved_scope.canonical_workspace_root.as_deref(),
                 )?;
@@ -1936,9 +1942,226 @@ mod tests {
         FileExt::unlock(&second).unwrap();
     }
 
+    const FIXTURE_PLUGIN_ID: &str = "example.issues";
+    const FIXTURE_ISSUE_TRACKER_ID: &str = "example.issues.issue-tracker";
+
+    const FIXTURE_MANIFEST: &[u8] = br#"{
+  "schema_version": 2,
+  "id": "example.issues",
+  "publisher": "example",
+  "version": "1.0.0",
+  "display_name": "Example Issues",
+  "description": {
+    "default": "Example issue tracker plugin with Codex and Claude integrations."
+  },
+  "host_api": { "min_inclusive": 1, "max_inclusive": 2 },
+  "activation": [{ "kind": "workspace_contains", "pattern": ".issues" }],
+  "contributions": [
+    {
+      "id": "example.issues.issue-tracker",
+      "family": "dure.issue-tracker",
+      "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+      "required": true,
+      "placement": "workspace",
+      "resource": "./contributions/issue-tracker.json"
+    },
+    {
+      "id": "example.issues.settings",
+      "family": "dure.settings",
+      "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+      "required": true,
+      "placement": "ui",
+      "resource": "./contributions/settings.json"
+    },
+    {
+      "id": "example.issues.views",
+      "family": "dure.views",
+      "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+      "required": true,
+      "placement": "ui",
+      "resource": "./contributions/views.json"
+    }
+  ],
+  "agent_integrations": [
+    {
+      "id": "example.issues.codex",
+      "adapter": "codex",
+      "required": false,
+      "resource": "./agents/codex",
+      "selector": { "plugin": "example-issues", "marketplace": "example-bundled" }
+    },
+    {
+      "id": "example.issues.claude",
+      "adapter": "claude",
+      "required": false,
+      "resource": "./agents/claude",
+      "selector": { "plugin": "example-issues", "marketplace": "example-bundled" }
+    }
+  ],
+  "permissions": [
+    {
+      "kind": "dure.issue-tracker.read",
+      "parameters": { "operations": ["activate", "human", "list", "ready", "show", "watch"] }
+    },
+    {
+      "kind": "dure.ui.contribute",
+      "parameters": { "surfaces": ["primary_sidebar", "agent_pane_claim_status"] }
+    }
+  ]
+}"#;
+
+    const FIXTURE_ISSUE_TRACKER: &[u8] = br#"{
+  "schema_version": 1,
+  "provider": "beads",
+  "operations": ["human", "list", "ready", "show", "watch"],
+  "agent_binding": {
+    "kind": "scm_branch_metadata",
+    "metadata_key": "dure_worktree_branch"
+  }
+}"#;
+
+    const FIXTURE_SETTINGS: &[u8] = br#"{
+  "schema_version": 1,
+  "settings": [
+    {
+      "kind": "integer",
+      "key": "watch_interval_seconds",
+      "title": { "default": "Change polling interval" },
+      "description": { "default": "How often to check active workspaces." },
+      "scope": "workspace",
+      "default": 30,
+      "minimum": 5,
+      "maximum": 300
+    },
+    {
+      "kind": "choice",
+      "key": "default_view",
+      "title": { "default": "Default issue view" },
+      "description": { "default": "The issue list shown when the panel opens." },
+      "scope": "workspace",
+      "default": "ready",
+      "options": [
+        { "value": "ready", "label": { "default": "Ready work" } },
+        { "value": "list", "label": { "default": "All open work" } }
+      ]
+    },
+    {
+      "kind": "boolean",
+      "key": "show_agent_claims",
+      "title": { "default": "Show claims by pane" },
+      "description": { "default": "Shows claim status in the sidebar and agent panes." },
+      "scope": "workspace",
+      "default": true
+    },
+    {
+      "kind": "boolean",
+      "key": "notifications",
+      "title": { "default": "Notifications" },
+      "description": { "default": "Show notifications when blockers change." },
+      "scope": "user",
+      "default": true
+    },
+    {
+      "kind": "choice",
+      "key": "codex_install_scope",
+      "title": { "default": "Codex plugin installation scope" },
+      "description": { "default": "Default scope for Codex." },
+      "scope": "user",
+      "default": "managed",
+      "options": [{ "value": "managed", "label": { "default": "Dure-managed profiles" } }]
+    },
+    {
+      "kind": "choice",
+      "key": "claude_install_scope",
+      "title": { "default": "Claude plugin installation scope" },
+      "description": { "default": "Default scope for Claude Code." },
+      "scope": "user",
+      "default": "user",
+      "options": [{ "value": "user", "label": { "default": "User" } }]
+    }
+  ]
+}"#;
+
+    const FIXTURE_VIEWS: &[u8] = br#"{
+  "schema_version": 1,
+  "containers": [
+    {
+      "id": "example.issues.container",
+      "location": "primary_sidebar",
+      "title": { "default": "Issues" },
+      "icon": "list_todo"
+    }
+  ],
+  "views": [
+    {
+      "id": "example.issues.container.list",
+      "container_id": "example.issues.container",
+      "title": { "default": "Issues" },
+      "kind": "issue_tracker",
+      "provider_contribution_id": "example.issues.issue-tracker",
+      "default_query": "ready",
+      "default_query_setting_key": "default_view",
+      "watch_interval_setting_key": "watch_interval_seconds",
+      "agent_claims": {
+        "title": { "default": "Claims by pane" },
+        "setting_key": "show_agent_claims",
+        "surfaces": ["primary_sidebar", "agent_pane_claim_status"],
+        "statuses": ["in_progress"]
+      }
+    }
+  ]
+}"#;
+
+    pub(super) fn fixture_manifest() -> PluginManifestV2 {
+        serde_json::from_slice(FIXTURE_MANIFEST).unwrap()
+    }
+
+    pub(super) fn fixture_contribution_resources() -> BTreeMap<PluginResourcePathV2, Arc<[u8]>> {
+        BTreeMap::from([
+            (
+                PluginResourcePathV2::new("./contributions/issue-tracker.json").unwrap(),
+                Arc::from(FIXTURE_ISSUE_TRACKER),
+            ),
+            (
+                PluginResourcePathV2::new("./contributions/settings.json").unwrap(),
+                Arc::from(FIXTURE_SETTINGS),
+            ),
+            (
+                PluginResourcePathV2::new("./contributions/views.json").unwrap(),
+                Arc::from(FIXTURE_VIEWS),
+            ),
+        ])
+    }
+
+    pub(super) fn fixture_contribution_resources_for(
+        plugin_id: &str,
+    ) -> BTreeMap<PluginResourcePathV2, Arc<[u8]>> {
+        let mut resources = fixture_contribution_resources();
+        let mut views: serde_json::Value = serde_json::from_slice(FIXTURE_VIEWS).unwrap();
+        let container_id = format!("{plugin_id}.container");
+        views["containers"][0]["id"] = serde_json::Value::String(container_id.clone());
+        views["views"][0]["id"] = serde_json::Value::String(format!("{container_id}.list"));
+        views["views"][0]["container_id"] = serde_json::Value::String(container_id);
+        views["views"][0]["provider_contribution_id"] =
+            serde_json::Value::String(format!("{plugin_id}.issue-tracker"));
+        resources.insert(
+            PluginResourcePathV2::new("./contributions/views.json").unwrap(),
+            json_bytes(&views),
+        );
+        resources
+    }
+
+    fn fixture_issue_tracker_registry() -> PluginPackageRegistryV2 {
+        registry_with_packages(vec![package(
+            fixture_manifest(),
+            fixture_contribution_resources(),
+        )])
+    }
+
     #[test]
     fn agent_claim_policy_is_derived_from_the_plugin_view_and_setting_contracts() {
-        let entry = bundled_beads().unwrap();
+        let registry = fixture_issue_tracker_registry();
+        let entry = catalog_from_test_registry(&registry).unwrap();
         let settings = entry.settings_contribution.as_ref().unwrap();
         let mut snapshot = DurePluginSettingsSnapshot {
             target: settings.target.clone(),
@@ -1950,20 +2173,20 @@ mod tests {
         };
 
         assert_eq!(
-            agent_claim_policies_for_snapshot(&snapshot).unwrap(),
-            vec![("dure.beads.issue-tracker".into(), true)]
+            agent_claim_policies_for_snapshot(&registry, &snapshot).unwrap(),
+            vec![(FIXTURE_ISSUE_TRACKER_ID.into(), true)]
         );
         snapshot.values.insert(
             PluginSettingKeyV1::new("show_agent_claims").unwrap(),
             PluginSettingValueV1::Boolean(false),
         );
         assert_eq!(
-            agent_claim_policies_for_snapshot(&snapshot).unwrap(),
-            vec![("dure.beads.issue-tracker".into(), false)]
+            agent_claim_policies_for_snapshot(&registry, &snapshot).unwrap(),
+            vec![(FIXTURE_ISSUE_TRACKER_ID.into(), false)]
         );
         snapshot.scope_key = Some("ssh:host:project".into());
         assert!(
-            resolved_agent_claim_policy_update(&snapshot, None)
+            resolved_agent_claim_policy_update(&registry, &snapshot, None)
                 .unwrap()
                 .is_none()
         );
@@ -1971,23 +2194,46 @@ mod tests {
 
     #[test]
     fn bundled_permission_plan_uses_the_trusted_registry_snapshot() {
-        let plan = bundled_permission_plan(
-            &PluginIdV2::new("dure.beads").unwrap(),
-            PluginWorkspaceIdentityV2::from_host_hmac(format!(
-                "sha256:{}",
-                "a".repeat(64)
-            ))
-            .unwrap(),
+        let workspace_identity = PluginWorkspaceIdentityV2::from_host_hmac(format!(
+            "sha256:{}",
+            "a".repeat(64)
+        ))
+        .unwrap();
+        let core_plan = bundled_permission_plan(
+            &PluginIdV2::new("dure.core").unwrap(),
+            workspace_identity.clone(),
         )
         .unwrap();
 
-        assert_eq!(plan.identity().plugin_id().as_str(), "dure.beads");
-        assert_eq!(plan.authority().authority().as_str(), BUNDLED_PLUGIN_AUTHORITY_ID);
-        assert!(
-            plan.permissions()
-                .iter()
-                .any(|permission| permission.kind.as_str() == "dure.issue-tracker.read")
+        assert_eq!(core_plan.identity().plugin_id().as_str(), "dure.core");
+        assert_eq!(
+            core_plan.authority().authority().as_str(),
+            BUNDLED_PLUGIN_AUTHORITY_ID
         );
+        assert!(core_plan.permissions().is_empty());
+
+        for retired in ["dure.beads", "dure.github"] {
+            assert!(bundled_permission_plan(
+                &PluginIdV2::new(retired).unwrap(),
+                workspace_identity.clone(),
+            )
+            .is_err());
+        }
+
+        let plan = fixture_bundled_permission_plan(
+            &PluginIdV2::new(FIXTURE_PLUGIN_ID).unwrap(),
+            workspace_identity,
+        )
+        .unwrap();
+        assert_eq!(plan.identity().plugin_id().as_str(), FIXTURE_PLUGIN_ID);
+        assert_eq!(
+            plan.authority().authority().as_str(),
+            BUNDLED_PLUGIN_AUTHORITY_ID
+        );
+        assert!(plan
+            .permissions()
+            .iter()
+            .any(|permission| permission.kind.as_str() == "dure.issue-tracker.read"));
     }
 
     fn test_registry(
@@ -2003,17 +2249,16 @@ mod tests {
         )])
     }
 
-    fn beads_manifest() -> PluginManifestV2 {
-        serde_json::from_slice(BUNDLED_BEADS_MANIFEST).unwrap()
-    }
-
     fn core_manifest() -> PluginManifestV2 {
         serde_json::from_slice(BUNDLED_CORE_MANIFEST).unwrap()
     }
 
-    fn renamed_beads_manifest(plugin_id: &str, display_name: &str) -> PluginManifestV2 {
+    pub(super) fn renamed_fixture_manifest(
+        plugin_id: &str,
+        display_name: &str,
+    ) -> PluginManifestV2 {
         let mut manifest: serde_json::Value =
-            serde_json::from_slice(BUNDLED_BEADS_MANIFEST).unwrap();
+            serde_json::from_slice(FIXTURE_MANIFEST).unwrap();
         manifest["id"] = serde_json::Value::String(plugin_id.to_owned());
         manifest["publisher"] = serde_json::Value::String(
             plugin_id
@@ -2026,12 +2271,12 @@ mod tests {
         for contribution in manifest["contributions"].as_array_mut().unwrap() {
             let id = contribution["id"].as_str().unwrap();
             contribution["id"] =
-                serde_json::Value::String(id.replacen("dure.beads", plugin_id, 1));
+                serde_json::Value::String(id.replacen(FIXTURE_PLUGIN_ID, plugin_id, 1));
         }
         for integration in manifest["agent_integrations"].as_array_mut().unwrap() {
             let id = integration["id"].as_str().unwrap();
             integration["id"] =
-                serde_json::Value::String(id.replacen("dure.beads", plugin_id, 1));
+                serde_json::Value::String(id.replacen(FIXTURE_PLUGIN_ID, plugin_id, 1));
         }
         serde_json::from_value(manifest).unwrap()
     }
@@ -2043,7 +2288,7 @@ mod tests {
         PluginPackageCatalogSnapshotV2::try_new(manifest, resources).unwrap()
     }
 
-    fn registry_with_packages(
+    pub(super) fn registry_with_packages(
         packages: Vec<PluginPackageCatalogSnapshotV2>,
     ) -> PluginPackageRegistryV2 {
         let source = InMemoryPluginPackageSourceV2::new(packages);
@@ -2056,7 +2301,7 @@ mod tests {
     fn catalog_from_test_registry(
         registry: &PluginPackageRegistryV2,
     ) -> Result<DurePluginCatalogEntryV2, String> {
-        catalog_entry_for_test_registry(registry, "dure.beads")
+        catalog_entry_for_test_registry(registry, FIXTURE_PLUGIN_ID)
     }
 
     fn catalog_entry_for_test_registry(
@@ -2081,20 +2326,20 @@ mod tests {
         PluginManifestV2,
         BTreeMap<PluginResourcePathV2, Arc<[u8]>>,
     ) {
-        let mut manifest = renamed_beads_manifest(plugin_id, display_name);
+        let mut manifest = renamed_fixture_manifest(plugin_id, display_name);
         manifest.contributions.retain(|contribution| {
             contribution.family.as_str() == "dure.settings"
         });
         manifest.permissions.clear();
         manifest.agent_integrations.clear();
         let settings_path = manifest.contributions[0].resource.clone();
-        let settings = bundled_contribution_resources()
+        let settings = fixture_contribution_resources()
             .remove(&settings_path)
             .expect("settings fixture resource exists");
         (manifest, BTreeMap::from([(settings_path, settings)]))
     }
 
-    fn settings_only_package(
+    pub(super) fn settings_only_package(
         plugin_id: &str,
         display_name: &str,
     ) -> PluginPackageCatalogSnapshotV2 {
@@ -2138,45 +2383,22 @@ mod tests {
     }
 
     #[test]
-    fn bundled_catalog_negotiates_both_agent_integrations() {
+    fn bundled_catalog_ships_only_core_and_negotiates_workflow_contributions() {
         let state = DurePluginState::default();
         let registry = state.registry();
-        // Beads, Core, GitHub.
-        assert_eq!(registry.available_len(), 3);
-        let package = registry
-            .package(&PluginIdV2::new("dure.beads").unwrap())
+        // Only Core remains bundled; Beads and GitHub have been retired.
+        assert_eq!(registry.available_len(), 1);
+        let core_package = registry
+            .package(&PluginIdV2::new("dure.core").unwrap())
             .unwrap();
-        assert_eq!(package.source_id().as_str(), BUNDLED_PLUGIN_SOURCE_ID);
-        assert_eq!(package.contribution_resource_count(), 3);
-        let entry = bundled_beads().unwrap();
-        assert!(entry.installed);
-        assert!(!entry.removable);
-        assert_eq!(entry.manifest.id.as_str(), "dure.beads");
-        assert_eq!(
-            entry
-                .settings_contribution
-                .as_ref()
-                .unwrap()
-                .schema
-                .settings
-                .len(),
-            6
-        );
-        match entry.compatibility {
-            PluginCompatibilityOutcomeV2::Supported {
-                contributions,
-                enabled_agent_integrations,
-                ..
-            } => {
-                assert_eq!(contributions.len(), 3);
-                assert_eq!(enabled_agent_integrations.len(), 2);
-            }
-            other => panic!("expected supported bundled plugin, got {other:?}"),
-        }
-        assert_eq!(entry.issue_tracker_contributions.len(), 1);
-        assert_eq!(entry.view_contributions.len(), 1);
-        assert!(entry.workflow_contributions.is_empty());
+        assert_eq!(core_package.source_id().as_str(), BUNDLED_PLUGIN_SOURCE_ID);
+        assert_eq!(core_package.contribution_resource_count(), 1);
+        assert!(registry.package(&PluginIdV2::new("dure.beads").unwrap()).is_err());
+        assert!(registry.package(&PluginIdV2::new("dure.github").unwrap()).is_err());
+
         let core = bundled_plugin_entry(&PluginIdV2::new("dure.core").unwrap()).unwrap();
+        assert!(core.installed);
+        assert!(!core.removable);
         assert!(core.settings_contribution.is_none());
         assert!(core.issue_tracker_contributions.is_empty());
         assert!(core.view_contributions.is_empty());
@@ -2189,31 +2411,21 @@ mod tests {
             core.workflow_contributions[0].workflow.kind.as_str(),
             "workflow.delegate_once"
         );
+
         let legacy_catalog = legacy_plugin_catalog(&state).unwrap();
-        // Beads and GitHub carry settings; Core does not and stays out of the
-        // legacy projection.
-        assert_eq!(legacy_catalog.len(), 2);
-        let legacy_wire = serde_json::to_value(&legacy_catalog).unwrap();
-        assert!(legacy_wire.is_array());
-        assert!(legacy_wire[0].get("settings_schema").is_some());
-        assert!(legacy_wire[0].get("settings_contribution").is_none());
+        // Core does not carry settings and stays out of the legacy projection.
+        assert!(legacy_catalog.is_empty());
+
         let snapshot = plugin_catalog_v2(&state);
         assert_eq!(snapshot.schema_version, PLUGIN_CATALOG_SCHEMA_VERSION_V2);
-        assert_eq!(snapshot.outcomes.len(), 3);
-        assert!(snapshot.outcomes.iter().any(|outcome| matches!(
-            outcome,
-            DurePluginCatalogOutcomeV2::Available { identity, entry }
-                if identity.source_id == BUNDLED_PLUGIN_SOURCE_ID
-                    && identity.candidate_id == BUNDLED_BEADS_CANDIDATE_ID
-                    && entry.manifest.id.as_str() == "dure.beads"
-        )));
-        assert!(snapshot.outcomes.iter().any(|outcome| matches!(
-            outcome,
-            DurePluginCatalogOutcomeV2::Available { identity, entry }
+        assert_eq!(snapshot.outcomes.len(), 1);
+        assert!(matches!(
+            snapshot.outcomes.as_slice(),
+            [DurePluginCatalogOutcomeV2::Available { identity, entry }]
                 if identity.source_id == BUNDLED_PLUGIN_SOURCE_ID
                     && identity.candidate_id == BUNDLED_CORE_CANDIDATE_ID
                     && entry.manifest.id.as_str() == "dure.core"
-        )));
+        ));
         let wire = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(wire["schema_version"], serde_json::json!(2));
         assert_eq!(wire["outcomes"][0]["status"], "available");
@@ -2221,38 +2433,68 @@ mod tests {
             wire["outcomes"][0]["identity"],
             serde_json::json!({
                 "source_id": BUNDLED_PLUGIN_SOURCE_ID,
-                "candidate_id": BUNDLED_BEADS_CANDIDATE_ID,
+                "candidate_id": BUNDLED_CORE_CANDIDATE_ID,
             })
         );
+        let (_, workflow_bytes) = bundled_contribution_resource(
+            "dure.core",
+            "dure.core.delegate-once",
+            "dure.workflows",
+        )
+        .unwrap();
+        assert_eq!(workflow_bytes, BUNDLED_CORE_WORKFLOWS);
+    }
+
+    #[test]
+    fn catalog_negotiates_settings_views_tracker_and_agent_integrations_for_a_fixture_package() {
+        let registry = fixture_issue_tracker_registry();
+        let entry = catalog_from_test_registry(&registry).unwrap();
+        assert!(entry.installed);
+        assert!(!entry.removable);
+        assert_eq!(entry.manifest.id.as_str(), FIXTURE_PLUGIN_ID);
+        assert_eq!(
+            entry
+                .settings_contribution
+                .as_ref()
+                .unwrap()
+                .schema
+                .settings
+                .len(),
+            6
+        );
+        match &entry.compatibility {
+            PluginCompatibilityOutcomeV2::Supported {
+                contributions,
+                enabled_agent_integrations,
+                ..
+            } => {
+                assert_eq!(contributions.len(), 3);
+                assert_eq!(enabled_agent_integrations.len(), 2);
+            }
+            other => panic!("expected supported fixture plugin, got {other:?}"),
+        }
+        assert_eq!(entry.issue_tracker_contributions.len(), 1);
+        assert_eq!(entry.view_contributions.len(), 1);
+        assert!(entry.workflow_contributions.is_empty());
+        assert_eq!(
+            agent_claim_statuses(&entry, FIXTURE_ISSUE_TRACKER_ID),
+            ["in_progress"]
+        );
+
+        let snapshot = catalog_snapshot_from_registry(&registry);
+        let wire = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(wire["outcomes"][0]["status"], "available");
         assert!(wire["outcomes"][0]["entry"].get("settings_schema").is_none());
         assert_eq!(
             wire["outcomes"][0]["entry"]["settings_contribution"]["contribution_id"],
-            "dure.beads.settings"
+            "example.issues.settings"
         );
-        assert_eq!(
-            wire["outcomes"][0]["entry"]["settings_contribution"]["target"],
-            serde_json::json!({
-                "identity": {
-                    "source_id": BUNDLED_PLUGIN_SOURCE_ID,
-                    "candidate_id": BUNDLED_BEADS_CANDIDATE_ID,
-                },
-                "plugin_id": "dure.beads",
-                "version": "0.2.1",
-                "contribution_id": "dure.beads.settings",
-            })
-        );
-        assert_eq!(
-            bundled_agent_claim_statuses("dure.beads", "dure.beads.issue-tracker").unwrap(),
-            ["in_progress"]
-        );
-        let (_, provider_bytes) = bundled_contribution_resource(
-            "dure.beads",
-            "dure.beads.issue-tracker",
-            "dure.issue-tracker",
-        )
-        .unwrap();
-        let provider: IssueTrackerProviderV1 = serde_json::from_slice(provider_bytes).unwrap();
-        assert_eq!(provider, entry.issue_tracker_contributions[0].provider);
+        let legacy_catalog = legacy_catalog_projection(snapshot).unwrap();
+        assert_eq!(legacy_catalog.len(), 1);
+        let legacy_wire = serde_json::to_value(&legacy_catalog).unwrap();
+        assert!(legacy_wire.is_array());
+        assert!(legacy_wire[0].get("settings_schema").is_some());
+        assert!(legacy_wire[0].get("settings_contribution").is_none());
     }
 
     #[test]
@@ -2308,7 +2550,7 @@ mod tests {
 
     #[test]
     fn settings_less_agent_only_package_is_available_without_a_synthetic_schema() {
-        let mut manifest = renamed_beads_manifest("example.agent-only", "Agent only");
+        let mut manifest = renamed_fixture_manifest("example.agent-only", "Agent only");
         manifest.contributions.clear();
         manifest.permissions.clear();
         let registry = registry_with_packages(vec![package(manifest, BTreeMap::new())]);
@@ -2337,22 +2579,22 @@ mod tests {
     #[test]
     fn legacy_projection_includes_settings_contributions_from_available_plugins() {
         let mut sibling_manifest =
-            renamed_beads_manifest("example.agent-only", "Agent only");
+            renamed_fixture_manifest("example.agent-only", "Agent only");
         sibling_manifest.contributions.clear();
         sibling_manifest.permissions.clear();
         let registry = registry_with_packages(vec![
-            package(beads_manifest(), bundled_contribution_resources()),
+            package(fixture_manifest(), fixture_contribution_resources()),
             package(sibling_manifest, BTreeMap::new()),
         ]);
         let legacy = legacy_catalog_projection(catalog_snapshot_from_registry(&registry)).unwrap();
         assert_eq!(legacy.len(), 1);
-        assert_eq!(legacy[0].manifest.id.as_str(), "dure.beads");
+        assert_eq!(legacy[0].manifest.id.as_str(), FIXTURE_PLUGIN_ID);
 
-        let mut settings_less_beads = beads_manifest();
-        settings_less_beads.contributions.clear();
-        settings_less_beads.permissions.clear();
+        let mut settings_less_fixture = fixture_manifest();
+        settings_less_fixture.contributions.clear();
+        settings_less_fixture.permissions.clear();
         let registry = registry_with_packages(vec![package(
-            settings_less_beads,
+            settings_less_fixture,
             BTreeMap::new(),
         )]);
         assert!(legacy_catalog_projection(catalog_snapshot_from_registry(&registry))
@@ -2361,22 +2603,22 @@ mod tests {
     }
 
     #[test]
-    fn malformed_package_is_rejected_without_hiding_beads_or_legacy_projection() {
-        let beads = package(beads_manifest(), bundled_contribution_resources());
-        let broken_manifest = renamed_beads_manifest("example.broken", "Broken");
-        let mut broken_resources = bundled_contribution_resources();
+    fn malformed_package_is_rejected_without_hiding_valid_siblings_or_legacy_projection() {
+        let valid = package(fixture_manifest(), fixture_contribution_resources());
+        let broken_manifest = renamed_fixture_manifest("example.broken", "Broken");
+        let mut broken_resources = fixture_contribution_resources();
         broken_resources.insert(
             PluginResourcePathV2::new("./contributions/settings.json").unwrap(),
             Arc::from(b"{".as_slice()),
         );
         let broken = package(broken_manifest, broken_resources);
-        let registry = registry_with_packages(vec![broken, beads]);
+        let registry = registry_with_packages(vec![broken, valid]);
 
         let snapshot = catalog_snapshot_from_registry(&registry);
         assert!(snapshot.outcomes.iter().any(|outcome| matches!(
             outcome,
             DurePluginCatalogOutcomeV2::Available { entry, .. }
-                if entry.manifest.id.as_str() == "dure.beads"
+                if entry.manifest.id.as_str() == FIXTURE_PLUGIN_ID
         )));
         assert!(snapshot.outcomes.iter().any(|outcome| matches!(
             outcome,
@@ -2408,12 +2650,12 @@ mod tests {
         );
         let legacy = legacy_catalog_projection(snapshot).unwrap();
         assert_eq!(legacy.len(), 1);
-        assert_eq!(legacy[0].manifest.id.as_str(), "dure.beads");
+        assert_eq!(legacy[0].manifest.id.as_str(), FIXTURE_PLUGIN_ID);
     }
 
     #[test]
     fn incompatible_package_is_a_typed_rejection() {
-        let mut manifest = renamed_beads_manifest("example.future", "Future");
+        let mut manifest = renamed_fixture_manifest("example.future", "Future");
         manifest.contributions.clear();
         manifest.permissions.clear();
         manifest.host_api = ContractVersionRangeV2::new(9, 10);
@@ -2442,8 +2684,8 @@ mod tests {
     #[test]
     fn unavailable_source_policy_is_a_typed_rejection() {
         let registry = test_registry(
-            beads_manifest(),
-            bundled_contribution_resources(),
+            fixture_manifest(),
+            fixture_contribution_resources(),
             "example.unmanaged",
         );
 
@@ -2473,8 +2715,8 @@ mod tests {
         let state = DurePluginState::from_app_root(app_root.path());
         let snapshot = plugin_catalog_v2(&state);
 
-        // The three bundled packages plus the installed one.
-        assert_eq!(state.registry().available_len(), 4);
+        // Bundled Core plus the installed package.
+        assert_eq!(state.registry().available_len(), 2);
         assert!(snapshot.outcomes.iter().any(|outcome| matches!(
             outcome,
             DurePluginCatalogOutcomeV2::Available { identity, entry }
@@ -2486,17 +2728,17 @@ mod tests {
     #[test]
     fn installed_package_cannot_override_a_bundled_plugin_id() {
         let app_root = tempfile::tempdir().unwrap();
-        write_installed_settings_package(app_root.path(), "example.shadow", "dure.beads");
+        write_installed_settings_package(app_root.path(), "example.shadow", "dure.core");
 
         let state = DurePluginState::from_app_root(app_root.path());
         let snapshot = plugin_catalog_v2(&state);
 
-        // The shadowed Beads id is a conflict; Core and GitHub stay available.
-        assert_eq!(state.registry().available_len(), 2);
+        // The shadowed Core id is a conflict; no candidate is selected.
+        assert_eq!(state.registry().available_len(), 0);
         assert!(snapshot.outcomes.iter().any(|outcome| matches!(
             outcome,
             DurePluginCatalogOutcomeV2::Conflict { plugin_id, candidates }
-                if plugin_id.as_str() == "dure.beads"
+                if plugin_id.as_str() == "dure.core"
                     && candidates.len() == 2
                     && candidates.iter().any(|candidate| {
                         candidate.source_id == BUNDLED_PLUGIN_SOURCE_ID
@@ -2510,8 +2752,8 @@ mod tests {
     #[test]
     fn duplicate_plugin_id_is_one_conflict_without_selecting_a_candidate() {
         let registry = registry_with_packages(vec![
-            package(beads_manifest(), bundled_contribution_resources()),
-            package(beads_manifest(), bundled_contribution_resources()),
+            package(fixture_manifest(), fixture_contribution_resources()),
+            package(fixture_manifest(), fixture_contribution_resources()),
         ]);
 
         let snapshot = catalog_snapshot_from_registry(&registry);
@@ -2520,11 +2762,11 @@ mod tests {
             [DurePluginCatalogOutcomeV2::Conflict {
                 plugin_id,
                 candidates,
-            }] if plugin_id.as_str() == "dure.beads" && candidates.len() == 2
+            }] if plugin_id.as_str() == FIXTURE_PLUGIN_ID && candidates.len() == 2
         ));
         let wire = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(wire["outcomes"][0]["status"], "conflict");
-        assert_eq!(wire["outcomes"][0]["plugin_id"], "dure.beads");
+        assert_eq!(wire["outcomes"][0]["plugin_id"], FIXTURE_PLUGIN_ID);
         assert_eq!(wire["outcomes"][0]["candidates"].as_array().unwrap().len(), 2);
         assert!(wire["outcomes"][0]["candidates"][0]
             .get("candidate_id")
@@ -2544,8 +2786,8 @@ mod tests {
                     ),
                 ),
                 PluginPackageSourceCandidateV2::accepted(
-                    PluginPackageCandidateIdV2::new("candidate.beads").unwrap(),
-                    package(beads_manifest(), bundled_contribution_resources()),
+                    PluginPackageCandidateIdV2::new("candidate.issues").unwrap(),
+                    package(fixture_manifest(), fixture_contribution_resources()),
                 ),
             ]
         }
@@ -2570,7 +2812,7 @@ mod tests {
                     reason: DurePluginCatalogRejectionV2::SourceRejected,
                     ..
                 }
-            ] if entry.manifest.id.as_str() == "dure.beads"
+            ] if entry.manifest.id.as_str() == FIXTURE_PLUGIN_ID
         ));
         let wire = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(wire["outcomes"][1]["status"], "rejected");
@@ -2589,13 +2831,13 @@ mod tests {
 
     #[test]
     fn settings_less_issue_tracker_view_without_setting_references_is_available() {
-        let mut manifest = beads_manifest();
+        let mut manifest = fixture_manifest();
         manifest
             .contributions
             .retain(|contribution| contribution.family.as_str() != "dure.settings");
-        let mut resources = bundled_contribution_resources();
+        let mut resources = fixture_contribution_resources();
         resources.remove(&PluginResourcePathV2::new("./contributions/settings.json").unwrap());
-        let mut views: serde_json::Value = serde_json::from_slice(BUNDLED_BEADS_VIEWS).unwrap();
+        let mut views: serde_json::Value = serde_json::from_slice(FIXTURE_VIEWS).unwrap();
         views["views"][0]["default_query_setting_key"] = serde_json::Value::Null;
         views["views"][0]["watch_interval_setting_key"] = serde_json::Value::Null;
         views["views"][0]["agent_claims"] = serde_json::Value::Null;
@@ -2618,11 +2860,11 @@ mod tests {
 
     #[test]
     fn settings_less_view_may_not_reference_a_setting_key() {
-        let mut manifest = beads_manifest();
+        let mut manifest = fixture_manifest();
         manifest
             .contributions
             .retain(|contribution| contribution.family.as_str() != "dure.settings");
-        let mut resources = bundled_contribution_resources();
+        let mut resources = fixture_contribution_resources();
         resources.remove(&PluginResourcePathV2::new("./contributions/settings.json").unwrap());
         let registry = registry_with_packages(vec![package(manifest, resources)]);
 
@@ -2636,14 +2878,14 @@ mod tests {
                     ..
                 },
                 ..
-            }] if manifest.id.as_str() == "dure.beads" && family.as_str() == "dure.views"
+            }] if manifest.id.as_str() == FIXTURE_PLUGIN_ID && family.as_str() == "dure.views"
         ));
     }
 
     #[test]
     fn catalog_settings_views_provider_and_claims_share_the_injected_snapshot() {
-        let mut resources = bundled_contribution_resources();
-        let mut settings: serde_json::Value = serde_json::from_slice(BUNDLED_BEADS_SETTINGS).unwrap();
+        let mut resources = fixture_contribution_resources();
+        let mut settings: serde_json::Value = serde_json::from_slice(FIXTURE_SETTINGS).unwrap();
         settings["settings"][3]["default"] = serde_json::Value::Bool(false);
         resources.insert(
             PluginResourcePathV2::new("./contributions/settings.json").unwrap(),
@@ -2651,7 +2893,7 @@ mod tests {
         );
 
         let mut provider: serde_json::Value =
-            serde_json::from_slice(BUNDLED_BEADS_ISSUE_TRACKER).unwrap();
+            serde_json::from_slice(FIXTURE_ISSUE_TRACKER).unwrap();
         provider["operations"]
             .as_array_mut()
             .unwrap()
@@ -2661,7 +2903,7 @@ mod tests {
             json_bytes(&provider),
         );
 
-        let mut views: serde_json::Value = serde_json::from_slice(BUNDLED_BEADS_VIEWS).unwrap();
+        let mut views: serde_json::Value = serde_json::from_slice(FIXTURE_VIEWS).unwrap();
         views["views"][0]["title"]["default"] = serde_json::Value::String("주입된 이슈".into());
         views["views"][0]["agent_claims"]["statuses"]
             .as_array_mut()
@@ -2672,7 +2914,7 @@ mod tests {
             json_bytes(&views),
         );
 
-        let registry = test_registry(beads_manifest(), resources, BUNDLED_PLUGIN_SOURCE_ID);
+        let registry = test_registry(fixture_manifest(), resources, BUNDLED_PLUGIN_SOURCE_ID);
         let entry = catalog_from_test_registry(&registry).unwrap();
         assert!(
             entry
@@ -2700,7 +2942,7 @@ mod tests {
             "주입된 이슈"
         );
         assert_eq!(
-            agent_claim_statuses(&entry, "dure.beads.issue-tracker"),
+            agent_claim_statuses(&entry, FIXTURE_ISSUE_TRACKER_ID),
             ["blocked", "in_progress"]
         );
     }
@@ -2712,9 +2954,9 @@ mod tests {
             "./contributions/issue-tracker.json",
             "./contributions/views.json",
         ] {
-            let mut resources = bundled_contribution_resources();
+            let mut resources = fixture_contribution_resources();
             resources.remove(&PluginResourcePathV2::new(path).unwrap());
-            let mut manifest = beads_manifest();
+            let mut manifest = fixture_manifest();
             manifest
                 .contributions
                 .iter_mut()
@@ -2730,9 +2972,9 @@ mod tests {
 
     #[test]
     fn unnegotiated_optional_resource_is_not_loaded() {
-        let mut manifest = beads_manifest();
+        let mut manifest = fixture_manifest();
         manifest.contributions.push(ContributionDescriptorV2 {
-            id: ContributionIdV2::new("dure.beads.future").unwrap(),
+            id: ContributionIdV2::new("example.issues.future").unwrap(),
             family: ContributionFamilyIdV2::new("example.future").unwrap(),
             family_api: ContractVersionRangeV2::new(1, 1),
             required: false,
@@ -2741,7 +2983,7 @@ mod tests {
         });
         let registry = test_registry(
             manifest,
-            bundled_contribution_resources(),
+            fixture_contribution_resources(),
             BUNDLED_PLUGIN_SOURCE_ID,
         );
 
@@ -2755,7 +2997,7 @@ mod tests {
         };
         assert_eq!(
             ignored_optional_contributions,
-            [ContributionIdV2::new("dure.beads.future").unwrap()]
+            [ContributionIdV2::new("example.issues.future").unwrap()]
         );
     }
 
@@ -2780,8 +3022,8 @@ mod tests {
     #[test]
     fn installed_source_policy_rejects_native_integrations_even_for_injected_packages() {
         let registry = test_registry(
-            beads_manifest(),
-            bundled_contribution_resources(),
+            fixture_manifest(),
+            fixture_contribution_resources(),
             INSTALLED_PLUGIN_SOURCE_ID,
         );
 
@@ -2803,7 +3045,7 @@ mod tests {
     }
 
     #[test]
-    fn non_beads_catalog_package_round_trips_user_and_workspace_settings() {
+    fn non_bundled_catalog_package_round_trips_user_and_workspace_settings() {
         let registry = registry_with_packages(vec![settings_only_package(
             "example.preferences",
             "Example preferences",
@@ -2857,7 +3099,7 @@ mod tests {
 
     #[test]
     fn unknown_and_settings_less_packages_fail_without_creating_storage() {
-        let mut manifest = renamed_beads_manifest("example.agent-only", "Agent only");
+        let mut manifest = renamed_fixture_manifest("example.agent-only", "Agent only");
         manifest.contributions.clear();
         manifest.permissions.clear();
         let registry = registry_with_packages(vec![package(manifest, BTreeMap::new())]);
@@ -2938,9 +3180,10 @@ mod tests {
 
     #[test]
     fn unregistered_local_workspace_uses_host_identity_and_persists_claim_policy() {
+        let registry = fixture_issue_tracker_registry();
         let settings_root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        let target = settings_target(bundled_plugin_registry(), "dure.beads");
+        let target = settings_target(&registry, FIXTURE_PLUGIN_ID);
         let workspace_identity = PluginWorkspaceIdentityV2::from_host_hmac(format!(
             "sha256:{}",
             "b".repeat(64)
@@ -2968,7 +3211,7 @@ mod tests {
         .is_err());
 
         let mut snapshot = read_snapshot(
-            bundled_plugin_registry(),
+            &registry,
             settings_root.path(),
             target.clone(),
             PluginSettingScopeV1::Workspace,
@@ -2988,12 +3231,7 @@ mod tests {
             PluginSettingKeyV1::new("show_agent_claims").unwrap(),
             PluginSettingValueV1::Boolean(false),
         );
-        let saved = save_snapshot(
-            bundled_plugin_registry(),
-            settings_root.path(),
-            snapshot,
-        )
-        .unwrap();
+        let saved = save_snapshot(&registry, settings_root.path(), snapshot).unwrap();
         assert_eq!(saved.settings_revision, "1");
         assert_eq!(
             saved
@@ -3002,19 +3240,20 @@ mod tests {
             Some(&PluginSettingValueV1::Boolean(false))
         );
         let policy_update = resolved_agent_claim_policy_update(
+            &registry,
             &saved,
             resolved.canonical_workspace_root.as_deref(),
         )
         .unwrap();
         let epochs = apply_agent_claim_policy_update(
             &DureIssueTrackerState::default(),
-            "dure.beads",
+            FIXTURE_PLUGIN_ID,
             policy_update,
         )
         .unwrap();
-        assert!(epochs.contains_key("dure.beads.issue-tracker"));
+        assert!(epochs.contains_key(FIXTURE_ISSUE_TRACKER_ID));
         let reloaded = read_snapshot(
-            bundled_plugin_registry(),
+            &registry,
             settings_root.path(),
             target,
             PluginSettingScopeV1::Workspace,
@@ -3032,9 +3271,10 @@ mod tests {
 
     #[test]
     fn legacy_local_workspace_hint_cannot_select_another_workspaces_settings() {
+        let registry = fixture_issue_tracker_registry();
         let root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        let target = settings_target(bundled_plugin_registry(), "dure.beads");
+        let target = settings_target(&registry, FIXTURE_PLUGIN_ID);
         let legacy_scope_key = "local:local:other-workspace";
         let show_agent_claims = PluginSettingKeyV1::new("show_agent_claims").unwrap();
         let legacy_path = settings_path(
@@ -3059,7 +3299,7 @@ mod tests {
         .unwrap();
 
         let resolved_snapshot = read_resolved_snapshot(
-            bundled_plugin_registry(),
+            &registry,
             root.path(),
             target.clone(),
             PluginSettingScopeV1::Workspace,
@@ -3089,16 +3329,17 @@ mod tests {
 
     #[test]
     fn stale_settings_revision_is_rejected_before_policy_publication() {
+        let registry = fixture_issue_tracker_registry();
         let root = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        let target = settings_target(bundled_plugin_registry(), "dure.beads");
+        let target = settings_target(&registry, FIXTURE_PLUGIN_ID);
         let workspace_identity = PluginWorkspaceIdentityV2::from_host_hmac(format!(
             "sha256:{}",
             "e".repeat(64)
         ))
         .unwrap();
         let mut current = read_snapshot(
-            bundled_plugin_registry(),
+            &registry,
             root.path(),
             target.clone(),
             PluginSettingScopeV1::Workspace,
@@ -3109,19 +3350,20 @@ mod tests {
             PluginSettingKeyV1::new("show_agent_claims").unwrap(),
             PluginSettingValueV1::Boolean(false),
         );
-        let current = save_snapshot(bundled_plugin_registry(), root.path(), current).unwrap();
+        let current = save_snapshot(&registry, root.path(), current).unwrap();
         let tracker = DureIssueTrackerState::default();
         let current_update = resolved_agent_claim_policy_update(
+            &registry,
             &current,
             Some(workspace.path()),
         )
         .unwrap();
         let current_epoch = apply_agent_claim_policy_update(
             &tracker,
-            "dure.beads",
+            FIXTURE_PLUGIN_ID,
             current_update,
         )
-        .unwrap()["dure.beads.issue-tracker"];
+        .unwrap()[FIXTURE_ISSUE_TRACKER_ID];
 
         let mut stale = current.clone();
         stale.settings_revision = "0".into();
@@ -3133,20 +3375,21 @@ mod tests {
             ensure_settings_revision_matches(&stale, &current)?;
             apply_agent_claim_policy_update(
                 &tracker,
-                "dure.beads",
-                resolved_agent_claim_policy_update(&stale, Some(workspace.path()))?,
+                FIXTURE_PLUGIN_ID,
+                resolved_agent_claim_policy_update(&registry, &stale, Some(workspace.path()))?,
             )
         })();
         assert_eq!(stale_result.unwrap_err(), "plugin settings revision conflict");
         let unchanged_epoch = apply_agent_claim_policy_update(
             &tracker,
-            "dure.beads",
-            resolved_agent_claim_policy_update(&current, Some(workspace.path())).unwrap(),
+            FIXTURE_PLUGIN_ID,
+            resolved_agent_claim_policy_update(&registry, &current, Some(workspace.path()))
+                .unwrap(),
         )
-        .unwrap()["dure.beads.issue-tracker"];
+        .unwrap()[FIXTURE_ISSUE_TRACKER_ID];
         assert_eq!(unchanged_epoch, current_epoch);
         let reloaded = read_snapshot(
-            bundled_plugin_registry(),
+            &registry,
             root.path(),
             target,
             PluginSettingScopeV1::Workspace,
@@ -3164,10 +3407,11 @@ mod tests {
 
     #[test]
     fn settings_round_trip_defaults_and_reject_invalid_values() {
+        let registry = fixture_issue_tracker_registry();
         let root = tempfile::tempdir().unwrap();
-        let target = settings_target(bundled_plugin_registry(), "dure.beads");
+        let target = settings_target(&registry, FIXTURE_PLUGIN_ID);
         let initial = read_snapshot(
-            bundled_plugin_registry(),
+            &registry,
             root.path(),
             target.clone(),
             PluginSettingScopeV1::User,
@@ -3186,7 +3430,7 @@ mod tests {
             PluginSettingKeyV1::new("notifications").unwrap(),
             PluginSettingValueV1::Boolean(false),
         );
-        let saved = save_snapshot(bundled_plugin_registry(), root.path(), updated).unwrap();
+        let saved = save_snapshot(&registry, root.path(), updated).unwrap();
         assert_eq!(
             saved
                 .values
@@ -3205,13 +3449,14 @@ mod tests {
             settings_revision: "0".into(),
             agent_claim_policy_epochs: BTreeMap::new(),
         };
-        assert!(save_snapshot(bundled_plugin_registry(), root.path(), invalid).is_err());
+        assert!(save_snapshot(&registry, root.path(), invalid).is_err());
     }
 
     #[test]
     fn saved_snapshot_return_is_canonicalized_from_validated_values() {
+        let registry = fixture_issue_tracker_registry();
         let root = tempfile::tempdir().unwrap();
-        let target = settings_target(bundled_plugin_registry(), "dure.beads");
+        let target = settings_target(&registry, FIXTURE_PLUGIN_ID);
         let notifications = PluginSettingKeyV1::new("notifications").unwrap();
         let snapshot = DurePluginSettingsSnapshot {
             target: target.clone(),
@@ -3222,13 +3467,10 @@ mod tests {
                 PluginSettingValueV1::Boolean(false),
             )]),
             settings_revision: "0".into(),
-            agent_claim_policy_epochs: BTreeMap::from([(
-                "dure.beads.issue-tracker".to_owned(),
-                41,
-            )]),
+            agent_claim_policy_epochs: BTreeMap::from([(FIXTURE_ISSUE_TRACKER_ID.to_owned(), 41)]),
         };
 
-        let saved = save_snapshot(bundled_plugin_registry(), root.path(), snapshot).unwrap();
+        let saved = save_snapshot(&registry, root.path(), snapshot).unwrap();
 
         assert_eq!(
             saved.values.get(&notifications),
@@ -3238,7 +3480,7 @@ mod tests {
         assert!(saved.agent_claim_policy_epochs.is_empty());
         assert_eq!(
             read_snapshot(
-                bundled_plugin_registry(),
+                &registry,
                 root.path(),
                 target,
                 PluginSettingScopeV1::User,
@@ -3247,5 +3489,5 @@ mod tests {
             .unwrap(),
             saved
         );
-}
+    }
 }

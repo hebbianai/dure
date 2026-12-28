@@ -36,6 +36,34 @@ pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
     AND EXISTS(SELECT 1 FROM agent_queued_turns \
       WHERE interaction_session_id = ?1 AND client_message_id = ?2 || '-queued')";
 
+/// Whether the original input's effect is now accepted, so its unconfirmed
+/// error row no longer applies (#4301).
+pub(crate) const CONFIRMED_INPUT: &str = "SELECT EXISTS(\
+    SELECT 1 FROM agent_turn_effects \
+    WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'accepted')";
+
+/// Whether a `<id>-queued` timeline row belongs to a fallback copy that was
+/// taken back after the provider's event stream confirmed the original input
+/// (#4301), including if that turn was later cut and requeued anew.
+pub(crate) const CONFIRMED_FALLBACK: &str = "SELECT EXISTS(\
+    SELECT 1 FROM agent_turn_effects AS effect \
+    WHERE effect.interaction_session_id = ?1 \
+      AND effect.client_message_id = ?2 \
+      AND effect.state = 'accepted' \
+      AND (NOT EXISTS(\
+          SELECT 1 FROM agent_queued_turns AS queued \
+          WHERE queued.interaction_session_id = ?1 \
+            AND queued.client_message_id = ?3) \
+        OR EXISTS(\
+          SELECT 1 FROM agent_timeline_rows AS cut \
+          WHERE cut.interaction_session_id = ?1 \
+            AND cut.timeline_epoch = ?4 \
+            AND cut.sequence > ?5 \
+            AND cut.turn_id = effect.turn_id \
+            AND cut.body_type = 'lifecycle' \
+            AND cut.lifecycle_state = 'turn_failed' \
+            AND json_extract(cut.body_json, '$.detail') = 'runtime_replaced')))";
+
 // Keep the page range on the outside of the join, with one effect key per row.
 pub(crate) const CLOUD_REFUSALS: &str = "SELECT r.client_message_id FROM agent_timeline_rows r \
              CROSS JOIN agent_turn_effects e USING (interaction_session_id, client_message_id) \
@@ -73,19 +101,55 @@ pub(crate) async fn project_replaced_steers(
         // original unconfirmed notice or appear as input still waiting to send.
         if matches!(&row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
             && let Some(id) = &row.item.client_message_id
-            && dure_app::refused_steer_original_id(id.as_str()).is_some()
-            && sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(unconfirmed_fallback_sql()))
+            && let Some(original) = dure_app::refused_steer_original_id(id.as_str())
+        {
+            if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(unconfirmed_fallback_sql()))
                 .bind(session.as_str())
                 .bind(id.as_str())
                 .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
                 .fetch_one(&mut *connection)
                 .await
                 .map_err(|error| map_sqlx("read_unconfirmed_fallback", error))?
+            {
+                row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "dure.delivery".into(),
+                    kind: "unconfirmed".into(),
+                    value: serde_json::json!({"queuedClientMessageId": id.as_str()}),
+                };
+                continue;
+            }
+            if sqlx::query_scalar::<_, bool>(CONFIRMED_FALLBACK)
+                .bind(session.as_str())
+                .bind(original)
+                .bind(id.as_str())
+                .bind(binding.timeline_epoch.as_str())
+                .bind(row.cursor.sequence)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| map_sqlx("read_confirmed_fallback", error))?
+            {
+                row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "dure.delivery".into(),
+                    kind: "confirmed".into(),
+                    value: serde_json::json!({"queuedClientMessageId": id.as_str()}),
+                };
+                continue;
+            }
+        }
+        if matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            && let Some(id) = &row.item.client_message_id
+            && sqlx::query_scalar::<_, bool>(CONFIRMED_INPUT)
+                .bind(session.as_str())
+                .bind(id.as_str())
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| map_sqlx("read_confirmed_input", error))?
         {
             row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
                 namespace: "dure.delivery".into(),
-                kind: "unconfirmed".into(),
-                value: serde_json::json!({"queuedClientMessageId": id.as_str()}),
+                kind: "confirmed".into(),
+                value: serde_json::json!({"clientMessageId": id.as_str()}),
             };
             continue;
         }

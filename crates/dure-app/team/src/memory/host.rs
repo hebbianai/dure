@@ -20,9 +20,9 @@ use crate::file::Upload;
 use crate::host::{
     Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded,
     FoundedPersonal, Founding, Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame,
-    LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, announce,
-    decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps, opened,
-    serve_command, serve_held_command, serve_join, serve_query, swept,
+    LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, Sought,
+    announce, decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps,
+    opened, serve_command, serve_held_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -607,6 +607,15 @@ impl MemoryHost {
                         message.ask = Some(*ask);
                     }
                 }
+                Change::SetReplacedBy {
+                    conversation,
+                    seq,
+                    by,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        message.replaced_by = by;
+                    }
+                }
                 Change::EditMessage {
                     conversation,
                     seq,
@@ -975,6 +984,16 @@ impl Membership for MemoryHost {
     }
 }
 
+impl MemoryHost {
+    /// The messages of one conversation, in order.
+    fn said_in(&self, conversation: &ResourceId) -> impl DoubleEndedIterator<Item = &Message> {
+        let place = |seq| (conversation.clone(), seq);
+        self.messages
+            .range(place(0)..=place(u64::MAX))
+            .map(|(_, message)| message)
+    }
+}
+
 impl HostFacts for MemoryHost {
     fn charter(&self) -> Option<Charter> {
         self.charter.clone()
@@ -1170,6 +1189,46 @@ impl HostFacts for MemoryHost {
         self.messages.get(&(conversation.clone(), seq)).cloned()
     }
 
+    fn newest_version(&self, conversation: &ResourceId, first: u64) -> Option<u64> {
+        self.said_in(conversation)
+            .rfind(|message| {
+                message.deleted_at_ms.is_none()
+                    && message.replaces.is_some_and(|it| it.first == first)
+            })
+            .map(|message| message.seq)
+    }
+
+    fn replaced_after(&self, conversation: &ResourceId, seq: u64) -> u64 {
+        self.said_in(conversation)
+            .filter(|message| message.seq > seq && message.replaced_by.is_some())
+            .count() as u64
+    }
+
+    fn last_by(&self, conversation: &ResourceId, author: &PrincipalId) -> Option<u64> {
+        self.said_in(conversation)
+            .rfind(|message| &message.author == author)
+            .map(|message| message.seq)
+    }
+
+    fn file_sent_before(
+        &self,
+        conversation: &ResourceId,
+        uploader: &PrincipalId,
+        name: &str,
+        seq: u64,
+    ) -> Option<u64> {
+        self.uploads
+            .values()
+            .filter(|upload| {
+                &upload.conversation == conversation
+                    && &upload.uploader == uploader
+                    && upload.file.name == name
+            })
+            .filter_map(|upload| upload.attached_to)
+            .filter(|at| *at < seq)
+            .max()
+    }
+
     fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {
         let from = (conversation.clone(), 0);
         let open = |message: &&Message| {
@@ -1270,15 +1329,14 @@ impl HostFacts for MemoryHost {
         before: Option<&SearchCursor>,
         limit: usize,
     ) -> Vec<Message> {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let sought = Sought::new(text);
         let mut found: Vec<&Message> = self
             .messages
             .values()
             .filter(|message| {
-                let body = message.body.to_lowercase();
                 conversations.contains(&message.conversation)
                     && message.deleted_at_ms.is_none()
-                    && words.iter().all(|word| body.contains(word))
+                    && sought.is_in(&message.body)
                     && before.is_none_or(|before| &SearchCursor::of(message) < before)
             })
             .collect();

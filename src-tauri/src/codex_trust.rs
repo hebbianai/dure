@@ -3,10 +3,7 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CodexWorkspaceTrust {
@@ -164,7 +161,13 @@ fn replace_config(
         .ok_or_else(|| "Codex config.toml has no parent directory".to_string())?;
     let mut temporary = tempfile::Builder::new()
         .prefix(".config.toml.tmp-")
-        .tempfile_in(parent)
+        .make_in(parent, |temporary| {
+            if cfg!(unix) {
+                dure_private_files::create_private_file(temporary)
+            } else {
+                crate::files::create_replacement(temporary, path)
+            }
+        })
         .map_err(|error| format!("create temporary Codex config failed: {error}"))?;
     temporary
         .write_all(content.as_bytes())
@@ -189,58 +192,13 @@ fn replace_config(
     persist_config(temporary, path)
 }
 
-#[cfg(not(windows))]
 fn persist_config(temporary: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
-    temporary
-        .persist(path)
-        .map(|_| ())
-        .map_err(|error| format!("replace Codex config.toml failed: {}", error.error))
-}
-
-#[cfg(windows)]
-fn persist_config(temporary: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, ReplaceFileW, MOVEFILE_WRITE_THROUGH, REPLACE_FILE_FLAGS,
-    };
-
     let (file, source) = temporary
         .keep()
         .map_err(|error| format!("retain temporary Codex config failed: {}", error.error))?;
     drop(file);
-    let source_wide = source
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let target_wide = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let replacement = unsafe {
-        if path.exists() {
-            ReplaceFileW(
-                PCWSTR(target_wide.as_ptr()),
-                PCWSTR(source_wide.as_ptr()),
-                PCWSTR::null(),
-                REPLACE_FILE_FLAGS(0),
-                None,
-                None,
-            )
-        } else {
-            MoveFileExW(
-                PCWSTR(source_wide.as_ptr()),
-                PCWSTR(target_wide.as_ptr()),
-                MOVEFILE_WRITE_THROUGH,
-            )
-        }
-    };
-    if let Err(error) = replacement {
-        let _ = std::fs::remove_file(&source);
-        return Err(format!("replace Codex config.toml failed: {error}"));
-    }
-    Ok(())
+    crate::files::replace_keeping_access(&source, path)
+        .map_err(|error| format!("replace Codex config.toml failed: {error}"))
 }
 
 fn ensure_workspace_trusted(home: &Path, workspace: &Path) -> Result<CodexWorkspaceTrust, String> {
@@ -277,26 +235,10 @@ fn ensure_trusted_with_hook(
     }
 }
 
-/// The folder to trust when the person picked `folder`: that folder itself, or
-/// the main folder of the repository it is a worktree of. Only the repository's
-/// own record says so; what Git reports there follows files in the folder.
-///
-/// None for the home folder and those above it. Claude trusts what lies below a
-/// trusted plain folder, so one pick would cover almost everything.
-fn folder_to_trust(home: &Path, folder: &Path) -> Result<Option<PathBuf>, String> {
-    let resolve = |path: &Path| {
-        std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let folder = resolve(folder)?;
-    let folder = dure_git_checkout::linked_worktree_repository(&folder)
-        .map_or(Ok(folder), |repository| resolve(&repository))?;
-    Ok((!resolve(home)?.starts_with(&folder)).then_some(folder))
-}
-
 /// Records a folder the person picked in the app as trusted by each provider.
 /// One provider's failure does not keep the others from being written.
 fn trust_picked_folder(home: &Path, dure_home: &Path, folder: &Path) -> Result<(), String> {
-    let Some(folder) = folder_to_trust(home, folder)? else {
+    let Some(folder) = dure_git_checkout::project_folder_to_trust(home, folder)? else {
         return Ok(());
     };
     let codex = ensure_workspace_trusted(home, &folder).map(|_| ());
@@ -321,6 +263,7 @@ pub fn trust_project_folder(path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     const EXISTING: &str =
         "model = \"gpt-5.6\"\n\n[projects.\"/a/b\"]\ntrust_level = \"trusted\"\n";

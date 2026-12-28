@@ -14,6 +14,13 @@ import {
 	useState,
 } from "react";
 import {
+	CustomModelDialog,
+	CustomModelMenuFooter,
+	ENTER_MODEL_VALUE,
+	SIGN_IN_VALUE,
+	SignInMenuFooter,
+} from "@/components/agents/CustomModelDialog";
+import {
 	CHECK_FOR_UPDATES_VALUE,
 	ModelRuntimeFooter,
 } from "@/components/agents/ModelRuntimeFooter";
@@ -21,6 +28,7 @@ import type { AgentLaunchControlsPresentation } from "@/components/agents/useAge
 import { useModelQuotaNote } from "@/components/agents/useModelQuotaNote";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -59,12 +67,17 @@ import {
 } from "@/lib/agents/providerModelRequirements";
 import { permissionModeLabel } from "@/lib/agents/providerPermissions";
 import {
+	catalogAllowsCustomModel,
+	catalogAllowsSignIn,
 	humanizeModelId,
 	type ObservedProviderModelV1,
+	providerCatalogStatusText,
 } from "@/lib/agents/providerModels";
+import { providerCatalogSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { cn } from "@/lib/utils";
-import type { AccountProfile, Provider } from "@/types";
+import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 export function AgentLaunchSelectionPicker({
 	submenu = false,
@@ -192,7 +205,6 @@ export function AgentLaunchSelectionPicker({
 					</SelectOption>
 				),
 			)}
-			{footer}
 		</>
 	);
 	if (submenu)
@@ -211,6 +223,7 @@ export function AgentLaunchSelectionPicker({
 					>
 						{content}
 					</DropdownMenuRadioGroup>
+					{footer}
 				</DropdownMenuSubContent>
 			</DropdownMenuSub>
 		);
@@ -239,6 +252,7 @@ export function AgentLaunchSelectionPicker({
 			toolbar={{ label, reveal, tone }}
 		>
 			{content}
+			{footer}
 		</SelectField>
 	);
 }
@@ -282,11 +296,13 @@ export function useAgentLaunchSelectionOwner({
 	observedModel = null,
 	catalog = null,
 	catalogSource,
-	busy,
+	busy: ownerBusy,
 	turnRunning = false,
 	turnSettings = null,
 	account,
 }: AgentLaunchSelectionOwnerOptions): AgentLaunchSelectionSurface | undefined {
+	// Nor before what a pick would change is read (#4418).
+	const busy = ownerBusy || launch?.unread === true;
 	const discovered = useProviderCatalog(catalogSource);
 	const modelQuotaNote = useModelQuotaNote(
 		provider,
@@ -304,6 +320,15 @@ export function useAgentLaunchSelectionOwner({
 	const nextTurn = launch
 		? nextTurnPresentation(launch, turnSettings)
 		: undefined;
+	const allowCustomModel = catalogAllowsCustomModel(
+		provider,
+		discovered.failure,
+	);
+	const isRemote =
+		catalogSource?.profileId !== undefined &&
+		catalogSource.profileId !== LOCAL_BACKEND_PROFILE;
+	const allowSignIn =
+		!isRemote && catalogAllowsSignIn(provider, discovered.failure, false);
 	const settings = launch
 		? agentRuntimeSettingActions({
 				provider,
@@ -314,6 +339,7 @@ export function useAgentLaunchSelectionOwner({
 				busy,
 				turnRunning,
 				takesTurnSettings: nextTurn !== undefined,
+				allowCustomModel,
 				refreshCatalog: catalogSource ? discovered.refresh : undefined,
 			})
 		: undefined;
@@ -345,6 +371,13 @@ export function useAgentLaunchSelectionOwner({
 					: discovered.error
 						? "failed"
 						: "idle",
+				provider,
+				...(discovered.failure !== undefined
+					? { failure: discovered.failure }
+					: {}),
+				...(allowCustomModel ? { allowCustomModel: true as const } : {}),
+				...(allowSignIn ? { allowSignIn: true as const } : {}),
+				...(allowSignIn && account ? { signInAccountId: account.id } : {}),
 			},
 		}),
 		run: async (command) => {
@@ -398,6 +431,8 @@ export function AgentLaunchSelectionSurfaceControls({
 	const [modelMenuOpen, setModelMenuOpen] = useState(false);
 	const [effortMenuOpen, setEffortMenuOpen] = useState(false);
 	const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
+	const [customModelOpen, setCustomModelOpen] = useState(false);
+	const signInDialog = useSignInDialog();
 	const handledModelPickerRequest = useRef(modelPickerRequest);
 	const runRef = useRef(run);
 	runRef.current = run;
@@ -413,6 +448,7 @@ export function AgentLaunchSelectionSurfaceControls({
 		setModelMenuOpen(false);
 		setEffortMenuOpen(false);
 		setPermissionMenuOpen(false);
+		setCustomModelOpen(false);
 	}, [busy]);
 	const loadCatalogOnOpen = (open: boolean) => {
 		if (open) void run({ kind: "load_catalog" });
@@ -426,12 +462,28 @@ export function AgentLaunchSelectionSurfaceControls({
 				})
 			: t("agents.runtime.settingsPending")
 		: undefined;
-	const catalogStatus =
-		launch.catalog.status === "loading"
-			? t("common.loading")
-			: launch.catalog.status === "failed"
-				? t("agents.catalog.loadFailed")
-				: undefined;
+	const catalogProvider = launch.catalog.provider;
+	const catalogProviderLabel = catalogProvider
+		? PROVIDERS[catalogProvider].label
+		: t("common.provider");
+	const catalogStatus = providerCatalogStatusText({
+		provider: catalogProvider,
+		loading: launch.catalog.status === "loading",
+		error: launch.catalog.status === "failed",
+		failure: launch.catalog.failure,
+	});
+	const openCatalogSignIn = () => {
+		if (!catalogProvider) return;
+		void signInDialog.open(
+			providerCatalogSignIn(
+				catalogProvider,
+				launch.catalog.signInAccountId,
+				() => {
+					void run({ kind: "load_catalog" });
+				},
+			),
+		);
+	};
 	const pill = (
 		id: "launch-model" | "launch-effort" | "launch-permissions",
 		node: ReactElement,
@@ -531,7 +583,6 @@ export function AgentLaunchSelectionSurfaceControls({
 						size="xs"
 						variant="ghost"
 						className="h-5 shrink-0"
-						disabled={busy}
 						onClick={() => void run({ kind: "retry_hydration" })}
 					>
 						{t("common.retry")}
@@ -645,12 +696,38 @@ export function AgentLaunchSelectionSurfaceControls({
 							warning={modelQuotaNote ?? pickRefused(nextTurn?.modelWaiting)}
 							waiting={pickWaiting(nextTurn?.modelWaiting)}
 							footer={
-								modelRuntimeNote !== undefined && (
-									<ModelRuntimeFooter note={modelRuntimeNote} />
+								(modelRuntimeNote !== undefined ||
+									launch.catalog.allowCustomModel ||
+									(launch.catalog.allowSignIn &&
+										catalogProvider !== undefined)) && (
+									<>
+										{modelRuntimeNote !== undefined && (
+											<ModelRuntimeFooter note={modelRuntimeNote} />
+										)}
+										{launch.catalog.allowCustomModel && (
+											<CustomModelMenuFooter
+												disabledReason={restartsAfterTurn}
+											/>
+										)}
+										{launch.catalog.allowSignIn &&
+											catalogProvider !== undefined && (
+												<SignInMenuFooter
+													providerLabel={catalogProviderLabel}
+												/>
+											)}
+									</>
 								)
 							}
 							disabled={busy}
 							onSelect={(value) => {
+								if (value === ENTER_MODEL_VALUE) {
+									setCustomModelOpen(true);
+									return;
+								}
+								if (value === SIGN_IN_VALUE) {
+									openCatalogSignIn();
+									return;
+								}
 								void run(
 									value === CHECK_FOR_UPDATES_VALUE
 										? { kind: "check_for_updates" }
@@ -736,6 +813,16 @@ export function AgentLaunchSelectionSurfaceControls({
 					</span>
 				)}
 			</div>
+			<CustomModelDialog
+				open={customModelOpen}
+				providerLabel={catalogProviderLabel}
+				value={selection.loaded ? (selection.model ?? "") : ""}
+				onOpenChange={setCustomModelOpen}
+				onSave={(value) => {
+					void run({ kind: "select", field: "model", value });
+				}}
+			/>
+			{signInDialog.dialog}
 		</>
 	);
 }

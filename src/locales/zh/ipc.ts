@@ -1,4 +1,11 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"{account} 的 Antigravity 初始设置尚未完成。请用此账号启动一个没有任务的智能体，在其终端中回答问题，或以 Chat 模式启动此智能体。然后重试。",
+	"ipc.dureRun.antigravityUnchanged":
+		"未做任何更改。{account} 的 Antigravity 初始设置尚未完成。请用此账号启动一个没有任务的智能体，在其终端中回答问题后重试。",
+	"ipc.dureRun.antigravitySchedule": "Antigravity 初始设置尚未完成。",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"{account} 的 Antigravity 初始设置尚未完成。请在智能体的终端中回答问题。请勿重新发送任务。",
 	"ipc.dureRun.providerNotFound":
 		"运行此智能体的位置未安装其 CLI，或 CLI 不在 PATH 中。请在那里安装，然后重试。",
 	"ipc.dureRun.providerNotExecutable":
@@ -26,7 +33,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureBackend.operationNotListed": "此版本的 Dure 无法执行此操作。请更新 Dure 后重试。",
 	"ipc.dureBackend.projectRootUnsafe": "项目文件夹必须是你拥有、以不含符号链接的真实路径指定且其他用户无法写入的目录。请修复该文件夹或选择其他文件夹后重试。",
 	"ipc.dureBackend.projectRootWritableByOthers": "其他用户可以写入此项目文件夹，因此 Dure 不会在其中运行智能体。请使用 chmod go-w <project-folder> 移除其写入权限后重试。仅当该文件夹所属组为你的私有组时，才允许组写入权限。",
-	"ipc.dureBackend.stoppedOnTheWay": "无法通过跳板机连接到后端。可在“设置”→“服务器”中查看原因。",
+	"ipc.dureBackend.stoppedOnTheWay": "无法通过跳板机连接到后端。可在“设置”→“{page}”中查看原因。",
 	"ipc.dureCoordinator.bindingMismatch": "协调者绑定响应与当前窗格不一致。",
 	"ipc.dureDelegation.invalidResponse": "Dure 后端返回了无效的委派响应。",
 	"ipc.dureDelegation.receiptMismatch": "Dure 后端返回了与请求不一致的委派回执。",

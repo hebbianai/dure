@@ -51,6 +51,7 @@ async fn a_delegated_worker_waits_until_its_folder_is_trusted() {
     let started = settle(state, &asked[0], "go_on").await.unwrap();
     assert_eq!(started["receipt"]["status"], "active", "{started}");
     assert_eq!(on.launcher.requests().len(), 1);
+    assert!(on.launcher.requests()[0].unattended);
     assert!(questions(state).await.is_empty());
     assert!(state.store.held_agent_starts().await.unwrap().is_empty());
     // Whoever delegated reads the same worker.
@@ -115,8 +116,8 @@ async fn a_delegated_worker_waits_only_for_an_app_that_takes_its_question() {
             "body": { "schemaVersion": 1 },
             "connection": { "mode": "persistent_v1" }
         });
-        let (client, server) = UnixStream::pair().unwrap();
-        let served = tokio::spawn(handle_connection(Arc::clone(&state), server));
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let served = tokio::spawn(handle_connection(Arc::clone(&state), server.into()));
         let mut client = BufReader::new(client);
         let source = format!("{request}\n");
         client.get_mut().write_all(source.as_bytes()).await.unwrap();

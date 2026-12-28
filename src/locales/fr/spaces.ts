@@ -67,6 +67,8 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.removeFailed": "Échec de la suppression du projet",
 	"spaces.locations.add": "Ajouter un projet",
 	"spaces.locations.removeKeepsDisk": "Les dossiers du projet et les worktrees ne seront pas supprimés du disque.",
+	"spaces.locations.removeForgetsKept": "Retirer de Dure la dernière copie locale fait aussi oublier ses mots de passe et clés conservés.",
+	"spaces.locations.removeKeptLeft": "Le projet a été supprimé, mais certains de ses mots de passe et clés sont peut-être encore conservés sur cet ordinateur.",
 	"spaces.locations.removeKillFailed": "Certaines sessions n’ont pas pu être arrêtées ; le projet a donc été conservé.\n{error}",
 	"spaces.locations.noMatches": "Aucun projet correspondant",
 	"spaces.empty.addFolder": "Ajouter un dossier",
@@ -80,5 +82,6 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.searchingComputer": "Recherche sur cet ordinateur…",
 	"spaces.locations.computerResults": "Projets sur cet ordinateur",
 	"spaces.locations.searchComputerHint": "Recherchez les dossiers indexés par nom ou saisissez un chemin complet. Jusqu’à 100 résultats.",
+	"spaces.locations.searchServerHint": "Appuyez sur Entrée pour vous connecter à «\u00a0{server}\u00a0» et y chercher.",
 	"spaces.locations.searchComputerFailed": "Recherche impossible sur cet ordinateur. Saisissez un chemin ou utilisez Ouvrir un dossier local.",
 };

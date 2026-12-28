@@ -61,6 +61,7 @@
     --color-status-blocked: var(--status-blocked);
     --color-status-blocked-foreground: var(--status-blocked-foreground);
     --color-status-error: var(--status-error);
+    --color-status-error-inverse: var(--status-error-inverse);
     --color-status-done: var(--status-done);
     --color-vcs-added: var(--vcs-added);
     --color-vcs-deleted: var(--vcs-deleted);
@@ -222,6 +223,9 @@
        warn #b45309), and 600 lost luminance contrast against the achromatic
        light surfaces this dot and the status warning glyph sit on. */
     --status-error: #b91c1c;
+    /* The error red on the inverse surface (the tooltip bubble), where each
+       theme's own red falls under 3:1. */
+    --status-error-inverse: #ef4444;
     --status-done: #2563eb;
     /* The status mark (agent-status-mark.css), tuned per mode for the same
        emphasis: the working ring's peak opacity and size, and how strongly a
@@ -597,6 +601,7 @@
     --status-blocked: #f97316;
     --status-blocked-foreground: #0a0a0a;
     --status-error: #ef4444;
+    --status-error-inverse: #b91c1c;
     --status-done: #3b82f6;
     --agent-status-breath: 0.28;
     --agent-status-breath-scale: 2.3;
@@ -1307,6 +1312,14 @@
     margin: 1em 0;
 }
 .prose-terminal pre code { background: none; padding: 0; font-size: 0.85em; }
+.prose-terminal pre.svg-source {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    padding-top: 0.25rem;
+}
+/* The file viewer's syntax colors are for a dark background. */
+:root:not(.dark) .prose-terminal pre.svg-source :is(code, span) { color: inherit; }
 .prose-terminal table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; }
 .prose-terminal th,
 .prose-terminal td { border: 1px solid var(--border); padding: 0.4em 0.8em; }
@@ -1571,21 +1584,8 @@
     min-width: 0 !important;
 }
 
-/* 크기 조절 손잡이 — 사이드바 가장자리와 pane 분할선(sash)이 같은 언어를
-   쓴다. "지금 이걸 조작 중"이라는 의미에 맞는 --ring으로 통일한다.
-   sash 쪽은 클래스가 아니라 dockview 변수로 준다(위 .dockview-theme-abyss)
-   — 이유는 그쪽 주석 참고. */
-.sidebar-resize-handle,
-.panel-resize-handle {
+.sidebar-resize-handle {
     transition: background-color 120ms ease;
-}
-/* Hover draws nothing. The 40% ring on hover put a full-height line
-   between the sidebar and the workspace card whenever the pointer crossed
-   the boundary, and the boundary is not a control until it is dragged —
-   the cursor already says it can be (owner call 2026-09-09). Only :active
-   and the dragging sash colour, below. */
-.panel-resize-handle:hover {
-    background-color: color-mix(in srgb, var(--ring) 40%, transparent);
 }
 /* The sidebar's own handle paints nothing, pressed or dragging. Its 1px bar
    sits in the 8px gap that separates the sidebar from the workspace card —
@@ -1593,7 +1593,6 @@
    edges out of one and the drag reads as a seam opening up (owner report
    2026-09-14). The edge moving under the cursor is the feedback. Panel sashes
    keep theirs: those sit between two cards, where there is no gap to read. */
-.panel-resize-handle:active,
 /* 드래그 중인 sash는 손잡이 :active와 같은 단계로 — hover 40%는 유리 배경에서
    흐릿하다는 피드백. ring 계열 통일(위 주석)은 유지한다. */
 .dv-sash.dv-sash-dragging {
@@ -1646,8 +1645,7 @@
    손잡이 규칙보다 뒤에 와야 한다 — 앞에 두면 나중에 추가되는 전환을 못 덮는다
    (실제로 .dv-sash가 이 블록 뒤에 붙어 커버되지 않았다). */
 @media (prefers-reduced-motion: reduce) {
-    .sidebar-resize-handle,
-    .panel-resize-handle {
+    .sidebar-resize-handle {
         transition: none;
     }
     /* 사이드바 막대의 페이드(scroll-area.tsx의 data-state animate-in/out).

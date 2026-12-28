@@ -54,7 +54,17 @@ struct Untrusting {
 
 /// A backend whose Claude trusts nothing yet, and the folder to start in.
 async fn untrusting() -> Untrusting {
-    let (root, mut state, launcher, _) = backend().await;
+    let (root, state, launcher, _) = backend().await;
+    without_trust(root, state, launcher)
+}
+
+async fn unhosted() -> Untrusting {
+    let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher.clone()));
+    without_trust(root, state, launcher)
+}
+
+fn without_trust(root: TempDir, mut state: ServiceState, launcher: FakeLauncher) -> Untrusting {
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
         "claude",
         root.path().join("codex-fixture").to_str().unwrap(),
@@ -335,6 +345,81 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     assert!(state.store.held_agent_starts().await.unwrap().is_empty());
     let gone = settle(&state, &asked[0], "go_on").await.unwrap_err();
     assert_eq!(gone.code, "agent_spawn_operation_not_found");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_folder_decline_is_a_failure_only_after_the_answer() {
+    let Untrusting {
+        _root,
+        state,
+        folder,
+        ..
+    } = unhosted().await;
+    let (state, phone) = super::super::phone_hub_chat_tests::hosted(state).await;
+    let _app = state.folder_questions.changes().feed();
+    start(&state, claude("folder", &folder)).await.unwrap();
+    let question = questions(&state).await.remove(0);
+    assert!(
+        phone_recent(&phone, 50).await[0]
+            .get("failedStart")
+            .is_none()
+    );
+    let ended = settle(&state, &question, "end").await.unwrap();
+    assert_eq!(ended["receipt"]["terminalCode"], DECLINED);
+    let item = &phone_recent(&phone, 50).await[0];
+    assert_eq!(item["with"][0]["here"], false);
+    assert_eq!(
+        item["failedStart"],
+        json!({
+            "stage": "folder_not_trusted", "startFailedAtMs": ended["receipt"]["updatedAtMs"],
+        })
+    );
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_folder_removal_requires_the_declined_run_at_that_time_and_never_appends() {
+    use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
+    use dure_hub_protocol::hello::HubRequest;
+    let Untrusting {
+        _root,
+        state,
+        folder,
+        ..
+    } = unhosted().await;
+    let (state, phone) = super::super::phone_hub_chat_tests::hosted(state).await;
+    let _app = state.folder_questions.changes().feed();
+    for (key, code) in [("other", "another_terminal_code"), ("folder", DECLINED)] {
+        start(&state, claude(key, &folder)).await.unwrap();
+        let run = recorded(&state, key).await;
+        let remove = async |at: i64| {
+            phone
+                .ask::<HubAgentRemoveResult>(HubRequest::RemoveAgentV1 {
+                    agent_id: run.plan.agent_id.to_string(),
+                    action_id: format!("start:{at}:press"),
+                })
+                .await
+        };
+        assert!(!remove(run.updated_at_ms).await.removed);
+        {
+            let _guard = state.agent_operations.acquire(&run.plan.agent_id).await;
+            crate::agent_spawn_discard::discard_locked(&state, run.clone(), code)
+                .await
+                .unwrap();
+        }
+        let ended = recorded(&state, key).await;
+        assert_eq!(ended.terminal_code.as_deref(), Some(code));
+        assert!(!remove(ended.updated_at_ms + 1).await.removed);
+        for _ in 0..2 {
+            assert_eq!(remove(ended.updated_at_ms).await.removed, code == DECLINED);
+            assert_eq!(recorded(&state, key).await, ended);
+        }
+    }
+    let rows = phone_recent(&phone, 50).await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["failedStart"]["stage"], "folder_not_trusted");
+    assert!(rows[1].get("failedStart").is_none());
+    state.phone_hub.shutdown().await;
 }
 
 #[tokio::test]
@@ -763,6 +848,13 @@ async fn an_antigravity_worktree_starts_once_its_repository_is_trusted() {
         .path()
         .join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let cache = settings.parent().unwrap().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("onboarding.json"),
+        r#"{"onboardingComplete":true}"#,
+    )
+    .unwrap();
     fs::write(&settings, r#"{"trustedWorkspaces":[]}"#).unwrap();
     let _app = on.state.folder_questions.changes().feed();
     let mut request = claude("agy-worktree", &on.folder);
@@ -805,6 +897,71 @@ async fn scheduled_as(
 async fn ran(state: &ServiceState, at_ms: i64) -> Vec<dure_app::ScheduleOccurrenceRecordV2> {
     schedule_runtime::tick(state, at_ms).await.unwrap();
     state.store.schedule_occurrences(None, 10).await.unwrap()
+}
+
+#[tokio::test]
+async fn trusting_a_folder_after_an_automatic_pause_starts_only_the_waiting_run() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    let asked = questions(state).await;
+    ran(state, 180_000).await;
+    ran(state, 240_000).await;
+    // Skips use the launcher clock. Put them on the fixture clock.
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE schedule_occurrences SET updated_at_ms = created_at_ms")
+        .execute(&db)
+        .await
+        .unwrap();
+    let due = 240_000 + 600_000;
+    ran(state, due).await;
+    let schedule = || async {
+        state
+            .store
+            .schedule(&run.schedule_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let paused = schedule().await;
+    assert!(!paused.enabled);
+    assert!(paused.auto_pause.is_some());
+    on.given.store(true, Ordering::SeqCst);
+    settle(state, &asked[0], "go_on").await.unwrap();
+    ran(state, due + 60_000).await;
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert_eq!(schedule().await, paused);
+}
+
+async fn check_scheduled_folder_hold(after_ms: i64) {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    ran(state, run.created_at_ms + after_ms).await;
+    let form = schedule_runtime::ScheduleForm::of(&["schedule.progress_v1".into()]);
+    let body = json!({"schemaVersion":1,"idempotencyKey":run.idempotency_key});
+    let shown = schedule_runtime::invoke(state, form, "schedule.inspect", &body)
+        .await
+        .unwrap();
+    assert_eq!(shown["occurrence"]["launchState"], "pending");
+    assert_eq!(shown["occurrence"]["blockedReason"], "folder_trust");
+    assert!(on.launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_scheduled_run_waiting_ten_minutes_names_folder_trust() {
+    check_scheduled_folder_hold(600_000).await;
+}
+
+#[tokio::test]
+async fn a_scheduled_run_waiting_over_a_day_still_names_folder_trust() {
+    check_scheduled_folder_hold(2 * 86_400_000).await;
 }
 
 /// The answer may come long after the minute it was due.

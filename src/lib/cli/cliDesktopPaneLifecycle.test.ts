@@ -3,6 +3,7 @@ import {
 	type CliDesktopPaneDependencies,
 	dispatchCliDesktopPaneRequest,
 } from "@/lib/cli/cliDesktopPaneLifecycle";
+import { spaceWindowOpeningError } from "@/lib/workspace/pane/paneCommandError";
 
 function dependencies(
 	overrides: Partial<CliDesktopPaneDependencies> = {},
@@ -19,6 +20,7 @@ function dependencies(
 			spaceId,
 			moved: true,
 		})),
+		showSpace: vi.fn(async () => undefined),
 		openMobile: vi.fn(async () => ({ panelId: "mobile-pane", reused: true })),
 		openFile: vi.fn(async (_spaceId, path) => ({
 			panelId: "file-pane",
@@ -69,6 +71,35 @@ describe("dispatchCliDesktopPaneRequest", () => {
 					mounted: true,
 				}),
 			}),
+			"pane.open",
+		);
+	});
+
+	it("answers a file opening with the reason its Space was not reached", async () => {
+		const deps = dependencies({
+			routeToSpaceOwner: vi.fn(async () => {
+				throw spaceWindowOpeningError("review");
+			}),
+		});
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "opening",
+				action: "pane.open",
+				params: { tool: "file", path: "/reports/a.md", spaceId: "review" },
+			},
+			deps,
+		);
+		expect(deps.openFile).not.toHaveBeenCalled();
+		expect(deps.complete).toHaveBeenCalledExactlyOnceWith(
+			"opening",
+			{
+				ok: false,
+				error: {
+					code: "pane_not_found",
+					message:
+						"Space review is still opening in its own window; run the command again",
+				},
+			},
 			"pane.open",
 		);
 	});
@@ -304,6 +335,7 @@ describe("dispatchCliDesktopPaneRequest", () => {
 		await dispatchCliDesktopPaneRequest(request, forwarded);
 		expect(forwarded.claim).not.toHaveBeenCalled();
 		expect(forwarded.movePanel).not.toHaveBeenCalled();
+		expect(forwarded.showSpace).not.toHaveBeenCalled();
 		const owner = dependencies();
 		await dispatchCliDesktopPaneRequest(request, owner);
 		expect(owner.movePanel).toHaveBeenCalledWith("pane", "source", "target");
@@ -321,6 +353,126 @@ describe("dispatchCliDesktopPaneRequest", () => {
 			},
 			"pane.move",
 		);
+	});
+	// The pane is in the Space after either answer: moved there, or there already.
+	it.each([true, false])(
+		"shows the Space a pane went to before it answers (moved: %s)",
+		async (moved) => {
+			const order: string[] = [];
+			const deps = dependencies({
+				movePanel: vi.fn(async (panelId, fromSpaceId, spaceId) => {
+					order.push("moved");
+					return { panelId, fromSpaceId, spaceId, moved };
+				}),
+				// A window of its own that was closed opens; one that is late
+				// answers nothing, and the move is made either way.
+				showSpace: vi.fn(async () => {
+					await new Promise((resolve) => setTimeout(resolve));
+					order.push("shown");
+					return undefined;
+				}),
+				complete: vi.fn(async () => {
+					order.push("answered");
+				}),
+			});
+			await dispatchCliDesktopPaneRequest(
+				{
+					reqId: "move",
+					action: "pane.move",
+					params: {
+						targetPanelId: "pane",
+						fromSpaceId: "source",
+						spaceId: "target",
+					},
+				},
+				deps,
+			);
+			expect(deps.showSpace).toHaveBeenCalledExactlyOnceWith("target");
+			expect(order).toEqual(["moved", "shown", "answered"]);
+			expect(deps.complete).toHaveBeenCalledWith(
+				"move",
+				expect.objectContaining({
+					ok: true,
+					pane: expect.objectContaining({ moved, spaceId: "target" }),
+				}),
+				"pane.move",
+			);
+		},
+	);
+	it("answers a move that was made also when the Space's window could not open", async () => {
+		const deps = dependencies({
+			showSpace: vi.fn(async () => {
+				throw new Error("no window could be opened");
+			}),
+		});
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "move",
+				action: "pane.move",
+				params: {
+					targetPanelId: "pane",
+					fromSpaceId: "source",
+					spaceId: "target",
+				},
+			},
+			deps,
+		);
+		expect(deps.showSpace).toHaveBeenCalledExactlyOnceWith("target");
+		expect(deps.complete).toHaveBeenCalledWith(
+			"move",
+			expect.objectContaining({
+				ok: true,
+				pane: expect.objectContaining({ moved: true, spaceId: "target" }),
+			}),
+			"pane.move",
+		);
+	});
+	it("shows no Space for a move that failed", async () => {
+		const deps = dependencies({
+			movePanel: vi.fn(async () => {
+				throw new Error("the pane is gone");
+			}),
+		});
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "move",
+				action: "pane.move",
+				params: {
+					targetPanelId: "pane",
+					fromSpaceId: "source",
+					spaceId: "target",
+				},
+			},
+			deps,
+		);
+		expect(deps.showSpace).not.toHaveBeenCalled();
+		expect(deps.complete).toHaveBeenCalledWith(
+			"move",
+			{
+				ok: false,
+				error: { code: "pane_move_failed", message: "the pane is gone" },
+			},
+			"pane.move",
+		);
+	});
+	it("makes no move and shows no Space when another window took the request", async () => {
+		const deps = dependencies({ claim: vi.fn(async () => false) });
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "move",
+				action: "pane.move",
+				params: {
+					targetPanelId: "pane",
+					fromSpaceId: "source",
+					spaceId: "target",
+				},
+			},
+			deps,
+		);
+		expect(deps.claim).toHaveBeenCalledExactlyOnceWith("move");
+		expect(deps.movePanel).not.toHaveBeenCalled();
+		expect(deps.showSpace).not.toHaveBeenCalled();
+		expect(deps.complete).not.toHaveBeenCalled();
 	});
 	it.each([
 		{},

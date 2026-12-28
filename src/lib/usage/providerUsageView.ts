@@ -1,6 +1,6 @@
 // What a provider's usage surfaces say about the active account: the badge
-// ring and tooltip, limit rows, token rows, notices and whether to offer the
-// Claude collector install. The badge popover and Settings → Stats & Usage
+// ring, limit rows (its hover shows them too: usageHover.ts), token rows,
+// notices and whether to offer the Claude collector install. The badge popover and Settings → Stats & Usage
 // both render this one view, so the two screens cannot drift apart again.
 import { type Lang, t } from "@/lib/i18n";
 import type { ClaudeCollectorState, UsageRecentReport } from "@/lib/ipc";
@@ -8,7 +8,9 @@ import {
 	loginGeneralLimits,
 	loginResetWindows,
 	loginSeparateMeters,
+	groupRoom,
 	providerAccountMeter,
+	separateLimitSummary,
 	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
@@ -32,12 +34,12 @@ import {
 	codexCreditsLabel,
 	codexResetCreditsLabel,
 	resetWindowView,
-	separateLimitTipLines,
 	separateLimitView,
 	uncheckedUsageNote,
 	usageDurationLabel,
 	usageResetLabel,
-	withInlineReset,
+	usageResetsInLabel,
+	usageWindowLabel,
 } from "@/lib/usage/usageLabels";
 import {
 	type CodexMeter,
@@ -48,6 +50,7 @@ import {
 	fmtAgo,
 	fmtReset,
 	fmtTokens,
+	type GroupRoom,
 	highestPct,
 	limitReached,
 	type NamedLimitMeter,
@@ -67,6 +70,12 @@ export interface UsageLimitRow {
 	pct: number | null;
 	reached: boolean;
 	reset: string | null;
+	/** The same reset for a glance, in its largest unit (`in 23 hr`). */
+	resetsIn: string | null;
+	/** Whose limit it is, when the provider counts it apart (a model or a
+	 * group of models), and the window it covers. `label` says both. */
+	group: string | null;
+	period: string | null;
 }
 
 export interface UsageMetricRow {
@@ -75,10 +84,12 @@ export interface UsageMetricRow {
 }
 
 export interface ProviderUsageView {
-	/** The fullest limit, for the badge ring; null without a reading. */
+	/** The share the badge ring draws: the fullest limit, or for quotas per
+	 * group of models the group with the most room (separateLimitSummary);
+	 * null without a reading. */
 	pct: number | null;
-	/** The badge tooltip. */
-	tip: string;
+	/** Which groups of models have room, where the limits are per group. */
+	room?: GroupRoom;
 	limits: UsageLimitRow[];
 	metrics: UsageMetricRow[];
 	notices: string[];
@@ -106,9 +117,13 @@ const presentNotices = (notices: readonly (string | null)[]) =>
 	notices.filter((notice): notice is string => notice != null);
 
 function limitRow(
-	row: Pick<UsageLimitRow, "id" | "kind" | "label" | "pct" | "reset">,
+	row: Pick<UsageLimitRow, "id" | "kind" | "label" | "pct" | "reset"> &
+		Partial<UsageLimitRow>,
 ): UsageLimitRow {
 	return {
+		resetsIn: null,
+		group: null,
+		period: null,
 		...row,
 		value: row.pct == null ? null : `${Math.round(row.pct)}%`,
 		reached: limitReached(row.pct),
@@ -119,19 +134,21 @@ function limitRow(
  * its own reset. `weeklyReset` is the provider's wording of the weekly one. */
 function generalLimitRows(
 	idPrefix: string,
-	usage: ProviderUsage,
+	usage: ReturnType<typeof loginGeneralLimits>,
 	nowSec: number,
 	weeklyReset: string | null,
 ): UsageLimitRow[] {
 	const rows: UsageLimitRow[] = [];
 	if (usage.usedPercent != null) {
+		const remaining = fmtReset(usage.resetsAt, nowSec);
 		rows.push(
 			limitRow({
 				id: `${idPrefix}-5h`,
 				kind: "general",
 				label: t("usage.limit.fiveHour"),
 				pct: usage.usedPercent,
-				reset: resetIn(fmtReset(usage.resetsAt, nowSec)),
+				reset: resetIn(remaining),
+				resetsIn: usageResetsInLabel(remaining),
 			}),
 		);
 	}
@@ -143,26 +160,45 @@ function generalLimitRows(
 				label: t("usage.window.weeklyAllModels"),
 				pct: usage.usedPercentWeekly,
 				reset: weeklyReset,
+				resetsIn: usageResetsInLabel(fmtReset(usage.weeklyResetsAt, nowSec)),
 			}),
 		);
 	}
 	return rows;
 }
 
-/** Separate budgets, such as each model's own, stay one compact row each:
- * the weekly window when the provider reports one (the tooltip has both). */
+/** Separate budgets, such as each model's own: a row for each window. Only a
+ * name the provider gave makes a group, so limits without one stay apart. */
 function separateLimitRows(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
 ): UsageLimitRow[] {
-	return meters.map((meter) => {
-		const view = separateLimitView(meter, fallbackName);
-		return limitRow({
-			id: view.id,
-			kind: "model",
-			label: view.label,
-			pct: view.pct,
-			reset: resetIn(view.resetLabel),
+	return meters.flatMap((meter) => {
+		// The ring counts a model's five hours too, so they get their own row.
+		const windows: NamedLimitMeter[] =
+			meter.window === "5h" && meter.weeklyPct != null
+				? [
+						{
+							...meter,
+							limitId: `${meter.limitId}/5h`,
+							weeklyPct: null,
+							weeklyResetLabel: null,
+						},
+						meter,
+					]
+				: [meter];
+		return windows.map((window) => {
+			const view = separateLimitView(window, fallbackName);
+			return limitRow({
+				id: view.id,
+				kind: "model",
+				label: view.label,
+				pct: view.pct,
+				reset: resetIn(view.resetLabel),
+				resetsIn: usageResetsInLabel(view.resetLabel),
+				group: meter.limitName ? view.name : null,
+				period: usageWindowLabel(view.window),
+			});
 		});
 	});
 }
@@ -198,8 +234,6 @@ interface ClaudeFacts {
 	separateMeters: NamedLimitMeter[];
 	/** The last reading's windows that reset since. */
 	resetWindows: ResetWindow[];
-	/** When the meter's window resets, else the first reset known. */
-	reset: string | null;
 }
 
 function claudeFacts(
@@ -234,46 +268,15 @@ function claudeFacts(
 		meter,
 		separateMeters: login ? loginSeparateMeters(login, nowSec) : [],
 		resetWindows: login ? loginResetWindows(login) : [],
-		reset:
-			meter.resetLabel ??
-			fmtReset(usage.resetsAt ?? usage.weeklyResetsAt, nowSec),
 	};
 }
 
-function claudeTip(facts: ClaudeFacts): string {
-	const { usage, meter, fromCheck } = facts;
-	const pct = meter.pct == null ? null : Math.round(meter.pct);
-	const headline =
-		pct == null
-			? t("usage.claude.tipFiveHourTokens", { used: fmtTokens(facts.usedTokens) })
-			: withInlineReset(
-					meter.window === "weekly"
-						? fromCheck
-							? t("usage.claude.tipWeeklyPctChecked", { pct })
-							: t("usage.claude.tipWeeklyPct", { pct })
-						: fromCheck
-							? t("usage.claude.tipFiveHourPctChecked", { pct })
-							: t("usage.claude.tipFiveHourPct", { pct }),
-					facts.reset,
-				);
-	return [
-		headline,
-		...separateLimitTipLines(
-			facts.separateMeters,
-			t("usage.limit.another"),
-		),
-		t("usage.tokens.breakdown", {
-			input: fmtTokens(usage.input),
-			output: fmtTokens(usage.output),
-			cacheWrite: fmtTokens(usage.cacheWrite),
-		}),
-	].join("\n");
-}
-
-function weekdayResetLabel(
+/** `inline` is the form that stands after another text on the same line. */
+export function weekdayResetLabel(
 	resetAt: number | null,
 	nowSec: number,
 	language: Lang,
+	inline = false,
 ): string | null {
 	if (!resetAt || resetAt <= nowSec) return null;
 	const date = new Date(resetAt * 1000);
@@ -284,21 +287,23 @@ function weekdayResetLabel(
 		hour: "numeric",
 		minute: "2-digit",
 	}).format(date);
-	return t("usage.reset.atWeekdayTime", { weekday, time });
+	return t(inline ? "usage.reset.inlineWeekdayTime" : "usage.reset.atWeekdayTime", { weekday, time });
 }
 
 /** The check's windows that reset since its last reading, beside the
- * general rows still read currently: what each is and when it reset. */
+ * general rows still read currently, that `shown` keeps: what each is and
+ * when it reset. */
 function claudeResetRows(
 	facts: ClaudeFacts,
 	nowSec: number,
 	language: Lang,
+	shown: (reset: ResetWindow) => boolean,
 ): UsageLimitRow[] {
 	const { usage } = facts;
 	return shownResetWindows(facts.resetWindows, {
 		fiveHour: usage.usedPercent != null,
 		weekly: usage.usedPercentWeekly != null,
-	}).map((reset) => {
+	}).filter(shown).map((reset) => {
 		const view = resetWindowView(reset, nowSec, language);
 		return limitRow({
 			id: `claude-reset-${reset.id}`,
@@ -316,15 +321,20 @@ function claudeLimits(
 	language: Lang,
 ): UsageLimitRow[] {
 	const { usage } = facts;
+	const resets = (shown: (reset: ResetWindow) => boolean) =>
+		claudeResetRows(facts, nowSec, language, shown);
+	// A window keeps its place once it reset: five hours, the week, the models.
 	return [
+		...resets(({ general, window }) => general && window === "5h"),
 		...generalLimitRows(
 			"claude",
 			usage,
 			nowSec,
 			weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
 		),
+		...resets(({ general, window }) => general && window !== "5h"),
 		...separateLimitRows(facts.separateMeters, t("usage.limit.another")),
-		...claudeResetRows(facts, nowSec, language),
+		...resets(({ general }) => !general),
 	];
 }
 
@@ -421,7 +431,6 @@ function claudeUsageView({
 	const limitsShown = limits.length > 0;
 	return {
 		pct: highestPct([facts.meter, ...facts.separateMeters]),
-		tip: claudeTip(facts),
 		limits,
 		metrics: claudeMetrics(facts, limitsShown, u24, working),
 		notices: presentNotices([
@@ -486,36 +495,6 @@ function codexFacts(
 	};
 }
 
-function codexTip(facts: CodexFacts, working: number): string {
-	const { meter, usage, modelMeters } = facts;
-	const headline =
-		meter.pct == null
-			? modelMeters.length > 0
-				? t("usage.codex.generalLimitNoData")
-				: t("usage.codex.noRateLimitData")
-			: meter.window === "weekly"
-				? t("usage.codex.tipWeeklyPct", { pct: Math.round(meter.pct) })
-				: t("usage.codex.tipFiveHourPct", { pct: Math.round(meter.pct) });
-	return [
-		withInlineReset(headline, meter.resetLabel),
-		meter.window !== "weekly" && usage.usedPercentWeekly != null
-			? withInlineReset(
-					t("usage.codex.tipWeeklyBare", {
-						pct: Math.round(usage.usedPercentWeekly),
-					}),
-					facts.weeklyReset,
-				)
-			: null,
-		...separateLimitTipLines(modelMeters, t("usage.codex.separateModel")),
-		t("usage.tokens.last24hWithAgents", {
-			total: fmtTokens(facts.dailyTotal),
-			n: working,
-		}),
-	]
-		.filter((line) => line != null)
-		.join("\n");
-}
-
 function codexNotices(facts: CodexFacts, nowSec: number): string[] {
 	const { check } = facts;
 	const ago = usageDurationLabel(fmtAgo(check?.capturedAt, nowSec)) ?? "—";
@@ -555,7 +534,6 @@ function codexUsageView({
 	const facts = codexFacts(u5, u24, account?.id, nowSec);
 	return {
 		pct: highestPct([facts.meter, ...facts.modelMeters]),
-		tip: codexTip(facts, working),
 		limits: [
 			...generalLimitRows(
 				"codex",
@@ -587,9 +565,13 @@ function antigravityUsageView({
 	nowSec,
 	account,
 }: UsageViewInput): ProviderUsageView {
-	const quotas =
-		providerAccountMeter("antigravity", u5, account?.id, account?.dir, nowSec)
-			?.separate ?? [];
+	const meter = providerAccountMeter(
+		"antigravity",
+		u5,
+		account?.id,
+		account?.dir,
+		nowSec,
+	);
 	const check = accountUsageCheck(
 		accountLoginUsage(u5.antigravityLogins, account?.id),
 	);
@@ -599,15 +581,44 @@ function antigravityUsageView({
 		: t("usage.source.defaultLoginNotRead", {
 				provider: usageProviderName("antigravity"),
 			});
-	const fallbackName = t("usage.limit.another");
 	return {
-		pct: highestPct(quotas),
-		tip:
-			quotas.length > 0
-				? separateLimitTipLines(quotas, fallbackName).join("\n")
-				: source,
-		limits: separateLimitRows(quotas, fallbackName),
+		pct: (meter && separateLimitSummary(meter)?.pct) ?? null,
+		room: meter ? groupRoom(meter) : undefined,
+		limits: separateLimitRows(meter?.separate ?? [], t("usage.limit.another")),
 		metrics: [{ label: t("usage.agents.working"), value: String(working) }],
+		notices: [source],
+		offerCollectorInstall: false,
+	};
+}
+
+// ── Grok Build ────────────────────────────────────────────────────────────
+
+/** Grok Build reports one limit, its plan's, and no tokens. */
+function grokUsageView({
+	u5,
+	nowSec,
+	account,
+}: UsageViewInput): ProviderUsageView {
+	const login = accountLoginUsage(u5.grokLogins, account?.id);
+	const general = login && loginGeneralLimits(login, nowSec);
+	const weekly = general?.usedPercentWeekly ?? null;
+	const weeklyReset = fmtReset(general?.weeklyResetsAt, nowSec);
+	const other = login ? loginSeparateMeters(login, nowSec) : [];
+	const check = accountUsageCheck(login);
+	const source =
+		accountCheckSource(check, nowSec) ??
+		t(check?.error ? "usage.status.checkFailed" : "usage.status.noneObserved");
+	return {
+		pct: weekly ?? highestPct(other),
+		limits: [
+			...(general
+				? generalLimitRows("grok", general, nowSec, resetIn(weeklyReset))
+				: []),
+			...separateLimitRows(other, t("usage.limit.another")),
+		],
+		// An agent started by one of its names can run an older program on
+		// another login, so no count of agents is this plan's.
+		metrics: [],
 		notices: [source],
 		offerCollectorInstall: false,
 	};
@@ -653,6 +664,10 @@ const USAGE_SURFACES: Record<UsageRefreshProvider, UsageSurface> = {
 	},
 	antigravity: {
 		view: antigravityUsageView,
+		separateLimitName: () => t("usage.limit.another"),
+	},
+	grok: {
+		view: grokUsageView,
 		separateLimitName: () => t("usage.limit.another"),
 	},
 };

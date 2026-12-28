@@ -71,7 +71,10 @@ function integrationSnapshot(status: "current" | "outdated") {
  * `action.dependency`, which that target does not carry, so each needs its own
  * branch. Nothing else in this repository matches over that union, which makes
  * this file the only place the skills branches can be pinned. */
-function skillsSnapshot(state: "current" | "missing") {
+function skillsSnapshot(
+	state: "current" | "missing" | "outdated",
+	refreshCommand?: string,
+) {
 	return {
 		report: {
 			cliState: "ok",
@@ -82,6 +85,7 @@ function skillsSnapshot(state: "current" | "missing") {
 					ok: state === "current",
 					fixCommand: "dure skills install --global",
 					updateCommand: "dure skills update --all --global",
+					refreshCommand,
 					details: [
 						{
 							provider: "claude" as const,
@@ -239,6 +243,63 @@ describe("agent tooling update source", () => {
 		);
 		expect(probeEnvironment).toHaveBeenCalledOnce();
 		expect(updateNoticeSnapshot().unresolvedCount).toBe(0);
+	});
+
+	const SKILLS_REFRESH = "dure skills refresh --global";
+
+	it("updates outdated skills without a notice", async () => {
+		const runCommand = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+
+		await projectAgentToolingUpdateNotice(
+			skillsSnapshot("outdated", SKILLS_REFRESH),
+			{
+				runCommand,
+				probeEnvironment: async () => skillsSnapshot("current"),
+			} as Parameters<typeof projectAgentToolingUpdateNotice>[1],
+		);
+
+		expect(runCommand.mock.calls).toEqual([[SKILLS_REFRESH]]);
+		expect(updateNoticeSnapshot().unresolvedCount).toBe(0);
+	});
+
+	it("shows the notice for skills when their refresh fails", async () => {
+		const runCommand = vi.fn(async () => ({ code: 1, stdout: "", stderr: "" }));
+
+		await projectAgentToolingUpdateNotice(
+			skillsSnapshot("outdated", SKILLS_REFRESH),
+			{ runCommand } as Parameters<typeof projectAgentToolingUpdateNotice>[1],
+		);
+
+		expect(runCommand).toHaveBeenCalledOnce();
+		expect(updateNoticeSnapshot()).toMatchObject({
+			unresolvedCount: 1,
+			notices: [{ title: { key: "common.agentToolingUpdateRequired" } }],
+		});
+	});
+
+	it("updates skills while the integration still needs an approval", async () => {
+		const waiting = integrationSnapshot("outdated");
+		const both = {
+			...waiting,
+			report: {
+				...waiting.report,
+				dependencies: [
+					...waiting.report.dependencies,
+					...skillsSnapshot("outdated", SKILLS_REFRESH).report.dependencies,
+				],
+			},
+		};
+		const runCommand = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+
+		await projectAgentToolingUpdateNotice(both, {
+			runCommand,
+			probeEnvironment: async () => waiting,
+		} as Parameters<typeof projectAgentToolingUpdateNotice>[1]);
+
+		expect(runCommand.mock.calls).toEqual([[SKILLS_REFRESH]]);
+		expect(
+			resolveText(updateNoticeSnapshot().notices[0]?.description ?? ""),
+		).toContain("Codex");
 	});
 
 	it("refreshes through the verified channel CLI when its executable is known", async () => {

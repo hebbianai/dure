@@ -5,7 +5,8 @@
 use hmux_client::LocalFileIdentity;
 use hmux_client::ProcessDescriptor;
 use std::path::Path;
-use tokio::net::UnixStream;
+
+use crate::local_stream::LocalStream;
 
 /// A process generation. Handover requires a pidfd on Linux, while a
 /// desktop request can use the peer pid and observed start on older kernels.
@@ -36,7 +37,10 @@ impl Exact {
     }
 
     /// A different generation of this pid, for handover tests.
-    #[cfg(feature = "test-support")]
+    #[cfg(all(
+        feature = "test-support",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub fn another_generation(&self) -> Self {
         let mut other = self.clone();
         #[cfg(target_os = "linux")]
@@ -57,7 +61,7 @@ struct NoPidfd;
 /// The process at the other end of `stream`, read through a pidfd of it:
 /// none once it has ended, whichever process has its pid now.
 #[cfg(target_os = "linux")]
-fn pidfd_peer(stream: &UnixStream) -> Result<Option<ProcessDescriptor>, NoPidfd> {
+fn pidfd_peer(stream: &LocalStream) -> Result<Option<ProcessDescriptor>, NoPidfd> {
     use hmux_local_platform::local_peer_identity::{
         PeerIdentityError, pidfd_process_id, socket_peer_pidfd,
     };
@@ -82,7 +86,7 @@ fn pidfd_peer(stream: &UnixStream) -> Result<Option<ProcessDescriptor>, NoPidfd>
 /// The peer of a request, shared by the app and the agent's command.
 /// Only a missing kernel feature allows reading the start by pid. An
 /// unreadable or exited peer on a supporting kernel stays a refusal.
-pub fn request_process(stream: &UnixStream) -> Option<ProcessDescriptor> {
+pub fn request_process(stream: &LocalStream) -> Option<ProcessDescriptor> {
     #[cfg(target_os = "linux")]
     {
         request_identity(stream, pidfd_peer(stream))
@@ -93,13 +97,20 @@ pub fn request_process(stream: &UnixStream) -> Option<ProcessDescriptor> {
 
 #[cfg(target_os = "linux")]
 fn request_identity(
-    stream: &UnixStream,
+    stream: &LocalStream,
     peer: Result<Option<ProcessDescriptor>, NoPidfd>,
 ) -> Option<ProcessDescriptor> {
     peer.unwrap_or_else(|NoPidfd| peer_by_pid(stream))
 }
 
-fn peer_by_pid(stream: &UnixStream) -> Option<ProcessDescriptor> {
+/// Not read on Windows yet, so there no program is taken for the one asked.
+#[cfg(windows)]
+fn peer_by_pid(_stream: &LocalStream) -> Option<ProcessDescriptor> {
+    None
+}
+
+#[cfg(unix)]
+fn peer_by_pid(stream: &LocalStream) -> Option<ProcessDescriptor> {
     use std::os::fd::AsFd as _;
     let pid = hmux_local_platform::local_peer_identity::socket_peer_process(stream.as_fd()).ok()?;
     hmux_client::exact_local_process_generation(pid).ok()
@@ -107,28 +118,35 @@ fn peer_by_pid(stream: &UnixStream) -> Option<ProcessDescriptor> {
 
 /// The listener at the other end of `stream` bound `path` itself: its socket
 /// wasn't moved or linked there from another path.
-pub fn bound_at(stream: &UnixStream, path: &Path) -> bool {
-    stream
+pub fn bound_at(stream: &LocalStream, path: &Path) -> bool {
+    #[cfg(unix)]
+    return stream
         .peer_addr()
-        .is_ok_and(|address| address.as_pathname() == Some(path))
+        .is_ok_and(|address| address.as_pathname() == Some(path));
+    // A pipe has no second name.
+    #[cfg(windows)]
+    {
+        let _ = (stream, path);
+        true
+    }
 }
 
 /// On a kernel that gives no pidfd of a socket's peer, none.
 #[cfg(target_os = "linux")]
-pub fn exact_peer(stream: &UnixStream) -> Option<Exact> {
+pub fn exact_peer(stream: &LocalStream) -> Option<Exact> {
     let process = pidfd_peer(stream);
     process.ok().flatten().map(Exact)
 }
 
 #[cfg(target_os = "macos")]
-pub fn exact_peer(stream: &UnixStream) -> Option<Exact> {
+pub fn exact_peer(stream: &LocalStream) -> Option<Exact> {
     use std::os::fd::AsFd as _;
     let token = hmux_local_platform::local_peer_identity::socket_peer_audit_token;
     token(stream.as_fd()).ok().map(Exact)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn exact_peer(_stream: &UnixStream) -> Option<Exact> {
+pub fn exact_peer(_stream: &LocalStream) -> Option<Exact> {
     None
 }
 
@@ -187,9 +205,9 @@ impl BackendProgram {
         let requirement = match self {
             Self::Release => RELEASE.parse().ok(),
             #[cfg(any(test, feature = "test-support"))]
-            Self::ThisBuild => signature::this_build(),
+            Self::ThisBuild => this_build(),
         };
-        requirement.is_some_and(|requirement| signature::meets(&process.0, &requirement))
+        requirement.is_some_and(|requirement| dure_code_signature::meets(&process.0, &requirement))
     }
 }
 
@@ -208,13 +226,13 @@ impl BackendProgram {
     }
 
     /// Handover always needs the kernel's exact identity.
-    pub fn prove(&self, stream: &UnixStream, socket: &Path) -> Option<Exact> {
+    pub fn prove(&self, stream: &LocalStream, socket: &Path) -> Option<Exact> {
         self.check(stream, socket, exact_peer)
     }
 
-    pub(crate) fn prove_request(&self, stream: &UnixStream, socket: &Path) -> Option<Exact> {
+    pub(crate) fn prove_request(&self, stream: &LocalStream, socket: &Path) -> Option<Exact> {
         #[cfg(target_os = "linux")]
-        let peer = |stream: &UnixStream| request_process(stream).map(Exact);
+        let peer = |stream: &LocalStream| request_process(stream).map(Exact);
         #[cfg(not(target_os = "linux"))]
         let peer = exact_peer;
         self.check(stream, socket, peer)
@@ -223,9 +241,9 @@ impl BackendProgram {
     /// Check the same generation on both sides of the program check.
     fn check(
         &self,
-        stream: &UnixStream,
+        stream: &LocalStream,
         socket: &Path,
-        peer: fn(&UnixStream) -> Option<Exact>,
+        peer: fn(&LocalStream) -> Option<Exact>,
     ) -> Option<Exact> {
         if !bound_at(stream, socket) {
             return None;
@@ -239,48 +257,29 @@ impl BackendProgram {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod signature {
+/// This build's own designated requirement.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+fn this_build() -> Option<security_framework::os::macos::code_signing::SecRequirement> {
     use core_foundation::base::TCFType as _;
-    use core_foundation::data::CFData;
-    use security_framework::os::macos::code_signing::{
-        Flags, GuestAttributes, SecCode, SecRequirement,
-    };
-
-    /// Whether the process `token` names, and no later one with its pid,
-    /// is signed as `requirement` asks.
-    pub(super) fn meets(token: &[u32; 8], requirement: &SecRequirement) -> bool {
-        let bytes: Vec<u8> = token.iter().flat_map(|word| word.to_ne_bytes()).collect();
-        let token = CFData::from_buffer(&bytes);
-        let mut attributes = GuestAttributes::new();
-        attributes.set_audit_token(token.as_concrete_TypeRef());
-        SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
-            .and_then(|code| code.check_validity(Flags::NONE, requirement))
-            .is_ok()
+    use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn SecCodeCopyDesignatedRequirement(
+            code: *const c_void,
+            flags: u32,
+            requirement: *mut *const c_void,
+        ) -> i32;
     }
-
-    /// This build's own designated requirement.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn this_build() -> Option<SecRequirement> {
-        use std::ffi::c_void;
-        unsafe extern "C" {
-            fn SecCodeCopyDesignatedRequirement(
-                code: *const c_void,
-                flags: u32,
-                requirement: *mut *const c_void,
-            ) -> i32;
-        }
-        let code = SecCode::for_self(Flags::NONE).ok()?;
-        let mut requirement = std::ptr::null();
-        // SAFETY: code is a live SecCode, and requirement is writable storage
-        // for the one reference the call creates.
-        let status =
-            unsafe { SecCodeCopyDesignatedRequirement(code.as_CFTypeRef(), 0, &mut requirement) };
-        (status == 0 && !requirement.is_null()).then(|| {
-            // SAFETY: the call created this reference, and nothing else owns it.
-            unsafe { SecRequirement::wrap_under_create_rule(requirement.cast_mut().cast()) }
-        })
-    }
+    let code = SecCode::for_self(Flags::NONE).ok()?;
+    let mut requirement = std::ptr::null();
+    // SAFETY: code is a live SecCode, and requirement is writable storage
+    // for the one reference the call creates.
+    let status =
+        unsafe { SecCodeCopyDesignatedRequirement(code.as_CFTypeRef(), 0, &mut requirement) };
+    (status == 0 && !requirement.is_null()).then(|| {
+        // SAFETY: the call created this reference, and nothing else owns it.
+        unsafe { SecRequirement::wrap_under_create_rule(requirement.cast_mut().cast()) }
+    })
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -289,9 +288,9 @@ async fn only_an_unsupported_pidfd_allows_the_request_to_use_pid_and_start() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("backend.sock");
     let _listener = tokio::net::UnixListener::bind(&path).unwrap();
-    let stream = UnixStream::connect(&path).await.unwrap();
+    let stream = LocalStream::connect(&path).await.unwrap();
     let program = BackendProgram::this_build().unwrap();
-    let older_kernel = |stream: &UnixStream| request_identity(stream, Err(NoPidfd)).map(Exact);
+    let older_kernel = |stream: &LocalStream| request_identity(stream, Err(NoPidfd)).map(Exact);
     let process = program.check(&stream, &path, older_kernel).unwrap();
     assert_eq!(process.process_id(), std::process::id());
     assert_eq!(request_identity(&stream, Ok(None)), None);

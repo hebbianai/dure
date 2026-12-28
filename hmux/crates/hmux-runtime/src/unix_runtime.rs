@@ -2,13 +2,11 @@
 // target selection.
 
 mod agent_state_report;
-mod brief_resubmit;
 mod broker;
 mod connection_accept;
 mod connection_end;
 mod connection_shutdown;
 mod discovery_root_lifetime;
-mod held_fresh_prompt;
 mod host;
 mod host_resource_budget;
 mod idle_retirement;
@@ -131,6 +129,7 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND,
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND,
     MANAGED_REHOST_BROKER_SUBCOMMAND, MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
     ManagedAttachBrokerResponse, ManagedCreateBrokerResponse,
@@ -314,6 +313,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     hmux_host::local_protocol::AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+    hmux_host::local_protocol::AGENT_STATE_REPORT_COMPACTION_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
     "screen_snapshot",
     "live_output",
@@ -325,6 +325,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     EXECUTION_LOCATION_PROJECTION_CAPABILITY,
     AGENT_IDENTITY_PROJECTION_CAPABILITY,
     AGENT_RUNTIME_STATE_CAPABILITY,
+    hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
     SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
     AGENT_STATE_REPORT_CAPABILITY,
     AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
@@ -347,11 +348,14 @@ fn advertised_base_capabilities() -> Vec<String> {
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY.to_string());
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string());
+    capabilities
+        .push(hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY.to_string());
     capabilities.push(
         hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY.to_string(),
     );
     capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
+    capabilities.extend(question_wait::HOST_CAPABILITIES.map(str::to_string));
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY.to_string());
     capabilities
@@ -519,7 +523,7 @@ fn run() -> Result<()> {
             )
         }
         _ => Err(format!(
-            "usage: hmux-runtime --no-autostart <{STANDALONE_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2}|{MANAGED_ATTACH_BROKER_SUBCOMMAND}|{MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND}|{MANAGED_STOP_BROKER_SUBCOMMAND}|{MANAGED_REHOST_BROKER_SUBCOMMAND}|{MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}|{BUILD_INFO_SUBCOMMAND}>"
+            "usage: hmux-runtime --no-autostart <{STANDALONE_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2}|{MANAGED_ATTACH_BROKER_SUBCOMMAND}|{MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND}|{MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND}|{MANAGED_STOP_BROKER_SUBCOMMAND}|{MANAGED_REHOST_BROKER_SUBCOMMAND}|{MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}|{BUILD_INFO_SUBCOMMAND}>"
         )
         .into()),
     }
@@ -739,6 +743,7 @@ fn launch_managed_with_handoff_and_lineage(
         presentation_handoff,
         conversation_identity: request.conversation_identity().cloned(),
         first_run_prompts: request.first_run_prompts().to_vec(),
+        unattended: request.unattended(),
         private_input: request.private_input().cloned(),
     };
     // Run the injectable/fallible pre-spawn check while the durable state is
@@ -2393,7 +2398,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     apply_provider_state_environment(&mut command, &packet.provider_state_environment);
     let declined_prompts = provider_start::declined(
         &packet.provider_id,
-        packet.conversation_identity.is_some() || packet.presentation_source.is_some(),
+        packet.unattended
+            || packet.conversation_identity.is_some()
+            || packet.presentation_source.is_some(),
         &packet.provider_state_environment,
     );
     for (key, value) in &declined_prompts {
@@ -2571,12 +2578,18 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
     {
         session_host.observe_direct_agent_launch(&fence)?;
+    } else if packet.session_class == SessionClass::Managed
+        && let Some(provider) =
+            direct_launch::managed_shell_agent(&packet.provider_id, &provider_identity_program)
+    {
+        session_host.observe_managed_shell_launch(&fence, provider)?;
     }
     session_host.read_program_status_with(
         &fence,
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: false,
         },
     )?;
     if let Some(start) = provider_start::expected(
@@ -4420,7 +4433,7 @@ fn retryable_idle_retirement_reason(reason: SessionRetirementReceiptReason) -> b
 struct ClientRegistration {
     state: Arc<ServerState>,
     client_id: u64,
-    session_retirement_admin: bool,
+    counts_as_attachment: bool,
     owns_control: bool,
     active: bool,
 }
@@ -4429,13 +4442,13 @@ impl ClientRegistration {
     fn new(
         state: Arc<ServerState>,
         client_id: u64,
-        session_retirement_admin: bool,
+        counts_as_attachment: bool,
         owns_control: bool,
     ) -> Self {
         Self {
             state,
             client_id,
-            session_retirement_admin,
+            counts_as_attachment,
             owns_control,
             active: true,
         }
@@ -4444,7 +4457,7 @@ impl ClientRegistration {
     fn cleanup(&mut self) -> Result<()> {
         {
             let _attach = lock_attach_gate(&self.state.attach_gate);
-            if !self.session_retirement_admin {
+            if self.counts_as_attachment {
                 self.state.remove_attachment_locked(self.client_id)?;
             }
             self.state.subscribers.remove(self.client_id)?;
@@ -4464,7 +4477,7 @@ impl Drop for ClientRegistration {
             return;
         }
         let _attach = lock_attach_gate(&self.state.attach_gate);
-        if !self.session_retirement_admin {
+        if self.counts_as_attachment {
             if let Ok(mut attachments) = self.state.attachments.lock() {
                 attachments.remove(&self.client_id);
             }
@@ -4569,7 +4582,7 @@ fn serve_client(
         .read_frame(&codec)?
         .ok_or("Hmux client closed before hello")?
         .into_valid()?;
-    let FrameBody::Hello(hello) = hello_frame.body else {
+    let FrameBody::Hello(mut hello) = hello_frame.body else {
         return Err("first Hmux frame must be hello".into());
     };
     let attach_mode = match hello.requested_mode {
@@ -4609,6 +4622,7 @@ fn serve_client(
             RetryPosture::Never,
         );
     };
+    hello.restrict_runtime_state_capabilities();
     if let Err(rejection) = permit.promote(connection_class(
         &state,
         &hello.requested_mode,
@@ -4623,6 +4637,37 @@ fn serve_client(
             HOST_OVERLOAD_WRITE_TIMEOUT,
         );
         return Ok(ConnectionEnd::Rejected(rejection));
+    }
+    if !hello.valid_runtime_state_request() {
+        return refuse(
+            &codec,
+            &writer,
+            ErrorCode::AuthorizationDenied,
+            "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
+            RetryPosture::Never,
+        );
+    }
+    // A waiting hook attaches to nothing, so nothing below applies to it.
+    if question_wait::is_requested(&state.common, &hello) {
+        let proof = hello.authorization_proof_reference.as_deref();
+        let authorized = match state.common.session_class {
+            SessionClass::Managed => state.authorize_managed_connection(proof, true, token)?,
+            SessionClass::Standalone => proof.is_none(),
+        };
+        if !authorized {
+            return refuse(
+                &codec,
+                &writer,
+                ErrorCode::AuthorizationDenied,
+                "Hmux question wait authorization was denied",
+                RetryPosture::Never,
+            );
+        }
+        let read = question_wait::serve(&*state, &state.common, selected_version, transport);
+        return Ok(ConnectionEnd::Detached {
+            attach_mode: "question_wait",
+            read,
+        });
     }
     let attach_gate = lock_attach_gate(&state.attach_gate);
     if state.termination_requested.load(Ordering::Acquire)
@@ -4645,88 +4690,56 @@ fn serve_client(
             RetryPosture::Never,
         );
     }
+    let requests =
+        |capability: &str| hello.requested_capabilities.iter().any(|value| value == capability);
     // Shared terminal input must be advertised by this Host before a client can
     // request it, mirroring managed_provider_stop and agent_state_report below.
     // Granting it on client request alone means a capability the Host chose to
     // withhold cannot actually be withheld -- the gate a relay posture needs.
     let shared = hello.requested_mode == AttachMode::Observer
         && state.common.lists_capability(SHARED_TERMINAL_INPUT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == SHARED_TERMINAL_INPUT_CAPABILITY);
+        && requests(SHARED_TERMINAL_INPUT_CAPABILITY);
     let managed_provider_stop = hello.requested_mode == AttachMode::Observer
         && state.common.session_class == SessionClass::Managed
         && state.common.lists_capability(MANAGED_PROVIDER_STOP_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == MANAGED_PROVIDER_STOP_CAPABILITY);
+        && requests(MANAGED_PROVIDER_STOP_CAPABILITY);
     let managed_provider_quiescent_stop = managed_provider_stop
         && state.common.lists_capability(MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY);
+        && requests(MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY);
     let managed_provider_conversation_fenced_stop = managed_provider_stop
         && state.common.lists_capability(MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY)
-        && hello.requested_capabilities.iter().any(|value| {
-            value == MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY
-        });
+        && requests(MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY);
     let agent_state_report = hello.requested_mode == AttachMode::Observer
         && state.common.lists_capability(AGENT_STATE_REPORT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_CAPABILITY);
+        && requests(AGENT_STATE_REPORT_CAPABILITY);
     let agent_state_report_observation_fence = agent_state_report
         && state.common.lists_capability(AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY);
+        && requests(AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY);
     let agent_state_report_completion_id = agent_state_report
         && state.common.lists_capability(AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY);
+        && requests(AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY);
     let agent_state_report_causality = agent_state_report
         && state
             .common
             .lists_capability(hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY)
-        && hello.requested_capabilities.iter().any(|value| {
-            value == hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
-        });
+        && requests(hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY);
     let provider_conversation_identity_only_report = agent_state_report
         && state.common.lists_capability(PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY);
+        && requests(PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY);
     let provider_conversation_continuation = agent_state_report
         && state.common.lists_capability(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
+        && requests(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
     let managed_authorization_grant_requested = state
         .common
         .lists_capability(MANAGED_AUTHORIZATION_GRANT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == MANAGED_AUTHORIZATION_GRANT_CAPABILITY);
+        && requests(MANAGED_AUTHORIZATION_GRANT_CAPABILITY);
     let managed_authorization_grant = hello.requested_mode == AttachMode::Observer
         && state.common.session_class == SessionClass::Managed
         && managed_authorization_grant_requested;
     let unpresented_creation_abandon_requested = hello.requested_mode == AttachMode::Controller
         && state.common.session_class == SessionClass::Standalone
         && state.common.lists_capability(UNPRESENTED_CREATION_ABANDON_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == UNPRESENTED_CREATION_ABANDON_CAPABILITY);
+        && requests(UNPRESENTED_CREATION_ABANDON_CAPABILITY);
     // Standalone reporters already proved same-user peer identity plus the
     // opaque manifest token, mirroring standalone termination authority.
     // Managed Hosts serve an orchestration boundary, so state reports follow
@@ -4855,6 +4868,9 @@ fn serve_client(
             capability != hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY
         });
     }
+    let runtime_state_only = selected_capabilities.iter().any(|capability| {
+        capability == hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY
+    });
     let agent_runtime_state = selected_capabilities
         .iter()
         .any(|capability| capability == AGENT_RUNTIME_STATE_CAPABILITY);
@@ -4904,7 +4920,7 @@ fn serve_client(
     let draft_guarded_input =
         hmux_runtime_contract::DraftGuardedInput::selected(&selected_capabilities);
     let attention_response_input =
-        hmux_runtime_contract::terminal_attention_response_input_permitted(&selected_capabilities);
+        hmux_runtime_contract::AttentionResponseInput::selected(&selected_capabilities);
     let draft_resolution_input =
         hmux_runtime_contract::terminal_draft_resolution_input_permitted(&selected_capabilities);
     let terminal_base_protocol_minor =
@@ -4978,12 +4994,25 @@ fn serve_client(
     let queue = Arc::new(BoundedQueue::with_host_budget(
         SUBSCRIBER_QUEUE_MAX_RECORDS,
         SUBSCRIBER_QUEUE_MAX_ACCOUNTED_BYTES,
-        SUBSCRIBER_QUEUE_MAX_AGE,
+        // A waiting state remains valid until replaced, even behind an old
+        // identity. Record, byte and Host-wide limits still apply.
+        if runtime_state_only {
+            Duration::MAX
+        } else {
+            SUBSCRIBER_QUEUE_MAX_AGE
+        },
         Arc::clone(&state.resources),
     ));
     let receiver = queue.receiver();
     let backpressure = Arc::new(AtomicBool::new(false));
-    let delivery = if terminal_viewport_projection {
+    let delivery = if runtime_state_only {
+        SubscriberDelivery::new_runtime_state_only(
+            queue,
+            Arc::clone(&backpressure),
+            state.diagnostics.clone(),
+            snapshot_projection,
+        )
+    } else if terminal_viewport_projection {
         SubscriberDelivery::new_viewport(
             queue,
             Arc::clone(&backpressure),
@@ -5000,10 +5029,12 @@ fn serve_client(
             snapshot_projection,
         )
     };
+    let discrete_projections = terminal_viewport_projection || runtime_state_only;
+    let counts_as_attachment = !session_retirement_admin && !runtime_state_only;
     let mut viewport_worker = None;
     let (ack, reply, exit) = {
         let mut host = lock(&state.host)?;
-        let reply = if terminal_viewport_projection {
+        let reply = if discrete_projections {
             None
         } else {
             Some(attach_reply(
@@ -5015,16 +5046,16 @@ fn serve_client(
             )?)
         };
         let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
-        let initial_agent_identity = (terminal_viewport_projection && agent_identity)
+        let initial_agent_identity = (discrete_projections && agent_identity)
             .then(|| inspection.agent_identity.cloned())
             .flatten();
-        let initial_working_directory = (terminal_viewport_projection && working_directory_frame)
+        let initial_working_directory = (discrete_projections && working_directory_frame)
             .then(|| inspection.working_directory.cloned())
             .flatten();
-        let initial_agent_runtime_state = (terminal_viewport_projection && agent_runtime_state)
+        let initial_agent_runtime_state = (discrete_projections && agent_runtime_state)
             .then(|| inspection.agent_runtime_state.cloned())
             .flatten();
-        let initial_provider_conversation_identity = (terminal_viewport_projection
+        let initial_provider_conversation_identity = (discrete_projections
             && provider_conversation_identity)
             .then(|| inspection.provider_conversation_identity.cloned())
             .flatten();
@@ -5075,7 +5106,14 @@ fn serve_client(
                 }
             }
         };
-        if !session_retirement_admin {
+        // A completed epoch's exit must follow its queued semantic seed.
+        if runtime_state_only
+            && let Some(exit) = &exit
+            && !delivery.deliver(&mut PreparedFrame::new(FrameBody::Exit(exit.clone())))
+        {
+            return Err("Hmux runtime state exit queue is unavailable".into());
+        }
+        if counts_as_attachment {
             if let Err(error) = state.register_attachment_locked(client_id) {
                 drop(host);
                 drop(publish_order);
@@ -5087,7 +5125,7 @@ fn serve_client(
             .subscribers
             .insert(client_id, Arc::clone(&delivery), Some(permit))
         {
-            if !session_retirement_admin {
+            if counts_as_attachment {
                 let _ = state.remove_attachment_locked(client_id);
             }
             drop(host);
@@ -5124,7 +5162,10 @@ fn serve_client(
         };
         drop(host);
         drop(publish_order);
-        if let Some(viewport) = viewport_projection {
+        if let Some(mut viewport) = viewport_projection {
+            if hmux_runtime_contract::terminal_exit_tail_permitted(&ack.selected_capabilities) {
+                viewport.projection.request_exit_tail();
+            }
             match state.register_seeded_terminal_view_projection(
                 client_id,
                 viewport.projection,
@@ -5140,7 +5181,7 @@ fn serve_client(
                 Ok(worker) => viewport_worker = Some(worker),
                 Err(error) => {
                     let _ = state.subscribers.remove(client_id);
-                    if !session_retirement_admin {
+                    if counts_as_attachment {
                         let _ = state.remove_attachment_locked(client_id);
                     }
                     state.remove_terminal_surface(client_id);
@@ -5157,7 +5198,7 @@ fn serve_client(
     let mut registration = ClientRegistration::new(
         Arc::clone(&state),
         client_id,
-        session_retirement_admin,
+        counts_as_attachment,
         owns_control,
     );
     let current_output_seq = ack.current_output_seq;
@@ -5205,7 +5246,7 @@ fn serve_client(
             }
         }
     }
-    if let Some(exit) = exit {
+    if let Some(exit) = exit.filter(|_| !runtime_state_only) {
         send_body(&codec, &writer, frame_id, FrameBody::Exit(exit))?;
         frame_id += 1;
     }
@@ -5324,7 +5365,7 @@ struct ClientPermissions {
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
-    attention_response_input: bool,
+    attention_response_input: hmux_runtime_contract::AttentionResponseInput,
     draft_resolution_input: bool,
     terminal_viewport_wheel: bool,
     terminal_history_find: bool,
@@ -5691,7 +5732,7 @@ fn client_read_loop(
                 }
                 application.response
             }
-            FrameBody::ScreenSnapshotRequest(request) => {
+            FrameBody::ScreenSnapshotRequest(request) if !delivery.runtime_state_only() => {
                 if request.expected_fence != state.fence {
                     FrameBody::Error(ErrorFrame {
                         origin_code: None,
@@ -5871,8 +5912,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             cpu_reading = Some((observation.load.cpu_percent, observation.current_until));
         }
         let inspection_failed = inspecting && identity.is_none();
-        // A brief's Enter the program never read, claimed on this tick.
-        let resubmit_brief: bool;
+        // The Host's own Enter for a sender, claimed on this tick.
+        let resubmit_due: bool;
         let changed = {
             let Ok(mut host) = state.host.lock() else {
                 return;
@@ -5885,8 +5926,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 .expire_agent_runtime_state(&state.fence, Instant::now())
                 .ok()
                 .flatten();
-            resubmit_brief = host
-                .claim_brief_resubmit(&state.fence, Instant::now())
+            resubmit_due = host
+                .claim_resubmit(&state.fence, Instant::now())
                 .unwrap_or(false);
             let mut metadata_changed = false;
             let mut agent_changed = false;
@@ -5974,8 +6015,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             }
             changed
         };
-        if resubmit_brief {
-            brief_resubmit::start_writer(&state);
+        if resubmit_due {
+            resubmit::start_writer(&state);
         }
         if inspecting {
             let now = Instant::now();
@@ -6608,6 +6649,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6618,6 +6660,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
 
@@ -6663,6 +6706,7 @@ mod tests {
                 activity: AgentRuntimeActivity::Working,
                 attention: AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
+                compacting_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 0,
@@ -6673,6 +6717,7 @@ mod tests {
                 turn_failure: None,
                 startup_gate: None,
                 input_reason: None,
+                fresh_prompt: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 hmux_host::local_protocol::ProviderConversationIdentityProjection {

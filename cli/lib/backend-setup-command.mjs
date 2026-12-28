@@ -14,6 +14,7 @@ import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
+import { resolveAppSshHostId } from "./ssh-host-selection.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
 // running on a registered app SSH host; `backend install` installs this CLI's
@@ -27,6 +28,7 @@ import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
 export { runBackendEndPreviousCommand, runBackendPreviousCommand } from "./backend-previous.mjs";
+export { runBackendLeaveHereCommand } from "./backend-leave-here.mjs";
 export { runBackendRemoveHereCommand } from "./backend-remove-here.mjs";
 
 const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
@@ -62,6 +64,15 @@ const PROGRESS = Object.freeze({
     "Setting its start at boot, removing releases nothing uses there and checking what else it needs…",
 });
 
+/** The same for the steps of `dure backend remove`. */
+const REMOVE_PROGRESS = Object.freeze({
+  settings: "Taking Dure's entries out of Claude's and Codex's settings there…",
+  service: "Taking away its start with the server…",
+  phones: "Telling its phones…",
+  backend: "Stopping the backend…",
+  files: "Deleting Dure's files there…",
+});
+
 /** Run `perform` and print its report, or its error report and exit 2. */
 async function reportOutcome(opts, perform, { format, errorReport }) {
   try {
@@ -84,12 +95,10 @@ async function reportOutcome(opts, perform, { format, errorReport }) {
  * JSON line per stage, so stdout keeps the single report. A reader that went
  * away (the app that started the update quit) does not stop the install
  * halfway, past its rollback: the failed write is dropped. */
-const progressFor = (opts) => {
+const progressFor = (opts, inJson = backendSetupProgress, inWords = backendSetupProgressText) => {
   process.stderr.on("error", () => {});
   return (event) => {
-    process.stderr.write(
-      `${opts.json ? JSON.stringify(backendSetupProgress(event)) : backendSetupProgressText(event)}\n`,
-    );
+    process.stderr.write(`${opts.json ? JSON.stringify(inJson(event)) : inWords(event)}\n`);
   };
 };
 
@@ -132,23 +141,30 @@ async function runHostCommand(
   if (!request || opts.backendSpecified || opts.check) context.fail(help);
   await reportOutcome(
     opts,
-    () =>
-      perform(request, {
-        ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
-        loadCatalog: readsOnly
-          ? () => loadBackendProfilesIfAny()
-          : () =>
-              loadBackendProfilesWithDefault({
-                bootstrapMissing: true,
-                cliScriptPath: context.cliScriptPath,
-              }),
-        lookupHost: (hostId) =>
-          lookupAppSshHost(hostId, { descriptor: context.loadServer() }),
-        pinHostKeys: (request) =>
-          pinAppSshHostKeys(request, { descriptor: context.loadServer() }),
-        packageVersion: context.packageVersion,
-        onProgress: progressFor(opts),
-      }),
+    () => {
+      const hostId = resolveAppSshHostId(request.hostId, {
+        registry: context.loadRegistry?.(),
+      });
+      return perform(
+        { ...request, hostId },
+        {
+          ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
+          loadCatalog: readsOnly
+            ? () => loadBackendProfilesIfAny()
+            : () =>
+                loadBackendProfilesWithDefault({
+                  bootstrapMissing: true,
+                  cliScriptPath: context.cliScriptPath,
+                }),
+          lookupHost: (id) =>
+            lookupAppSshHost(id, { descriptor: context.loadServer() }),
+          pinHostKeys: (pinRequest) =>
+            pinAppSshHostKeys(pinRequest, { descriptor: context.loadServer() }),
+          packageVersion: context.packageVersion,
+          onProgress: progressFor(opts),
+        },
+      );
+    },
     { format, errorReport },
   );
 }
@@ -273,6 +289,12 @@ export async function runBackendRepinCommand(opts, context) {
   });
 }
 
+const removalProgress = (opts) => progressFor(
+  opts,
+  (stage) => ({ schemaVersion: 1, kind: "dure.backend.remove.progress", stage }),
+  (stage) => REMOVE_PROGRESS[stage],
+);
+
 /** `dure backend remove <ID>`: what removing the backend on the host profile
  * `<ID>` reaches would stop, remove and leave, with the token that carries it
  * out. It changes nothing; `--plan <token>` does. */
@@ -289,7 +311,7 @@ export async function runBackendRemoveCommand(opts, context) {
   await reportOutcome(
     opts,
     async () => {
-      if (carriesOut) return removeBackend({ profileId, token });
+      if (carriesOut) return removeBackend({ profileId, token }, { onStep: removalProgress(opts) });
       const plan = await planBackendRemoval({ profileId });
       return { ...plan, token: removalToken(plan) };
     },

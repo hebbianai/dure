@@ -260,6 +260,20 @@ pub(crate) async fn advance_on(
         update_selection(connection, &current.intent.source, &target).await?;
         crate::agent_runtime_dispatch::rebind_committed_transition_on(connection, &next).await?;
         crate::agent_runtime_at_rest::settle_committed_on(connection, &next).await?;
+        crate::agent_queue::context::runtime_replaced_on(
+            connection,
+            &target.agent_id,
+            Some(&next.intent.idempotency_key),
+            &next.intent.source_authority,
+            next.intent.provider_conversation_ref.as_option(),
+            match authority {
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                    Some(&authority.binding.session_id)
+                }
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+            },
+        )
+        .await?;
     }
     if next.state == AgentRuntimeTransitionStateV1::SourceRetained {
         // The selection stays, so no `update_selection` settles the input the
@@ -608,8 +622,8 @@ async fn insert_selection(
 }
 
 /// Replaces the Agent's selection with `target` and settles what the change
-/// leaves behind in the Agent's conversation queue. Every commit of a new
-/// runtime selection goes through here.
+/// leaves behind in the Agent's conversation queue and active goal. Every
+/// commit of a new runtime selection goes through here.
 pub(crate) async fn update_selection(
     connection: &mut SqliteConnection,
     source: &AgentRuntimeSelectionV1,
@@ -657,7 +671,9 @@ pub(crate) async fn update_selection(
     if target.provider_id != source.provider_id {
         move_agent_provider_on(connection, source, target).await?;
     }
-    crate::agent_queue::settle_for_selection_on(connection, target, target.updated_at_ms).await
+    crate::agent_queue::settle_for_selection_on(connection, target, target.updated_at_ms).await?;
+    crate::agent_goals::settle_for_selection_on(connection, target, target.updated_at_ms).await?;
+    Ok(())
 }
 
 /// The durable Agent goes on with the provider its new selection runs

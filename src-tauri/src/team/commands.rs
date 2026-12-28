@@ -1338,10 +1338,8 @@ fn only_here(query: &Query, organization: &OrgId) -> bool {
     }
 }
 
-/// Whether a window may read `query` for its person: the conversations, a
-/// conversation's or a thread's messages, or both together, who is in a
-/// conversation, and what the person may do. A search mixes conversations,
-/// and stays unread until its messages can be checked each in its own.
+/// Reads for the person's team window. Personal DM lookups stay on the
+/// personal link. Search awaits per-conversation message checks.
 fn person_reads(query: &Query) -> bool {
     let known = |range: &Range| !matches!(range, Range::Unknown);
     match query {
@@ -1358,6 +1356,7 @@ fn person_reads(query: &Query) -> bool {
         | Query::Watch { .. }
         | Query::Audit { .. }
         | Query::Recent { .. }
+        | Query::DirectWith { .. }
         | Query::Decisions { .. }
         | Query::Unsupported => false,
     }

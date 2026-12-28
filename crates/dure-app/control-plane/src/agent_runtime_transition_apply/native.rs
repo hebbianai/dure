@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
-    clock_at_least, inspect_native_source, is_fresh_restart, is_source_stop_identity,
+    clock_at_least, inspect_native_source, is_fresh_restart, is_source_stop_identity, left_work,
     quiescent_stop_identity, runtime_workspace, stop_identity, store_error,
     validate_source_observation,
 };
@@ -113,6 +113,8 @@ pub(super) async fn stop_source(
             SourceObservation::Inspected(inspection) => {
                 admit_stop(transition, &inspection)?;
                 if !inspection.is_exited_exact() {
+                    let provider = inspection.live_provider_process();
+                    left_work::note(state, operation_id, provider).await;
                     stop_exact(
                         state,
                         authority,
@@ -130,12 +132,16 @@ pub(super) async fn stop_source(
                     .await?;
             }
         }
-        return finish_source_stop(state, transition, authority).await;
+        let stopped = finish_source_stop(state, transition, authority).await?;
+        // Only now that the old session has ended. This stop waits for no
+        // rest, so the time it takes is taken from none.
+        left_work::stop_agreed(state, operation_id).await;
+        return Ok(stopped);
     }
 
     // The exact inspection has its own query timeout. This budget governs only
     // stop reconciliation after the first authoritative quiescence fence.
-    let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
+    let mut tried = left_work::TriedStop::until(Instant::now() + STOP_RECONCILE_TIMEOUT);
     let mut held_until = None;
     loop {
         let inspection = match observed {
@@ -170,6 +176,10 @@ pub(super) async fn stop_source(
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
         );
+        let provider = inspection.live_provider_process();
+        tried
+            .note(&quiescence, left_work::note(state, operation_id, provider))
+            .await;
         match stop_exact(
             state,
             authority,
@@ -181,7 +191,7 @@ pub(super) async fn stop_source(
         .await
         {
             Ok(_) => break,
-            Err(ExactStopFailure::Refused(cause)) if Instant::now() < deadline => {
+            Err(ExactStopFailure::Refused(cause)) if Instant::now() < tried.deadline => {
                 let refreshed = observe_source(state, &transition.intent.source, authority).await?;
                 keep_ended_source(state, transition, authority, &refreshed).await?;
                 let refreshed = match refreshed {
@@ -284,20 +294,66 @@ pub(super) async fn limit_read_goes_over(
     if *policy != dure_app::AgentRuntimeSourceStopPolicyV1::Preserve || !starts_now {
         return None;
     }
-    let now = clock_at_least(0).ok()?;
-    let reading = state
-        .credential_profiles
-        .observe_profile_login(&source.provider_id, &source.execution_profile, now)
-        .await?;
-    reading_keeps_waiting(state, &reading, source, conversation, now)
+    login_reading_keeps_waiting(state, source, conversation)
         .await
         .then_some(dure_app::AgentTurnFailureReasonV1::UsageLimit)
 }
 
+/// Whether the source login's reading now says a window that keeps the
+/// conversation's model waiting is used up ([`reading_keeps_waiting`]): the
+/// check that admits a switch from a source that has not settled, which
+/// recovery asks too before it starts one there.
+pub(crate) async fn login_reading_keeps_waiting(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+) -> bool {
+    let Ok(now) = clock_at_least(0) else {
+        return false;
+    };
+    let Some(reading) = state
+        .credential_profiles
+        .observe_profile_login(&source.provider_id, &source.execution_profile, now)
+        .await
+    else {
+        return false;
+    };
+    reading_keeps_waiting(state, &reading, source, conversation, now).await
+}
+
+/// The window of `reading` that keeps the model the conversation runs
+/// waiting at `now`: the one over every model, or the model's own
+/// (`session_settings::running_model`), choosing the longest reset when both
+/// are used up. Recovery asks it too, so it moves or reports an agent only
+/// where its switch goes.
+pub(crate) async fn waiting_limit(
+    state: &ServiceState,
+    reading: &crate::provider_login_observation::ProviderLoginObservationV1,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+    now: i64,
+) -> Option<crate::provider_login_observation::LaunchLimit> {
+    let general = reading.launch_limit(None, now);
+    // Only a full model-specific window needs the model's records.
+    if general.is_some()
+        && !reading
+            .usage
+            .model_weekly
+            .iter()
+            .any(|limited| limited.window.used_percent >= 100.0)
+    {
+        return general;
+    }
+    if let Some(model) = super::session_settings::running_model(state, source, conversation).await
+        && let Some(limit) = reading.launch_limit(Some(&model), now)
+    {
+        return Some(limit);
+    }
+    general
+}
+
 /// Whether `reading` of the source's login says a window that keeps the
-/// model the conversation runs waiting is used up at `now`: the one over
-/// every model, or the model's own (`session_settings::running_model`).
-/// Recovery asks it too, so it moves an agent only where its switch goes.
+/// model the conversation runs waiting is used up at `now`.
 pub(crate) async fn reading_keeps_waiting(
     state: &ServiceState,
     reading: &crate::provider_login_observation::ProviderLoginObservationV1,
@@ -305,15 +361,9 @@ pub(crate) async fn reading_keeps_waiting(
     conversation: Option<&str>,
     now: i64,
 ) -> bool {
-    // Only a window that is not over every model needs the model's records.
-    if reading.launch_limit(None, now).is_some() {
-        return true;
-    }
-    let Some(model) = super::session_settings::running_model(state, source, conversation).await
-    else {
-        return false;
-    };
-    reading.launch_limit(Some(&model), now).is_some()
+    waiting_limit(state, reading, source, conversation, now)
+        .await
+        .is_some()
 }
 
 /// Whether the stop of a change that continues a turn its admission let go
@@ -322,7 +372,12 @@ pub(crate) async fn stop_reads_limit(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> bool {
-    transition.intent.continues_turn_stopped_by.is_some()
+    transition
+        .intent
+        .continues_turn_stopped_by
+        .is_some_and(|reason| {
+            reason.account_recovery_cause() == Some(dure_app::AccountRecoveryCauseV1::Limit)
+        })
         && limit_read_goes_over(
             state,
             &transition.intent.source_stop_policy,
@@ -473,7 +528,10 @@ async fn observe_source(
 ) -> Result<SourceObservation, SourceStopFailure> {
     match inspect_native_source(state, selection, authority).await {
         Ok(inspection) => Ok(SourceObservation::Inspected(Box::new(inspection))),
-        Err(HmuxSessionInspectionFailure::DescriptorUnavailable) => {
+        Err(
+            HmuxSessionInspectionFailure::DescriptorUnavailable
+            | HmuxSessionInspectionFailure::DescriptorUnprobed,
+        ) => {
             ensure_exited_source_not_replaced(state, authority).await?;
             Ok(SourceObservation::Unreachable)
         }
@@ -1230,7 +1288,8 @@ async fn target_launch(
     )
     .await;
     let permission_mode = transition.intent.effective_permission_mode();
-    let account_moved = match transition.intent.provider_conversation_ref.as_option() {
+    let target_conversation = transition.intent.target_conversation_plan();
+    let account_moved = match target_conversation.as_option() {
         Some(conversation) => {
             transition.intent.moves_account()
                 || state
@@ -1253,7 +1312,7 @@ async fn target_launch(
         permission_mode: &permission_mode,
         model: launch.model.as_ref(),
         effort: launch.effort.as_ref(),
-        provider_conversation_ref: transition.intent.provider_conversation_ref.as_option(),
+        provider_conversation_ref: target_conversation.as_option(),
         conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
         account_moved,
         launch_features: provider_defaults.launch_features(&source.provider_id),
@@ -1316,7 +1375,7 @@ async fn target_launch(
         provider_id: source.provider_id.clone(),
         provider_conversation_ref: transition
             .intent
-            .provider_conversation_ref
+            .target_conversation_plan()
             .as_option()
             .map(str::to_owned),
         permission_mode,
@@ -1331,6 +1390,8 @@ async fn target_launch(
         working_directory,
         prelaunch_command: None,
         first_run_prompts: provider.first_run_prompts,
+        // The Host sees that this start goes on with an agent.
+        unattended: false,
     };
     launch.validate().map_err(|_| {
         native_repair(
@@ -1387,7 +1448,7 @@ async fn finish_target_start(
         &target_selection,
         transition
             .intent
-            .provider_conversation_ref
+            .target_conversation_plan()
             .as_option()
             .map(str::to_owned),
     )
@@ -1444,7 +1505,7 @@ async fn finish_target_start(
     }
     let provider_conversation_id = match validate_target_observation(
         &transition.intent.source,
-        &transition.intent.provider_conversation_ref,
+        &transition.intent.target_conversation_plan(),
         &inspection,
     ) {
         Ok(provider_conversation_id) => provider_conversation_id,
@@ -1605,7 +1666,7 @@ async fn target_authority(
     AgentRuntimeBindingAuthorityV1::NativeCli {
         authority: authority.clone(),
     }
-    .validate_for_transition_target(target, &transition.intent.provider_conversation_ref)
+    .validate_for_transition_target(target, &transition.intent.target_conversation_plan())
     .map_err(|_| {
         native_repair(
             AgentRuntimeTargetFailureKindV1::IdentityMismatch,

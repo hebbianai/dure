@@ -1,408 +1,64 @@
-// 설정 › AI 제공업체 계정 페이지 — SettingsDialog(god-file)에서 추출.
-//
-// 시안 2496:59514 개편: 페이지를 감싸던 720px 카드를 걷어내고, 제공업체마다
-// 헤더 한 줄(아이콘 · 이름 · 오른쪽 "계정 추가")과 hairline 구분선으로 나눈다.
-// 헤더 오른쪽의 활성 계정 알약과 "계정 / 새 계정은 여기에 추가됩니다." 줄은
-// 없앴다 — 어느 계정이 활성인지는 아래 목록의 "활성" 배지가 이미 말하고,
-// 빈 상태 안내는 카드 본문과 같은 말을 두 번 하고 있었다.
-
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import {
-	EllipsisVertical,
-	ExternalLink,
-	Folder,
-	PenLine,
-	Plus,
-	Trash2,
-	TriangleAlert,
-} from "lucide-react";
-import { Fragment, type ReactNode, useMemo, useState } from "react";
+import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { Fragment, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
+import { type AccountLogin, AccountRow } from "@/components/settings/AccountRow";
 import { PageTitle } from "@/components/settings/PageTitle";
-import { SettingsSection } from "@/components/settings/SettingsSection";
+import { BackendServerSelect } from "@/components/common/BackendServerSelect";
+import { Disclosure } from "@/components/ui/disclosure";
+import { useProviderDetails } from "./ProvidersPage";
+import { LaunchPermissions } from "./AgentLaunchPreferences";
+import { ProviderLaunchFeatures } from "./ProviderLaunchFeatures";
+import { RecoveryRule } from "./AccountRecoverySettings";
+import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
+import { AccountUsageSummary } from "./AccountUse";
+import { accountAttention, agentAccountUsage, accountUsageSummary } from "@/lib/settings/agentAccountUsage";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { AccountServersRow } from "@/components/settings/AccountServersRow";
-import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
+import { useAccountsPageState, useAccountFolders } from "@/components/settings/useAccountsPageState";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Alert } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { SectionTitle } from "./SettingsSection";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuSeparator,
-	DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import { Titled } from "@/components/ui/tooltip";
-import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
-import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
+import { appAccountReadings, registryLoginChoices } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRemoval";
 import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
-import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
-import { signInTitle } from "@/lib/agents/chat/chatSignIn";
+import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
+import { CHECKED_PROVIDERS, isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
+import { accountLoginUsage, SERVED_LOGINS } from "@/lib/usage/accountUsageSnapshots";
+import { useOnShown } from "@/components/usage/useOnShown";
+import type { AgentPart } from "@/lib/settings/settingsNavigation";
+import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
-import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { providerSignIn } from "@/lib/agents/providerSignIn";
+import { antigravitySetup, providerSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
 	providerAccountDirectoryName,
 	supportsAccounts,
+	supportsLimitResetContinuation,
+	supportsStructuredChat,
 } from "@/lib/agents/providers";
-import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
-import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
-import { currentLang, t } from "@/lib/i18n";
+import { cannotRunHere, keepsToSystemLogin } from "@/lib/agents/windowsLimits";
+import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
+import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
-import {
-	type AccountUsageMeter,
-	providerAccountMeter,
-	supportsProviderAccountMeter,
-} from "@/lib/usage/accountUsageMeter";
-import {
-	CHECKED_PROVIDERS,
-	readsDefaultLogin,
-} from "@/lib/usage/accountUsageProfiles";
-import {
-	accountLimitLines,
-	uncheckedUsageNote,
-	usageDurationLabel,
-} from "@/lib/usage/usageLabels";
 import { cn } from "@/lib/utils";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+import { WholeWords } from "@/components/ui/whole-words";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
-/** One window of the summary: what it is and when it resets, then its use,
- *  left blank once it reset with no reading since. It keeps its full width;
- *  the identity line beside it gives way instead. */
-function AccountUsageLine({
-	label,
-	pct,
-	dataSlot,
-}: {
-	label: string;
-	pct: number | null;
-	dataSlot: string;
-}) {
-	return (
-		<div
-			data-slot={dataSlot}
-			className="grid grid-cols-[auto_2.5rem] items-center gap-2 text-right whitespace-nowrap"
-		>
-			<span className="text-meta text-muted-foreground">{label}</span>
-			<span className="font-mono text-xs text-foreground tabular-nums">
-				{pct != null && `${Math.round(pct)}%`}
-			</span>
-		</div>
-	);
-}
-
-/** The account's general limit, then each separate limit in use beside it
- * (a model's own weekly window), one line each. A window that reset with no
- * reading since says when it reset. */
-function AccountUsageSummary({
-	meter,
-	nowSec,
-}: {
-	meter: AccountUsageMeter | null | undefined;
-	nowSec: number;
-}) {
-	if (meter === undefined) {
-		return (
-			<span
-				aria-hidden="true"
-				className="w-10 shrink-0 text-right font-mono text-xs text-muted-foreground"
-			>
-				—
-			</span>
-		);
-	}
-	const lines =
-		meter &&
-		accountLimitLines(
-			meter,
-			t("usage.limit.another"),
-			nowSec,
-			currentLang(),
-		);
-	const separate = lines?.separate ?? [];
-	const general =
-		meter?.pct != null && meter.window != null
-			? (() => {
-					const reset = usageDurationLabel(meter.resetLabel);
-					const windowLabel =
-						meter.window === "weekly"
-							? t("usage.window.weekly")
-							: t("usage.window.fiveHour");
-					return {
-						label: reset
-							? `${windowLabel} · ${t("usage.reset.inlineShort", { reset })}`
-							: windowLabel,
-						pct: meter.pct,
-					};
-				})()
-			: lines?.generalReset;
-	if (!general && separate.length === 0) {
-		return (
-			<span className="shrink-0 text-right text-meta whitespace-nowrap text-muted-foreground">
-				{t("usage.status.noneObserved")}
-			</span>
-		);
-	}
-	return (
-		<div className="flex shrink-0 flex-col items-end gap-0.5">
-			{general && (
-				<AccountUsageLine
-					label={general.label}
-					pct={general.pct}
-					dataSlot="account-usage-summary"
-				/>
-			)}
-			{separate.map((limit) => (
-				<AccountUsageLine
-					key={limit.id}
-					label={limit.label}
-					pct={limit.pct}
-					dataSlot="account-usage-separate-limit"
-				/>
-			))}
-		</div>
-	);
-}
-
-/** The login a row stands for: an account profile, or the provider's default
- *  login without `account`. */
-interface AccountLogin {
-	provider: Provider;
-	account?: AccountProfile;
-	/** The row's name, which titles its sign-in pane. */
-	name: string;
-	/** Shown when the login names no email or plan. */
-	fallback?: string;
-	usage: ReactNode;
-	/** Why the usage shown is not current, and what renews it. */
-	usageNote?: { label: string; hint: string };
-	/** Whether a launch on this computer finds the login signed in, as its
-	 * backend observed it; null or absent when that is not known. */
-	signedIn?: boolean | null;
-	onSignIn: () => void;
-}
-
-/** A row's identity line and trailing slot: who its login is signed in as
- *  and the login's usage, or, once the provider holds no login there or the
- *  backend found the one it holds refused, "Signed out" and a sign-in in
- *  place of the stale usage and its note. The active login says what that
- *  costs, since new agents start on it. */
-function useAccountLoginParts(
-	{
-		provider,
-		account,
-		name,
-		fallback,
-		usage,
-		usageNote,
-		signedIn,
-		onSignIn,
-	}: AccountLogin,
-	active: boolean,
-): {
-	desc: ReactNode;
-	trailing: ReactNode;
-	usageNote?: AccountLogin["usageNote"];
-} {
-	const identity = useLoginIdentity(provider, account?.dir);
-	const detail =
-		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
-	if (identity?.status !== "unauthenticated" && signedIn !== false)
-		// Hold the line while the identity loads, so the row does not grow.
-		return {
-			desc: identity ? detail : "\u00a0",
-			trailing: usage,
-			usageNote,
-		};
-	return {
-		desc: active ? (
-			<span className="whitespace-normal font-medium text-status-warn">
-				{t("settings.accounts.activeSignedOut")}
-			</span>
-		) : (
-			<>
-				<span className="text-status-warn">{t("agents.status.signedOut")}</span>
-				{detail && ` · ${detail}`}
-			</>
-		),
-		trailing: (
-			<Button
-				type="button"
-				size="xs"
-				variant={active ? "default" : "outline"}
-				className="shrink-0"
-				aria-label={signInTitle(provider, name)}
-				onClick={(event) => {
-					// The row itself selects the account.
-					event.stopPropagation();
-					onSignIn();
-				}}
-			>
-				{t("common.login")}
-			</Button>
-		),
-	};
-}
-
-/** A fact about the account under its description, with what it means as
- *  its tooltip when it needs one. */
-function AccountNote({
-	slot,
-	text,
-	hint,
-}: {
-	slot: string;
-	text: string;
-	hint?: string;
-}) {
-	return (
-		<Titled title={hint}>
-			<p data-slot={slot} className="w-full text-meta text-muted-foreground">
-				{text}
-			</p>
-		</Titled>
-	);
-}
-
-/** The provider's default login while no managed account exists. */
-function AccountCard({
-	active,
-	login,
-}: {
-	active: boolean;
-	login: AccountLogin;
-}) {
-	const { desc, trailing, usageNote } = useAccountLoginParts(login, active);
-	return (
-		<Card className="flex w-full flex-row items-center gap-3 rounded-[11px]">
-			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
-				<div className="flex items-center gap-2">
-					<span className="text-sm font-medium text-foreground">
-						{login.name}
-					</span>
-					{active && (
-						<Badge size="sm" variant="secondary">
-							{t("common.active")}
-						</Badge>
-					)}
-				</div>
-				{desc && (
-					<div className="truncate text-xs text-muted-foreground">{desc}</div>
-				)}
-				{usageNote && (
-					<AccountNote
-						slot="account-usage-note"
-						text={usageNote.label}
-						hint={usageNote.hint}
-					/>
-				)}
-			</div>
-			{trailing}
-		</Card>
-	);
-}
-
-/** 계정 목록 행 (관리 계정이 하나라도 있을 때) — 라디오로 활성 계정을 고른다 */
-function AccountRow({
-	active,
-	login,
-	onSelect,
-	menu,
-	editor,
-	note,
-}: {
-	active: boolean;
-	login: AccountLogin;
-	onSelect: () => void;
-	menu?: ReactNode;
-	/** A fact about the account under its description. */
-	note?: string;
-	/** 이름 변경 중이면 제목 자리에 대신 렌더된다 */
-	editor?: ReactNode;
-}) {
-	const { desc, trailing, usageNote } = useAccountLoginParts(login, active);
-	return (
-		<div
-			onClick={onSelect}
-			className="flex w-full cursor-pointer items-start gap-3"
-			role="radio"
-			aria-checked={active}
-		>
-			{/* 두 줄 전체가 아니라 제목 줄(20px) 기준으로 라디오를 맞춘다 */}
-			<span className="flex h-5 shrink-0 items-center">
-				<span
-					className={cn(
-						"flex size-4 items-center justify-center rounded-full border bg-input/30 shadow-xs",
-						active ? "border-primary" : "border-border",
-					)}
-				>
-					{active && <span className="size-2 rounded-full bg-primary" />}
-				</span>
-			</span>
-			<div className="flex min-w-px flex-1 flex-col justify-center gap-1.5">
-				{/* 제목 줄 높이를 20px(text-sm leading-normal)로 고정한다.
-				    이름 변경 인풋이 들어와도 행 높이가 변하지 않게 하기 위함. */}
-				<div className="flex h-5 w-full items-center gap-2">
-					{editor ?? (
-						<>
-							<span className="text-sm font-medium text-foreground">
-								{login.name}
-							</span>
-							{active && (
-								<Badge size="sm" variant="secondary">
-									{t("common.active")}
-								</Badge>
-							)}
-						</>
-					)}
-				</div>
-				{desc && (
-					<div className="w-full truncate text-xs text-muted-foreground">
-						{desc}
-					</div>
-				)}
-				{usageNote && (
-					<AccountNote
-						slot="account-usage-note"
-						text={usageNote.label}
-						hint={usageNote.hint}
-					/>
-				)}
-				{note && <AccountNote slot="account-note" text={note} />}
-			</div>
-			{trailing}
-			{/* Every row keeps the menu's column, so the usage column lines up. */}
-			<span
-				aria-hidden={menu ? undefined : true}
-				className="flex h-5 w-6 shrink-0 items-center justify-center"
-				onClick={menu ? (e) => e.stopPropagation() : undefined}
-			>
-				{menu}
-			</span>
-		</div>
-	);
-}
-
-function AccountRecoveryNotice({
-	recovery,
-}: {
-	recovery: CredentialProfileRecovery;
-}) {
+function AccountRecoveryNotice({ recovery }: { recovery: CredentialProfileRecovery }) {
 	return (
 		<Alert icon={false} tone="warn" role="alert" className="grid gap-1">
 			<div className="flex items-center gap-2 font-medium text-status-warn">
@@ -424,75 +80,58 @@ function AccountRecoveryNotice({
 	);
 }
 
-/** AI 제공업체 계정 페이지 (디자인 상세) */
 export function AccountsPage({
 	embedded,
+	target,
 	recovery,
 	initialAddingProvider,
 }: {
 	embedded?: boolean;
+	target?: { route: string; part?: AgentPart; provider?: Provider; server?: string };
 	recovery?: CredentialProfileRecovery;
 	initialAddingProvider?: Provider;
 }) {
-	const {
-		accounts,
-		activeAccounts,
-		addAccount,
-		setActiveAccount,
-	} = useAccountsPageState();
-	const { u5, checkWhenBehind } = useRecentUsage(accounts);
-	useOnShown(() => void checkWhenBehind(CHECKED_PROVIDERS), "accounts");
-	// Opening the page lists the logins registered from the CLI too.
-	const registry = useRegisteredAccountSync();
-	const withoutAgentRuns = useMemo(
-		() => accountsWithoutAgentRuns(registry ?? [], accounts),
-		[registry, accounts],
-	);
-	// What this computer's backend observed of each login when the page
-	// opened, as `dure accounts list` and the Add agent dialog read it.
-	const loginProviders = useMemo(accountProviders, []);
-	const observed = useBackendLoginRegistries("local", loginProviders, {
-		open: true,
-		observe: true,
-	});
-	const readings = useMemo(
-		() =>
-			new Map(
-				[...observed].flatMap(([provider, logins]) => [
-					...appAccountReadings(provider, logins, accounts),
-				]),
-			),
-		[observed, accounts],
-	);
-	// 계정 분리를 지원하는 셋만 보여주면 설치해 둔 나머지 제공업체는 이 화면에
-	// 아예 없는 것처럼 보인다 — 어떤 로그인으로 도는지 여기서 확인할 수 없으니
-	// "인식이 안 된다"로 읽힌다. useAvailableProviders는 core 셋을 항상 포함하고
-	// 나머지는 설치가 감지된 것만 주므로, 계정을 가진 제공업체가 감지 실패로
-	// 사라지는 경우도 없다(계정을 가질 수 있는 셋이 곧 core 셋이다).
+	const { accounts, skip, activeAccounts, addAccount, setActiveAccount, presentations, agents } = useAccountsPageState();
 	const available = useAvailableProviders();
-	// A provider whose accounts exist stays listed when it isn't detected or
-	// offered in this interface mode: this page alone renames, switches and
-	// removes them.
-	const providers = useMemo(
-		() => [
-			...available,
-			...accountProviders().filter(
-				(provider) =>
-					!available.includes(provider) &&
-					accounts.some((account) => account.provider === provider),
-			),
-		],
-		[available, accounts],
+	const loginProviders = useMemo(accountProviders, []);
+	const [opened, setOpened] = useState<Provider | undefined>(target?.provider ?? recovery?.provider ?? initialAddingProvider);
+	const rule = useAccountRecoverySettings({
+		backendId: target?.server ?? "local",
+		provider: opened,
+		providers: loginProviders,
+	});
+	const local = rule.backendId === "local";
+	const { u5, checkWhenBehind } = useRecentUsage(accounts, true);
+	useOnShown(local ? () => void checkWhenBehind(CHECKED_PROVIDERS) : undefined, rule.backendId ?? "local");
+	const { root, folders } = useAccountFolders(accounts, local);
+	const synced = useRegisteredAccountSync(local && !!root, root);
+	const observed = rule.registries;
+	const registry = local
+		? loginProviders.flatMap((providerId) => {
+				const entry = observed.get(providerId) ?? synced?.find((item) => item.providerId === providerId);
+				return entry ? [{ ...entry, providerId, agentRan: entry.agentRan ?? null }] : [];
+			})
+		: [];
+	const [tools, setTools] = useState<Provider>();
+	const withoutAgentRuns = accountsWithoutAgentRuns(registry, accounts);
+	const providers = [...new Set([...available, ...accounts.map((a) => a.provider)])];
+	const cli = useProviderDetails(providers, !!embedded && local);
+	const [signedOut, setSignedOut] = useState<ReadonlySet<string>>(new Set());
+	const onIdentity = useMemo(
+		() => (id: string, out: boolean) =>
+			setSignedOut((prev) => {
+				if (prev.has(id) === out) return prev;
+				const next = new Set(prev);
+				if (out) next.add(id);
+				else next.delete(id);
+				return next;
+			}),
+		[],
 	);
 	const [adding, setAdding] = useState<Provider | null>(
-		recovery?.provider ??
-			(initialAddingProvider && supportsAccounts(initialAddingProvider)
-				? initialAddingProvider
-				: null),
+		recovery?.provider ?? (initialAddingProvider && supportsAccounts(initialAddingProvider) ? initialAddingProvider : null),
 	);
 	const [draft, setDraft] = useState(recovery?.suggestedName ?? "");
-	// 오류는 제공업체를 달고 다닌다 — 폼이 닫힌 뒤(로그인 pane 생성 실패)에도
-	// 보여야 하고, 다른 제공업체의 폼 아래에 남의 실패가 붙으면 안 된다.
 	const [error, setError] = useState<{
 		provider: Provider;
 		message: string;
@@ -500,58 +139,27 @@ export function AccountsPage({
 	const [submitting, setSubmitting] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
 	/** Account id awaiting in-place removal confirmation (SOUL §6). */
-	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(
-		null,
-	);
+	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(null);
 	/** Accounts whose confirmed removal is under way: their rows wait. */
 	const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
 	const nowSec = Date.now() / 1000;
 
-	const accountUsage = (
-		provider: Provider,
-		id: string | undefined,
-		dir: string | undefined,
-	): Pick<AccountLogin, "usage" | "usageNote"> => {
-		// The person's own Antigravity login is never read, so its row has no
-		// usage line rather than one that says nothing was observed.
-		if (!supportsProviderAccountMeter(provider) || (!id && !readsDefaultLogin(provider)))
-			return { usage: null };
-		const meter = u5
-			? providerAccountMeter(provider, u5, id, dir, nowSec)
-			: undefined;
-		return {
-			usage: <AccountUsageSummary meter={meter} nowSec={nowSec} />,
-			usageNote: meter?.unchecked
-				? uncheckedUsageNote(meter.unchecked, nowSec, currentLang())
-				: undefined,
-		};
-	};
-
 	const terminal = useSignInDialog();
-	const signIn = (
-		provider: Provider,
-		name: string,
-		account?: AccountProfile,
-	) => void terminal.open(providerSignIn(provider, name, account));
-
-	const loginFor = (
-		provider: Provider,
-		name: string,
-		{ account, fallback }: { account?: AccountProfile; fallback?: string },
-	): AccountLogin => ({
-		provider,
-		account,
-		name,
-		fallback,
-		...accountUsage(provider, account?.id, account?.dir),
-		signedIn: account && readings.get(account.id)?.signedIn,
-		onSignIn: () => signIn(provider, name, account),
-	});
+	const [newAccountId, setNewAccountId] = useState<string>();
+	const signIn = (provider: Provider, name: string, account?: AccountProfile, first = false) => {
+		setNewAccountId(first ? account?.id : undefined);
+		const target = providerSignIn(provider, name, account, first);
+		void terminal.open({
+			...target,
+			onSignedIn: () => {
+				target.onSignedIn();
+				void refreshBackendLogins("local", provider);
+			},
+		});
+	};
 
 	const add = async (provider: Provider) => {
 		const name = draft.trim();
-		// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 왕복 중에
-		// 한 번 더 누르면 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 		if (!name || submitting) return;
 		// Two accounts of one provider never share a name (#2659).
 		if (accountNameTaken(provider, name)) {
@@ -569,16 +177,16 @@ export function AccountsPage({
 						name,
 						accounts
 							.filter((a) => a.provider === provider)
-							.map((a) =>
-								providerAccountDirectoryName(a).slice(provider.length + 1),
-							),
+							.map((a) => providerAccountDirectoryName(a).slice(provider.length + 1)),
 					)
 				: name;
-			const dir = await createAccountDir(provider, folder);
+			const result = await createAccountDir(provider, folder);
+			// A path alone from an older desktop does not prove the folder is new.
+			const { dir, created } = typeof result === "string" ? { dir: result, created: false } : result;
 			const acc = addAccount({ provider, name, dir });
 			setDraft("");
 			setAdding(null);
-			signIn(provider, acc.name, acc);
+			signIn(provider, acc.name, acc, created);
 		} catch (e) {
 			setError({ provider, message: String(e) });
 		} finally {
@@ -586,293 +194,481 @@ export function AccountsPage({
 		}
 	};
 
-	return (
-		<>
-			{embedded ? <p className="text-sm text-muted-foreground">{t("settings.accounts.description")}</p> : (
-				<PageTitle title={t("settings.accounts.title")} desc={t("settings.accounts.description")} />
-			)}
-			{recovery && <AccountRecoveryNotice recovery={recovery} />}
-			<div className="flex w-full flex-col">
-				{providers.map((provider, idx) => {
-					const activeId = activeAccounts[provider];
-					// 계정 분리는 검증된 per-process adapter가 있는 제공업체만 지원한다.
-					// 나머지는 추가할 대상이 없으므로 버튼 대신 지금 무엇으로 도는지를
-					// 알약으로 말한다(시안 2496:59572의 Gemini·OpenCode Go 자리).
-					const manageable = supportsAccounts(provider);
-					// 계정 목록을 그리는 섹션에서만 훑는다 — 설치된 CLI가 늘수록 매
-					// 렌더에 버려질 필터가 섹션 수만큼 늘어난다.
-					const pool = manageable
-						? accounts.filter((a) => a.provider === provider)
-						: [];
-					return (
-						<SettingsSection key={provider} first={idx === 0} className="gap-4">
-							<div className="flex flex-col gap-3">
-								{/* items-start: 설명이 두 줄로 늘어나도 버튼은 첫 줄에 붙어 있는다 */}
-								<div className="flex w-full items-start gap-3">
-									<div className="flex min-w-px flex-1 flex-col gap-1">
-										<div className="flex items-center gap-1.5">
-											{/* 20 beside a 14px medium title: the 24 read as a badge, not a
-											    glyph (owner report 2026-09-14). */}
-											<ProviderGlyph
-												provider={provider}
-												className="size-5 shrink-0"
-											/>
-											<span className="text-sm font-medium text-foreground">
-												{PROVIDERS[provider].label}
-											</span>
-										</div>
-										<p className="max-w-[600px] text-xs text-muted-foreground">
-											{manageable
-												? t("settings.accounts.separationSupported")
-												: // Its accounts run only through Dure's POSIX launcher.
-													PROVIDERS[provider].accountsThroughDure
-													? t("settings.accounts.separationNeedsPosix", {
-															label: PROVIDERS[provider].label,
-														})
-													: t("settings.accounts.separationUnsupported")}
-										</p>
-									</div>
-									{manageable ? (
-										<Button
-											variant="outline"
-											size="sm"
-											className="h-8 shrink-0"
-											onClick={() => {
-												setDraft("");
-												setError(null);
-												setAdding((p) => (p === provider ? null : provider));
-											}}
-										>
-											<Plus className="size-3" /> {t("settings.accounts.add")}
-										</Button>
-									) : (
-										<span className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-[10.5px] text-muted-foreground">
-											{t("common.systemDefault")}
+	const listed = (p: Provider) =>
+		cli.installed.includes(p) ||
+		cli.status(p).key === "installed" ||
+		cli.status(p).key === "unusable" ||
+		accounts.some((a) => a.provider === p);
+	const installed = embedded ? providers.filter(listed) : providers;
+	const visible = local ? installed : rule.supportedProviders;
+	const accountsTarget = target?.route === "accounts" || target?.route === "providers";
+	const destinations = target?.server && target.server !== "local" ? rule.supportedProviders : installed;
+	const remaining = providers.filter((p) => !listed(p));
+	const mixed = available.some((p) => skip[p]) && available.some((p) => PROVIDERS[p].skipPermFlag && !skip[p]);
+	const initial =
+		target?.provider ??
+		(target?.part === "actions" ? accounts[0]?.provider : undefined) ??
+		(target?.part === "reset" ? providers.find(supportsLimitResetContinuation) : undefined) ??
+		(accountsTarget && target.part !== "install" && target.part !== "installed"
+			? (destinations.find(supportsAccounts) ?? destinations[0] ?? remaining[0])
+			: undefined);
+	// Apply a new link before the dialog scrolls and focuses its target.
+	// A sibling fold changing route leaves the current provider alone.
+	const [previous, setPrevious] = useState<typeof target>();
+	if (previous !== target) {
+		setPrevious(target);
+		if (accountsTarget || target?.part || target?.provider) rule.setBackendId(target.server ?? "local");
+		if (initial) setOpened(initial);
+	}
+	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
+	function renderProvider(provider: Provider) {
+		const systemLoginOnly = local && keepsToSystemLogin(provider);
+		const notHere = local ? cannotRunHere(provider, { hostId: null }) : undefined;
+		const manageable = supportsAccounts(provider) && (!notHere || accounts.some((a) => a.provider === provider));
+		const setupFor = (open: boolean | undefined, account?: AccountProfile): AccountLogin["setup"] => {
+			if (!open || !PROVIDERS[provider].accountsThroughDure) return;
+			const status = cli.status(provider).key;
+			if (status === "missing" || status === "unusable" || (status !== "installed" && !cli.installed.includes(provider)))
+				return "cli";
+			return (label) => {
+				setNewAccountId(undefined);
+				void terminal.open(antigravitySetup(label, account));
+			};
+		};
+		const activeId = activeAccounts[provider];
+		const pool = local && manageable ? accounts.filter((a) => a.provider === provider) : [];
+		const entry = observed.get(provider);
+		const readings = local && entry ? appAccountReadings(provider, entry, pool) : undefined;
+		const rows = pool
+			.map((a) => {
+				const reading = readings?.get(a.id);
+				const folder = directoryName(a);
+				const ids = loginReferenceIds(a, registry);
+				if (folder && !ids.includes(folder)) ids.push(...loginReferenceIds({ provider, id: folder }, registry));
+				const generation = entry?.profiles.find((p) => ids.includes(p.referenceId))?.credentialGeneration;
+				const missing =
+					folders && root && a.dir.replace(/\\/g, "/").startsWith(`${root.replace(/\\/g, "/")}/`) && !folders.has(folder ?? "");
+				const old: string[] = [];
+				let model: string | undefined;
+				for (const agent of agents) {
+					const profile = agent.executionProfile;
+					if (
+						agent.provider !== provider ||
+						agentBackendProfileId(agent) !== "local" ||
+						profile?.kind !== "credential_reference" ||
+						!ids.includes(profile.reference_id)
+					)
+						continue;
+					if (generation && profile.credential_generation && profile.credential_generation !== generation) old.push(agent.name);
+					else {
+						const shown = presentations[agent.id];
+						if (shown?.routeAuthority.profileId === "local") model ??= shown.launchSelection.model ?? undefined;
+					}
+				}
+				const use = agentAccountUsage(provider, a.id, nowSec, u5 ?? undefined, reading, model);
+				const remove = PROVIDERS[provider].accountsThroughDure || !registryKeeps(a, registry);
+				const issue = missing && (
+					<>
+						{t("settings.agents.missing")}{" "}
+						<Button
+							size="xs"
+							variant="outline"
+							onClick={(e) => {
+								e.stopPropagation();
+								if (remove) setConfirmingRemoveId(a.id);
+								else signIn(provider, a.name, a);
+							}}
+						>
+							{!remove
+								? t("common.login")
+								: t(
+										PROVIDERS[provider].accountsThroughDure
+											? "settings.accounts.removeAccount"
+											: "settings.accounts.removeFromApp",
+									)}
+						</Button>
+					</>
+				);
+				const blocked = !!missing || signedOut.has(a.id) || reading?.signedIn === false;
+				return { a, reading, use, issue, remove, old, blocked, missing, group: blocked ? 1 : use?.full ? 2 : 0 };
+			})
+			.sort((a, b) => a.group - b.group || (a.use?.used ?? -1) - (b.use?.used ?? -1));
+		const system = t("agents.account.defaultCli");
+		const localSignedOut = (id?: string) =>
+			u5 && isCheckedProvider(provider)
+				? (accountLoginUsage(SERVED_LOGINS[provider](u5), id)?.signedOut ?? null)
+				: null;
+		const own = local && manageable ? agentAccountUsage(provider, undefined, nowSec, u5 ?? undefined) : undefined;
+		const active = pool.find((a) => a.id === activeId);
+		const next = active?.name ?? system;
+		const logins =
+			!local && entry
+				? registryLoginChoices(provider, entry).choices.map((choice) => ({
+						blocked: choice.reading?.signedIn === false,
+						use: agentAccountUsage(provider, choice.id, nowSec, null, choice.reading),
+					}))
+				: rows;
+		const systemOut = local && manageable && !active && signedOut.has(`system:${provider}`);
+		const attention = accountAttention(logins, systemOut);
+		const shown = !embedded || opened === provider;
+		const selected = rule.supportedProviders.includes(provider) && opened === provider;
+		const notices = local ? cli.attention(provider) : [];
+		const crowded = attention.length + notices.length > 1;
+		const summary = accountUsageSummary(logins, systemOut ? undefined : own, local && !active);
+		return (
+			<section
+				key={provider}
+				data-provider={provider}
+				data-destination={provider === initial ? "" : undefined}
+				className="@container min-w-0 border-b border-border [&_details:not([open])>summary>svg]:rotate-0"
+			>
+				<Disclosure
+					open={shown}
+					onOpenChange={(open) => {
+						if (!embedded) return;
+						if (open) setOpened(provider);
+						else if (!open) setOpened((current) => (current === provider ? undefined : current));
+					}}
+					summaryClassName="items-start py-3 [&>svg]:mt-1 [&>span]:flex-1 [&>span]:whitespace-normal [&>span]:overflow-visible"
+					bodyClassName="mt-0 flex flex-col gap-3 pb-4"
+					label={
+						<span className="flex flex-wrap items-center gap-x-2 gap-y-1 @lg:gap-x-4">
+							<span className="flex items-center gap-2 text-sm">
+								<ProviderGlyph provider={provider} className="size-5 shrink-0" />
+								<span>{PROVIDERS[provider].label}</span>
+							</span>
+							{embedded && (
+								<>
+									{local && manageable && (
+										<span className="@container/next min-w-12 flex-1 text-muted-foreground">
+											<Titled title={next}>
+												<span className="flex gap-1">
+													<span className="sr-only shrink-0 @min-[8rem]/next:not-sr-only">{t("settings.agents.next")} ·</span>
+													<span className="truncate">{next}</span>
+												</span>
+											</Titled>
 										</span>
 									)}
-								</div>
-
-								{adding === provider && (
-									<div className="flex gap-2">
-										<Input
-											name="accountName"
-											autoFocus
-											value={draft}
-											onChange={(e) => setDraft(e.target.value)}
-											placeholder={t("settings.accounts.namePlaceholder")}
-											className="h-8 text-xs"
-											onKeyDown={(e) => {
-												if (e.key === "Enter") {
-													// 한글 조합을 확정하는 Enter는 제출이 아니다
-													if (e.nativeEvent.isComposing) return;
-													add(provider);
-												}
-												if (e.key === "Escape") {
-													// 위로 새면 설정 모달 자체가 닫힌다
-													e.stopPropagation();
-													setAdding(null);
-												}
+									{attention.length > 0 && <span className="text-status-warn">{attention.join(" · ")}</span>}
+									{local && mixed && skip[provider] && <span>{t("agents.chat.permissionSkip")}</span>}
+									{notices.map((text) => (
+										<span key={text} className="text-status-warn">
+											{text}
+										</span>
+									))}
+									{rule.failed.has(provider) && (
+										<span className="text-status-warn">{t("settings.backends.status.unreachable")}</span>
+									)}
+									{summary && (
+										<span className={cn("ml-auto text-muted-foreground", crowded && logins.length > 1 && "hidden @lg:inline")}>
+											{summary}
+										</span>
+									)}
+								</>
+							)}
+						</span>
+					}
+				>
+					{local && manageable && (
+						<div data-part="next" role="radiogroup" aria-label={t("settings.agents.next")} className="flex flex-col">
+							<span className="text-xs text-muted-foreground">{t("settings.agents.next")}</span>
+							<AccountRow
+								active={!active}
+								login={{
+									provider,
+									name: system,
+									onIdentity,
+									signedOutDetail: localSignedOut(undefined),
+									usage: <AccountUsageSummary use={own} />,
+									usageNote: own?.note,
+									setup: setupFor(entry?.defaultFirstSetupOpen),
+									onSignIn: () => signIn(provider, system),
+								}}
+								onSelect={() => setActiveAccount(provider, undefined)}
+							/>
+							{rows.map(({ a, reading, use, issue, remove, old }) => (
+								<Fragment key={a.id}>
+									{confirmingRemoveId === a.id || removing.has(a.id) ? (
+										<InlineConfirmRow
+											question={[
+												t(
+													PROVIDERS[provider].accountsThroughDure
+														? "settings.accounts.removeSignedInConfirm"
+														: "settings.accounts.removeConfirm",
+													{ name: a.name },
+												),
+												accountInRecovery(a, registry) && t("settings.accounts.removeLeavesRecovery"),
+											]
+												.filter(Boolean)
+												.join(" ")}
+											wholeQuestion={accountInRecovery(a, registry)}
+											confirmLabel={t(removing.has(a.id) ? "common.removing" : "settings.accounts.removeConfirmLabel")}
+											busy={removing.has(a.id)}
+											onConfirm={() => {
+												setError(null);
+												setRemoving((ids) => new Set(ids).add(a.id));
+												void removeAccountFromApp(a, registry, terminal.open).then((outcome) => {
+													setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
+													setConfirmingRemoveId((id) => (id === a.id ? null : id));
+													if (outcome === "removed") void refreshBackendLogins("local", provider);
+													if (outcome === "recovery_failed")
+														setError({
+															provider,
+															message: t("settings.accounts.removeKeptInRecovery", {
+																name: a.name,
+															}),
+														});
+												});
 											}}
+											onCancel={() => !removing.has(a.id) && setConfirmingRemoveId(null)}
 										/>
-										<Button
-											size="sm"
-											className="h-8"
-											disabled={submitting}
-											onClick={() => add(provider)}
-										>
-											{t("common.add")}
-										</Button>
-									</div>
-								)}
+									) : (
+										<AccountRow
+											active={activeId === a.id}
+											login={{
+												provider,
+												account: a,
+												name: a.name,
+												issue,
+												onIdentity,
+												first: a.id === newAccountId && !!terminal.dialog,
+												signedIn: reading?.signedIn,
+												signedOutDetail: reading ? reading.signedOut : localSignedOut(a.id),
+												loginExpiresAtMs: reading?.loginExpiresAtMs,
+												setup: setupFor(reading?.firstSetupOpen, a),
+												usage: <AccountUsageSummary use={use} />,
+												usageNote: use?.note,
+												onSignIn: () => signIn(provider, a.name, a),
+											}}
+											onSelect={() => setActiveAccount(provider, a.id)}
+											note={
+												old.length
+													? t("settings.agents.readded", { names: old.join(", ") })
+													: !reading?.firstSetupOpen && withoutAgentRuns.has(a.id)
+														? t("settings.accounts.noAgentRanYet")
+														: undefined
+											}
+											editor={
+												renaming === a.id ? (
+													<AccountNameEditor account={a} onClose={() => setRenaming(null)} setError={setError} />
+												) : undefined
+											}
+											items={(signIn) => (
+												<>
+													<DropdownMenuLabel
+														data-selectable
+														title={a.dir}
+														className="whitespace-normal break-all text-meta font-normal text-muted-foreground"
+													>
+														{a.dir}
+													</DropdownMenuLabel>
+													<DropdownMenuItem
+														onSelect={() => {
+															void revealItemInDir(a.dir).catch(() => showToast(t("common.openFailedPathMissing")));
+														}}
+													>
+														<Folder />
+														{t("settings.storage.revealInFolder")}
+													</DropdownMenuItem>
+													<DropdownMenuSeparator />
+													<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
+														<PenLine />
+														{t("settings.accounts.rename")}
+													</DropdownMenuItem>
+													{PROVIDERS[provider].accountUrl && (
+														<DropdownMenuItem
+															onSelect={() => {
+																const url = PROVIDERS[provider].accountUrl;
+																if (url) openUrl(url).catch(() => {});
+															}}
+														>
+															<ExternalLink />
+															{t("settings.accounts.openAccountPage")}
+														</DropdownMenuItem>
+													)}
+													{signIn}
+													{/* A CLI registration would return on the next sync. */}
+													{remove && (
+														<>
+															<DropdownMenuSeparator />
+															<DropdownMenuItem variant="destructive" onSelect={() => setConfirmingRemoveId(a.id)}>
+																<Trash2 />
+																{t(
+																	PROVIDERS[provider].accountsThroughDure
+																		? "settings.accounts.removeAccount"
+																		: "settings.accounts.removeFromApp",
+																)}
+															</DropdownMenuItem>
+														</>
+													)}
+												</>
+											)}
+										/>
+									)}
+								</Fragment>
+							))}
+						</div>
+					)}
+					{notHere && <span>{notHere}</span>}
+					{local && !manageable && !notHere && (
+						<span>
+							<span>{system}</span>
+							{!keepsToSystemLogin(provider) && <> · {t("settings.accounts.separationUnsupported")}</>}
+						</span>
+					)}
+					{embedded && selected && (
+						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
+					)}
+					{local && manageable && !systemLoginOnly && (
+						<>
+							<Button
+								data-part="add"
+								variant="outline"
+								size="sm"
+								className="self-start"
+								onClick={() => {
+									setDraft("");
+									setError(null);
+									setAdding((p) => (p === provider ? null : provider));
+								}}
+							>
+								<Plus />
+								{t("settings.accounts.add")}
+							</Button>
+							{adding === provider && (
+								<div className="flex gap-2">
+									<Input
+										name="accountName"
+										autoFocus
+										value={draft}
+										onChange={(e) => setDraft(e.target.value)}
+										placeholder={t("settings.accounts.namePlaceholder")}
+										className="h-8 text-xs"
+										onKeyDown={(e) => {
+											if (e.key === "Enter") {
+												if (e.nativeEvent.isComposing) return;
+												add(provider);
+											}
+											if (e.key === "Escape") {
+												e.stopPropagation();
+												setAdding(null);
+											}
+										}}
+									/>
+									<Button size="sm" className="h-8" disabled={submitting} onClick={() => add(provider)}>
+										{t("common.add")}
+									</Button>
+								</div>
+							)}
 
-								{/* 실패한 섹션 안에 붙인다 — 페이지 맨 끝에 두면 어느 제공업체에서 난
-								    오류인지 읽히지 않는다. 폼 밖에 두는 건 로그인 pane 생성이 실패하면
-								    폼이 이미 닫힌 뒤에 오류가 오기 때문이다. */}
-								{error?.provider === provider && (
-									<p
-										role="alert"
-										className="text-xs break-all text-destructive"
-									>
-										{error.message}
-									</p>
-								)}
-							</div>
-
-							{manageable &&
-								(pool.length === 0 ? (
-									// 관리 계정이 없으면 고를 대상이 이것뿐이라 안내 카드로 둔다.
-									<AccountCard
-										active={!activeId}
-										login={loginFor(provider, t("common.systemDefault"), {
-											fallback: t("settings.accounts.systemLoginUntilManaged", {
-												label: PROVIDERS[provider].label,
-											}),
-										})}
+							{error?.provider === provider && (
+								<p role="alert" className="text-xs break-all text-destructive">
+									{error.message}
+								</p>
+							)}
+						</>
+					)}
+					{embedded && local && (
+						<>
+							{!supportsStructuredChat(provider) && <p className="text-muted-foreground">{t("settings.agents.terminal")}</p>}
+							{pool.length > 0 && (
+								<Disclosure
+									label={t("settings.accounts.toolServers")}
+									open={tools === provider}
+									onOpenChange={(open) => setTools(open ? provider : undefined)}
+								>
+									{tools === provider &&
+										pool.map((a) => (
+											<AccountServersRow key={a.id} account={a} others={pool.filter((other) => other.id !== a.id)} />
+										))}
+								</Disclosure>
+							)}
+							{cli.details(provider)}
+						</>
+					)}
+				</Disclosure>
+			</section>
+		);
+	}
+	return (
+		<>
+			{!embedded && <PageTitle title={t("settings.accounts.title")} />}
+			{recovery && <AccountRecoveryNotice recovery={recovery} />}
+			<div className="flex min-w-0 flex-col gap-4" data-section="accounts">
+				{embedded && (
+					<>
+						<div data-part="installed" className="flex flex-wrap items-center justify-between gap-2">
+							<SectionTitle title={t("settings.agents.installed")} />
+							<div className="flex items-center gap-2 [&_label]:sr-only">
+								{rule.profiles.some((p) => p.kind !== "local") ? (
+									<BackendServerSelect
+										profiles={rule.profiles}
+										value={rule.backendId}
+										label={t("settings.recovery.server")}
+										labelOf={rule.profileLabel}
+										disabled={rule.saving}
+										onChange={rule.setBackendId}
 									/>
 								) : (
-									<Card
-										role="radiogroup"
-										className="flex w-full flex-col gap-3 rounded-[11px]"
-									>
-										<AccountRow
-											active={!activeId}
-											login={loginFor(provider, t("common.systemDefault"), {
-												fallback: t("settings.accounts.systemLoginLabel", {
-													label: PROVIDERS[provider].label,
-												}),
-											})}
-											onSelect={() => setActiveAccount(provider, undefined)}
-										/>
-										{pool.map((a) => (
-											<Fragment key={a.id}>
-												<Separator />
-												{confirmingRemoveId === a.id || removing.has(a.id) ? (
-													<InlineConfirmRow
-														question={[
-															t(
-																PROVIDERS[provider].accountsThroughDure
-																	? "settings.accounts.removeSignedInConfirm"
-																	: "settings.accounts.removeConfirm",
-																{ name: a.name },
-															),
-															accountInRecovery(a, registry) &&
-																t("settings.accounts.removeLeavesRecovery"),
-														]
-															.filter(Boolean)
-															.join(" ")}
-														wholeQuestion={accountInRecovery(a, registry)}
-														confirmLabel={t(
-															removing.has(a.id)
-																? "common.removing"
-																: "settings.accounts.removeConfirmLabel",
-														)}
-														busy={removing.has(a.id)}
-														onConfirm={() => {
-															setError(null);
-															setRemoving((ids) => new Set(ids).add(a.id));
-															void removeAccountFromApp(a, registry, terminal.open).then((outcome) => {
-																setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
-																setConfirmingRemoveId((id) => (id === a.id ? null : id));
-																if (outcome === "recovery_failed")
-																	setError({
-																		provider,
-																		message: t("settings.accounts.removeKeptInRecovery", {
-																			name: a.name,
-																		}),
-																	});
-															});
-														}}
-														onCancel={() => !removing.has(a.id) && setConfirmingRemoveId(null)}
-													/>
-												) : (
-												<AccountRow
-													active={activeId === a.id}
-													login={loginFor(provider, a.name, { account: a })}
-													onSelect={() => setActiveAccount(provider, a.id)}
-													note={
-														withoutAgentRuns.has(a.id)
-															? t("settings.accounts.noAgentRanYet")
-															: undefined
-													}
-													editor={
-														renaming === a.id ? (
-															<AccountNameEditor
-																account={a}
-																onClose={() => setRenaming(null)}
-																setError={setError}
-															/>
-														) : undefined
-													}
-													menu={
-														<DropdownMenu>
-															<DropdownMenuTrigger
-																className="text-muted-foreground hover:text-foreground"
-																title={t("settings.accounts.actionsMenu")}
-															>
-																<EllipsisVertical className="size-3.5" />
-															</DropdownMenuTrigger>
-															{/* 포털은 <html>의 .dark를 상속한다(useRootDarkClass).
-															    w-auto: 기본값이 트리거(14px 아이콘) 폭을 상속해 항목이 줄바꿈된다. */}
-															<DropdownMenuContent
-																align="end"
-																/* 닫힐 때 Radix가 포커스를 트리거로 되돌리면 이름 변경
-																   인풋의 autoFocus를 뺏어가 blur가 아예 발생하지 않는다. */
-																onCloseAutoFocus={(e) => e.preventDefault()}
-																className="w-auto max-w-80 min-w-56"
-															>
-																{/* The profile folder: a value to check or open,
-																    not a line every row needs. */}
-																<DropdownMenuLabel
-																	data-selectable
-																	title={a.dir}
-																	className="truncate text-meta font-normal text-muted-foreground"
-																>
-																	{a.dir}
-																</DropdownMenuLabel>
-																<DropdownMenuItem
-																	onSelect={() => {
-																		void revealItemInDir(a.dir).catch(() =>
-																			showToast(t("common.openFailedPathMissing")),
-																		);
-																	}}
-																>
-																	<Folder />
-																	{t("settings.storage.revealInFolder")}
-																</DropdownMenuItem>
-																<DropdownMenuSeparator />
-																<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
-																	<PenLine />
-																	{t("settings.accounts.rename")}
-																</DropdownMenuItem>
-																{PROVIDERS[provider].accountUrl && (
-																	<DropdownMenuItem
-																		onSelect={() => {
-																			const url =
-																				PROVIDERS[provider].accountUrl;
-																			if (url) openUrl(url).catch(() => {});
-																		}}
-																	>
-																		<ExternalLink />
-																		{t("settings.accounts.openAccountPage")}
-																	</DropdownMenuItem>
-																)}
-																{/* A login the backend still lists for the CLI
-																    would come back on the next sync, unless
-																    removing it also removes it there. */}
-																{(PROVIDERS[provider].accountsThroughDure ||
-																	!registryKeeps(a, registry)) && (
-																	<>
-																		<DropdownMenuSeparator />
-																		<DropdownMenuItem
-																			variant="destructive"
-																			onSelect={() => setConfirmingRemoveId(a.id)}
-																		>
-																			<Trash2 />
-																			{t(
-																				PROVIDERS[provider].accountsThroughDure
-																					? "settings.accounts.removeAccount"
-																					: "settings.accounts.removeFromApp",
-																			)}
-																		</DropdownMenuItem>
-																	</>
-																)}
-															</DropdownMenuContent>
-														</DropdownMenu>
-													}
-												/>
-												)}
-												<AccountServersRow
-													account={a}
-													others={pool.filter((other) => other.id !== a.id)}
-												/>
-											</Fragment>
-										))}
-									</Card>
-								))}
-						</SettingsSection>
-					);
-				})}
+									<span className="text-xs">{local ? t("common.backend.thisComputer") : rule.backendId}</span>
+								)}
+								{local && cli.recheck}
+							</div>
+						</div>
+						{!opened && rule.error && <Alert>{rule.error}</Alert>}
+						{local ? (
+							<>
+								<LaunchPermissions />
+								<ProviderLaunchFeatures />
+							</>
+						) : (
+							<p className="text-meta text-muted-foreground [overflow-wrap:anywhere]">
+								{t("settings.agents.remoteDefaults", { computer: rule.server })}
+							</p>
+						)}
+					</>
+				)}
+				{local && detectDesktopPlatform() === "windows" && (
+					<p className="text-sm text-muted-foreground">
+						<WholeWords text={t("settings.accounts.oneSignInOnWindows")} />
+					</p>
+				)}
+				<div data-section="providers" key={rule.backendId}>
+					{offline ? (
+						<Alert
+							action={
+								<Button size="sm" variant="outline" onClick={rule.retryFailed}>
+									{t("settings.backends.remove.tryAgain")}
+								</Button>
+							}
+						>
+							{t("settings.agents.offline", { computer: rule.server })}
+						</Alert>
+					) : visible.map(renderProvider)}
+					{!visible.length && (
+						<p role="status" className="text-xs text-muted-foreground">
+							{cli.scan === "loading"
+								? t("common.checking")
+								: cli.scan === "failed"
+									? t("common.unverified")
+									: t("settings.agents.empty")}
+						</p>
+					)}
+				</div>
+				{embedded && local && (
+					<Disclosure
+						label={t("settings.providers.install.title")}
+						data-install-agents=""
+						defaultOpen={target?.part === "install" || (!!initial && remaining.includes(initial))}
+						summaryClassName="text-sm"
+						bodyClassName="mt-2"
+					>
+						{remaining.map(renderProvider)}
+						{cli.installers}
+					</Disclosure>
+				)}
 			</div>
+			{cli.dialog}
 			{terminal.dialog}
 		</>
 	);

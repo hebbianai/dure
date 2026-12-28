@@ -1,8 +1,9 @@
 use crate::shell_words;
 use base64::Engine;
 use dure_private_files::{
-    check_file_names, create_unique_directory, names::numbered_name, paste_root, PrivateFiles,
-    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILES as MAX_DROPPED_FILES, MAX_FILE_NAME_BYTES,
+    check_file_names, create_unique_directory, create_unique_staging_directory,
+    names::numbered_name, paste_root, PrivateFiles, MAX_BYTES as MAX_DROPPED_BYTES,
+    MAX_FILES as MAX_DROPPED_FILES, MAX_FILE_NAME_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -15,11 +16,11 @@ const PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop-";
 const REMOTE_PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop.";
 const REMOTE_DROP_DIRECTORY_PREFIX: &str = "dure-drop.";
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DroppedFilePayload {
-    data_b64: String,
-    file_name: String,
+    pub(crate) data_b64: String,
+    pub(crate) file_name: String,
 }
 
 #[derive(Debug)]
@@ -83,7 +84,7 @@ fn decode_payloads_with_limits(
 }
 
 fn create_owned_publish_directory(root: &Path) -> Result<PathBuf, String> {
-    create_unique_directory(root, PUBLISH_DIRECTORY_PREFIX)
+    create_unique_staging_directory(root, PUBLISH_DIRECTORY_PREFIX)
 }
 
 fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {
@@ -174,7 +175,7 @@ fn save_files_to_existing_directory(
     files: Vec<DecodedDroppedFile>,
 ) -> Result<Vec<String>, String> {
     validate_publish_file_names(&files)?;
-    let directory = fs::canonicalize(directory)
+    let directory = dunce::canonicalize(directory)
         .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;
     if !directory.is_dir() {
         return Err(
@@ -596,7 +597,7 @@ fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<Str
     let DecodedDroppedFile { data, file_name } = file;
     // Links resolved, as a save resolves them, so a file saved before is
     // named by the same path a new save gives back.
-    let folder = fs::canonicalize(folder)
+    let folder = dunce::canonicalize(folder)
         .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;
     let folder = folder.as_path();
     for n in 1..=MOST_DOWNLOAD_NAMES {
@@ -655,11 +656,11 @@ pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String>
 #[tauri::command(async)]
 pub(crate) fn copy_file_as(source: String, path: String) -> Result<(), String> {
     let unreadable = |error: std::io::Error| format!("{source}: {error}");
-    let from = fs::canonicalize(&source).map_err(unreadable)?;
+    let from = dunce::canonicalize(&source).map_err(unreadable)?;
     if !from.is_file() {
         return Err(format!("{source}: not a file"));
     }
-    if fs::canonicalize(&path).is_ok_and(|there| there == from) {
+    if dunce::canonicalize(&path).is_ok_and(|there| there == from) {
         return Ok(());
     }
     let from = fs::File::open(&from).map_err(unreadable)?;
@@ -738,9 +739,7 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
 /// terminal for that session is: uploaded to a fresh private directory on the
 /// box, then routed to the session's process for `terminal_epoch`. A box
 /// whose `hmux` cannot route files keeps it unrouted, where it was uploaded,
-/// as before. `may_write` is asked right before each of the two. The Windows
-/// build has no phone hub.
-#[cfg_attr(windows, allow(dead_code))]
+/// as before. `may_write` is asked right before each of the two.
 pub(crate) fn paste_on_remote_box(
     opts: super::ssh::SshOptions,
     file_name: &str,
@@ -1577,7 +1576,7 @@ mod tests {
         // returned by `save_attachments` is already canonical (with any Windows
         // verbatim prefix stripped).
         let expected_prefix = PathBuf::from(format_saved_path(
-            &fs::canonicalize(temporary.path())
+            &dunce::canonicalize(temporary.path())
                 .unwrap()
                 .join("quick-dispatch")
                 .join("qd_test-intent"),
@@ -1624,7 +1623,7 @@ mod tests {
             vec![payload("notes.txt", b"two")],
         )
         .unwrap();
-        let folder = fs::canonicalize(temporary.path())
+        let folder = dunce::canonicalize(temporary.path())
             .unwrap()
             .join("chat-attachments")
             .join("conversation-1");

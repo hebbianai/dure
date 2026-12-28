@@ -27,18 +27,26 @@ pub enum StoredLoginStamp {
 
 /// The inode and its last status change, which a replace by rename or any
 /// rewrite moves even within one modification-time tick.
+#[cfg(unix)]
 pub type FileNode = (u64, i64, i64);
+
+#[cfg(windows)]
+pub type FileNode = dure_private_files::FileId;
 
 /// The largest stored credential read: no login is larger.
 pub const MAX_CREDENTIAL_BYTES: usize = 4 * 1024 * 1024;
 
 /// A credential file's stamp, through a symlink as the provider reads it.
 pub fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
+    let entry = match dure_private_files::Entry::behind(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == ErrorKind::NotFound => return StoredLoginStamp::Absent,
         Err(_) => return StoredLoginStamp::Unknown,
     };
+    let metadata = entry.metadata();
+    #[cfg(windows)]
+    let node = entry.id();
+    #[cfg(unix)]
     let node = {
         use std::os::unix::fs::MetadataExt as _;
         (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
@@ -110,9 +118,85 @@ pub fn claude_login_present(credential: &[u8]) -> Result<bool, StoredLoginUnread
     claude_oauth_login(credential).map(|login| login.is_some())
 }
 
+/// Whether `provider`'s stored sign-in renews itself, told without a token.
+/// Renewing replaces the refresh token, so of two computers that hold the same
+/// one, either can be signed out. A credential also keeps other sign-ins, such
+/// as MCP servers', and one of a shape not known here counts as renewing.
+pub fn sign_in_renews_itself(provider: &str, credential: &[u8]) -> bool {
+    let Ok(stored) = serde_json::from_slice::<serde_json::Value>(credential) else {
+        return true;
+    };
+    let known = match provider {
+        "claude" => is_held(&stored["claudeAiOauth"]["accessToken"]),
+        "codex" => is_held(&stored["OPENAI_API_KEY"]) || is_held(&stored["tokens"]["access_token"]),
+        _ => false,
+    };
+    !known || holds_refresh_token(&stored)
+}
+
+fn is_held(secret: &serde_json::Value) -> bool {
+    secret.as_str().is_some_and(|secret| !secret.is_empty())
+}
+
+fn holds_refresh_token(stored: &serde_json::Value) -> bool {
+    match stored {
+        serde_json::Value::Object(entries) => entries.iter().any(|(name, value)| {
+            (matches!(name.as_str(), "refreshToken" | "refresh_token") && is_held(value))
+                || holds_refresh_token(value)
+        }),
+        serde_json::Value::Array(values) => values.iter().any(holds_refresh_token),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_renews_itself_unless_it_is_known_to_hold_no_refresh_token() {
+        let renews = |provider: &str, stored: serde_json::Value| {
+            sign_in_renews_itself(provider, stored.to_string().as_bytes())
+        };
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        for (provider, stored) in [
+            (
+                "claude",
+                r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}"#,
+            ),
+            // Another sign-in kept beside a long-lived one.
+            (
+                "claude",
+                r#"{"claudeAiOauth":{"accessToken":"a"},"mcpOAuth":{"docs":{"refreshToken":"r"}}}"#,
+            ),
+            (
+                "codex",
+                r#"{"OPENAI_API_KEY":null,"tokens":{"access_token":"a","refresh_token":"r"}}"#,
+            ),
+            // Shapes and providers nothing is known about.
+            ("claude", r#"{"later":{"token":"a"}}"#),
+            ("codex", r#"{"later":"a"}"#),
+            ("antigravity", r#"{"token":"a"}"#),
+        ] {
+            assert!(renews(provider, json(stored)), "{provider} {stored}");
+        }
+        assert!(sign_in_renews_itself("claude", b"not json"));
+
+        for (provider, stored) in [
+            ("claude", r#"{"claudeAiOauth":{"accessToken":"a"}}"#),
+            (
+                "claude",
+                r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":null}}"#,
+            ),
+            ("codex", r#"{"OPENAI_API_KEY":"k","tokens":null}"#),
+            (
+                "codex",
+                r#"{"tokens":{"access_token":"a","refresh_token":""}}"#,
+            ),
+        ] {
+            assert!(!renews(provider, json(stored)), "{provider} {stored}");
+        }
+    }
 
     /// A credential file's stamp holds while the file is untouched and moves
     /// with every sign-in that rewrites or replaces it.
@@ -145,7 +229,7 @@ mod tests {
             .set_modified(rewritten_at)
             .unwrap();
         std::fs::rename(&replacement, &path).unwrap();
-        // Same length and modification time: only a Unix inode tells.
+        // Same length and modification time: only the file identity tells.
         assert_ne!(credential_file_stamp(&path), rewritten);
 
         std::fs::remove_file(&path).unwrap();

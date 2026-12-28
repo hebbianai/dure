@@ -13,6 +13,7 @@ import {
 	attestClaudeRuntimeArtifact,
 	claudeRuntimeArtifactDescriptor,
 } from "./claude-runtime-artifact.mjs";
+import { isEndpoint } from "./program-launch.mjs";
 import { createClaudeRelaySpawner } from "./relay-spawned-process.mjs";
 import { fitsSharedClaudeSdkHostEvent } from "./shared-sdk-host.mjs";
 import { createTurnPrompts, PROMPT_WAITING_AFTER_MS } from "./turn-prompts.mjs";
@@ -474,9 +475,7 @@ function queryBinding(value) {
 	value = object(value, "binding_invalid");
 	const processBinding = object(value.process, "process_binding_required");
 	if (
-		typeof processBinding.relayEndpoint !== "string" ||
-		!processBinding.relayEndpoint.startsWith("/") ||
-		processBinding.relayEndpoint.includes("\0") ||
+		!isEndpoint(processBinding.relayEndpoint) ||
 		typeof processBinding.relayCapability !== "string" ||
 		processBinding.relayCapability.length < 16 ||
 		processBinding.relayCapability.length > 256 ||
@@ -604,6 +603,41 @@ function validateSpawnedProcess(value) {
 		throw adapterError("spawned_process_invalid");
 	}
 	return value;
+}
+
+// A result totals all requests, including tools and subagents. Only the
+// last main assistant message describes the context still in the window.
+function requestTokens({ usage, final }) {
+	const parts = [
+		final?.input_tokens ?? usage?.input_tokens,
+		final?.output_tokens ?? usage?.output_tokens,
+		final?.cache_creation_input_tokens ?? usage?.cache_creation_input_tokens ?? 0,
+		final?.cache_read_input_tokens ?? usage?.cache_read_input_tokens ?? 0,
+	];
+	if (parts.every((n) => Number.isSafeInteger(n) && n >= 0)) {
+		return parts.reduce((sum, n) => sum + n, 0);
+	}
+}
+
+// A pick can arrive between the start of a request and its assistant
+// message. Prefer that stream's window when both names have the same API id.
+function contextRequest(turn, current, { id, model, usage }) {
+	if (typeof model !== "string") return;
+	const api = model.split("[", 1)[0];
+	const started = turn.mainMessageId === id ? turn.streamModel : undefined;
+	const name = [started, current].find((value) => value?.split("[", 1)[0] === api)
+		?? turn.earlierModels?.get(api);
+	if (name) return { id, model: name, usage };
+}
+
+function contextUsage(request, models) {
+	if (!request?.model || !models || typeof models !== "object" || Array.isArray(models)) return;
+	const { model } = request;
+	const usedTokens = request.usedTokens ?? requestTokens(request);
+	if (!Number.isSafeInteger(usedTokens) || usedTokens < 0 || !Object.hasOwn(models, model)) return;
+	const capacityTokens = models[model]?.contextWindow;
+	if (!Number.isSafeInteger(capacityTokens) || capacityTokens <= 0) return;
+	return { model, capacityTokens, usedTokens };
 }
 
 function resultSummary(message, sdkUserMessageId, signals, usageLimitPrefixes) {
@@ -783,7 +817,7 @@ export function createClaudeAgentSdkQueryFactory({
 	// `ownTurn` hears of each turn Claude begins by itself, with its ID and
 	// the promise of its end, as `startTurn` returns a host turn's; Claude's
 	// stream goes on once the promise `ownTurn` returns settles.
-	return async ({ binding: rawBinding, emit, ownTurn, signal, terminal }) => {
+	return async ({ binding: rawBinding, emit, onCompaction, ownTurn, signal, terminal }) => {
 		const binding = queryBinding(rawBinding);
 		const runtime = attestClaudeRuntimeArtifact(runtimeArtifact);
 		if (
@@ -811,6 +845,11 @@ export function createClaudeAgentSdkQueryFactory({
 		// The turn Claude runs now: one the host started, or one Claude began
 		// by itself.
 		let activeTurn;
+		const setCompacting = (began) => {
+			if (!activeTurn || began === (activeTurn.compactingSinceMs !== undefined)) return;
+			activeTurn.compactingSinceMs = began ? Date.now() : undefined;
+			onCompaction?.(activeTurn.compactingSinceMs ?? null);
+		};
 		// Claude begins no turn of its own before a prompt has reached it.
 		let promptSent = false;
 		// Why the host closes the session, once it does: "planned", or the
@@ -826,7 +865,10 @@ export function createClaudeAgentSdkQueryFactory({
 		let warmQuery;
 		const interactions = createClaudeQueryInteractionBroker({
 			activeTurn: () => activeTurn,
-			emit,
+			emit: (kind, payload) => {
+				if (kind === "interaction_requested" && activeTurn) setCompacting(false);
+				return emit(kind, payload);
+			},
 			identity: binding.identity,
 		});
 
@@ -872,13 +914,18 @@ export function createClaudeAgentSdkQueryFactory({
 		};
 		// A result that does not end the turn leaves it open for a later
 		// answer; what was said before that result is not the turn's answer.
-		const awaitLaterAnswer = (turn) => {
+		// The turn goes on after a result. Its event names the messages that
+		// result answers: Work shows each answer only to who sent them.
+		const awaitLaterAnswer = (turn, failed) => {
 			turn.finalAssistantTextBlock = null;
 			turn.lastAssistantError = undefined;
+			const answered = turn.prompts.answered();
+			return answered.length > 0 ? { answered, failed } : {};
 		};
 		const rejectActiveTurn = (error) => {
 			if (!activeTurn) return;
 			const turn = activeTurn;
+			setCompacting(false);
 			activeTurn = undefined;
 			turn.prompts.close();
 			turn.reject(error);
@@ -977,6 +1024,8 @@ export function createClaudeAgentSdkQueryFactory({
 					);
 					if (activeTurn && message.parent_tool_use_id === null) {
 						activeTurn.finalAssistantTextBlock = null;
+						activeTurn.mainMessageId = streamMessageId;
+						activeTurn.streamModel = mainModel;
 					}
 					break;
 				}
@@ -1043,7 +1092,14 @@ export function createClaudeAgentSdkQueryFactory({
 					}
 					break;
 				}
+				case "message_delta":
+					if (message.parent_tool_use_id === null && activeTurn?.mainMessageId &&
+						activeTurn.lastRequest?.id === activeTurn.mainMessageId) {
+						activeTurn.lastRequest.final = event.usage;
+					}
+					break;
 				case "message_stop":
+					if (activeTurn && message.parent_tool_use_id === null) activeTurn.mainMessageId = null;
 					streamMessageId = null;
 					break;
 				default:
@@ -1059,6 +1115,19 @@ export function createClaudeAgentSdkQueryFactory({
 		// with, or the pick made since.
 		let turnEffort = binding.effort ?? null;
 		let turnModel = binding.model ?? null;
+		// The session names the window, including [1m]. The API message omits it.
+		let mainModel;
+		let sessionModels = [];
+		const noteModelPick = (value) => {
+			const resolved = sessionModels.find((entry) => entry.value === value)?.resolvedModel;
+			const model = resolved || (value.startsWith("claude-") ? value : undefined);
+			if (!model || model === mainModel) return;
+			if (activeTurn && mainModel) {
+				activeTurn.earlierModels ??= new Map();
+				activeTurn.earlierModels.set(mainModel.split("[", 1)[0], mainModel);
+			}
+			mainModel = model;
+		};
 		// The settings a pick has sent the session, and whether the session has
 		// yet to answer for the last of them: it is then sent them all again,
 		// by the next pick and when its next turn starts.
@@ -1073,7 +1142,10 @@ export function createClaudeAgentSdkQueryFactory({
 				turnSettingsTimeoutMs,
 				"turn_settings_timeout",
 			);
-			if (request === turnSettingsRequests) turnSettingsOwed = false;
+			if (request === turnSettingsRequests) {
+				turnSettingsOwed = false;
+				if (settings.model) noteModelPick(settings.model);
+			}
 		};
 		// A session that has yet to answer for a pick is sent all it was told,
 		// ahead of what its next turn says to Claude.
@@ -1149,6 +1221,14 @@ export function createClaudeAgentSdkQueryFactory({
 			const message = object(rawMessage, "message_invalid");
 			boundedString(message.type, "message_type_invalid");
 			validateSession(message);
+			// Status is a live Query fact. Keep it off the replay stream and
+			// forget it with this turn, even if no compact boundary arrives.
+			if (message.type === "system" && message.subtype === "status" && "status" in message) {
+				setCompacting(message.status === "compacting" && !message.compact_result);
+			} else if (message.parent_tool_use_id == null && (message.subtype === "compact_boundary" ||
+				["assistant", "stream_event", "user", "result", "tool_progress"].includes(message.type))) {
+				setCompacting(false);
+			}
 			if (message.type === "system" && message.subtype === "init") {
 				if (!spawnedProcess) throw adapterError("initialize_before_spawn");
 				// Claude starts every turn with an init that names the directory
@@ -1168,6 +1248,7 @@ export function createClaudeAgentSdkQueryFactory({
 					),
 					providerSessionId,
 				});
+				mainModel = snapshot.model;
 				emit("provider_session_initialized", snapshot);
 				initialized = true;
 				// The provider owns which models and efforts exist; publish its
@@ -1208,6 +1289,7 @@ export function createClaudeAgentSdkQueryFactory({
 								},
 							];
 						});
+						sessionModels = catalog;
 						if (catalog.length > 0) {
 							emit("provider_catalog", { models: catalog });
 						}
@@ -1275,6 +1357,12 @@ export function createClaudeAgentSdkQueryFactory({
 			}
 			if (message.type === "system" && message.subtype === "compact_boundary") {
 				compaction = compactionTrigger(message.compact_metadata?.trigger) ?? null;
+				if (activeTurn) {
+					const usedTokens = message.compact_metadata?.post_tokens;
+					activeTurn.lastRequest = Number.isSafeInteger(usedTokens) && usedTokens >= 0
+						? { usedTokens, model: mainModel }
+						: undefined;
+				}
 			}
 			if (
 				message.type === "user" &&
@@ -1341,6 +1429,9 @@ export function createClaudeAgentSdkQueryFactory({
 				// earlier retried failure must not label an unrelated stop. The
 				// turn's failure carries it with Claude's words, not this message.
 				if (activeTurn && parentToolUseId === null) {
+					if (!message.error && providerMessage.model !== "<synthetic>") {
+						activeTurn.lastRequest = contextRequest(activeTurn, mainModel, providerMessage);
+					}
 					activeTurn.lastAssistantError =
 						typeof message.error === "string" ? message.error : undefined;
 				}
@@ -1394,12 +1485,13 @@ export function createClaudeAgentSdkQueryFactory({
 			// Claude answers that prompt in a later turn, so the turn stays open
 			// for it. A prompt that reaches Claude while a tool boundary is still
 			// ahead is folded in, and the result that names it answers the turn.
+			let earlierAnswer = {};
 			if (
 				message.type === "result" &&
 				activeTurn &&
 				!activeTurn.prompts.answeredBy(message.user_message_uuid)
 			) {
-				awaitLaterAnswer(activeTurn);
+				earlierAnswer = awaitLaterAnswer(activeTurn, resultFailed(message));
 			} else if (message.type === "result" && activeTurn) {
 				const turn = activeTurn;
 				// A turn Claude began by itself also ends at a result that names
@@ -1450,12 +1542,24 @@ export function createClaudeAgentSdkQueryFactory({
 					// boundary is answered in a turn Claude runs right after this
 					// result. It was sent into this turn, so the turn stays open
 					// for that answer and this result is provider evidence.
-					awaitLaterAnswer(turn);
-					emit("provider_event", { subtype: summary.subtype, type: "result" });
+					emit("provider_event", {
+						...awaitLaterAnswer(turn, summary.isError),
+						subtype: summary.subtype,
+						type: "result",
+					});
 					return;
 				}
+				setCompacting(false);
 				activeTurn = undefined;
 				if (reportedTask !== undefined) holdReportedTask();
+				const usage = contextUsage(turn.lastRequest, message.modelUsage);
+				if (usage && fitsSharedClaudeSdkHostEvent("context_usage", usage)) {
+					try {
+						emit("context_usage", usage);
+					} catch {
+						// Advisory evidence must never prevent turn completion.
+					}
+				}
 				emit("provider_turn_result", summary);
 				if (summary.isError) {
 					turn.reject(
@@ -1470,6 +1574,7 @@ export function createClaudeAgentSdkQueryFactory({
 				return;
 			}
 			emit("provider_event", {
+				...earlierAnswer,
 				subtype:
 					message.subtype === undefined
 						? null
@@ -1656,6 +1761,7 @@ export function createClaudeAgentSdkQueryFactory({
 					throw adapterError("stale_turn_identity");
 				}
 				if (!turn.interruptPromise) {
+					setCompacting(false);
 					turn.interruptPromise = (async () => {
 						// Dispatch in the same JS turn as the identity check. The host
 						// owns successor admission until this control request settles.
@@ -1679,6 +1785,7 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 				return turn.interruptPromise;
 			},
+			compactingSinceMs: () => activeTurn?.compactingSinceMs,
 			backgroundTaskCount: () =>
 				reportedTask === undefined ? backgroundTaskCount : Math.max(backgroundTaskCount, 1),
 			invalidate: (reason) => stop(reason),

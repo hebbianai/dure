@@ -6,14 +6,12 @@
 
 # Dure
 
-### Tú diriges.<br>Tus agentes te informan.
+### Todos tus agentes de IA.<br>Una sola app.
 
-Claude Code, Codex, Gemini CLI y más, con todas tus cuentas, en un solo lugar.<br>
-Dale trabajo a un agente como le escribirías a una persona, en un chat.<br>
-Los agentes gestionan agentes, y tú hablas con el líder.<br>
-Desde tu teléfono o tu escritorio, a agentes en este ordenador y en tus servidores.
+Claude Code, Codex, Antigravity, Gemini, Cursor, Grok Build y todas tus cuentas en un solo lugar.<br>
+Escribe a los agentes en un chat, delega en un líder y mantente conectado desde escritorio, servidores y iPhone.
 
-**[Descargar para macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Sitio web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentación (inglés)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[Descargar para macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Sitio web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentación (inglés)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [Guía para agentes](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux beta · App para iPhone · Usa tus CLI de agentes de programación y tus cuentas habituales</sub>
 
@@ -38,7 +36,7 @@ Desde tu teléfono o tu escritorio, a agentes en este ordenador y en tus servido
 
 Claude Code, Codex, Gemini CLI y otros se ejecutan lado a lado en una sola lista, cada uno con tu propia sesión. Añade todas tus cuentas de Claude Code y Codex, elige una para cada agente y mira cuánto queda de cada límite. Cuando una cuenta llega a su límite, mueve el agente a otra y la misma conversación continúa. Dure puede hacer ese cambio por ti (beta).
 
-[Agentes de programación y cuentas →](https://docs.dureai.dev/en/providers) · [Recuperación automática de cuentas](https://docs.dureai.dev/en/providers#read-usage-and-limits)
+[Agentes de programación y cuentas →](https://docs.dureai.dev/en/providers) · [Recuperación automática de cuentas · Beta](https://docs.dureai.dev/en/providers#read-usage-and-limits)
 
 ### Da trabajo como le escribes a una persona
 
@@ -87,7 +85,7 @@ Cierra Dure, actualízalo o pierde la ventana: los agentes siguen en marcha, y D
 
 Dure es gratuito y de código abierto bajo Apache-2.0. Ejecuta las CLI de agentes de programación que ya tienes instaladas, con tus propias suscripciones. No hay ninguna cuenta de Dure que crear: el acceso a los modelos, el uso y los cargos quedan entre tú y tus proveedores.
 
-[Código y licencia](#alcance-del-código-abierto) · [Privacidad y telemetría](https://docs.dureai.dev/en/privacy-and-telemetry)
+[Código y licencia](#alcance-del-código-abierto) · [Privacidad y datos de uso](https://docs.dureai.dev/en/privacy-and-telemetry)
 
 ### Y las terminales están a un clic
 
@@ -167,7 +165,7 @@ La licencia del código no incluye acceso a los servicios operados. Las claves d
 Consulta la [guía de contribución](../../CONTRIBUTING.md) y el [código de conducta](../../CODE_OF_CONDUCT.md), o [informa de un error o propone una función](https://github.com/hebbianai/dure/issues/new/choose). Para vulnerabilidades, utiliza el canal privado de la [política de seguridad](../../SECURITY.md). Las guías de contribución y comunidad están disponibles por ahora en inglés.
 
 - **Notas de versión:** [GitHub Releases](https://github.com/hebbianai/dure/releases)
-- **Privacidad y telemetría:** [Privacidad y telemetría](https://docs.dureai.dev/en/privacy-and-telemetry)
+- **Privacidad y datos de uso:** [Privacidad y datos de uso](https://docs.dureai.dev/en/privacy-and-telemetry)
 - **Comunidad:** [Discord](https://discord.gg/aTuRV6DXhb)
 - **Novedades:** [X · @hebbianai_](https://x.com/hebbianai_)
 
@@ -175,7 +173,7 @@ Consulta la [guía de contribución](../../CONTRIBUTING.md) y el [código de con
 
 <div align="center">
 
-**Tú diriges. Tus agentes te informan.**
+**Todos tus agentes de IA. Una sola app.**
 
 [Descargar Dure](https://www.dureai.dev/download/mac/) · [Leer la documentación](https://docs.dureai.dev/en/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

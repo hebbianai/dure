@@ -89,6 +89,19 @@ function startupGate(value) {
   return value.input_reason === "first_run_prompt" ? "code_mode" : null;
 }
 
+// What became of the first prompt a Host was given before its agent could take
+// one. A state or a reason this client does not know says nothing: the agent
+// is never called unprompted on a guess.
+const LET_GO_REASONS = new Set(["person_prompt", "agent_exited", "write_failed"]);
+
+/** `{ state }` of a first prompt its Host held (`held`, `written`, `let_go`),
+ * with the `reason` of one it let go, or null where the Host says none that
+ * this client knows. */
+export function freshPrompt(value) {
+  if (value?.state === "held" || value?.state === "written") return { state: value.state };
+  return value?.state === "let_go" && LET_GO_REASONS.has(value.reason) ? { state: "let_go", reason: value.reason } : null;
+}
+
 /** Whether the provider is stopped at its sign-in, missing or expired, as
  * its Host reports it. It runs nothing and holds prompts until a person signs
  * in or account recovery moves the conversation to another account. */
@@ -142,6 +155,11 @@ function programStatus(value, lifecycle) {
   };
 }
 
+function compaction(state, since) {
+  return state.lifecycle === "running" && Number.isSafeInteger(since) && since > 0
+    ? { compactingSinceMs: since } : {};
+}
+
 // Project the Host's observation; terminal output and client state never infer it.
 function agentRuntimeState(value, generation, outputSequence) {
   if (
@@ -168,6 +186,7 @@ function agentRuntimeState(value, generation, outputSequence) {
     attention: value.attention,
     attentionId: value.attention_id,
     source: value.source,
+    ...compaction(value, value.compacting_since_unix_ms),
     turnCompletedCount: value.turn_completed_count,
     // Why the Host itself says a person is needed, where no provider reported it.
     ...(INPUT_REASONS.has(value.input_reason) ? { inputReason: value.input_reason } : {}),
@@ -180,6 +199,7 @@ function agentRuntimeState(value, generation, outputSequence) {
       : {}),
     ...(turnFailure(value) ? { turnFailure: turnFailure(value) } : {}),
     ...(startupGate(value) ? { startupGate: startupGate(value) } : {}),
+    ...(freshPrompt(value.fresh_prompt) ? { freshPrompt: freshPrompt(value.fresh_prompt) } : {}),
   };
 }
 
@@ -258,8 +278,11 @@ function chatRuntime(value) {
     // it names one this client words.
     reasonCheck: failed && resumeLoginFailure(value.reasonCode) ? preparationCheck(value.reasonCheck) ?? null : null,
     limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
+    // The model or group of models that limit is for.
+    limitModels: failed && boundedString(value.limitModels) ? value.limitModels : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
+    ...compaction(value, value.compactingSinceMs),
     ...chatBackgroundWork(value),
     ...chatQueuedInputs(value),
   };
@@ -409,10 +432,14 @@ function conversationIdentity(value, session, generation, outputSequence) {
     projected.sessionId !== session.session_id ||
     projected.workspaceId !== session.workspace_id ||
     !sameGeneration(generation, projected) ||
-    value.provider_id !== session.provider_id ||
+    !boundedString(value.provider_id, 128) ||
+    (session.provider_id !== undefined && value.provider_id !== session.provider_id) ||
     !boundedString(value.conversation_id, MAX_ID_BYTES) ||
     !decimal(value.revision) ||
-    !decimalAtMost(value.observed_through_output_seq, outputSequence) ||
+    // A probe can offer conversation identity independently of the runtime
+    // and directory projections that supply an output sequence.
+    !(outputSequence === undefined ? decimal(value.observed_through_output_seq)
+      : decimalAtMost(value.observed_through_output_seq, outputSequence)) ||
     !["launch_request", "provider_event"].includes(value.source)
   ) {
     return null;
@@ -569,6 +596,37 @@ function livenessState(health) {
   return "unknown";
 }
 
+// Both an exact probe and a catalog row can carry these Host observations.
+// Directory and idle time retain the same generation and output fences.
+export function projectSessionObservation(value, generation, observedAtMs) {
+  const exactGeneration = value.health === "healthy" || value.health === "exited";
+  const directory = exactGeneration
+    ? workingDirectory(value.workingDirectory, generation, value.output_seq)
+    : null;
+  const runtimeState = exactGeneration
+    ? agentRuntimeState(value.agentRuntimeState, generation, value.output_seq)
+    : null;
+  // Only a live generation can be idle now; an exited one carries no age.
+  const idleMs = value.health === "healthy"
+    ? semanticIdleMs(value.semanticIdleMs, runtimeState, observedAtMs)
+    : null;
+  const idleSinceMs = idleMs === null ? null : observedAtMs - Number(idleMs);
+  return {
+    directory, runtimeState, idleMs, idleSinceMs,
+    conversation: exactGeneration
+      ? conversationIdentity(value.providerConversationIdentity, value, generation, value.output_seq)
+      : null,
+    liveness: {
+      state: livenessState(value.health),
+      health: value.health,
+      exactGeneration,
+      manifestLifecycle: value.manifestLifecycle ?? null,
+      effectiveLifecycle: value.effectiveLifecycle,
+      observedAtMs,
+    },
+  };
+}
+
 export function projectSession(value, observedAtMs) {
   if (
     !record(value) ||
@@ -589,18 +647,9 @@ export function projectSession(value, observedAtMs) {
   const hostProcess = processDescriptor(value.host_process);
   const providerProcess = processDescriptor(value.provider_process);
   if (!generation || !hostProcess || !providerProcess) return null;
-  const exactGeneration = value.health === "healthy" || value.health === "exited";
-  const directory = exactGeneration
-    ? workingDirectory(value.workingDirectory, generation, value.output_seq)
-    : null;
-  const conversation = exactGeneration
-    ? conversationIdentity(
-        value.providerConversationIdentity,
-        value,
-        generation,
-        value.output_seq,
-      )
-    : null;
+  const { liveness, directory, runtimeState, idleMs, idleSinceMs, conversation } =
+    projectSessionObservation(value, generation, observedAtMs);
+  const { exactGeneration } = liveness;
   const recovered = exactGeneration
     ? recoveredPresentation(value.recoveredPresentation)
     : null;
@@ -608,14 +657,6 @@ export function projectSession(value, observedAtMs) {
     ? sessionFailure(value.failure, value, generation)
     : undefined;
   if (failure === null) return null;
-  const runtimeState = exactGeneration
-    ? agentRuntimeState(value.agentRuntimeState, generation, value.output_seq)
-    : null;
-  // Only a live generation can be idle now; an exited one carries no age.
-  const idleMs = value.health === "healthy"
-    ? semanticIdleMs(value.semanticIdleMs, runtimeState, observedAtMs)
-    : null;
-  const idleSinceMs = idleMs === null ? null : observedAtMs - Number(idleMs);
   // Like idle age, only a live generation can hold messages now.
   const held = value.health === "healthy" ? runtimeState?.heldPrompts ?? null : null;
   // ...and only a live generation has a process tree to measure.
@@ -649,14 +690,7 @@ export function projectSession(value, observedAtMs) {
     },
     failure: failure ?? null,
     chatRuntime: chat,
-    liveness: {
-      state: livenessState(value.health),
-      health: value.health,
-      exactGeneration,
-      manifestLifecycle: value.manifestLifecycle,
-      effectiveLifecycle: value.effectiveLifecycle,
-      observedAtMs,
-    },
+    liveness,
     runtime: {
       source: "hmux_host",
       sessionClass: value.session_class,

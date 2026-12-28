@@ -1451,6 +1451,20 @@ describe("Dure CLI installation", () => {
     expect(reconcileDureCliLauncher(options).status).toBe("current");
     expect(fs.existsSync(path.join(installRoot, ".mutation-lock"))).toBe(false);
 
+    // A standalone archive can supply the signature of the same build
+    // installed earlier from a desktop package. Reinstalling repairs it.
+    const incomingSignature = path.join(options.sourceVersionDirectory, "install.json.sig");
+    const installedSignature = path.join(installRoot, "current", "install.json.sig");
+    fs.writeFileSync(incomingSignature, "detached signature");
+    promoteDureCli(options);
+    expect(fs.readFileSync(installedSignature, "utf8")).toBe("detached signature");
+    fs.writeFileSync(installedSignature, "damaged");
+    promoteDureCli(options);
+    expect(fs.readFileSync(installedSignature, "utf8")).toBe("detached signature");
+    fs.unlinkSync(incomingSignature);
+    promoteDureCli(options);
+    expect(fs.readFileSync(installedSignature, "utf8")).toBe("detached signature");
+
     const installedMetadata = path.join(installRoot, "current", "install.json");
     fs.writeFileSync(installedMetadata, "{}\n");
     expect(() => promoteDureCli(options)).toThrow("refusing to replace immutable Dure CLI build");

@@ -65,6 +65,7 @@ import { useStore } from "@/store";
 /** provider별 팝오버 트리거의 접근성 이름 (PROVIDERS 라벨 기준). */
 const CLAUDE_METER = "Claude Code 사용량 상세 보기";
 const CODEX_METER = "Codex 사용량 상세 보기";
+const GROK_METER = t("usage.meter.viewDetails", { provider: "Grok Build" });
 const ANTIGRAVITY_METER = t("usage.meter.viewDetails", { provider: "Antigravity" });
 
 function meterRing(label: string): HTMLElement {
@@ -139,6 +140,7 @@ function mockUsage(
 		codexAccounts?: CodexAccountUsage[];
 		codexChecks?: CodexCheck[];
 		antigravityLogins?: AccountLoginUsage[];
+		grokLogins?: AccountLoginUsage[];
 	} = {},
 ) {
 	usageRecentMock.mockResolvedValue({
@@ -148,6 +150,7 @@ function mockUsage(
 		codexAccounts: accounts.codexAccounts ?? [],
 		codexLogins: (accounts.codexChecks ?? []).map(codexLogin),
 		antigravityLogins: accounts.antigravityLogins ?? [],
+		grokLogins: accounts.grokLogins ?? [],
 	});
 }
 
@@ -255,7 +258,11 @@ describe("UsageBadge", () => {
 		async (meter) => {
 			mockUsage({});
 			const pages: (string | undefined)[] = [];
-			const stop = onOpenSettings((page) => pages.push(page));
+			const targets: (string | undefined)[] = [];
+			const stop = onOpenSettings((page, target) => {
+				pages.push(page);
+				targets.push(target?.provider);
+			});
 			try {
 				render(<UsageBadge />);
 				fireEvent.click(await screen.findByRole("button", { name: meter }));
@@ -265,6 +272,7 @@ describe("UsageBadge", () => {
 					}),
 				);
 				expect(pages).toEqual(["accounts"]);
+				expect(targets).toEqual([meter === CLAUDE_METER ? "claude" : "codex"]);
 				await waitFor(() =>
 					expect(
 						document.querySelector(
@@ -489,7 +497,7 @@ describe("UsageBadge", () => {
 		await screen.findByLabelText(CLAUDE_METER);
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("unknown");
 		expect(screen.queryByText("150")).toBeNull();
-		expect(screen.queryByText(/%/)).toBeNull();
+		expect(screen.queryByText(/\d\s*%/)).toBeNull();
 	});
 
 	it("60% 미만 실측치는 ring에 반영하되 상단 숫자는 숨긴다", async () => {
@@ -560,10 +568,11 @@ describe("UsageBadge", () => {
 		collectorInstallMock.mockResolvedValue("installed");
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
-		const install = await screen.findByText("실측 % 수집기 설치");
+		const popover = within(await screen.findByRole("dialog"));
+		const install = await popover.findByText("실측 % 수집기 설치");
 		fireEvent.click(install);
 		await waitFor(() => expect(collectorInstallMock).toHaveBeenCalledTimes(1));
-		expect(await screen.findByText(/수집기 설치됨/)).toBeTruthy();
+		expect(await popover.findByText(/수집기 설치됨/)).toBeTruthy();
 	});
 
 	it("직접 설정한 statusLine(foreign)이면 설치 버튼 대신 안내만 보여준다", async () => {
@@ -571,8 +580,9 @@ describe("UsageBadge", () => {
 		collectorStatusMock.mockResolvedValue("foreign");
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
-		expect(await screen.findByText(/직접 설정한 statusLine/)).toBeTruthy();
-		expect(screen.queryByText("실측 % 수집기 설치")).toBeNull();
+		const popover = within(await screen.findByRole("dialog"));
+		expect(await popover.findByText(/직접 설정한 statusLine/)).toBeTruthy();
+		expect(popover.queryByText("실측 % 수집기 설치")).toBeNull();
 	});
 
 	it("usage_recent 실패 시 배지를 그리지 않는다 (에러 침묵)", async () => {
@@ -670,8 +680,8 @@ describe("UsageBadge", () => {
 		render(<UsageBadge />);
 		await screen.findByLabelText(ANTIGRAVITY_METER);
 		expect(rings()).toEqual([CLAUDE_METER, CODEX_METER, ANTIGRAVITY_METER]);
-		// Its fullest quota, and each one once it is opened.
-		expect(meterRing(ANTIGRAVITY_METER).dataset.pct).toBe("64");
+		// The group with the most room, and each quota once it is opened.
+		expect(meterRing(ANTIGRAVITY_METER).dataset.pct).toBe("35");
 		fireEvent.click(screen.getByLabelText(ANTIGRAVITY_METER));
 		await waitFor(() =>
 			expect(
@@ -686,6 +696,167 @@ describe("UsageBadge", () => {
 			]),
 		);
 		expect(checkBehindMock).toHaveBeenCalledWith("antigravity");
+	});
+
+	it("renders Antigravity partial pool exhaustion as amber warning instead of solid red 100%, while keeping the exhausted pool red in the popover", async () => {
+		const now = Math.floor(Date.now() / 1000);
+		const quota = (group: string, window: string, usedPercent: number) => ({
+			group,
+			window,
+			usedPercent,
+			resetsAt: now + 7_200,
+		});
+		const renderAntigravity = (
+			groupWindows: ReturnType<typeof quota>[],
+		) => {
+			mockUsage(
+				{ usedPercent: 10 },
+				{ usedPercent: 20 },
+				{
+					antigravityLogins: [
+						servedLogin("acc-ag", {
+							capturedAt: now - 60,
+							groupWindows,
+						}),
+					],
+				},
+			);
+			seedAccounts(
+				[{ id: "acc-ag", provider: "antigravity", name: "agy-work" }],
+				{ antigravity: "acc-ag" },
+			);
+			return render(<UsageBadge />);
+		};
+
+		// Partial exhaustion: Claude and GPT models is 100% (5h), Gemini Models still has room (2% 5h / 52% weekly).
+		const partial = renderAntigravity([
+			quota("Gemini Models", "5h", 2),
+			quota("Gemini Models", "weekly", 52),
+			quota("Claude and GPT models", "5h", 100),
+			quota("Claude and GPT models", "weekly", 50),
+		]);
+		const partialButton = await screen.findByLabelText(ANTIGRAVITY_METER);
+		const partialRing = meterRing(ANTIGRAVITY_METER);
+		expect(partialRing.dataset.level).toBe("warning");
+		expect(partialRing.dataset.pct).toBe("52");
+		expect(
+			partialRing
+				.querySelector('[data-slot="usage-meter-ring-value"]')
+				?.getAttribute("stroke"),
+		).toBe("var(--status-warn)");
+		const partialLabel = partialButton.querySelector(
+			'[data-slot="usage-meter-label"]',
+		);
+		expect(partialLabel?.textContent).toBe("52%");
+		expect(partialLabel?.className).toContain("text-status-warn");
+		expect(partialLabel?.className).not.toContain("text-status-error");
+
+		fireEvent.click(partialButton);
+		await waitFor(() => {
+			const rows = [
+				...document.querySelectorAll(
+					'[data-slot="antigravity-usage-popover"] [data-slot="antigravity-model-limit"]',
+				),
+			];
+			expect(rows).toHaveLength(4);
+			const exhaustedRow = rows.find((row) =>
+				row.textContent?.includes("Claude and GPT models") &&
+				row.textContent?.includes("100%"),
+			);
+			const exhaustedBar = exhaustedRow?.querySelector(
+				'[data-slot="usage-popover-limit-value"]',
+			);
+			expect(exhaustedBar?.getAttribute("data-reached")).toBe("true");
+			expect(exhaustedBar?.className).toContain("bg-status-error");
+		});
+		partial.unmount();
+
+		// Partial exhaustion where the remaining pool is 0%: still clearly visible amber warning.
+		const partialZero = renderAntigravity([
+			quota("Gemini Models", "5h", 0),
+			quota("Gemini Models", "weekly", 0),
+			quota("Claude and GPT models", "5h", 100),
+			quota("Claude and GPT models", "weekly", 50),
+		]);
+		const zeroButton = await screen.findByLabelText(ANTIGRAVITY_METER);
+		const zeroRing = meterRing(ANTIGRAVITY_METER);
+		expect(zeroRing.dataset.level).toBe("warning");
+		expect(zeroRing.dataset.pct).toBe("0");
+		expect(
+			zeroRing
+				.querySelector('[data-slot="usage-meter-ring-track"]')
+				?.getAttribute("class"),
+		).toContain("stroke-status-warn/50");
+		expect(
+			zeroRing.querySelector('[data-slot="usage-meter-ring-value"]'),
+		).toBeNull();
+		expect(
+			zeroButton.querySelector('[data-slot="usage-meter-label"]')?.textContent,
+		).toBe("0%");
+		partialZero.unmount();
+
+		// All pools exhausted: solid 100% red danger ring.
+		renderAntigravity([
+			quota("Gemini Models", "5h", 100),
+			quota("Gemini Models", "weekly", 52),
+			quota("Claude and GPT models", "5h", 100),
+			quota("Claude and GPT models", "weekly", 50),
+		]);
+		const allFullButton = await screen.findByLabelText(ANTIGRAVITY_METER);
+		const allFullRing = meterRing(ANTIGRAVITY_METER);
+		expect(allFullRing.dataset.level).toBe("danger");
+		expect(allFullRing.dataset.pct).toBe("100");
+		expect(
+			allFullRing
+				.querySelector('[data-slot="usage-meter-ring-value"]')
+				?.getAttribute("stroke"),
+		).toBe("var(--status-error)");
+		const allFullLabel = allFullButton.querySelector(
+			'[data-slot="usage-meter-label"]',
+		);
+		expect(allFullLabel?.textContent).toBe("100%");
+		expect(allFullLabel?.className).toContain("text-status-error");
+	});
+
+	it("draws Grok Build's plan once it was read, with whose plan it is", async () => {
+		const failed = { checkedAt: 100, error: "grok_usage_timeout" };
+		mockUsage({}, {}, {
+			grokLogins: [servedLogin(null, { capturedAt: null, lastCheck: failed })],
+		});
+		const { unmount } = render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(screen.queryByLabelText(GROK_METER)).toBeNull();
+		unmount();
+
+		const now = Math.floor(Date.now() / 1000);
+		mockUsage({}, {}, {
+			grokLogins: [
+				servedLogin(null, {
+					capturedAt: now - 60,
+					source: "check",
+					weekly: { usedPercent: 27.5, resetsAt: now + 86_400 },
+				}),
+			],
+		});
+		accountLoginIdentityMock.mockResolvedValue({
+			status: "authenticated",
+			email: "person@example.com",
+			plan: "Premium",
+		});
+		const shown = render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(GROK_METER));
+		expect(await screen.findByText("person@example.com")).toBeTruthy();
+		expect(screen.getByText("Premium")).toBeTruthy();
+		expect(accountLoginIdentityMock).toHaveBeenCalledWith("grok", undefined);
+		// Dure keeps no accounts of it to add to or manage.
+		expect(screen.queryByText(t("settings.accounts.add"))).toBeNull();
+		expect(screen.queryByText(t("usage.action.manageAccounts"))).toBeNull();
+		shown.unmount();
+
+		useStore.getState().setUiPrefs({ hiddenUsageProviders: ["grok"] });
+		render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(screen.queryByLabelText(GROK_METER)).toBeNull();
 	});
 
 	// 사용자 요청(2026-07-29): codex를 누르면 codex dropdown, claude를 누르면 claude dropdown.
@@ -808,7 +979,7 @@ describe("UsageBadge", () => {
 		);
 		expect(limitRows).toHaveLength(1);
 		expect(limitRows[0]?.textContent).not.toContain("—");
-		expect(view.getByText(/에 재설정/)).toBeTruthy();
+		expect(view.getByText(/에 초기화/)).toBeTruthy();
 		expect(view.getByText("42%", { exact: false })).toBeTruthy();
 		expect(view.getByText("입력 · 출력 · 캐시 쓰기")).toBeTruthy();
 		expect(view.getByText("24h 총 토큰")).toBeTruthy();
@@ -863,8 +1034,10 @@ describe("UsageBadge", () => {
 		const modelLimits = document.querySelectorAll(
 			'[data-slot="codex-model-limit"]',
 		);
-		expect(modelLimits).toHaveLength(1);
-		expect(modelLimits[0]?.textContent).toContain("81%");
+		// The model's five hours, which the ring counts, then its week.
+		expect(modelLimits).toHaveLength(2);
+		expect(modelLimits[0]?.textContent).toContain("77%");
+		expect(modelLimits[1]?.textContent).toContain("81%");
 	});
 
 	it("계정 행을 클릭하면 그 provider의 활성 계정이 바뀌고, 활성 행은 클릭할 수 없다", async () => {
@@ -1102,16 +1275,16 @@ describe("UsageBadge", () => {
 		});
 		expect(activeRow.getAttribute("aria-checked")).toBe("true");
 		expect(activeRow.textContent).toContain("22%");
-		expect(activeRow.textContent).toContain("1시간 30분 후 재설정");
+		expect(activeRow.textContent).toContain("1시간 30분 후 초기화");
 
 		const otherRow = screen.getByRole("menuitemradio", {
 			name: "Claude Code b@example.com",
 		});
 		// Weekly 90% is in the danger band and tighter than 5h 81%.
 		expect(otherRow.textContent).toContain("90%");
-		expect(otherRow.textContent).toContain("12시간 후 재설정");
+		expect(otherRow.textContent).toContain("12시간 후 초기화");
 		expect(
-			screen.getByRole("menuitemradio", { name: "Claude Code 기본" })
+			screen.getByRole("menuitemradio", { name: "Claude Code 시스템 로그인" })
 				.textContent,
 		).not.toContain("%");
 		fireEvent.click(otherRow);
@@ -1168,7 +1341,7 @@ describe("UsageBadge", () => {
 		expect(modelLimits).toHaveLength(1);
 		expect(modelLimits[0]?.textContent).toContain("주간 · Fable 5.1");
 		expect(modelLimits[0]?.textContent).toContain("100%");
-		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 재설정");
+		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 초기화");
 		expect(
 			view.getByText(t("usage.source.checkedAgo", { ago: "1분" })),
 		).toBeTruthy();
@@ -1240,6 +1413,7 @@ describe("UsageBadge", () => {
 		// What renews it is the note's tooltip and in the description, not a line.
 		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
 		expect(row.getAttribute("aria-description")).toContain(note);
+		expect(row.querySelector('[data-slot="account-menu-usage-note"] .whitespace-nowrap')?.textContent).toBe(at(capturedAt));
 		expect(row.getAttribute("aria-description")).toContain(
 			t("usage.account.notCheckedHint"),
 		);
@@ -1288,10 +1462,10 @@ describe("UsageBadge", () => {
 		expect(current.textContent).toContain("한도 초기화 0회");
 		expect(other.textContent).toContain("한도 초기화 3회");
 		expect(
-			screen.getByRole("menuitemradio", { name: "Codex 기본" }).textContent,
+			screen.getByRole("menuitemradio", { name: "Codex 시스템 로그인" }).textContent,
 		).not.toContain("한도 초기화 3회");
 		expect(
-			screen.getByRole("menuitemradio", { name: "Codex 기본" }).textContent,
+			screen.getByRole("menuitemradio", { name: "Codex 시스템 로그인" }).textContent,
 		).not.toContain("1,250.5");
 		expect(current.getAttribute("aria-checked")).toBe("true");
 		fireEvent.click(other);
@@ -1356,19 +1530,19 @@ describe("UsageBadge", () => {
 		);
 		expect(rows).toHaveLength(3);
 		expect(
-			screen.getByRole("menuitemradio", { name: "Codex 기본" }).textContent,
+			screen.getByRole("menuitemradio", { name: "Codex 시스템 로그인" }).textContent,
 		).not.toContain("67%");
 		const current = screen.getByRole("menuitemradio", {
 			name: "Codex codex-a",
 		});
 		expect(current.textContent).toContain("22%");
-		expect(current.textContent).toContain("1시간 30분 후 재설정");
+		expect(current.textContent).toContain("1시간 30분 후 초기화");
 		const retained = screen.getByRole("menuitemradio", {
 			name: "Codex codex-b",
 		});
 		// Weekly 90% is in the danger band and tighter than 5h 81%.
 		expect(retained.textContent).toContain("90%");
-		expect(retained.textContent).toContain("12시간 후 재설정");
+		expect(retained.textContent).toContain("12시간 후 초기화");
 	});
 
 	it("'기본' 행의 접근성 이름은 provider로 한정된다", async () => {
@@ -1377,8 +1551,8 @@ describe("UsageBadge", () => {
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CODEX_METER));
 		await openAccountMenu("Codex");
-		const row = await screen.findByRole("menuitemradio", { name: /기본$/ });
-		expect(row.getAttribute("aria-label")).toBe("Codex 기본");
+		const row = await screen.findByRole("menuitemradio", { name: /시스템 로그인$/ });
+		expect(row.getAttribute("aria-label")).toBe("Codex 시스템 로그인");
 	});
 
 	it("기본(계정 미지정) 행을 클릭하면 활성 계정 지정이 해제된다", async () => {
@@ -1389,7 +1563,7 @@ describe("UsageBadge", () => {
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CODEX_METER));
 		await openAccountMenu("Codex");
-		fireEvent.click(screen.getByRole("menuitemradio", { name: /기본/ }));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: /시스템 로그인/ }));
 		expect(useStore.getState().activeAccounts.codex).toBeUndefined();
 	});
 
@@ -1453,7 +1627,7 @@ describe("UsageBadge", () => {
 		await screen.findByLabelText(CLAUDE_METER);
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("unknown");
 		expect(screen.queryByText("150")).toBeNull();
-		expect(screen.queryByText(/%/)).toBeNull();
+		expect(screen.queryByText(/\d\s*%/)).toBeNull();
 	});
 
 	it("활성 Codex 계정을 바꾸면 저널로 귀속된 그 계정 세션만 센다", async () => {

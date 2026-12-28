@@ -40,6 +40,7 @@ import {
 import type {
 	SessionAccountChoiceReply,
 	SessionAccountSeparateLimitReply,
+	SessionAccountSignedOutReply,
 } from "@/lib/hub/sessionAccountWire";
 import type { SessionAccountSummary } from "@/lib/hub/sessionPresentation";
 import type { UsageRecentReport } from "@/lib/ipc";
@@ -47,8 +48,15 @@ import {
 	type AccountUsageMeter,
 	providerAccountMeter,
 	registeredLoginMeter,
-	tightestSeparateLimit,
+	limitsByGroup,
+	separateLimitSummary,
 } from "@/lib/usage/accountUsageMeter";
+import { isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
+import {
+	accountLoginUsage,
+	SERVED_LOGINS,
+} from "@/lib/usage/accountUsageSnapshots";
+import type { SignedOutDetail } from "@/lib/usage/signedOutDetail";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
 import type {
 	AccountChoice,
@@ -143,10 +151,14 @@ function wireUsage(
 	meter: AccountUsageMeter | null,
 ): Pick<SessionAccountChoiceReply, "usage" | "separateLimits"> {
 	if (!meter) return {};
-	// An account with no limit over every model shows its tightest quota
-	// alone, as the desktop's account menu does.
-	const tightest = tightestSeparateLimit(meter);
-	const separateLimits = (tightest ? [tightest] : meter.separate).map(
+	// An account with no limit over every model shows the one limit that sums
+	// it up, as the desktop's account menu does. Groups of models each send
+	// theirs: this side does not say which group the agent's model is in, so
+	// a full one stays in sight.
+	const summary = separateLimitSummary(meter);
+	const separateLimits = (
+		summary && summary.group === undefined ? [summary] : limitsByGroup(meter)
+	).map(
 		(limit): SessionAccountSeparateLimitReply => {
 			const reading = separateLimitReading(limit);
 			return {
@@ -191,6 +203,15 @@ const UNREAD: SessionAccountReadings = {
 	agentRan: null,
 };
 
+function wireSignedOut(
+	detail: SignedOutDetail | null | undefined,
+): SessionAccountSignedOutReply {
+	return {
+		...(detail?.sinceMs != null ? { sinceMs: detail.sinceMs } : {}),
+		...(detail?.lastSeen != null ? { lastSeen: detail.lastSeen } : {}),
+	};
+}
+
 /** The selector's choices for this agent from its pool
  * (`agentAccountChoices`), with what was read about each account: a login
  * its backend observed reads as that backend saw it, any other as this
@@ -219,7 +240,11 @@ export function sessionAccountChoices(
 		id: string | null;
 	})[] = [{ id: null }, ...pool.choices];
 	return choices.map((choice) => {
-		const meter = choice.reading
+		const localLoginUsage =
+			report && isCheckedProvider(agent.provider)
+				? accountLoginUsage(SERVED_LOGINS[agent.provider](report), choice.id)
+				: null;
+		const meter = choice.reading?.usage
 			? registeredLoginMeter(choice.reading.usage, nowSec)
 			: report
 				? providerAccountMeter(
@@ -230,6 +255,14 @@ export function sessionAccountChoices(
 						nowSec,
 					)
 				: null;
+		const signedOut =
+			choice.reading?.signedIn === false
+				? wireSignedOut(choice.reading.signedOut ?? localLoginUsage?.signedOut)
+				: undefined;
+		const loginExpiresAtMs =
+			!signedOut && choice.reading?.loginExpiresAtMs != null
+				? choice.reading.loginExpiresAtMs
+				: undefined;
 		return {
 			accountId: choice.id,
 			...(choice.id !== null && choice.name !== undefined
@@ -247,6 +280,8 @@ export function sessionAccountChoices(
 			pending: pendingId !== undefined && choice.id === pendingId,
 			...wireUsage(meter),
 			...(ran && choice.id !== null ? { agentRan: ran.has(choice.id) } : {}),
+			...(signedOut ? { signedOut } : {}),
+			...(loginExpiresAtMs !== undefined ? { loginExpiresAtMs } : {}),
 		};
 	});
 }

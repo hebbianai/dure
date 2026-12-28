@@ -25,15 +25,16 @@ impl UsageHome for TestHome {
     }
 
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(root)?;
-        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
+        crate::platform::private_folders(root)?;
+        crate::restrict_mode(root, 0o700)
     }
 }
 
 fn in_home<R: AccountUsageReader>(root: &Path) -> ProviderAccounts<R> {
     ProviderAccounts::new(Arc::new(TestHome {
-        root: root.to_path_buf(),
+        // A fresh Dure home, created by keep_private. The system temporary
+        // directory can belong to Administrators on Windows.
+        root: root.join(".dure"),
         person: Some(root.join(PERSON_HOME)),
     }))
 }
@@ -330,7 +331,7 @@ fn reading(used: f64) -> ClaudeUsageReading {
 #[test]
 fn claude_readings_survive_failures_and_restarts() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let accounts = in_home::<ClaudeShaped>(root.path());
     let account = UsageAccount {
         credential_id: Some("acc-a".into()),
@@ -359,6 +360,9 @@ fn claude_readings_survive_failures_and_restarts() {
     assert_eq!(stored["snapshots"][0]["windows"][0]["kind"], "modelWeekly");
     assert_eq!(stored["snapshots"][0]["windows"][0]["usedPercent"], 100.0);
     assert_eq!(stored["snapshots"][0]["extraUsage"]["isEnabled"], true);
+    dure_private_files::assert_owner_directory(cache.parent().unwrap()).unwrap();
+    dure_private_files::assert_owner_regular_file(&cache).unwrap();
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
@@ -369,6 +373,20 @@ fn claude_readings_survive_failures_and_restarts() {
 
     let restarted = in_home::<ClaudeShaped>(root.path());
     assert_eq!(restarted.snapshots(), vec![snapshot]);
+    // Signed-out check failures preserve the first sign-out time and prefer
+    // an active refusal over a subsequent missing-login poll, and clear on read.
+    restarted.sync(catalog.clone()).1.unwrap();
+    restarted.record_result(&account, 250, Err("claude_usage_login_rejected"));
+    restarted.record_result(&account, 350, Err("claude_usage_not_signed_in"));
+    assert_eq!(
+        restarted.snapshots()[0].signed_out,
+        Some(crate::usage_check::SnapshotSignedOut {
+            since: 250,
+            last_seen: crate::usage_check::SignedOutObservation::LoginRefused,
+        })
+    );
+    restarted.record_result(&account, 400, Ok(reading(20.0)));
+    assert_eq!(restarted.snapshots()[0].signed_out, None);
     // A result for a directory the catalog no longer holds is dropped,
     // and removing the account drops its reading.
     restarted.sync(catalog).1.unwrap();
@@ -377,10 +395,10 @@ fn claude_readings_survive_failures_and_restarts() {
             directory: Some(root.path().join("moved")),
             ..account
         },
-        300,
+        500,
         Ok(reading(1.0)),
     );
-    assert_eq!(restarted.snapshots()[0].captured_at, Some(100));
+    assert_eq!(restarted.snapshots()[0].captured_at, Some(400));
     restarted.sync(BTreeMap::new()).1.unwrap();
     assert!(restarted.snapshots().is_empty());
 }
@@ -392,7 +410,7 @@ fn claude_readings_survive_failures_and_restarts() {
 #[test]
 fn an_account_kept_under_another_id_goes_on_from_its_folders_reading() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let account = |id: &str, folder: &str| UsageAccount {
         credential_id: Some(id.into()),
         directory: Some(root.path().join(folder)),
@@ -484,6 +502,7 @@ fn failure_keeps_the_last_success_reading() {
         attempted_at: Some(100),
         error: None,
         renewal: None,
+        signed_out: None,
         reading: reading(30.0),
     };
     apply_check(&mut snapshot, 200, Err("claude_usage_unavailable"));
@@ -980,7 +999,12 @@ async fn an_expired_login_is_renewed_at_most_once_per_interval_and_read_again() 
         )
     );
     let stored: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.path().join("renewing-usage-snapshots.json")).unwrap(),
+        &std::fs::read(
+            root.path()
+                .join(".dure")
+                .join("renewing-usage-snapshots.json"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(stored["snapshots"][0]["renewal"]["outcome"], "failed");
@@ -1104,7 +1128,7 @@ async fn a_login_that_keeps_changing_leaves_the_snapshot_as_it_was() {
 #[test]
 fn a_host_that_defers_reads_the_other_hosts_readings_and_writes_none() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let checking = in_home::<ClaudeShaped>(root.path());
     let deferring = in_home::<ClaudeShaped>(root.path());
     let account = UsageAccount {
@@ -1154,7 +1178,7 @@ fn a_host_that_defers_reads_the_other_hosts_readings_and_writes_none() {
 #[test]
 fn a_host_that_checks_here_again_goes_on_from_the_other_hosts_latest_file() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let checking = in_home::<ClaudeShaped>(root.path());
     let deferring = in_home::<ClaudeShaped>(root.path());
     let account = |name: &str| UsageAccount {

@@ -69,7 +69,9 @@ use hmux_host::terminal_replay::{
     ExecutionLocationObservation, ProviderConversationIdentityObservation, ReplayResult,
     TerminalReplayLimits, WorkingDirectoryObservation,
 };
-use hmux_host::terminal_replay::{AgentIdentityObservation, AgentRuntimeObservation};
+use hmux_host::terminal_replay::{
+    AgentIdentityObservation, AgentRuntimeObservation, FreshPromptHold,
+};
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
     MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND, MANAGED_ATTACH_BROKER_SUBCOMMAND,
@@ -77,6 +79,7 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND,
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
     ManagedAttachBrokerResponse, ManagedAttachRequest, ManagedCreateBrokerResponse,
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
@@ -118,12 +121,7 @@ use windows_provider_environment::provider_environment;
 use crate::structured_upstream::StructuredUpstream;
 use windows_terminal::WindowsTerminalSurface;
 use crate::controller_input_effect::ControllerInputEffect;
-use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-};
-use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetProcessTimes, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -175,6 +173,7 @@ fn advertised_capabilities() -> Vec<String> {
             TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
             TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
             hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY,
+            hmux_runtime_contract::TERMINAL_EXIT_TAIL_CAPABILITY,
             hmux_runtime_contract::TERMINAL_HISTORY_FIND_CAPABILITY,
             // The shared input transaction rechecks the draft under the Host
             // lock before the first byte; this Host refuses without waiting
@@ -182,6 +181,7 @@ fn advertised_capabilities() -> Vec<String> {
             hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
             // Its keys share the guarded transaction and its encoding.
             hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+            hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY,
             // A write over the draft reads the same Host hold, all but the
             // draft (`DraftGuardScope::OverDraft`).
             hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
@@ -193,6 +193,7 @@ fn advertised_capabilities() -> Vec<String> {
         ]
         .map(str::to_string),
     );
+    capabilities.extend(question_wait::HOST_CAPABILITIES.map(str::to_string));
     capabilities
 }
 
@@ -207,9 +208,11 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+        hmux_host::local_protocol::AGENT_STATE_REPORT_COMPACTION_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
         hmux_host::local_protocol::MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY,
         AGENT_RUNTIME_STATE_CAPABILITY,
+        hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
         AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
@@ -305,6 +308,8 @@ struct WindowsHostLaunchPacket {
     retirement_policy: Option<SessionRetirementPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unattended: bool,
 }
 
 fn main() {
@@ -337,6 +342,9 @@ fn run() -> Result<()> {
         [command] if command == MANAGED_ATTACH_BROKER_SUBCOMMAND => managed_attach_broker(),
         [command] if command == MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND => {
             managed_agent_state_report::broker()
+        }
+        [command] if command == MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND => {
+            managed_question_wait::broker()
         }
         [command] if command == MANAGED_STOP_BROKER_SUBCOMMAND => managed_stop_broker(),
         [command] if command == MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND => {
@@ -549,6 +557,7 @@ fn launch_managed_with_lineage(
         launch_owner_proof: None,
         retirement_policy: None,
         first_run_prompts: request.first_run_prompts().to_vec(),
+        unattended: request.unattended(),
     };
     spawn_host_after_preflight(&packet, |host_process| {
         intent.mark_spawn_reserved(host_process)?;
@@ -1115,6 +1124,7 @@ fn launch_standalone(request: StandaloneCreateRequest) -> Result<StandaloneCreat
         launch_owner_proof: Some(launch_owner_proof.clone()),
         retirement_policy: request.retirement_policy(),
         first_run_prompts: Vec::new(),
+        unattended: false,
     };
     spawn_host(&packet)?;
     Ok(StandaloneCreateReceipt::new(
@@ -1137,7 +1147,9 @@ fn spawn_host_after_preflight(
     // The broker's standard streams are inherited pipe handles. A long-lived
     // Host must not retain them when Windows enables handle inheritance for
     // the launch packet pipe, or the caller can never observe broker EOF.
-    seal_broker_standard_handles()?;
+    hmux_local_platform::standard_handles::keep_from_children().map_err(|error| {
+        format!("Windows Hmux broker could not seal a standard handle before Host launch: {error}")
+    })?;
     let capture_stderr = env::var_os("HMUX_RUNTIME_LOG")
         .filter(|value| !value.is_empty())
         .is_none();
@@ -1228,23 +1240,6 @@ fn spawn_host_after_preflight(
         }
         thread::sleep(READY_POLL);
     }
-}
-
-fn seal_broker_standard_handles() -> Result<()> {
-    for standard_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        let handle = unsafe { GetStdHandle(standard_handle) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(format!(
-                "Windows Hmux broker could not seal a standard handle before Host launch: {}",
-                io::Error::last_os_error()
-            )
-            .into());
-        }
-    }
-    Ok(())
 }
 
 fn host_is_ready(packet: &WindowsHostLaunchPacket) -> Result<bool> {
@@ -1450,7 +1445,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     // conversation says that it goes on with an agent.
     let declined_prompts = provider_start::declined(
         &packet.provider_id,
-        packet.conversation_identity.is_some(),
+        packet.unattended || packet.conversation_identity.is_some(),
         &packet.provider_state_environment,
     );
     let mut environment = provider_environment(&packet, &fence);
@@ -1520,15 +1515,21 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     )?;
     if launched_agent.is_some() {
         session_host.observe_direct_agent_launch(&fence)?;
+    } else if packet.session_class == SessionClass::Managed
+        && let Some(provider) =
+            direct_launch::managed_shell_agent(&packet.provider_id, &packet.provider_program)
+    {
+        session_host.observe_managed_shell_launch(&fence, provider)?;
     }
     session_host.read_program_status_with(
         &fence,
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
         },
     )?;
-    // ConPTY may drop the program's own status (OSC 7501).
+    // ConPTY may keep the program's own status (OSC 7501) from the Host.
     if let Some(start) = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,
@@ -1666,6 +1667,11 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         job_empty = true;
         drain_console(provider, output_thread)?;
         drained = true;
+        exit.best_effort(
+            "viewport",
+            lock(&state.structured_publication)
+                .and_then(|_publication| state.publish_structured_viewports_locked(true)),
+        );
         let completed = {
             let mut host = provider_exit::step("host_lock", state.host.lock())?;
             provider_exit::step(
@@ -1679,6 +1685,11 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
                 .agent_prompt_admission
                 .seal_and_wait_for_publications(),
         )?;
+        if let Some(runtime) = completed.changed_agent_runtime_state {
+            state.broadcast_control_to(FrameBody::AgentRuntimeState(runtime), |subscriber| {
+                subscriber.runtime_state_only.is_some()
+            });
+        }
         state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
         Ok(completed.tombstone)
     };
@@ -1750,14 +1761,32 @@ fn drain_console(
         .map_err(|_| "output_drain")?
 }
 
+type RuntimeStateSlot = Arc<Mutex<pending_runtime_state::PendingRuntimeState<Box<FrameBody>>>>;
+
+fn offer_runtime_state(
+    slot: &RuntimeStateSlot,
+    state: &hmux_host::local_protocol::AgentRuntimeStateProjection,
+) -> Option<WindowsOutboundRecord> {
+    slot.lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .offer(
+            state.revision,
+            Box::new(FrameBody::AgentRuntimeState(state.clone())),
+        )
+        .map(|position| WindowsOutboundRecord::RuntimeState(Arc::clone(slot), position))
+}
+
 enum WindowsOutboundRecord {
     Control(Box<FrameBody>),
+    RuntimeState(RuntimeStateSlot, u64),
     TerminalStateBatch(Vec<Vec<u8>>),
 }
 
 #[derive(Clone)]
 struct WindowsSubscriber {
     sender: mpsc::SyncSender<WindowsOutboundRecord>,
+    runtime_state_only: Option<RuntimeStateSlot>,
+    provider_conversation_identity: bool,
     interrupt: Arc<dyn TransportInterrupt>,
     surface: Option<Arc<Mutex<WindowsTerminalSurface>>>,
 }
@@ -1804,6 +1833,44 @@ struct WindowsServerState {
     termination_tx: mpsc::SyncSender<()>,
 }
 
+impl held_fresh_prompt::HostWriterRuntime for WindowsServerState {
+    fn admission_signal(&self) -> &agent_prompt_admission::AgentPromptAdmissionSignal {
+        &self.agent_prompt_admission
+    }
+
+    fn host(&self) -> &Mutex<SessionHost> {
+        &self.host
+    }
+
+    fn fence(&self) -> &SessionFence {
+        &self.fence
+    }
+
+    fn exiting(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    fn write_for_sender(
+        &self,
+        intent: &terminal_state_protocol::InputIntent,
+        input_effect: ControllerInputEffect,
+        admission: &crate::input_transaction::InputAdmission,
+    ) -> Option<crate::input_transaction::InputTransactionOutcome> {
+        self.try_write_for_sender(intent, input_effect, admission)
+            .ok()
+            .flatten()
+    }
+
+    fn publish(
+        &self,
+        host: std::sync::MutexGuard<'_, SessionHost>,
+        state: hmux_host::local_protocol::AgentRuntimeStateProjection,
+    ) {
+        drop(host);
+        self.broadcast_control(FrameBody::AgentRuntimeState(state));
+    }
+}
+
 impl WindowsServerState {
     fn apply_pty_input_transaction(
         &self,
@@ -1845,11 +1912,50 @@ impl WindowsServerState {
         Ok(transaction)
     }
 
-    fn expire_agent_runtime_state(&self, now: Instant) -> Result<()> {
-        let runtime_state = {
-            let mut host = lock(&self.host)?;
-            host.expire_agent_runtime_state(&self.fence, now)?
+    /// Writes what the Host itself types for a sender (`held_fresh_prompt`,
+    /// `resubmit`) in the order of every structured write, so it never lands
+    /// inside a reply to the provider's output, and keeps the exit from being published before what
+    /// it changed. `None` once the Host exits.
+    fn try_write_for_sender(
+        &self,
+        intent: &terminal_state_protocol::InputIntent,
+        input_effect: ControllerInputEffect,
+        admission: &crate::input_transaction::InputAdmission,
+    ) -> Result<Option<crate::input_transaction::InputTransactionOutcome>> {
+        let _agent_prompt_publication = self.agent_prompt_admission.begin_publication()?;
+        let _publication = lock(&self.structured_publication)?;
+        let mut host = lock(&self.host)?;
+        if self.stopping.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let generation = host.controller_generation();
+        host.admit_mutation(&self.fence, generation)?;
+        let transaction = match self.apply_pty_input_transaction(
+            &mut host,
+            crate::input_transaction::PtyInput::Structured(intent),
+            input_effect,
+            admission.clone(),
+        )? {
+            Ok(transaction) => transaction,
+            Err(failure) => return Ok(Some(failure.outcome())),
         };
+        drop(host);
+        if let Some(runtime_state) = transaction.runtime_state {
+            self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
+        }
+        Ok(Some(transaction.outcome))
+    }
+
+    /// The Host's own time-based steps, once per `AGENT_RUNTIME_EXPIRY_POLL`.
+    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<()> {
+        let (runtime_state, resubmit_due) = {
+            let mut host = lock(&self.host)?;
+            let runtime_state = host.expire_agent_runtime_state(&self.fence, now)?;
+            (runtime_state, host.claim_resubmit(&self.fence, now)?)
+        };
+        if resubmit_due {
+            resubmit::start_writer(self);
+        }
         if let Some(runtime_state) = runtime_state {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
             self.agent_prompt_admission.notify();
@@ -1858,13 +1964,40 @@ impl WindowsServerState {
     }
 
     fn broadcast_control(&self, body: FrameBody) {
+        self.broadcast_control_to(body, |_| true);
+    }
+
+    fn broadcast_control_to(&self, body: FrameBody, accepts: impl Fn(&WindowsSubscriber) -> bool) {
         if let Ok(subscribers) = self.subscribers.lock() {
-            for subscriber in subscribers.values() {
-                if subscriber
-                    .sender
-                    .try_send(WindowsOutboundRecord::Control(Box::new(body.clone())))
-                    .is_err()
-                {
+            for subscriber in subscribers
+                .values()
+                .filter(|subscriber| accepts(subscriber))
+            {
+                let record = if let Some(slot) = &subscriber.runtime_state_only {
+                    match &body {
+                        FrameBody::AgentRuntimeState(state) => {
+                            let Some(record) = offer_runtime_state(slot, state) else {
+                                continue;
+                            };
+                            record
+                        }
+                        FrameBody::ProviderConversationIdentity(_)
+                            if subscriber.provider_conversation_identity =>
+                        {
+                            slot.lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .identity_queued();
+                            WindowsOutboundRecord::Control(Box::new(body.clone()))
+                        }
+                        FrameBody::Exit(_) => {
+                            WindowsOutboundRecord::Control(Box::new(body.clone()))
+                        }
+                        _ => continue,
+                    }
+                } else {
+                    WindowsOutboundRecord::Control(Box::new(body.clone()))
+                };
+                if subscriber.sender.try_send(record).is_err() {
                     subscriber.interrupt.interrupt();
                 }
             }
@@ -1874,7 +2007,7 @@ impl WindowsServerState {
     fn broadcast_classic_output(&self, body: FrameBody) {
         if let Ok(subscribers) = self.subscribers.lock() {
             for subscriber in subscribers.values() {
-                if subscriber.surface.is_some() {
+                if subscriber.surface.is_some() || subscriber.runtime_state_only.is_some() {
                     continue;
                 }
                 if subscriber
@@ -1903,7 +2036,7 @@ impl WindowsServerState {
         }
     }
 
-    fn apply_structured_upstream(&self, client_id: u64, payload: &[u8]) -> Result<()> {
+    fn apply_structured_upstream(self: &Arc<Self>, client_id: u64, payload: &[u8]) -> Result<()> {
         let surface = lock(&self.subscribers)?
             .get(&client_id)
             .and_then(|subscriber| subscriber.surface.as_ref())
@@ -1966,7 +2099,7 @@ impl WindowsServerState {
                 )?;
                 self.enqueue_terminal_record(client_id, receipt)?;
                 if publish_viewport {
-                    self.publish_structured_viewports_locked()?;
+                    self.publish_structured_viewports_locked(false)?;
                 }
             }
             StructuredUpstream::ViewportIntent { record } => {
@@ -1974,7 +2107,7 @@ impl WindowsServerState {
                 if let Some(receipt) = receipt {
                     self.enqueue_terminal_record(client_id, receipt)?;
                 }
-                self.publish_structured_viewports_locked()?;
+                self.publish_structured_viewports_locked(false)?;
             }
             StructuredUpstream::Unauthorized(required_capability) => {
                 self.enqueue(
@@ -2049,7 +2182,7 @@ impl WindowsServerState {
     }
 
     fn apply_structured_input(
-        &self,
+        self: &Arc<Self>,
         client_id: u64,
         surface: &Arc<Mutex<WindowsTerminalSurface>>,
         record_id: u64,
@@ -2101,6 +2234,34 @@ impl WindowsServerState {
         let Some(terminal_state_record::Body::InputIntent(intent)) = record.body.as_ref() else {
             return Err("structured input record lost its typed intent".into());
         };
+        let input_effect = intent
+            .intent
+            .as_ref()
+            .and_then(ControllerInputEffect::from_non_resize_structured);
+        let held = agent_prompt_wait
+            .zip(input_effect)
+            .and_then(|(waited, input_effect)| {
+                let host_exiting = self.stopping.load(Ordering::Acquire);
+                held_fresh_prompt::claim(&mut host, &self.fence, &admission, waited, host_exiting)
+                    .map(|hold| (hold, input_effect))
+            });
+        if let Some((hold, input_effect)) = held {
+            // The writer's start may let the hold go, which takes the Host.
+            drop(host);
+            let reason = if hold == FreshPromptHold::Started {
+                held_fresh_prompt::start_writer(self, intent.clone(), input_effect, &admission)
+            } else {
+                OperationReceiptReason::FreshPromptHeld
+            };
+            return Ok((
+                windows_terminal::terminal_record(
+                    &*lock(&self.host)?,
+                    &self.fence,
+                    windows_terminal::input_not_written(record_id, reason, None),
+                ),
+                false,
+            ));
+        }
         let exact_host_exiting = admission.agent_prompt().is_some_and(|(target, _)| {
             matches!(
                 host.agent_prompt_admission(&self.fence, target),
@@ -2244,8 +2405,8 @@ impl WindowsServerState {
             ));
         }
 
-        let input_effect = ControllerInputEffect::from_non_resize_structured(input)
-            .ok_or("structured PTY input lost its non-resize semantic effect")?;
+        let input_effect =
+            input_effect.ok_or("structured PTY input lost its non-resize semantic effect")?;
         let generation = host.controller_generation();
         if let Err(error) = host.admit_mutation(&self.fence, generation) {
             let reason = crate::input_transaction::input_operation_reason(&error);
@@ -2256,49 +2417,29 @@ impl WindowsServerState {
                 false,
             ));
         }
-        let transaction = match self.apply_pty_input_transaction(
+        let applied = self.apply_pty_input_transaction(
             &mut host,
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission,
-        )? {
-            Ok(transaction) => transaction,
-            Err(failure) => {
-                let body = match failure.outcome() {
-                    crate::input_transaction::InputTransactionOutcome::NotWritten(reason) => {
-                        windows_terminal::input_not_written(record_id, reason, failure.detail())
-                    }
-                    crate::input_transaction::InputTransactionOutcome::Failed(reason) => {
-                        windows_terminal::input_failed(record_id, reason, failure.detail())
-                    }
-                    crate::input_transaction::InputTransactionOutcome::Written => {
-                        unreachable!("a transaction failure cannot report a completed write")
-                    }
-                };
-                return Ok((
-                    windows_terminal::terminal_record(&host, &self.fence, body),
-                    false,
-                ));
-            }
+        )?;
+        let (outcome, detail) = match &applied {
+            Ok(transaction) => (transaction.outcome, None),
+            Err(failure) => (failure.outcome(), failure.detail()),
         };
-        let body = match transaction.outcome {
-            crate::input_transaction::InputTransactionOutcome::Written => {
-                windows_terminal::input_written(
-                    record_id,
-                    host.current_output_seq(),
-                    transaction.admitted_agent_runtime_revision,
-                )
-            }
-            crate::input_transaction::InputTransactionOutcome::NotWritten(reason) => {
-                windows_terminal::input_not_written(record_id, reason, None)
-            }
-            crate::input_transaction::InputTransactionOutcome::Failed(reason) => {
-                windows_terminal::input_failed(record_id, reason, None)
-            }
-        };
+        let transaction = applied.ok();
+        let body = terminal_state_record::Body::InputReceipt(crate::input_receipt::of_outcome(
+            record_id,
+            outcome,
+            detail,
+            host.current_output_seq(),
+            transaction
+                .as_ref()
+                .and_then(|transaction| transaction.admitted_agent_runtime_revision),
+        ));
         let receipt = windows_terminal::terminal_record(&host, &self.fence, body);
         drop(host);
-        if let Some(runtime_state) = transaction.runtime_state {
+        if let Some(runtime_state) = transaction.and_then(|applied| applied.runtime_state) {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
         Ok((receipt, false))
@@ -2381,7 +2522,7 @@ impl WindowsServerState {
         )
     }
 
-    fn publish_structured_viewports_locked(&self) -> Result<()> {
+    fn publish_structured_viewports_locked(&self, exiting: bool) -> Result<()> {
         let subscribers = lock(&self.subscribers)?
             .iter()
             .filter_map(|(client_id, subscriber)| {
@@ -2396,8 +2537,12 @@ impl WindowsServerState {
         {
             let mut host = lock(&self.host)?;
             for (client_id, surface) in subscribers {
-                let captured = lock(&surface)
-                    .and_then(|mut surface| surface.capture(&mut host, &self.fence));
+                let captured = lock(&surface).and_then(|mut surface| {
+                    if exiting && !surface.prepare_exit() {
+                        return Ok(None);
+                    }
+                    surface.capture(&mut host, &self.fence)
+                });
                 match captured {
                     Ok(Some(mut records)) => {
                         if windows_terminal_encoding::sequence_prepared_structured_record(
@@ -2478,7 +2623,7 @@ impl WindowsServerState {
                 }
             }
         }
-        let _ = self.publish_structured_viewports_locked();
+        let _ = self.publish_structured_viewports_locked(false);
     }
 }
 
@@ -2493,7 +2638,12 @@ fn accept_loop(
             Err(TransportError::FirstByteTimeout) => continue,
             Err(TransportError::Interrupted) => break,
             Err(_) if state.stopping.load(Ordering::Acquire) => break,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("accept", &error);
+                // A failure that lasts must not fill the log.
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let (first, attestable) = match accepted.read_first_frame_before(
@@ -2502,7 +2652,10 @@ fn accept_loop(
             FRAME_COMPLETION_TIMEOUT,
         ) {
             Ok(value) => value,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("first frame", &error);
+                continue;
+            }
         };
         let scope = SessionScope::new(
             state.fence.workspace_id.clone(),
@@ -2511,7 +2664,10 @@ fn accept_loop(
         );
         let verified = match attestable.verify_same_user(scope) {
             Ok(verified) => verified,
-            Err(_) => continue,
+            Err(error) => {
+                log_connection_failure("same-user check", &error);
+                continue;
+            }
         };
         let (reader, writer, interrupt, _peer) = verified.into_parts();
         let interrupt: Arc<dyn TransportInterrupt> = interrupt;
@@ -2519,9 +2675,21 @@ fn accept_loop(
         let client_state = Arc::clone(&state);
         let client_token = token.clone();
         thread::spawn(move || {
-            let _ = serve_client(first, transport, client_state, &client_token);
+            if let Err(error) = serve_client(first, transport, client_state, &client_token) {
+                log_connection_failure("serving", &error);
+            }
         });
     }
+}
+
+/// Standard error is `HMUX_RUNTIME_LOG` when that is set (`host_stderr`).
+/// Without it nobody may read this pipe, where `eprintln!` would panic.
+fn log_connection_failure(stage: &str, error: &dyn std::fmt::Display) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        io::stderr(),
+        "hmux-runtime: client connection closed at {stage}: {error}"
+    );
 }
 
 fn serve_client(
@@ -2531,7 +2699,7 @@ fn serve_client(
     token: &str,
 ) -> Result<()> {
     let frame = first.into_valid()?;
-    let FrameBody::Hello(hello) = frame.body else {
+    let FrameBody::Hello(mut hello) = frame.body else {
         return Err("first Hmux frame must be hello".into());
     };
     let writer = transport.writer();
@@ -2579,6 +2747,20 @@ fn serve_client(
         )?;
         return Ok(());
     }
+    hello.restrict_runtime_state_capabilities();
+    if !hello.valid_runtime_state_request() {
+        send_body(
+            &codec,
+            &writer,
+            1,
+            error_body(
+                ErrorCode::AuthorizationDenied,
+                "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
+                RetryPosture::Never,
+            ),
+        )?;
+        return Ok(());
+    }
     if !terminal_capability_request_is_consistent(&hello.requested_capabilities) {
         send_body(
             &codec,
@@ -2591,6 +2773,24 @@ fn serve_client(
             ),
         )?;
         return Ok(());
+    }
+    // A waiting hook attaches to nothing, so nothing below applies to it.
+    if question_wait::is_requested(&state.common, &hello) {
+        let managed = state.common.session_class == SessionClass::Managed;
+        if hello.authorization_proof_reference.as_deref() != managed.then_some(token) {
+            send_body(
+                &codec,
+                &writer,
+                1,
+                error_body(
+                    ErrorCode::AuthorizationDenied,
+                    "Hmux question wait authorization was denied",
+                    RetryPosture::Never,
+                ),
+            )?;
+            return Ok(());
+        }
+        return question_wait::serve(&*state, &state.common, selected_version, transport);
     }
 
     let client_id = state.next_client.fetch_add(1, Ordering::Relaxed);
@@ -2791,15 +2991,13 @@ fn serve_client(
         && selected_capabilities
             .iter()
             .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
-    let profiles = selected_capabilities
-        .iter()
-        .any(|capability| capability == SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
-    let reconnect = selected_capabilities
-        .iter()
-        .any(|capability| capability == RECONNECT_RESUME_CAPABILITY);
-    let structured = selected_capabilities
-        .iter()
-        .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
+    let selected =
+        |capability: &str| selected_capabilities.iter().any(|value| value == capability);
+    let profiles = selected(SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
+    let reconnect = selected(RECONNECT_RESUME_CAPABILITY);
+    let structured = selected(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
+    let runtime_state_only =
+        selected(hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY);
     let profile = if profiles {
         hello
             .initial_snapshot_profile
@@ -2854,7 +3052,28 @@ fn serve_client(
             )?;
             sender.send(WindowsOutboundRecord::TerminalStateBatch(records))?;
         }
-        if !structured {
+        let state_slot = runtime_state_only.then(Default::default);
+        if let Some(slot) = &state_slot {
+            let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
+            if let Some(runtime) = inspection.agent_runtime_state
+                && let Some(record) = offer_runtime_state(slot, runtime)
+            {
+                sender.send(record)?;
+            }
+            if provider_conversation_identity
+                && let Some(identity) = inspection.provider_conversation_identity
+            {
+                lock(slot)?.identity_queued();
+                sender.send(WindowsOutboundRecord::Control(Box::new(
+                    FrameBody::ProviderConversationIdentity(identity.clone()),
+                )))?;
+            }
+            if let Some(tombstone) = tombstone {
+                sender.send(WindowsOutboundRecord::Control(Box::new(FrameBody::Exit(
+                    tombstone.exit.clone(),
+                ))))?;
+            }
+        } else if !structured {
             for body in attach_seed(
                 &host,
                 &state.fence,
@@ -2878,6 +3097,8 @@ fn serve_client(
             client_id,
             WindowsSubscriber {
                 sender: sender.clone(),
+                runtime_state_only: state_slot,
+                provider_conversation_identity,
                 interrupt: Arc::clone(&writer_interrupt),
                 surface,
             },
@@ -2889,6 +3110,16 @@ fn serve_client(
         while let Ok(record) = receiver.recv() {
             let (sent, count) = match record {
                 WindowsOutboundRecord::Control(body) => {
+                    (send_body(&codec, &writer, frame_id, *body), 1)
+                }
+                WindowsOutboundRecord::RuntimeState(slot, position) => {
+                    let Some(body) = slot
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take(position)
+                    else {
+                        continue;
+                    };
                     (send_body(&codec, &writer, frame_id, *body), 1)
                 }
                 WindowsOutboundRecord::TerminalStateBatch(records) => (
@@ -2933,7 +3164,7 @@ fn serve_client(
                         WindowsOutboundRecord::Control(Box::new(FrameBody::ResizeReceipt(receipt))),
                     )?;
                 }
-                FrameBody::ScreenSnapshotRequest(request) => {
+                FrameBody::ScreenSnapshotRequest(request) if !runtime_state_only => {
                     let profile = if profiles {
                         request.profile.unwrap_or(ScreenSnapshotProfile::Full)
                     } else {
@@ -3287,9 +3518,13 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
-        state.publish_structured_viewports_locked()?;
+        state.publish_structured_viewports_locked(false)?;
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
+        }
+        // A brief waiting for the program's dialog to close looks again.
+        if ingested.program_records_changed {
+            state.agent_prompt_admission.notify();
         }
     }
 }
@@ -3449,6 +3684,16 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
     mutex
         .lock()
         .map_err(|_| "hmux runtime lock was poisoned".into())
+}
+
+#[cfg(test)]
+#[test]
+fn managed_hosts_offer_runtime_state_only() {
+    assert!(
+        managed_host_capabilities(false)
+            .iter()
+            .any(|c| c == "agent_runtime_state_only_v1")
+    );
 }
 
 #[cfg(test)]

@@ -74,8 +74,10 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly targetProviderId?: string;
   /** The change waits for the agent's rest instead of being refused while it
    * is busy (#3902). `replaces` names the waiting change the request was
-   * built on; `withinMs` is how long it may wait, a day when left out. */
-  readonly atRest?: { readonly replaces?: string; readonly withinMs?: number };
+   * built on; `withinMs` is how long it may wait, a day when left out.
+   * `goesOn` tells the agent to go on from the limit it stands at, once the
+   * change applied (#4621). */
+  readonly atRest?: { readonly replaces?: string; readonly withinMs?: number; readonly goesOn?: true };
 }
 
 /** One chosen value. A null `id` is the provider's own default. */
@@ -95,6 +97,9 @@ export interface RuntimeAtRest {
   };
   readonly askedAtMs: number;
   readonly deadlineMs: number;
+  /** The stop its backend tells the agent to go on from once it applied
+   * (#4621). */
+  readonly goesOnFrom?: string;
   /** Why it ended without applying. One without a cause waits. */
   readonly cause?: string;
 }
@@ -106,6 +111,7 @@ export function parseAgentRuntimeWaitingEnvelope(
 ): { readonly atRest: RuntimeAtRest; readonly reasonCode: string } | undefined;
 
 export const AGENT_RUNTIME_AT_REST_CAPABILITY: "agent_runtime.transition.at_rest.v1";
+export const AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY: "agent_runtime.transition.at_rest.goes_on.v1";
 
 export function agentRuntimeLaunchSelectionWith<
   Selection extends { readonly model: string | null; readonly effort: string | null },
@@ -169,8 +175,18 @@ export interface RuntimeProjectionContextV1<ProviderId extends string = string> 
   readonly project: { readonly projectId: string; readonly rootPath: string };
 }
 
+export type PendingNativeRehost =
+  | { readonly state: "applying"; readonly operationId: string; readonly startedAtMs?: number }
+  | { readonly state: "unavailable" };
+
+export function parsePendingNativeRehost(value: unknown): PendingNativeRehost | undefined;
+
 export type RuntimeInspectionEnvelope =
-  | (RuntimeTransitionEnvelope & { state: "stable"; projectionContext: RuntimeProjectionContextV1 })
+  | (RuntimeTransitionEnvelope & {
+      state: "stable";
+      projectionContext: RuntimeProjectionContextV1;
+      pendingNativeRehost?: PendingNativeRehost;
+    })
   | (Record<string, unknown> & {
       schemaVersion: 1;
       state: "unmanaged";
@@ -285,6 +301,11 @@ export interface RuntimeHibernateIntent {
    * (`agent_runtime.hibernate.wake_after_stop.stop_background.v1`). Only
    * with `wakeAfterStop` and never with `scheduledWorkHolds`. */
   readonly stopBackgroundWork?: boolean;
+  /** The processes the person agreed to lose by that restart, as the backend
+   * named them (`parseBackgroundProcesses`). It stops those of them that it
+   * noted itself right before the stop. Only with `stopBackgroundWork`, and
+   * only to a backend that named them: an older one refuses the field. */
+  readonly stopProcesses?: readonly BackgroundProcessFenceV1[];
   /** Start an agent whose session already ended by itself again, on this
    * conversation or, with `null`, on a new one
    * (`agent_runtime.hibernate.wake_after_stop.ended_conversation.v1`). The
@@ -300,6 +321,37 @@ export interface RuntimeWakeIntent {
   /** A caller's equality guard, never replacement identity authority. */
   readonly expectedProviderConversationRef?: string;
 }
+
+/** One process, told from a later one with its ID by its start time. */
+export interface BackgroundProcessFenceV1 {
+  readonly processId: number;
+  readonly startTime: string;
+}
+
+/** `program` is the program's name, never its arguments; it may be empty. */
+export interface NamedProcessV1 {
+  readonly processId: number;
+  readonly program: string;
+}
+
+export type BackgroundProcessV1 = BackgroundProcessFenceV1 & NamedProcessV1;
+
+export interface AgreedProcessesV1 {
+  readonly stopped: readonly NamedProcessV1[];
+  readonly stillRunning: readonly NamedProcessV1[];
+  readonly others?: readonly NamedProcessV1[];
+  readonly notice: string;
+}
+
+export interface BackgroundProcessesV1 {
+  readonly backgroundProcesses: readonly BackgroundProcessV1[];
+  readonly moreBackgroundProcesses: number;
+}
+
+export function parseBackgroundProcesses(result: Readonly<Record<string, unknown>>): BackgroundProcessesV1 | undefined;
+export function parseAgreedProcesses(value: unknown): AgreedProcessesV1 | undefined;
+export const MAX_BACKGROUND_PROCESSES: number;
+export function processNames(processes: readonly NamedProcessV1[]): string;
 
 export function agentRuntimeHibernateBody(
   intent: RuntimeHibernateIntent,

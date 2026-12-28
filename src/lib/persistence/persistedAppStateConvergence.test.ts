@@ -24,6 +24,35 @@ import type { Agent, Project, SshHostConfig } from "@/types";
 
 type CommitOrder = "removal-first" | "change-first";
 
+describe("command messages across windows", () => {
+	const off = (...ids: string[]) => {
+		const state = normalizePersistedState({});
+		return { ...state, notifyPrefs: { ...state.notifyPrefs, commandMessagesOff: ids } };
+	};
+
+	it("keeps a new switch change when another window repairs a damaged list", () => {
+		// The writer compares the raw stored ancestor with two hydrated projections.
+		const base = off();
+		Object.assign(base.notifyPrefs, { commandMessagesOff: ["invalid", 7] });
+		const remote = off();
+		remote.notifyPrefs.terminalBell = true;
+		expect(convergePersistedAppState(base, off("build"), remote).notifyPrefs)
+			.toMatchObject({ commandMessagesOff: ["build"], terminalBell: true });
+	});
+
+	it("keeps both windows' changes to different servers in either order", () => {
+		const base = off("build");
+		const one = off();
+		const two = off("build", "gpu");
+		for (const [local, remote] of [[one, two], [two, one]]) {
+			expect(convergePersistedAppState(base, local, remote).notifyPrefs.commandMessagesOff)
+				.toEqual(["gpu"]);
+		}
+		const both = convergePersistedAppState(off(), off("build"), off("gpu"));
+		expect([...both.notifyPrefs.commandMessagesOff].sort()).toEqual(["build", "gpu"]);
+	});
+});
+
 describe("first-start invitations across concurrent clients", () => {
 	it("keeps the union of retired cards when two preference writers converge", () => {
 		const base = normalizePersistedState({ uiPrefs: { firstStartHintsSeen: [] } });

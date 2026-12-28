@@ -29,13 +29,11 @@ pub use directory_use::{
 mod application;
 pub use application::apply_git_checkout_use;
 use application::apply_loaded_request;
-#[cfg(unix)]
 use application::apply_loaded_request_using;
-#[cfg(unix)]
 mod creation;
-#[cfg(unix)]
 pub use creation::{
-    AdmittedGitCheckoutCreation, GitCheckoutCreationOperation, prepare_git_checkout_creation,
+    AdmittedGitCheckoutCreation, ExecutionAnchor, GitCheckoutCreationOperation,
+    prepare_git_checkout_creation,
 };
 mod git_ref;
 mod reducer;
@@ -205,7 +203,7 @@ fn ensure_creation_target_absent(authority: &Authority) -> Result<(), GitCheckou
     let registered = super::registered_worktree_paths(&authority.repository)
         .map_err(|cause| instance_error(cause, InstanceErrorContext::Git))?
         .into_iter()
-        .any(|path| dunce::simplified(&path) == dunce::simplified(target));
+        .any(|path| super::same_path(&path, target));
     if registered {
         return Err(GitCheckoutUseError::new(
             "checkout_use_creation_reconcile_required",

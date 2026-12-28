@@ -13,6 +13,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { ASK_HELP, askFromValues, withdrawQuestion } from "./notify-ask.mjs";
 import { DECISIONS_HELP, decisionsOffered, decisionsReadFrom, heldWords, sendAnywayCommand } from "./notify-decisions.mjs";
 import { describeNotifyReceipt } from "./notify-receipt-words.mjs";
+import { REPLACES_HELP, replacesFrom, replacingProblem } from "./notify-replaces.mjs";
 import { processExists } from "./process-exists.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
@@ -56,11 +57,12 @@ const UPLOADS_UNKNOWN = new Set(["backend_operation_unsupported", "team_operatio
 const NOTIFY_OPTIONS = {
   json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
   option: { type: "string", multiple: true }, many: { type: "boolean" }, field: { type: "string", multiple: true },
-  withdraw: { type: "string" }, permission: { type: "boolean" }, progress: { type: "boolean" },
+  replaces: { type: "string" }, withdraw: { type: "string" }, permission: { type: "boolean" }, progress: { type: "boolean" },
   "decisions-read": { type: "string" }, otherwise: { type: "string" }, by: { type: "string" }, in: { type: "string" },
 };
 const NOTIFY_HELP = `dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--permission]
             [--otherwise TEXT (--by TIME | --in DURATION)] [--decisions-read N] [--json] [--] <message...>
+dure notify --replaces SEQ --file PATH... [--json] [--] <what changed...>
 dure notify --progress [--json] [--] <update...>
 dure notify --withdraw SEQ [--json]
 
@@ -101,9 +103,11 @@ stay inline. Pass several lines as one argument, for example "$(cat file.md)".
 32 MiB each. This command reads each one and sends it to this host's Dure
 backend, which keeps it with the message; the person opens it there.
 
+${REPLACES_HELP}
+
 --progress sends a quiet interim update while answering a pending person
 request: it updates the conversation's progress line in place with no desktop
-or phone alert and leaves your final answer returning automatically. Decisions
+or phone alert. It is not your answer, which the person still waits for. Decisions
 and blockers must use plain dure notify (with --option, --field or
 --permission) so they surface immediately.
 
@@ -354,7 +358,7 @@ function beginning(text, most) {
  * process cannot reach (`unreachable`), or one that is busy (`busy`). The
  * backend names the sender from the agent this process runs as.
  */
-async function noticeFromBackend({ loadBackend, message, attachments, ask, decisionsRead, progress, environment, requestBackend }) {
+async function noticeFromBackend({ loadBackend, message, attachments, ask, replaces, decisionsRead, progress, environment, requestBackend }) {
   // Reading the recorded profile neither starts nor fails: no backend is null.
   const backend = await loadBackend?.();
   if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return { aside: { why: "none" } };
@@ -365,6 +369,7 @@ async function noticeFromBackend({ loadBackend, message, attachments, ask, decis
       body: {
         schemaVersion: 1, text: message, ...(sender ? { sender } : {}),
         ...(attachments.length > 0 ? { attachments } : {}), ...(ask ? { ask } : {}),
+        ...(replaces !== undefined ? { replaces } : {}),
         ...(decisionsRead !== undefined ? { decisionsRead } : {}),
         ...(progress ? { progress: true } : {}),
       },
@@ -467,7 +472,7 @@ function withAppDesktop(backend, app) {
  */
 async function withdraw(values, positionals, { loadBackend, environment, requestBackend, stdout, refuse }) {
   const seq = Number(values.withdraw);
-  if (positionals.length > 0 || values.option || values.field || values.many || values.file
+  if (positionals.length > 0 || values.option || values.field || values.many || values.file || values.replaces !== undefined
     || values.permission || values.progress || values["decisions-read"] !== undefined || values.otherwise !== undefined
     || values.by !== undefined || values.in !== undefined) {
     refuse("notify_usage", "--withdraw SEQ takes nothing else: it sends no message.");
@@ -567,6 +572,11 @@ export async function runNotifyCommand(args, {
     refuse("notify_usage", decisions.usage);
     return 2;
   }
+  const { replaces, usage: replacesUsage } = replacesFrom(values);
+  if (replacesUsage) {
+    refuse("notify_usage", replacesUsage);
+    return 2;
+  }
   const message = trimWhiteSpace(positionals.join(" "));
   const agent = Boolean(callerClaim(environment));
   const problem = noticeTextProblem(message, { kept: agent });
@@ -616,6 +626,11 @@ export async function runNotifyCommand(args, {
       return 1;
     }
     loadNoticeBackend = async () => backend;
+    const unreplaced = replaces === undefined ? null : await replacingProblem({ backend, requestBackend });
+    if (unreplaced) {
+      refuse(unreplaced.code, unreplaced.message);
+      return 1;
+    }
     try {
       attachments = await uploadForPerson({ backend, requestBackend, sender: callerClaim(environment), paths });
     } catch (error) {
@@ -637,7 +652,7 @@ export async function runNotifyCommand(args, {
   let aside = { why: "none" };
   try {
     const answer = await noticeFromBackend({
-      loadBackend: loadNoticeBackend, message, attachments, ask, decisionsRead, progress, environment, requestBackend,
+      loadBackend: loadNoticeBackend, message, attachments, ask, replaces, decisionsRead, progress, environment, requestBackend,
     });
     if (answer?.aside) aside = answer.aside;
     else fromBackend = answer;
@@ -672,7 +687,7 @@ export async function runNotifyCommand(args, {
   // on another computer, and the receipt says so.
   const descriptor = loadDescriptor();
   const print = (receipt) => {
-    const said = values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask, appHere: appRunsHere(descriptor) });
+    const said = values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask, files: values.file, replaces, appHere: appRunsHere(descriptor) });
     stdout(`${said}\n`);
     return reached(receipt) ? 0 : 1;
   };

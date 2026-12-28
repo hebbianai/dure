@@ -5,6 +5,7 @@
  * (`app.ts`); wider, it is the sidebar beside it.
  */
 
+import type { WorkListChoices } from "@/lib/work/workSections";
 import type { CensusFailure, CensusRow } from "./census";
 import { quietNotice } from "./hubQuiet";
 import type { UnreadHubs } from "./hubs";
@@ -91,6 +92,7 @@ export interface CensusModel {
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
   readonly notSent?: ReadonlySet<string>;
+  readonly choices?: WorkListChoices;
   /** A conversation the person just started with New (`homeListing.started`):
    * it leads the Work list's unpinned rows until another New is sent. */
   readonly firstTalk?: string;
@@ -238,12 +240,11 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
     keys: { cards: projected.keys, answers: model.keyAnswers ?? {} },
     folders: { cards: projected.folders, answers: model.folderAnswers ?? {} },
   };
-  placeWaits(
-    workItems(list).flatMap((item) =>
-      item.card && waitShown(item.card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [item.card] : [],
-    ),
-    computerAsks,
-  );
+  const waiting = (of: "card" | "asksLead") =>
+    workItems(list).flatMap(({ [of]: card }) =>
+      card && waitShown(card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [card] : [],
+    );
+  placeWaits(waiting("card"), computerAsks, waiting("asksLead"));
   const asks = renderComputerAsks(computerAsks, actions);
   if (asks.length) {
     const held = element("ul", "work-rows");

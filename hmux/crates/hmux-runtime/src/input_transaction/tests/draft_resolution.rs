@@ -228,7 +228,10 @@ fn a_decision_requires_its_negotiated_capability() {
                         over_draft: true,
                     }
                 ),
-                attention_response: true,
+                attention_response: hmux_runtime_contract::AttentionResponseInput {
+                    keys: true,
+                    answers: false,
+                },
                 ..FencedInputGrants::default()
             },
         ),

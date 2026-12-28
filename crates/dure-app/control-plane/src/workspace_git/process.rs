@@ -1,13 +1,13 @@
 use super::WorkspaceFailure;
-use hebbian_bounded_process::{
-    CommandFailure, CommandOutput, CommandSpec, OutputLimitAction, UnixBoundCommandFailure,
-    UnixDirectoryAnchor, run_unix_bound_command_async,
-};
+pub(super) use dure_git_checkout::ExecutionAnchor as Anchor;
+use hebbian_bounded_process::{CommandFailure, CommandOutput, CommandSpec, OutputLimitAction};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(20);
+/// A fetch waits on the network and on how much the branch holds.
+const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const GIT_TIMEOUT_FAILURE: &str = "workspace_git_timeout";
 const MAX_GIT_OUTPUT_BYTES: usize = 1024 * 1024;
 
@@ -88,11 +88,45 @@ where
     git_output_bound(project_root, arguments, stdin, &[]).await
 }
 
+/// Fetches one refspec from `origin`. Nobody watches it, so neither Git nor SSH
+/// asks for a password: a login they can't use by themselves fails.
+pub(super) async fn git_fetch(
+    project_root: &Path,
+    refspec: &str,
+) -> Result<CommandOutput, WorkspaceFailure> {
+    let arguments = [
+        "-c",
+        "core.askPass=true",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        "origin",
+        refspec,
+    ];
+    run(project_root, arguments, None, &[], GIT_FETCH_TIMEOUT).await
+}
+
 pub(super) async fn git_output_bound<I, S>(
     project_root: &Path,
     arguments: I,
     stdin: Option<&[u8]>,
-    anchors: &[UnixDirectoryAnchor<'_>],
+    anchors: &[Anchor<'_>],
+) -> Result<CommandOutput, WorkspaceFailure>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run(project_root, arguments, stdin, anchors, GIT_TIMEOUT).await
+}
+
+async fn run<I, S>(
+    project_root: &Path,
+    arguments: I,
+    stdin: Option<&[u8]>,
+    anchors: &[Anchor<'_>],
+    timeout: Duration,
 ) -> Result<CommandOutput, WorkspaceFailure>
 where
     I: IntoIterator<Item = S>,
@@ -111,16 +145,35 @@ where
             command.env(key, value);
         }
     }
-    command.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("LC_ALL", "C");
     if let Some(payload) = stdin {
         command.input(payload);
     }
-    #[cfg(not(test))]
-    let timeout = GIT_TIMEOUT;
     #[cfg(test)]
-    let timeout = checkout_limit::of(command.arguments()).unwrap_or(GIT_TIMEOUT);
+    let timeout = checkout_limit::of(command.arguments()).unwrap_or(timeout);
+    bound(&command, anchors, timeout).await.map_err(|cause| {
+        WorkspaceFailure::new(match cause {
+            Some(CommandFailure::Timeout(_)) => GIT_TIMEOUT_FAILURE,
+            Some(CommandFailure::OutputLimit) => "workspace_git_output_limit",
+            _ => "workspace_git_unavailable",
+        })
+    })
+}
+
+/// Runs `command` while `anchors` keep naming their folders; none is why it
+/// failed when they no longer do.
+#[cfg(unix)]
+async fn bound(
+    command: &CommandSpec,
+    anchors: &[Anchor<'_>],
+    timeout: Duration,
+) -> Result<CommandOutput, Option<CommandFailure>> {
+    use hebbian_bounded_process::{UnixBoundCommandFailure, run_unix_bound_command_async};
     run_unix_bound_command_async(
-        &command,
+        command,
         anchors,
         None,
         timeout,
@@ -128,15 +181,22 @@ where
         tokio::time::sleep,
     )
     .await
-    .map_err(|cause| {
-        WorkspaceFailure::new(match cause {
-            UnixBoundCommandFailure::Command(CommandFailure::Timeout(_)) => GIT_TIMEOUT_FAILURE,
-            UnixBoundCommandFailure::Command(CommandFailure::OutputLimit) => {
-                "workspace_git_output_limit"
-            }
-            _ => "workspace_git_unavailable",
-        })
+    .map_err(|cause| match cause {
+        UnixBoundCommandFailure::Command(cause) => Some(cause),
+        _ => None,
     })
+}
+
+/// An anchor says that the lease is held; a Job ends what the command started.
+#[cfg(windows)]
+async fn bound(
+    command: &CommandSpec,
+    _anchors: &[Anchor<'_>],
+    timeout: Duration,
+) -> Result<CommandOutput, Option<CommandFailure>> {
+    hebbian_bounded_process::run_async(command, timeout, MAX_GIT_OUTPUT_BYTES, tokio::time::sleep)
+        .await
+        .map_err(Some)
 }
 
 /// Lets a test give `git worktree add`, whose filters it makes hang, less than

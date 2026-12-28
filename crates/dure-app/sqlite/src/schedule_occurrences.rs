@@ -1,7 +1,7 @@
 use dure_app::{
     AgentIdV1, DomainStoreErrorV1, OperationIdV1, SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2,
-    ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2, ScheduleTargetV1,
-    ScheduleTriggerV1,
+    ScheduleBlockReasonV1, ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2,
+    ScheduleProgressV1, ScheduleTargetV1, ScheduleTriggerV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use std::collections::BTreeSet;
@@ -141,8 +141,8 @@ impl SqliteDomainStore {
             sqlx::query(
                 r#"INSERT INTO schedule_occurrences (
                 idempotency_key, schedule_id, scheduled_for_ms, schema_version, schedule_revision,
-                run_template_json, state, created_at_ms, updated_at_ms
-            ) VALUES (?1, ?2, ?3, 2, ?4, ?5, 'pending', ?6, ?6)"#,
+                run_template_json, state, created_at_ms, updated_at_ms, progress_json
+            ) VALUES (?1, ?2, ?3, 2, ?4, ?5, 'pending', ?6, ?6, ?7)"#,
             )
             .bind(idempotency_key)
             .bind(schedule_id.as_str())
@@ -150,6 +150,11 @@ impl SqliteDomainStore {
             .bind(to_i64("schedule revision", schedule_revision)?)
             .bind(target)
             .bind(observed_at_ms)
+            .bind(
+                (trigger.scheduled_for_ms().is_some() && schedule.target.run_template().is_some())
+                    .then(|| progress_json(ScheduleProgressV1::Undecided))
+                    .transpose()?,
+            )
             .execute(&mut *connection)
             .await
             .map_err(|e| map_sqlx("admit_schedule_occurrence", e))?;
@@ -174,7 +179,83 @@ impl SqliteDomainStore {
         validate_limit(maximum)?;
         let rows = sqlx::query("SELECT * FROM schedule_occurrences WHERE state = 'pending' ORDER BY created_at_ms, idempotency_key LIMIT ?1")
             .bind(maximum as i64).fetch_all(&self.pool).await.map_err(|e| map_sqlx("pending_schedule_occurrences", e))?;
-        rows.into_iter().map(from_row).collect()
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                from_row(row)
+                    .inspect_err(|e| log::warn!("Skipping an unreadable pending occurrence: {e}"))
+                    .ok()
+            })
+            .collect())
+    }
+
+    /// From the third mature launch through the newest. Timed Runs admitted
+    /// before the migration have no decision slot, even on an edited schedule.
+    pub async fn schedule_progress_window(
+        &self,
+        id: &ScheduleIdV1,
+        cutoff: i64,
+    ) -> Result<Vec<(ScheduleOccurrenceRecordV2, bool)>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            r#"SELECT o.*, d.state IS 'completed' AS reported
+            FROM schedule_occurrences o JOIN schedules s USING (schedule_id)
+            LEFT JOIN workflow_dispatches d ON d.dispatch_id = o.dispatch_id
+            WHERE o.schedule_id = ?1 AND s.enabled AND s.deleted_at_ms IS NULL
+              AND o.progress_json IS NOT NULL
+              -- A pause beside a schedule that is on: an older backend turned it on.
+              AND o.schedule_revision >= CASE WHEN s.auto_pause_json IS NULL
+                THEN COALESCE(s.progress_since_revision, 1) ELSE s.revision END
+              AND o.scheduled_for_ms >= COALESCE((
+                SELECT scheduled_for_ms FROM schedule_occurrences
+                WHERE schedule_id = ?1 AND scheduled_for_ms IS NOT NULL AND updated_at_ms <= ?2
+                ORDER BY scheduled_for_ms DESC LIMIT 1 OFFSET 2
+              ), 0)
+            ORDER BY o.scheduled_for_ms DESC"#,
+        )
+        .bind(id.as_str())
+        .bind(cutoff)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("schedule_progress_window", e))?;
+        rows.into_iter()
+            .map(|row| {
+                let reported = row
+                    .try_get("reported")
+                    .map_err(|e| corrupt_row("schedule_occurrences", e))?;
+                Ok((from_row(row)?.0, reported))
+            })
+            .collect()
+    }
+
+    /// Decide an unchanged launch once. Only evidence of progress can
+    /// replace a previous decision, including after a late report.
+    pub async fn record_schedule_progress(
+        &self,
+        run: &ScheduleOccurrenceRecordV2,
+        progress: ScheduleProgressV1,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let update = sqlx::query(
+            r#"UPDATE schedule_occurrences SET progress_json = ?1
+             WHERE idempotency_key = ?2 AND state = ?3
+              AND progress_json IS NOT NULL AND ?4"#,
+        )
+        .bind(progress_json(progress)?)
+        .bind(&run.idempotency_key)
+        .bind(run.launch_state.as_str())
+        .bind(
+            progress == ScheduleProgressV1::Progressed
+                || run.progress == Some(ScheduleProgressV1::Undecided),
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("record_schedule_progress", e))?;
+        if update.rows_affected() == 0 {
+            return Err(storage(
+                "schedule_launch_outcome_conflict",
+                "the launch changed during review",
+            ));
+        }
+        Ok(())
     }
 
     /// Spawns launched for schedule occurrences, in operation order. Each page
@@ -186,11 +267,11 @@ impl SqliteDomainStore {
     ) -> Result<Vec<(OperationIdV1, AgentIdV1)>, DomainStoreErrorV1> {
         validate_limit(limit)?;
         let rows = sqlx::query(
-            r#"SELECT occurrence.operation_id AS operation_id,
-                json_extract(receipt.receipt_json, '$.plan.agentId') AS agent_id
+            r#"SELECT occurrence.operation_id AS operation_id, receipt.planned_agent_id AS agent_id
             FROM schedule_occurrences AS occurrence
             JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id
-            WHERE ?1 IS NULL OR occurrence.operation_id > ?1
+            WHERE receipt.planned_agent_id IS NOT NULL
+              AND (?1 IS NULL OR occurrence.operation_id > ?1)
             ORDER BY occurrence.operation_id LIMIT ?2"#,
         )
         .bind(after.map(OperationIdV1::as_str))
@@ -244,7 +325,7 @@ impl SqliteDomainStore {
             r#"SELECT occurrence.operation_id AS operation_id
             FROM schedule_occurrences AS occurrence
             JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id
-            WHERE json_extract(receipt.receipt_json, '$.plan.agentId') = ?1 LIMIT 1"#,
+            WHERE receipt.planned_agent_id = ?1 LIMIT 1"#,
         )
         .bind(agent_id.as_str())
         .fetch_optional(&self.pool)
@@ -334,7 +415,8 @@ impl SqliteDomainStore {
                 LEFT JOIN workflow_dispatches AS dispatch ON dispatch.dispatch_id = occurrence.dispatch_id
                 WHERE occurrence.schedule_id = ?1 AND occurrence.scheduled_for_ms IS NOT NULL
                   AND (occurrence.state = 'failed' OR dispatch.state = 'completed'
-                    OR (occurrence.state = 'started' AND json_type(occurrence.run_template_json, '$.agentPrompt') IS NOT NULL))
+                    OR (occurrence.state = 'started' AND CASE WHEN json_valid(occurrence.run_template_json)
+                        THEN json_type(occurrence.run_template_json, '$.agentPrompt') END IS NOT NULL))
                 ORDER BY occurrence.scheduled_for_ms DESC LIMIT -1 OFFSET 256
             )"#).bind(record.schedule_id.as_str()).execute(&mut *connection).await
                 .map_err(|e| map_sqlx("compact_finished_schedule_occurrences", e))?;
@@ -353,14 +435,26 @@ impl SqliteDomainStore {
             .bind(schedule_id.map(ScheduleIdV1::as_str)).bind(maximum as i64).fetch_all(&self.pool).await
             .map_err(|e| map_sqlx("list_schedule_occurrences", e))?;
         let mut records = Vec::with_capacity(rows.len());
+        let mut unreadable = None;
         for row in rows {
-            let (mut record, _) = from_row(row)?;
+            let mut record = match from_row(row) {
+                Ok((record, _)) => record,
+                Err(error) => {
+                    log::warn!("Skipping an unreadable occurrence: {error}");
+                    unreadable = Some(error);
+                    continue;
+                }
+            };
             record.run = crate::schedule_runs::inspect(&self.pool, &record.idempotency_key)
                 .await?
                 .map(|(summary, _)| summary);
             records.push(record);
         }
-        Ok(records)
+        // Without one readable record it would look as if nothing had run.
+        match unreadable {
+            Some(error) if records.is_empty() => Err(error),
+            _ => Ok(records),
+        }
     }
 
     pub async fn schedule_occurrence(
@@ -400,6 +494,25 @@ pub(crate) async fn occurrence_on(
         .transpose()
 }
 
+fn progress_json(progress: ScheduleProgressV1) -> Result<String, DomainStoreErrorV1> {
+    serde_json::to_string(&progress).map_err(|e| serialization("schedule progress", e))
+}
+
+/// A decision that only a later version knows reads as undecided.
+fn progress_from_row(row: &SqliteRow) -> Result<Option<ScheduleProgressV1>, DomainStoreErrorV1> {
+    let json: Option<String> = row
+        .try_get("progress_json")
+        .map_err(|e| corrupt_row("schedule_occurrences", e))?;
+    Ok(json.map(|json| match serde_json::from_str(&json) {
+        Ok(ScheduleProgressV1::Blocked {
+            reason: ScheduleBlockReasonV1::Unknown,
+            ..
+        })
+        | Err(_) => ScheduleProgressV1::Undecided,
+        Ok(progress) => progress,
+    }))
+}
+
 fn from_row(
     row: SqliteRow,
 ) -> Result<(ScheduleOccurrenceRecordV2, ScheduleTargetV1), DomainStoreErrorV1> {
@@ -433,6 +546,7 @@ fn from_row(
         }),
         idempotency_key: row.try_get("idempotency_key").map_err(read_error)?,
         launch_state,
+        progress: progress_from_row(&row)?,
         run: None,
         agent_id: target.agent_prompt().map(|agent| agent.agent_id.clone()),
         operation_id: row.try_get("operation_id").map_err(read_error)?,

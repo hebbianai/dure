@@ -1,8 +1,9 @@
+import { managedRehostFinishCommand } from "./managed-rehost-identity.mjs";
 import { randomUUID } from "node:crypto";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
-import { scheduledUntold } from "./background-work-summary.mjs";
+import { normalizeBackgroundWork, scheduledUntold } from "./background-work-summary.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   agentExecutionProfile,
@@ -11,6 +12,7 @@ import {
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
   AGENT_RUNTIME_AT_REST_CAPABILITY,
+  agentRuntimeTerminalSession,
   agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
@@ -23,9 +25,11 @@ import {
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
   parseAgentRuntimeWaitingEnvelope,
+  parseBackgroundProcesses,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
+import { hasLaunchSelection, invalidLaunchSelection } from "./run-launch-selection.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -54,6 +58,31 @@ export async function inspectRuntimeIntent({ agentId, target, stage, backend, re
     message: `The backend did not describe the ${stage === "admitted" ? "pending" : "failed"} change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
 }
 
+const HOLD_READ_MS = 10 * 60_000;
+
+/** Reads what holds the change that waits for an Agent's rest, each time
+ * `everyMs` passed since that was last heard: the turn it waited for may have
+ * ended and left work running (#2961). A read, which can't apply the change.
+ * Resolves to the busy reason, the work behind it and the processes a restart
+ * over that work would stop, or to nothing, also where a backend can't be
+ * asked. A reader for every look (`everyMs` 0) gets the `error` of a backend that has no such read. */
+export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt, everyMs = HOLD_READ_MS }) => async (backend) => {
+  if (now() - heardAt < everyMs) return undefined;
+  heardAt = now();
+  try {
+    // Short: Ctrl-C and the end of the wait come after it.
+    const { result } = await requestBackend({ ...backend.profile, deadlineMs: 10_000 }, { operation: "agent_runtime.at_rest.inspect",
+      requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
+    if (typeof result?.reasonCode !== "string") return undefined;
+    return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork),
+      ...parseBackgroundProcesses(result) };
+  } catch (error) {
+    // Only a caller that acts on each read needs to hear that there is none.
+    const failure = backendRequestFailure(error, backend.profile);
+    return everyMs === 0 && failure.remoteCode === "backend_operation_unsupported" ? { error: failure } : undefined;
+  }
+};
+
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]
   dure runtime idle set <milliseconds> --expected-revision N [--backend ID] [--json]
@@ -62,6 +91,7 @@ export const RUNTIME_HELP = `Usage:
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
     [--expected-operation-id ID] [--only-if-ended] [--share-conversations]
+    [--model MODEL [--effort EFFORT]]
     [--account ACCOUNT_ID|default [--credential-generation ID] [--provider PROVIDER]]
   dure runtime hibernate <agent-id> --expected-revision N [--wake-after-stop] [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
@@ -84,8 +114,8 @@ survives policy changes; enabling can admit an already-idle source after fresh c
 DURE_SESSION_IDLE_AFTER_MS seeds only a missing policy; saved settings take precedence.
 Switch preserves the conversation and selected credential. A busy source is
 retained; a running turn or unsent input is never discarded. Background work a
-session started (shells, subagents, workflows) ends with its restarted provider
-process and is not resumed; let it finish first. Failed stopped targets are
+session started (shells, subagents, workflows) is lost to its restarted provider
+process, though a script may run on by itself; let it finish first. Failed stopped targets are
 replaced through the same backend transition as the app.
 Switch and wake retain the original project and working folder. --project,
 --path and --cwd are refused before backend access. Use dure runs move AGENT
@@ -104,6 +134,10 @@ when it is idle.
 with the others, which the first switch that keeps one needs. Without it such a
 switch is refused before anything stops; runs switch-account previews what changes.
 It is for a person to give: inside an agent's session it is refused.
+--model goes on with that model in the same conversation and permission mode.
+Without --effort the agent runs at the model's default effort. An agent stopped at the
+limit of one group of models can go on with a model of another group this way, on
+the same login: switch it, then dure send it a message. dure inspect names the group.
 An explicit --account changes credentials through that same transition. A named
 account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
@@ -143,6 +177,9 @@ const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
 export const KEEP_CURRENT_LOGIN_CAPABILITY = "agent_runtime.transition.keep_current_login.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
+/** That restart may end background work its turn left running, and still
+ * refuses a running turn, an open question or unsent text (#3716). */
+export const STOP_BACKGROUND_WORK_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.stop_background.v1";
 /** Backends that wake a resting terminal agent for a message (#3928). */
 export const WAKE_MESSAGE_CAPABILITY = "agent_runtime.wake.message.v1";
 
@@ -228,6 +265,8 @@ export async function collectAgentRuntimeCommand({
   credentialGeneration,
   // The model, effort and permission mode a switch starts the agent with; without it they stay.
   launchSelection,
+  // Or a person's --model, with --effort or that model's default one.
+  model, effort,
   onlyIfEnded = false,
   // A switch its backend keeps for the Agent's rest instead of refusing it
   // while the Agent is busy (#3902): how long it may wait (`withinMs`), and
@@ -236,6 +275,9 @@ export async function collectAgentRuntimeCommand({
   // and no `result`.
   atRest,
   wakeAfterStop = false,
+  stopBackgroundWork = false,
+  // The processes the person agreed to lose by that restart (#4681).
+  stopProcesses,
   // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
   message,
   requestBackend = performBackendProfileRequest,
@@ -245,6 +287,7 @@ export async function collectAgentRuntimeCommand({
   // get may take the beginning of an Agent ID, made whole below.
   let agentId = args[1];
   const idle = action === "idle";
+  const changesLaunch = hasLaunchSelection({ model, effort });
   const idleConfigure = idle && args.length > 1;
   const idleBody = idleConfigure
     ? agentRuntimeIdleConfigureBody({ command: agentId, afterMs: target, expectedRevision })
@@ -258,7 +301,7 @@ export async function collectAgentRuntimeCommand({
   const stay = expectedJournalRevision !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
-    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
+    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop, stopBackgroundWork, stopProcesses })
     : action === "wake"
       ? agentRuntimeWakeBody({ agentId, operationId, expectedJournalRevision: expectedRevision,
           expectedProviderConversationRef: conversationId, message })
@@ -286,8 +329,10 @@ export async function collectAgentRuntimeCommand({
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
+    (changesLaunch && (action !== "switch" || provider !== undefined || launchSelection !== undefined || model === undefined ||
+      invalidLaunchSelection({ model, effort }))) ||
     (atRest !== undefined && (action !== "switch" || onlyIfEnded || stay || expectedRevision === undefined)) ||
-    (wakeAfterStop && action !== "hibernate") ||
+    ((wakeAfterStop || stopBackgroundWork || stopProcesses) && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
     (shareConversations && action !== "switch") ||
@@ -327,6 +372,7 @@ export async function collectAgentRuntimeCommand({
           ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
           ...(atRest ? [AGENT_RUNTIME_AT_REST_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : []),
+          ...(stopBackgroundWork ? [STOP_BACKGROUND_WORK_CAPABILITY] : []),
           ...(message === undefined ? [] : [WAKE_MESSAGE_CAPABILITY])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
@@ -338,7 +384,9 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
-              targetLaunchSelection: launchSelection,
+              // Only what was named, so a replay sends the same request: the
+              // backend keeps the permission mode and resets the effort.
+              targetLaunchSelection: changesLaunch ? { model, effort: effort ?? null } : launchSelection,
               ...(provider === undefined ? {} : { targetProviderId: provider }),
               atRest,
             })
@@ -347,7 +395,10 @@ export async function collectAgentRuntimeCommand({
       { ...backend.transportOptions, deadlineMs },
     );
     const waits = atRest ? parseAgentRuntimeWaitingEnvelope(response.result) : undefined;
-    if (waits) return { ...base, ok: true, backend: response.backend, waits };
+    if (waits) {
+      const backgroundWork = normalizeBackgroundWork(response.result.backgroundWork);
+      return { ...base, ok: true, backend: response.backend, waits: { ...waits, ...(backgroundWork ? { backgroundWork } : {}) } };
+    }
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
@@ -375,6 +426,16 @@ export async function collectAgentRuntimeCommand({
         error: { code: "agent_runtime_target_exited",
           message: "The switch was saved, but the provider exited as it started, so nothing is running. " +
             `Restart its conversation with: dure runs resume ${agentId} --confirm-restart${backendOption}` } };
+    }
+    const pending = result.pendingNativeRehost;
+    if (action === "get" && pending?.state === "applying") {
+      const source = agentRuntimeTerminalSession(result);
+      const local = backend.profile.transport?.kind === "local";
+      const finish = managedRehostFinishCommand({ agentId, operationId: pending.operationId,
+        sourceSessionId: source.sessionId, sourceWorkspaceId: source.workspaceId,
+        backendId: local ? backend.profile.id : undefined });
+      return { ...base, ok: true, backend: response.backend, result,
+        continuation: { finish, ...(!local && { onExecutionHost: true }) } };
     }
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
@@ -534,6 +595,16 @@ function formatLastWeek(week) {
     ? [`Last 7 days: ${counts[0]} rested · ${counts[1]} woken · ${counts[2]} failed to wake`] : [];
 }
 
+export function nativeRehostLines(restart, continuation) {
+  if (!restart) return [];
+  if (restart.state !== "applying") {
+    return ["Restart status unavailable. Dure could not read the Hmux journal."];
+  }
+  if (!continuation?.finish) return [];
+  const label = continuation.onExecutionHost ? "Finish on the execution host" : "Finish";
+  return [`${label}: ${dureCommandLine(continuation.finish)}`];
+}
+
 export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   const labelFor = (agentId, explicitName) =>
@@ -570,8 +641,12 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
+  const restart = report.action === "get" ? report.result.pendingNativeRehost : undefined;
+  const state = restart?.state === "applying" ? "applying" :
+    restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable";
   const lines = [
-    `${label}: ${restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    `${label}: ${state}${profile ? ` (${profile})` : ""}`,
+    ...nativeRehostLines(restart, report.continuation),
     ...(restingSinceMs === undefined ? [] : [`Resting since: ${new Date(restingSinceMs).toISOString()}`]),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),

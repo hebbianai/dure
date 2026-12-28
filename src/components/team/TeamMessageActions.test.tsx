@@ -91,10 +91,10 @@ const message = (extra: Partial<TeamMessage> = {}): TeamMessage => ({
 	...extra,
 });
 
-function show(value: TeamMessage, extra: Partial<TeamChannelsActions> = {}) {
+function show(value: TeamMessage, extra: Partial<TeamChannelsActions> = {}, messages?: readonly TeamMessage[]) {
 	const actions = { edit: vi.fn(async () => ({ taken: true })), ...extra } as unknown as TeamChannelsActions;
 	render(
-		<TeamChannelsProvider source={{ snapshot: snapshot(), actions }}>
+		<TeamChannelsProvider source={{ snapshot: snapshot(messages), actions }}>
 			<TeamMessageRow
 				conversation={C}
 				message={value}
@@ -140,6 +140,90 @@ describe("copying a message", () => {
 	});
 });
 
+describe("a message an agent never got", () => {
+	const missed = (reason: string, extra: Partial<TeamMessage> = {}) =>
+		message({ author: "mina", notDelivered: [{ agent: "theo", reason }], ...extra });
+	const again = () => screen.queryByRole("button", { name: t("team.notDelivered.sendAgain") });
+
+	it.each([
+		["delivery.person_prompt", "team.notDelivered.personPrompt"],
+		["delivery.agent_exited", "team.notDelivered.agentExited"],
+		["delivery.write_failed", "team.notDelivered.writeFailed"],
+		["delivery.failed", "team.notDelivered.other"],
+		["delivery.unconfirmed", "team.notDelivered.unconfirmed"],
+	])("says why and sends it again on a press: %s", async (reason, key) => {
+		let answer = (_: { taken: true }) => {};
+		const sendAgain = vi.fn(() => new Promise<{ taken: true }>((resolve) => (answer = resolve)));
+		const row = show(missed(reason), { sendAgain });
+		expect(row.textContent).toContain(t(key, { agent: "Theo" }));
+		fireEvent.click(again()!);
+		// A second press while the first is on its way does nothing.
+		fireEvent.click(again()!);
+		expect(sendAgain).toHaveBeenCalledExactlyOnceWith(C, 1, "theo");
+		await act(async () => answer({ taken: true }));
+		expect(again()).not.toBeNull();
+	});
+
+	it("says no more of it once its words stand there again", () => {
+		const first = missed("delivery.write_failed");
+		const row = show(first, { sendAgain: vi.fn() }, [first, message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1-theo" })]);
+		expect(again()).toBeNull();
+		expect(row.textContent).not.toContain(t("team.notDelivered.writeFailed", { agent: "Theo" }));
+	});
+
+	it("goes on saying why another agent did not get it", () => {
+		const first = missed("delivery.write_failed", {
+			notDelivered: [
+				{ agent: "theo", reason: "delivery.write_failed" },
+				{ agent: "ada", reason: "delivery.agent_exited" },
+			],
+		});
+		const sendAgain = vi.fn(async () => ({ taken: true }) as const);
+		const row = show(first, { sendAgain }, [first, message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1-theo" })]);
+		expect(row.textContent).not.toContain(t("team.notDelivered.writeFailed", { agent: "Theo" }));
+		fireEvent.click(again()!);
+		expect(sendAgain).toHaveBeenCalledExactlyOnceWith(C, 1, "ada");
+	});
+
+	it("is not offered in a thread whose starter, another agent, would get it twice", () => {
+		const reply = (agent: string) => missed("delivery.write_failed", { id: "c:3", seq: 3, threadRoot: 2, notDelivered: [{ agent, reason: "delivery.write_failed" }] });
+		const root = message({ id: "c:2", seq: 2, author: "theo" });
+		const sendAgain = vi.fn();
+		show(reply("ada"), { sendAgain }, [root, reply("ada")]);
+		expect(again()).toBeNull();
+		cleanup();
+		show(reply("theo"), { sendAgain }, [root, reply("theo")]);
+		expect(again()).not.toBeNull();
+	});
+
+	it("shows no receipt beside it, also once its words stand below again", () => {
+		const saved = t("team.message.receipt.saved");
+		expect(show(message({ author: "mina", receipt: "sent" })).textContent).toContain(saved);
+		cleanup();
+		const first = missed("delivery.write_failed", { receipt: "sent" });
+		expect(show(first).textContent).not.toContain(saved);
+		cleanup();
+		const again = message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1-theo" });
+		expect(show(first, {}, [first, again]).textContent).not.toContain(saved);
+	});
+
+	it("offers it for no reason this app doesn't know, and for no one else's message or a deleted one", () => {
+		const sendAgain = vi.fn();
+		for (const value of [
+			missed("delivery.moon_phase"),
+			missed("delivery.waiting"),
+			missed("delivery.write_failed", { author: "theo" }),
+			missed("delivery.write_failed", { deletedAtMs: 1 }),
+			missed("delivery.write_failed", { answers: { seq: 1, value: { kind: "chosen", options: [0] } as never } }),
+		]) {
+			show(value, { sendAgain });
+			expect(again()).toBeNull();
+			cleanup();
+		}
+		expect(show(missed("delivery.moon_phase")).textContent).toContain(t("team.notDelivered.other", { agent: "Theo" }));
+	});
+});
+
 describe("a file a message carries", () => {
 	const report = { id: "f1", name: "report.zip", mediaType: "application/zip", bytes: 2048, sha256: "s" };
 	const readAttachment = vi.fn(async () => ({ mime: "application/zip", dataB64: "UEsDBA==" }));
@@ -153,6 +237,15 @@ describe("a file a message carries", () => {
 		expect(readAttachment).toHaveBeenCalledWith(C, report, 1);
 		expect(files.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "report.zip" }));
 		expect(files.saveFileAs).toHaveBeenCalledWith("/Users/mina/Desktop/report.zip", "UEsDBA==");
+	});
+
+	it("stands between the text and the question, right above its choices", () => {
+		const ask: TeamMessage["ask"] = { response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "1", label: "The chart" }, { id: "2", label: "A table" }] }, state: "open" };
+		const row = show(message({ author: "theo", body: "It is ready.\n\nWhich one?", attachments: [report], ask }), { readAttachment });
+		const text = row.textContent ?? "";
+		const places = ["It is ready.", "report.zip", "Which one?", "The chart"].map((each) => text.indexOf(each));
+		expect(places).toEqual([...places].sort((a, b) => a - b));
+		expect(places[0]).toBeGreaterThanOrEqual(0);
 	});
 
 	it("opens its own menu on a right-click on its chip, and the message's beside it", () => {

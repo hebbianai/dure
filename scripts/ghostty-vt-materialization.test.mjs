@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
+import { parse } from "yaml";
 
 import { ensureGhosttyVtProof, LINUX_PROOF_BYTES } from "./ensure-ghostty-vt-proof.mjs";
 
@@ -185,46 +186,173 @@ test("a Linux x86_64 computer builds both Linux musl proofs, and no other", () =
   }
 });
 
-test("a Linux musl proof is used only with the bytes every host builds, and never built again for it", () => {
-  const cache = path.join(temporaryDirectory(), "cache");
-  const target = "aarch64-unknown-linux-musl";
-  const artifact = path.join(cache, "artifacts/recipe", target, "artifact");
-  const hash = (text) => createHash("sha256").update(text).digest("hex");
+const MUSL_TARGET = "aarch64-unknown-linux-musl";
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+function writeProof(artifacts, library, { target = MUSL_TARGET, headers = "headers" } = {}) {
+  const artifact = path.join(artifacts, "recipe", target, sha256(`${library} ${headers}`));
   fs.mkdirSync(path.join(artifact, "lib"), { recursive: true });
-  fs.writeFileSync(path.join(artifact, "lib/libghostty-vt.a"), "library");
+  fs.writeFileSync(path.join(artifact, "lib/libghostty-vt.a"), library);
   fs.writeFileSync(path.join(artifact, "hmux-ghostty-vt-proof.receipt"), [
     "schema=hmux-ghostty-vt-artifact-v3",
     `target=${target}`,
     "headers=include/ghostty",
-    "headers_sha256=headers",
+    `headers_sha256=${headers}`,
     "library=lib/libghostty-vt.a",
-    `library_sha256=${hash("library")}`,
+    `library_sha256=${sha256(library)}`,
     "",
   ].join("\n"));
-  const prepare = (expectedBytes) =>
+  return artifact;
+}
+
+/** A cache, and a builder whose builds give `libraries` in turn. */
+function proofFixture(libraries = []) {
+  const root = temporaryDirectory();
+  const cache = path.join(root, "cache");
+  const oddRoot = path.join(root, "odd");
+  const artifacts = path.join(cache, "artifacts");
+  fs.mkdirSync(cache);
+  const outputs = [];
+  const prepare = ({ expected = { library: sha256("pinned"), headers: "headers" }, target = MUSL_TARGET, ...host } = {}) =>
     ensureGhosttyVtProof({
       arch: "x64",
       platform: "linux",
       target,
-      environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
-      expectedBytes,
-      runCommand() {
-        throw new Error("builds again");
+      environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache, DURE_GHOSTTY_VT_ODD_DIR: oddRoot },
+      expectedBytes: expected ? { [target]: expected } : {},
+      buildInputs: () => ({}),
+      runCommand(_program, arguments_) {
+        const output = arguments_[arguments_.indexOf("--output") + 1];
+        outputs.push({ output, before: fs.existsSync(output) ? fs.readdirSync(output) : [] });
+        if (outputs.length > libraries.length) throw new Error("builds again");
+        return `artifact_root=${writeProof(output, libraries[outputs.length - 1], { target })}\n`;
       },
+      ...host,
     });
-  expect(prepare({ [target]: { library: hash("library"), headers: "headers" } })).toBe(artifact);
-  for (const expected of [{ library: hash("other"), headers: "headers" }, { library: hash("library"), headers: "other" }]) {
-    expect(() => prepare({ [target]: expected })).toThrow(
-      `The Ghostty VT proof for ${target} in ${artifact} holds library ${hash("library")} and headers headers, ` +
+  const files = (folder) =>
+    fs.existsSync(folder)
+      ? fs.readdirSync(folder, { recursive: true }).filter((file) => fs.statSync(path.join(folder, file)).isFile()).sort()
+      : [];
+  /** The libraries a folder holds, each beside its receipt. */
+  const libraryTexts = (folder) =>
+    files(folder).filter((file) => file.endsWith("libghostty-vt.a")).map((file) => fs.readFileSync(path.join(folder, file), "utf8")).sort();
+  return { artifacts, cache, files, libraryTexts, oddRoot, outputs, prepare };
+}
+
+test("a Linux musl proof is used only with the bytes every host builds, and built once more for it", () => {
+  const { artifacts, outputs, prepare } = proofFixture(["library", "library"]);
+  const artifact = writeProof(artifacts, "library");
+  expect(prepare({ expected: { library: sha256("library"), headers: "headers" } })).toBe(artifact);
+  expect(outputs).toEqual([]);
+  for (const expected of [{ library: sha256("other"), headers: "headers" }, { library: sha256("library"), headers: "other" }]) {
+    writeProof(artifacts, "library");
+    const builds = outputs.length;
+    expect(() => prepare({ expected })).toThrow(
+      `The Ghostty VT proof for ${MUSL_TARGET} in ${artifact} holds library ${sha256("library")} and headers headers, ` +
         `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins.`,
     );
+    expect(outputs.length - builds).toBe(1);
   }
   // A proof the pins don't name is used as its receipt describes it.
-  expect(prepare({})).toBe(artifact);
+  writeProof(artifacts, "library");
+  expect(prepare({ expected: null })).toBe(artifact);
   // The pins are the bytes a hosted Mac (run 50927106959) and Linux x86_64 built.
   expect(Object.keys(LINUX_PROOF_BYTES).sort()).toEqual(["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]);
   expect(LINUX_PROOF_BYTES["aarch64-unknown-linux-musl"].library).toMatch(/^50877a90cddf/);
   expect(LINUX_PROOF_BYTES["x86_64-unknown-linux-musl"].library).toMatch(/^28548c021614/);
+});
+
+test.each(["fresh", "cached"])("a %s proof with other bytes gives way to a second build with the pinned ones, and is kept for upload", (origin) => {
+  const { artifacts, cache, files, libraryTexts, oddRoot, outputs, prepare } = proofFixture(
+    origin === "fresh" ? ["odd", "pinned"] : ["pinned"],
+  );
+  if (origin === "cached") {
+    const odd = writeProof(artifacts, "odd");
+    fs.mkdirSync(path.join(cache, "targets"));
+    fs.writeFileSync(path.join(cache, "targets", `${MUSL_TARGET}.txt`), `${odd}\n`);
+  }
+  const artifact = prepare();
+  const rebuild = outputs.at(-1);
+  expect(rebuild.output.startsWith(`${artifacts}${path.sep}`)).toBe(false);
+  expect(rebuild.before).toEqual([]);
+  // The cache's folders, which a workflow saves, hold the second proof only.
+  expect(artifact.startsWith(`${artifacts}${path.sep}`)).toBe(true);
+  expect(libraryTexts(artifacts)).toEqual(["pinned"]);
+  expect(fs.readFileSync(path.join(cache, "targets", `${MUSL_TARGET}.txt`), "utf8")).toBe(`${artifact}\n`);
+  expect(fs.readdirSync(cache).sort()).toEqual(["artifacts", "targets"]);
+  expect(libraryTexts(oddRoot)).toEqual(["odd"]);
+  expect(files(oddRoot).map((file) => path.basename(file))).toEqual(["hmux-ghostty-vt-proof.receipt", "libghostty-vt.a"]);
+  const builds = outputs.length;
+  expect(prepare()).toBe(artifact);
+  expect(outputs.length).toBe(builds);
+});
+
+test("two builds with other bytes fail with both digests, and leave neither in the cache", () => {
+  const { artifacts, libraryTexts, oddRoot, outputs, prepare } = proofFixture(["odd", "odd too", "pinned"]);
+  expect(prepare).toThrow(
+    new RegExp(`holds library ${sha256("odd")} .*A second build in an empty folder gave library ${sha256("odd too")} and headers headers\\.`),
+  );
+  expect(outputs.length).toBe(2);
+  expect(libraryTexts(artifacts)).toEqual([]);
+  expect(libraryTexts(oddRoot)).toEqual(["odd", "odd too"]);
+});
+
+test("an odd library that can't be kept stops no second build and hides no digest", () => {
+  const good = proofFixture(["odd", "pinned"]);
+  fs.writeFileSync(good.oddRoot, "a file where the folder goes");
+  good.prepare();
+  expect(good.libraryTexts(good.artifacts)).toEqual(["pinned"]);
+  const bad = proofFixture(["odd", "odd too"]);
+  fs.writeFileSync(bad.oddRoot, "a file where the folder goes");
+  expect(bad.prepare).toThrow(sha256("odd too"));
+});
+
+test("without a folder for uploads, an odd library is kept beside the cache's artifacts", () => {
+  const { cache, libraryTexts, prepare } = proofFixture(["odd", "pinned"]);
+  prepare({ environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache } });
+  expect(libraryTexts(path.join(cache, "odd"))).toEqual(["odd"]);
+});
+
+test("a proof without pins is built once, whatever its bytes", () => {
+  const { files, oddRoot, outputs, prepare } = proofFixture(["any", "pinned"]);
+  const artifact = prepare({ arch: "arm64", platform: "darwin", target: "aarch64-apple-darwin", expected: null });
+  expect(fs.readFileSync(path.join(artifact, "lib/libghostty-vt.a"), "utf8")).toBe("any");
+  expect(outputs.length).toBe(1);
+  expect(files(oddRoot)).toEqual([]);
+});
+
+test("a host that builds no musl proof refuses a cached one with other bytes and leaves it", () => {
+  const { artifacts, libraryTexts, outputs, prepare } = proofFixture();
+  writeProof(artifacts, "odd");
+  expect(() => prepare({ arch: "arm64" })).toThrow(`holds library ${sha256("odd")} and headers headers`);
+  expect(outputs).toEqual([]);
+  expect(libraryTexts(artifacts)).toEqual(["odd"]);
+});
+
+test("each job that builds a Linux musl proof uploads the libraries with other bytes", () => {
+  const names = new Set();
+  for (const [workflow, job, builder, only] of [
+    ["linux-desktop-build", "supply", "linux-desktop-supply.mjs supply"],
+    ["windows-desktop", "supply", "ensure-ghostty-vt-proof.mjs --target aarch64-unknown-linux-musl"],
+    ["public-repository", "hmux-linux", 'ensure-ghostty-vt-proof.mjs --target "$TARGET"', "matrix.target"],
+    ["full-verification-of-main", "linux", 'full-verification.mjs "$PART"', "matrix.part == 'backend-on-demand'"],
+    ["claude-code-dialogs", "check", "claude-approval-dialogs.py"],
+  ]) {
+    const { steps } = parse(fs.readFileSync(path.resolve(`.github/workflows/${workflow}.yml`), "utf8")).jobs[job];
+    const build = steps.findIndex((step) => step.run?.includes(builder));
+    const uploads = steps.filter((step) => step.with?.path === "${{ runner.temp }}/ghostty-vt-odd");
+    expect(steps[build].env.DURE_GHOSTTY_VT_ODD_DIR, workflow).toBe("${{ runner.temp }}/ghostty-vt-odd");
+    expect(uploads, workflow).toHaveLength(1);
+    expect(steps.indexOf(uploads[0]), workflow).toBeGreaterThan(build);
+    expect(uploads[0].uses, workflow).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/);
+    expect(uploads[0].if, workflow).toBe(only ? `always() && ${only}` : "always()");
+    // It must not stop a release whose second build was right.
+    expect(uploads[0]["continue-on-error"], workflow).toBe(true);
+    expect(uploads[0].with, workflow).toMatchObject({ "if-no-files-found": "ignore", "retention-days": 7 });
+    expect(uploads[0].with.name, workflow).toContain("${{ github.run_attempt }}");
+    names.add(uploads[0].with.name);
+  }
+  expect(names.size).toBe(5);
 });
 
 test("the proof script, the build wrapper and the core crate pin the same Zig for each host", () => {

@@ -17,6 +17,7 @@ import {
 	followCommittedRuntime,
 	startStoppedAgentRuntime,
 } from "@/lib/agents/agentRuntimeStart";
+import { recordTerminalObservation } from "@/lib/agents/terminalLaunchPresentation";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { sayRestartAnswered } from "@/lib/agents/agentRestartToast";
 import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
@@ -38,6 +39,7 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { useStore } from "@/store";
+import type { BackgroundProcessesV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 function runtimeProfileId(agentId: string): string | undefined {
 	const { agents, projects } = useStore.getState();
@@ -58,6 +60,23 @@ const CANNOT_RESTART: AgentUpdateRowState = {
 	cause: "cannot_restart",
 };
 
+function applyingRestart(
+	agentId: string,
+	observed: DureAgentRuntimeProjectionInspectResultV1,
+): AgentUpdateRowState | undefined {
+	if (observed.state !== "stable") return;
+	const state = useStore.getState();
+	if (observed.pendingNativeRehost || state.agentRuntimeLaunchPresentation[agentId]?.pendingNativeRehost) {
+		const agent = state.agents.find((one) => one.id === agentId);
+		const profile = runtimeProfileId(agentId);
+		if (profile) recordTerminalObservation(agent, profile, observed);
+	}
+	if (observed.pendingNativeRehost?.state === "applying") {
+		// Only the live presentation knows when the restart line should clear.
+		return { kind: "waiting", reason: null, message: "" };
+	}
+}
+
 /** What the agent reads as now, when no answer says for sure: the backend's
  * runtime decides (afterRestart). One that can't be read isn't known yet. */
 async function check(
@@ -73,6 +92,8 @@ async function check(
 	} catch {
 		return { kind: "checking", sourceRevision, message };
 	}
+	const applying = applyingRestart(agentId, observed);
+	if (applying) return applying;
 	const row = afterRestart(observed, sourceRevision, message);
 	if (row.kind === "updated" && observed.state === "stable") {
 		followCommittedRuntime(agentId, observed);
@@ -89,6 +110,7 @@ async function update({
 	sessionId,
 	scheduledWorkHolds = false,
 	stopBackgroundWork = false,
+	stopProcesses,
 	restart,
 }: AgentUpdateCandidate): Promise<AgentUpdateRowState> {
 	// Moved to a new session since it was counted, as by Resume in its pane:
@@ -100,12 +122,10 @@ async function update({
 	const client = runtimeClient(agentId);
 	if (!client) return CANNOT_RESTART;
 	const source = await client.inspect(agentId);
+	const applying = applyingRestart(agentId, source);
+	if (applying) return applying;
 	if (source.state === "transitioning") {
-		return {
-			kind: "waiting",
-			reason: null,
-			message: t("agents.update.changing"),
-		};
+		return { kind: "waiting", reason: null, message: t("agents.update.changing") };
 	}
 	if (source.state !== "stable") return afterRestart(source, null, "");
 	if (source.interactionProfile !== "native_cli") {
@@ -123,10 +143,18 @@ async function update({
 			wakeAfterStop: true,
 			scheduledWorkHolds,
 			...(stopBackgroundWork ? { stopBackgroundWork: true } : {}),
+			// Only a backend that named some takes a list.
+			...(stopBackgroundWork && stopProcesses?.length
+				? { stopProcesses }
+				: {}),
 		});
 		if (result.state === "stable") {
-			followCommittedRuntime(agentId, result);
-			return { kind: "updated" };
+			const { agreedProcesses, ...runtime } = result;
+			followCommittedRuntime(agentId, runtime);
+			return {
+				kind: "updated",
+				...(agreedProcesses ? { agreed: agreedProcesses } : {}),
+			};
 		}
 		return check(agentId, source.selectionRevision, "");
 	} catch (error) {
@@ -146,6 +174,31 @@ async function update({
 			source.selectionRevision,
 			agentUpdateRefusal(agentId, error),
 		);
+	}
+}
+
+/** How long the person waits for the names before Dure asks without them. */
+const PROCESSES_READ_MS = 10_000;
+
+/** The processes "Restart anyway" stops, read before the person is asked.
+ * None when there are none to name; `null` when they couldn't be read in time.
+ * Either way the restart stops none, and the question says that a script may
+ * still run. */
+export async function agentBackgroundProcesses(
+	agentId: string,
+): Promise<BackgroundProcessesV1 | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			runtimeClient(agentId)?.backgroundProcesses(agentId) ?? null,
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), PROCESSES_READ_MS);
+			}),
+		]);
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 

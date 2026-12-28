@@ -19,9 +19,12 @@ import {
 	createDureAgentRuntimeClient,
 	DureAgentRuntimeChangeInProgress,
 	DureAgentRuntimeChangeRefusal,
-	type DureAgentRuntimeSourceActiveError,
+	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import {
+	DureBackendRequestError,
+	dureBackendRefusedForGood,
+} from "@/lib/ipc/dureBackend";
 import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -147,6 +150,17 @@ export function isSharingNotAgreed(failure: unknown): boolean {
 	return code === SHARING_NOT_AGREED;
 }
 
+/** Whether a switch stopped at a question to its person, nothing moved yet:
+ * to share conversations between accounts, or to stop a busy Chat. */
+export function switchAsksFirst(failure: unknown): boolean {
+	return (
+		isSharingNotAgreed(failure) ||
+		(failure instanceof DureAgentRuntimeSourceActiveError &&
+			failure.waitable &&
+			failure.expectedSourceRevision !== undefined)
+	);
+}
+
 /** Whether a switch is under way: not a failure to show as one, since it
  * finishes by itself (#2662). */
 export function isSwitchUnderWay(failure: unknown): boolean {
@@ -167,6 +181,33 @@ export function isSwitchUnconfirmed(failure: unknown): boolean {
  * says which, and it is never shown as failed or asked again (#2662). */
 export function isSwitchNotFailed(failure: unknown): boolean {
 	return isSwitchUnderWay(failure) || isSwitchUnconfirmed(failure);
+}
+
+/** Whether the same switch may work a moment later by itself: the agent or
+ * its backend was busy, didn't answer in time or is still coming back. A login
+ * that can't be used is not that, though the person may fix it. */
+export function switchFailurePasses(failure: unknown): boolean {
+	if (isSwitchRecovering(failure)) return true;
+	const loginCannotBeUsed =
+		/^account_switch_(target|current)_/.test(failureCode(failure) ?? "") ||
+		(failure instanceof DureBackendRequestError &&
+			ownLoginFailure(failure.code) !== undefined) ||
+		!!accountFolderEntries(textOf(failure));
+	return !loginCannotBeUsed && switchMayWorkAgain(failure);
+}
+
+/** Whether another press of the same switch may get past its failure, also
+ * once the person fixed what it names. The backend judges its own refusals;
+ * a switch that didn't fail needs no other press. */
+export function switchMayWorkAgain(failure: unknown): boolean {
+	if (isSwitchNotFailed(failure)) return false;
+	return !dureBackendRefusedForGood(
+		failure instanceof AccountSwitchFailure
+			? failure.refusal
+			: failure instanceof DureAgentRuntimeSourceActiveError
+				? failure.requestError
+				: failure,
+	);
 }
 
 function failureCode(failure: unknown): string | undefined {

@@ -14,15 +14,44 @@ import type { ParsedWorktree } from "./dureAgentRunWorktree";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 import { isDureDomainIdV1 } from "./dureProtocolIdentity";
 
-/** Only a Run recorded on the same backend generation can supply launch facts. */
-export async function readAgentRun(
+/** As in dure runs, only a complete result for an open PR counts. A URL
+ * identifies it across repositories and successive PRs on the same branch. */
+function failedCheckUrls(pullRequests: unknown): string[] {
+	if (!Array.isArray(pullRequests)) return [];
+	const urls: string[] = [];
+	for (const value of pullRequests) {
+		const pr = asRecord(value);
+		if (!pr || (pr.state !== "opened" && pr.state !== "reopened")) continue;
+		const checks = asRecord(pr.checks);
+		if (
+			checks?.state === "failed" &&
+			typeof checks.headCommit === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(checks.headCommit) &&
+			Number.isSafeInteger(checks.atMs) &&
+			typeof pr.number === "number" && Number.isSafeInteger(pr.number) && pr.number > 0 &&
+			typeof pr.url === "string" && pr.url.endsWith(`/pull/${pr.number}`)
+		) urls.push(pr.url);
+	}
+	return urls;
+}
+
+/** Only the generation that reported the agent can supply its launch. */
+export function readAgentRun(agentId: string, authority: DureBackendRouteAuthorityV1) {
+	return listedRun(agentId, { authority });
+}
+
+export function readTeamAgentRun(agentId: string, profileId: string, repository: string) {
+	return listedRun(agentId, { profileId, repository });
+}
+
+async function listedRun(
 	agentId: string,
-	authority: DureBackendRouteAuthorityV1,
-): Promise<{ operationId: string } | undefined> {
-	const { result } = await createRunRequester()(
+	target: { authority: DureBackendRouteAuthorityV1 } | { profileId: string; repository: string },
+): Promise<{ operationId: string; failedChecks?: readonly string[] } | undefined> {
+	const profile = "profileId" in target ? target.profileId : undefined;
+	const { result } = await createRunRequester(undefined, profile)(
 		"agent_spawn.list",
 		{ schemaVersion: 1, selector: agentId },
-		{ kind: "exact", authority },
+		"authority" in target ? { kind: "exact", authority: target.authority } : { kind: "complete_selected_snapshot" },
 	);
 	const runs = asRecord(result)?.runs;
 	if (!Array.isArray(runs)) throw invalidRunReceipt();
@@ -30,7 +59,13 @@ export async function readAgentRun(
 	if (!run) return undefined;
 	const { operationId } = run;
 	if (!isDureDomainIdV1(operationId)) throw invalidRunReceipt();
-	return { operationId };
+	if ("authority" in target) return { operationId };
+	const notices = result.pullRequestObservation;
+	if (Array.isArray(notices) && notices.some((notice) => asRecord(notice)?.repository === target.repository)) {
+		return { operationId };
+	}
+	const failedChecks = failedCheckUrls(run.pullRequests);
+	return failedChecks.length ? { operationId, failedChecks } : { operationId };
 }
 
 function structuredLaunchSessionId(
@@ -98,6 +133,7 @@ export async function readRunLaunch(
 		!validWorktree(request.worktree)
 	)
 		throw invalidRunReceipt();
+	const planned = request.worktree as ParsedWorktree;
 	const identity = {
 		operationId,
 		workspaceId: plan.workspaceId,
@@ -113,11 +149,14 @@ export async function readRunLaunch(
 		// Only the starting computer can resolve this link to a local lead.
 		...(asRecord(request.parentClient) ? { hasClientParent: true } : {}),
 		startedAtMs: receipt.createdAtMs,
+		...(planned.kind === "cloud" && planned.environmentId !== undefined
+			? { cloudEnvironmentId: planned.environmentId }
+			: {}),
 		worktree: runWorktreeEvidence(
 			completed,
 			{
 				workspaceId: plan.workspaceId,
-				worktree: request.worktree as ParsedWorktree,
+				worktree: planned,
 			},
 			receipt.checkoutRegistration,
 		),

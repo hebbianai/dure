@@ -329,7 +329,7 @@ mod tests {
 
     fn checkout_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let canonical = root.path().canonicalize().unwrap();
+        let canonical = dunce::canonicalize(root.path()).unwrap();
         let repository = canonical.join("repository");
         let checkout = canonical.join("checkout");
         std::fs::create_dir(&repository).unwrap();
@@ -385,7 +385,7 @@ mod tests {
     }
 
     fn registration_request(root: &Path, checkout: &Path) -> Value {
-        let canonical = root.canonicalize().unwrap();
+        let canonical = dunce::canonicalize(root).unwrap();
         let context = serde_json::json!({
             "applicationHome": canonical.join("app"),
             "userHome": canonical.join("unused-home"),
@@ -429,7 +429,7 @@ mod tests {
         };
 
         let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temporary.path()).unwrap();
         let discovery = root.join("discovery");
         let application_home = root.join("app");
         let identity =
@@ -450,7 +450,11 @@ mod tests {
         };
         let binding = SessionCheckoutBindingV1::new(
             SessionCheckoutIdentityV1 {
-                runtime_namespace: discovery.to_str().unwrap().into(),
+                runtime_namespace: dure_session_runtime::canonical_namespace_path(&discovery)
+                    .unwrap()
+                    .into_os_string()
+                    .into_string()
+                    .unwrap(),
                 owner: SessionCheckoutOwnerV1::Managed {
                     idempotency_key: identity.idempotency_key().into(),
                     session_id: identity.session_id().into(),
@@ -492,12 +496,7 @@ mod tests {
         assert!(!discovery.exists());
 
         // Drive the real durable ledger with fixture receipts, not a provider.
-        std::fs::create_dir(&discovery).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&discovery, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        hmux_local_platform::private_storage::create_directory(&discovery).unwrap();
         let create = ManagedCreateRequest::new(
             "create",
             "session",

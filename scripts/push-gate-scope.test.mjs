@@ -273,7 +273,12 @@ describe("push-gate-scope", () => {
   });
 
   it("gates files that a Rust job's tests read from another folder", () => {
-    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual(["desktop", "hmux-core"]);
+    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual([
+      "app-core",
+      "desktop",
+      "hmux-core",
+    ]);
+    expect(classifyChangedPaths(["src-tauri/src/managed_hook_rendering.rs"])).toEqual(["app-core", "desktop"]);
     expect(classifyChangedPaths(["scripts/qa/fixtures/claude-background-work.json"])).toEqual([
       "app-core",
       "qa-tooling",
@@ -474,6 +479,10 @@ describe("push-gate-scope", () => {
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual(["hmux-core", "hmux-mobile-compat"]);
     }
+    // These run on Windows too, beside the desktop's compile check.
+    expect(
+      classifyChangedPaths(["hmux/crates/hmux-local-platform/src/private_storage/tests.rs"]),
+    ).toEqual(["desktop", "hmux-core"]);
 
     expect(
       classifyChangedPaths([
@@ -519,15 +528,20 @@ describe("push-gate-scope", () => {
     for (const [path, owners] of [
       ["crates/dure-app/team/src/lib.rs", ["app-core"]],
       ["crates/dure-app/presence/src/lib.rs", ["app-core", "desktop"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["app-core", "desktop"]],
       ["crates/hebbian-process-sampler/src/lib.rs", ["desktop"]],
       ["crates/hebbian-bounded-process/src/lib.rs", []],
       ["crates/dure-hub-protocol/src/lib.rs", ["app-core"]],
       ["mobile/push-service/service.mjs", ["app-core"]],
       ["src-tauri/src/lib.rs", ["desktop"]],
       ["src-tauri/src/dure_backend_transport/operations.json", ["app-core", "desktop"]],
-      ["src-tauri/resources/managed-claude-hook.py", ["desktop", "hmux-core"]],
+      ["src-tauri/src/managed_hook_rendering.rs", ["app-core", "desktop"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["app-core", "desktop", "hmux-core"]],
       ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
       ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],
+      ["scripts/app-core-tests.mjs", ["app-core"]],
+      ["scripts/lib/cargo-tests.mjs", ["app-core"]],
+      ["scripts/app-core-tests.test.mjs", []],
       ["cli/dure.mjs", ["app-core"]],
       ["cli/lib/control-plane-build-identity.json", ["app-core"]],
       ["cli/lib/backend-capability-limit.json", ["app-core"]],
@@ -765,7 +779,12 @@ describe("push-gate-scope", () => {
     const users = filesUnder("hmux/crates").filter(
       (path) => path.endsWith(".rs") && count(path, /dure\.mjs/g) + count(path, CLI_PATH) > 0,
     );
-    expect(users.sort()).toEqual([OBSERVATION, SMOKE, ...IGNORED].sort());
+    const WORDS = "hmux/crates/hmux-cli/src/first_prompt_words.rs";
+    expect(users.sort()).toEqual([OBSERVATION, SMOKE, WORDS, ...IGNORED].sort());
+    // This source compiles a CLI input but never starts the CLI.
+    expect(count(WORDS, CLI_PATH)).toBe(1);
+    expect(code(WORDS)).toContain('include_str!("../../../../cli/lib/first-prompt-words.json")');
+    expect(count(WORDS, /dure\.mjs|Command::new/g)).toBe(0);
 
     for (const path of IGNORED) {
       expect(count(path, /#\[test\]/g), path).toBeGreaterThan(0);
@@ -1104,3 +1123,14 @@ describe("the files that decide the checks (#2866)", () => {
     }
   });
 });
+
+it.each(["cli/lib/first-prompt-words.json", "hmux/crates/hmux-cli/src/first_prompt_words.rs"])(
+  "covers the shared first prompt input %s in every build that compiles it", (file) => {
+    expect(classifyChangedPaths([file])).toEqual(expect.arrayContaining(["app-core", "hmux-core"]));
+    for (const scope of ["app-core", "hmux-core"]) expect(suiteOwnsPath(scope, file)).toBe(true);
+    const script = (name) => fs.readFileSync(new URL(name, import.meta.url), "utf8");
+    expect(script("backend-runtime-inputs.txt").split("\n")).toContain(file);
+    if (file.startsWith("cli/")) {
+      for (const name of ["install-hmux.sh", "stage-hmux-remote-resources.sh"]) expect(script(name)).toContain(file);
+    }
+  });

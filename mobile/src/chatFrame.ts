@@ -109,6 +109,14 @@ export interface ChatFrame {
   pin(): void;
   /** Scroll to the end if the log follows it. */
   followEnd(): void;
+  /** The person opened something in the log: what they see stays, and the log
+   * follows the end only if that is still in view. */
+  stay(): void;
+  /** The row of message `seq` stays where it is on screen, whatever joins the
+   * log over or under it, until this is asked with none. */
+  hold(seq: number | undefined): void;
+  /** Bring the row of message `seq` (`data-seq`) on screen, and the focus to it. */
+  goTo(seq: number): void;
   /** Grow the field with its text. */
   fitInput(): void;
   /**
@@ -173,11 +181,16 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
     ...(options.closed ? [options.closed] : [note, hint, composer]),
   );
 
-  scroll.addEventListener("scroll", () => {
+  const rowOf = (seq: number) => list.querySelector<HTMLElement>(`:scope > [data-seq="${seq}"]`);
+  /** The message whose row stays where it is (`hold`). */
+  let heldSeq: number | undefined;
+  const heldRow = () => (heldSeq === undefined ? undefined : (rowOf(heldSeq) ?? undefined));
+  const stay = () => {
     if (!scroll.isConnected) return;
     savedScrollTop = scroll.scrollTop;
     pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < BOTTOM_SLACK_PX;
-  });
+  };
+  scroll.addEventListener("scroll", stay);
   input.addEventListener("focus", () => {
     wantsFocus = true;
   });
@@ -201,6 +214,13 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   });
   attachPullToRefresh(scroll, pull, options.refresh, () => scroll.scrollTop);
 
+  const followEnd = () => {
+    if (pinned && !heldRow() && scroll.isConnected) scroll.scrollTop = scroll.scrollHeight;
+  };
+  // What the closing line says can grow and take room from the log, which
+  // would then cover its last message. The composer's changes follow by themselves.
+  if (options.closed && typeof ResizeObserver !== "undefined") new ResizeObserver(followEnd).observe(scroll);
+
   return {
     root,
     scroll,
@@ -214,15 +234,32 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
       const keys = rows.map((row) => row.key);
       const change = logChange(drawnKeys, keys);
       drawnKeys = keys;
+      const focused = document.activeElement;
+      const held = focused instanceof HTMLElement && list.contains(focused) ? focused : undefined;
+      // A row can be drawn again around the same button, which lost the focus meanwhile.
+      const keepFocus = () => {
+        if (held && list.contains(held)) held.focus({ preventScroll: true });
+      };
       if (!change) {
         list.replaceChildren(...rows.map((row) => row.draw()));
+        keepFocus();
         return;
       }
       for (let index = 0; index < change.dropped; index++) list.firstElementChild?.remove();
       while (list.childElementCount > change.kept) list.lastElementChild?.remove();
       list.append(...rows.slice(change.kept).map((row) => row.draw()));
+      keepFocus();
     },
     keepPlace(change) {
+      const holding = heldRow();
+      if (holding && scroll.isConnected) {
+        const from = holding.getBoundingClientRect().top;
+        change();
+        const moved = (heldRow()?.getBoundingClientRect().top ?? from) - from;
+        if (moved !== 0) scroll.scrollTop += moved;
+        savedScrollTop = scroll.scrollTop;
+        return;
+      }
       if (pinned || !scroll.isConnected) {
         change();
         return;
@@ -244,8 +281,17 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
     pin() {
       pinned = true;
     },
-    followEnd() {
-      if (pinned && scroll.isConnected) scroll.scrollTop = scroll.scrollHeight;
+    followEnd,
+    stay,
+    hold(seq) {
+      heldSeq = seq;
+    },
+    goTo(seq) {
+      const row = rowOf(seq);
+      if (!row) return;
+      row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView?.({ block: "center" });
     },
     fitInput() {
       input.style.height = "auto";

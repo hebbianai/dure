@@ -9,7 +9,7 @@ import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Project } from "@/types";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "./dureAgentRuntime";
-import { readAgentRun, readRunLaunch } from "./dureRunLaunch";
+import { readAgentRun, readRunLaunch, readTeamAgentRun } from "./dureRunLaunch";
 
 const answer = vi.hoisted(() => ({ receipt: undefined as unknown, runs: [] as unknown[] }));
 const requests = vi.hoisted(() => [] as unknown[]);
@@ -134,6 +134,23 @@ it("reads the agent's Run on the exact server generation that reported the runti
 	]);
 });
 
+it("takes failed checks only from this agent's open pull requests with a recorded result", async () => {
+	const url = "https://github.com/orbit/atlas/pull/12";
+	const checks = { state: "failed", headCommit: "a".repeat(40), atMs: 100 };
+	const pr = { state: "opened", number: 12, url, checks };
+	answer.runs = [
+		{ agentId: "other", operationId: "run-other", pullRequests: [pr] },
+		{ agentId: "orbit", operationId: "run-orbit", pullRequests: [
+			null, { ...pr, state: "merged" }, { ...pr, state: "unknown" },
+			{ ...pr, checks: { state: "failed" } }, { ...pr, number: 13 },
+			{ ...pr, checks: { ...checks, state: "passed" } }, pr,
+		] },
+	];
+	await expect(readTeamAgentRun("orbit", "server", "/repo/.git")).resolves.toEqual({
+		operationId: "run-orbit", failedChecks: [url],
+	});
+});
+
 describe("readRunLaunch", () => {
 	it("identifies a remote parent without offering launch permissions as current settings", async () => {
 		const value = receipt("native_cli");
@@ -243,13 +260,14 @@ describe("readRunLaunch", () => {
 	});
 
 	it.each([
-		["the account's own environment", { kind: "cloud" }],
-		["a chosen environment", { kind: "cloud", environmentId: "environment-1" }],
-	])("reads the launch of an agent that runs in the provider's cloud, in %s", async (_label, worktree) => {
+		["the account's own environment", { kind: "cloud" }, {}],
+		["a chosen environment", { kind: "cloud", environmentId: "environment-1" }, { cloudEnvironmentId: "environment-1" }],
+	])("reads the launch of an agent that runs in the provider's cloud, in %s", async (_label, worktree, chosen) => {
 		answer.receipt = cloudReceipt(worktree);
 		await expect(readRunLaunch(authority, "agent-area", "spawn-area")).resolves.toEqual({
 			interactionProfile: "structured_protocol",
 			...common,
+			...chosen,
 			worktree: { kind: "project_root" },
 		});
 	});

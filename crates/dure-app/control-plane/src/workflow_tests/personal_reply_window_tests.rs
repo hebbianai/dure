@@ -1,6 +1,9 @@
 //! Real Work receipts, simulated provider histories and workspace time.
 use super::*;
 
+#[path = "personal_typed_reply_tests.rs"]
+mod typed;
+
 const DAY: i64 = 86_400_000;
 
 /// Measure real route passes with independent Work stores and provider files.
@@ -188,9 +191,9 @@ async fn a_notify_deadline_after_storing_cannot_cancel_the_answer_alert() {
     let body =
         json!({"schemaVersion":1,"text":"Agent notice","sender":{"agentId":run.plan.agent_id}});
     let (subscriber, mut alerts) = start.state.phone_hub.notices.join().unwrap();
-    let sent = personal_replies::BEFORE_ALERT
+    let sent = personal_replies::LIMIT_PASSED_AFTER_STORING
         .scope(
-            std::time::Duration::from_millis(251),
+            std::time::Duration::from_secs(60),
             notices::dispatch(&start.state, notices::NOTIFY, &body),
         )
         .await
@@ -259,14 +262,21 @@ async fn codex_working_after_a_long_history_is_quiet() {
 
 #[tokio::test]
 async fn a_blocked_turn_read_does_not_block_notify() {
-    use tokio::time::{Duration, timeout};
+    use crate::phone_hub::notices;
     let start = terminal_start(DeliveryOutcome::Succeed).await;
     start.report("working", "none", 1);
-    let blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
-    timeout(Duration::from_secs(1), notify(&start))
+    let body = notice_body(&start).await;
+    // Dispatch in this task so the query probe follows only the notice.
+    let sent = crate::HMUX_TEST_QUERY_LOCK
+        .while_blocked(
+            1,
+            Duration::from_millis(250),
+            "keeping a notice waited for the Host",
+            notices::dispatch(&start.state, notices::NOTIFY, &body),
+        )
         .await
-        .expect("keeping a notice waited for the Host");
-    drop(blocked);
+        .unwrap();
+    assert!(sent["kept"]["seq"].is_u64(), "{sent}");
     start.turns(&[
         ("Write release notes", Some("Answer")),
         ("Private", Some("Private reply")),

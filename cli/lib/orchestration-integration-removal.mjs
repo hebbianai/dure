@@ -8,7 +8,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { acquireAccountOverlayLock, holdingClaudeSharedState } from "./account-overlay-lock.mjs";
+import { acquireAccountOverlayLock, holdingClaudeFile, holdingClaudeSharedState } from "./account-overlay-lock.mjs";
 import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
 import { CODEX_MARK, withoutCodexBlock } from "./codex-dure-server.mjs";
 import { keepSettingsCopy, SETTINGS_COPY } from "./kept-settings-copy.mjs";
@@ -54,7 +54,9 @@ function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
   assertChangeable(settings(), target, payload);
 
   const remove = () => {
-    removeFromHome(target, payload, settings().filter(({ account }) => account === undefined));
+    const own = settings().filter(({ account }) => account === undefined);
+    // Until all of it is out or put back: putting back writes the file too.
+    holdingClaudes(own[0], timeoutMs, () => removeFromHome(target, payload, own));
     // The accounts are listed only now: a launch that makes one from here on
     // reads a home without Dure's entries.
     const files = settings();
@@ -153,14 +155,15 @@ function settingsFiles(target, installRoots, payload, dureHome) {
       }[adapter.nativeConfig];
   const withoutHook = (content) => editJson(content, (settings) => removeHooks(settings, ownsHook));
   const config = path.resolve(target.nativeConfigPath);
+  const claudeLocks = path.basename(config) === ".claude.json";
   const hooks = path.resolve(target.hookPath);
   return [
-    { file: config, edit: withoutServer, keepsCopy: !target.staged && adapter.nativeConfig === "codex-toml" },
+    { file: config, edit: withoutServer, claudeLocks, keepsCopy: !target.staged && adapter.nativeConfig === "codex-toml" },
     { file: hooks, edit: withoutHook },
     ...(dureHome ? accountFolders(dureHome, provider) : []).flatMap((account) => {
       const inAccount = (file) => path.join(dureHome, "accounts", account, path.basename(file));
       return [
-        { account, file: inAccount(config), edit: withoutServer },
+        { account, file: inAccount(config), edit: withoutServer, claudeLocks },
         { account, file: inAccount(hooks), edit: withoutHook },
       ];
     }),
@@ -186,6 +189,13 @@ function assertChangeable(files, target, payload) {
   throw new Error(
     `nothing was removed: Dure's integration can't be taken out of ${listed(refused)}. Run the command again once it can`,
   );
+}
+
+/** Runs `work`, which takes Dure's entries out of the settings `entry`, while
+ * Claude can't write them, if they are Claude's own file and hold any. */
+function holdingClaudes(entry, timeoutMs, work) {
+  if (!entry?.claudeLocks || readEntries(entry.file, entry.edit) === null) return work();
+  return holdingClaudeFile({ file: entry.file, timeoutMs }, work);
 }
 
 function removeFromHome(target, payload, files) {
@@ -240,9 +250,10 @@ function removeFromCopies(dureHome, timeoutMs, files) {
       continue;
     }
     try {
-      for (const { file, edit } of copies) {
+      for (const entry of copies) {
+        const { file, edit } = entry;
         try {
-          replaceEntries(file, edit);
+          holdingClaudes(entry, timeoutMs, () => replaceEntries(file, edit));
         } catch (error) {
           failed.push(`${file} (${error.message})`);
         }

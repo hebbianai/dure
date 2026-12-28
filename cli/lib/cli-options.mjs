@@ -19,7 +19,8 @@ const launchOptions = {
 };
 export const RUN_OPTIONS = {
   ...launchOptions,
-  "--cloud": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
+  "--issue": 1,
+  "--cloud": 0, "--cloud-if-possible": 0, "--here": 0, "--push": 0, "--no-push": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
 };
 export const SPAWN_OPTIONS = {
   ...launchOptions,
@@ -52,7 +53,16 @@ export function parseLaunchArgs(command, args) {
     }
     return { error: unknownMessageFlag(token, Object.keys(options), plannedSpawn ? null : "prompt") };
   }
+  if (opts.issue !== undefined && (!/^[1-9]\d*$/.test(opts.issue) || !Number.isSafeInteger(Number(opts.issue)))) {
+    return { error: "--issue needs one positive issue number." };
+  }
   return { opts, plannedSpawn };
+}
+
+/** Only an omitted option may generate a fresh key. Each command keeps its own error format. */
+export function checkedIdempotencyKey(value, fail = (message) => { throw new Error(message); }) {
+  if (value === "") return fail("--idempotency-key needs a nonempty key. A key can't begin with --.", 2);
+  return value;
 }
 
 /** Shared CLI options preserve all positional arguments after --. */
@@ -93,7 +103,14 @@ export function parseOpts(args, { run = false } = {}) {
       opts.lines = parseInt(take(), 10) || 0;
     }
     else if (a === "--no-enter") opts.enter = false;
+    else if (run && a === "--issue") {
+      const value = take("");
+      opts.issue = opts.issue === undefined ? value : "";
+    }
     else if (run && a === "--cloud") opts.cloud = true;
+    else if (run && a === "--cloud-if-possible") opts.cloudIfPossible = true;
+    else if (run && a === "--here") opts.here = true;
+    else if (run && (a === "--push" || a === "--no-push")) (opts.push ??= new Set()).add(a);
     else if (run && a === "--list-environments") opts.listEnvironments = true;
     else if (run && a === "--env") opts.environmentId = take("");
     else if (a === "--no-worktree") {
@@ -213,7 +230,10 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--share-conversations") opts.shareConversations = true;
     else if (a === "--yes" || a === "-y") opts.yes = true;
     else if (a === "--window-label") opts.windowLabel = take();
-    else if (a === "--idempotency-key") opts.idempotencyKey = take();
+    else if (a === "--idempotency-key") {
+      const key = args[i + 1]?.startsWith("--") ? "" : take("");
+      if (opts.idempotencyKey !== "") opts.idempotencyKey = key;
+    }
     else if (a === "--operation-id") opts.operationId = take();
     else if (a === "--expected-sequence") opts.expectedSequence = take();
     else if (a === "--existing-session") opts.existingSessionId = take();

@@ -7,7 +7,7 @@ use sqlx::{AssertSqlSafe, SqliteConnection};
 
 use crate::agent_runtime_checkout::{adopt_on, checkout_on};
 use crate::agent_runtime_close::{
-    EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE, admit_on, effective_close_for_agent_on,
+    EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE, StopRequester, admit_on, effective_close_for_agent_on,
 };
 use crate::error::{identity_conflict, map_sqlx, serialization};
 use crate::schema::{begin_immediate, finish_transaction};
@@ -41,6 +41,20 @@ impl crate::SqliteDomainStore {
         plan: &AgentRuntimeRemovalPlanV1,
         requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
     ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
+        self.admit_agent_runtime_removal_from_by(intent, plan, requested_by, None)
+            .await
+    }
+
+    /// [`Self::admit_agent_runtime_removal_from`], also recording the agent
+    /// that ordered the stop, outside the wire close record. A replay keeps
+    /// the requester first recorded.
+    pub async fn admit_agent_runtime_removal_from_by(
+        &self,
+        intent: &AgentRuntimeCloseIntentV1,
+        plan: &AgentRuntimeRemovalPlanV1,
+        requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
+        stopped_by: Option<&StopRequester>,
+    ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
         let mut connection = self
             .pool
             .acquire()
@@ -48,7 +62,7 @@ impl crate::SqliteDomainStore {
             .map_err(|error| map_sqlx("admit_agent_runtime_removal", error))?;
         begin_immediate(&mut connection, "admit_agent_runtime_removal").await?;
         let result = async {
-            let close = admit_on(&mut connection, intent).await?;
+            let close = admit_on(&mut connection, intent, stopped_by).await?;
             let mut retained_plan = plan.clone();
             if let Some(source) = plan.checkout.as_ref().filter(|source| {
                 matches!(
@@ -195,6 +209,20 @@ impl crate::SqliteDomainStore {
         crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_kept_awake::forget_removed_on(&mut transaction, operation.as_str()).await?;
+        for statement in [
+            "DELETE FROM agent_context_actions WHERE agent_id =
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
+            "DELETE FROM agents_following_checks WHERE agent_id =
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
+            "DELETE FROM pull_request_deliveries WHERE state NOT IN ('queued','withdrawing') AND agent_id =
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
+        ] {
+            sqlx::query(statement)
+                .bind(operation.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| map_sqlx("finish_agent_runtime_removal", error))?;
+        }
         crate::agent_start_names::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_last_starts::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_runtime_at_rest::forget_removed_on(&mut transaction, operation.as_str())

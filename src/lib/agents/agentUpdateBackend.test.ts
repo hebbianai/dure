@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import {
+	agentBackgroundProcesses,
+	agentUpdateBackend,
+} from "@/lib/agents/agentUpdateBackend";
 import { agentRuntimeHibernateBody } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { t } from "@/lib/i18n";
 import {
@@ -16,6 +19,7 @@ import { managedAgentFixture } from "@/test/agentFixtures";
 const mocks = vi.hoisted(() => ({
 	inspect: vi.fn(),
 	hibernate: vi.fn(),
+	backgroundProcesses: vi.fn(),
 	wake: vi.fn(),
 	route: vi.fn(),
 	follow: vi.fn(),
@@ -28,6 +32,7 @@ vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
 	createDureAgentRuntimeClient: () => ({
 		inspect: mocks.inspect,
 		hibernate: mocks.hibernate,
+		backgroundProcesses: mocks.backgroundProcesses,
 		wake: mocks.wake,
 	}),
 }));
@@ -97,6 +102,33 @@ beforeEach(() => {
 });
 
 describe("an agent's restart", () => {
+	it("waits instead of sending a second restart while one is applying", async () => {
+		mocks.inspect.mockResolvedValueOnce({ ...stable(4), pendingNativeRehost: { state: "applying", operationId: "held-1" } });
+		// The dialog derives the line from the current operation. The run
+		// must not keep saying Restarting until its next retry after it clears.
+		await expect(update(candidate)).resolves.toMatchObject({ kind: "waiting", message: "" });
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+	});
+
+	it("still updates a healthy agent when another record broke the journal", async () => {
+		mocks.inspect.mockResolvedValueOnce({ ...stable(4), pendingNativeRehost: { state: "unavailable" } });
+		mocks.hibernate.mockResolvedValueOnce(stable(5));
+		await expect(update(candidate)).resolves.toEqual({ kind: "updated" });
+		expect(mocks.hibernate).toHaveBeenCalledOnce();
+	});
+
+	it("shows an applying restart immediately after its request fails", async () => {
+		const pendingNativeRehost = { state: "applying", operationId: "held-1" };
+		mocks.inspect.mockResolvedValueOnce(stable(4)).mockResolvedValueOnce({
+			...stable(4), pendingNativeRehost, sessionId: "session-1", workspaceId: "workspace-1",
+			launchSelection: { model: null, effort: null, permissionMode: "default" },
+		});
+		mocks.hibernate.mockRejectedValueOnce(new Error("lost reply"));
+		await expect(update(candidate)).resolves.toMatchObject({ kind: "waiting" });
+		expect(mocks.inspect).toHaveBeenCalledTimes(2);
+		expect(useStore.getState().agentRuntimeLaunchPresentation[AGENT]?.pendingNativeRehost).toEqual(pendingNativeRehost);
+	});
+
 	it("follows the committed runtime when the restart answers that it runs", async () => {
 		mocks.inspect.mockResolvedValueOnce(stable(4));
 		mocks.hibernate.mockResolvedValueOnce(stable(5));
@@ -189,6 +221,71 @@ describe("an agent's restart", () => {
 				stopBackgroundWork: true,
 			}),
 		).toBeUndefined();
+	});
+
+	it("sends the processes the person agreed to lose by ID and start time, only with that restart (#4681)", async () => {
+		const process = { processId: 4242, startTime: "17", program: "node" };
+		const agreed = {
+			stopped: [{ processId: 4242, program: "node" }],
+			stillRunning: [],
+			notice: "told",
+		};
+		mocks.inspect.mockResolvedValueOnce(stable(4));
+		mocks.hibernate.mockResolvedValueOnce({
+			...stable(5),
+			agreedProcesses: agreed,
+		});
+		await expect(
+			update({
+				...candidate,
+				stopBackgroundWork: true,
+				stopProcesses: [process],
+			}),
+		).resolves.toEqual({ kind: "updated", agreed });
+		expect(mocks.hibernate).toHaveBeenCalledWith(
+			expect.objectContaining({ stopProcesses: [process] }),
+		);
+		expect(mocks.follow).toHaveBeenCalledWith(AGENT, stable(5));
+
+		// No list, no field: a backend that named none may be an older one.
+		mocks.inspect.mockResolvedValueOnce(stable(5));
+		mocks.hibernate.mockResolvedValueOnce(stable(6));
+		await update({ ...candidate, stopBackgroundWork: true, stopProcesses: [] });
+		expect(mocks.hibernate.mock.lastCall?.[0]).not.toHaveProperty(
+			"stopProcesses",
+		);
+
+		const body = {
+			agentId: AGENT,
+			expectedSourceRevision: 4,
+			wakeAfterStop: true,
+			stopBackgroundWork: true,
+			stopProcesses: [process],
+		};
+		expect(agentRuntimeHibernateBody(body)).toEqual({
+			schemaVersion: 1,
+			...body,
+			stopProcesses: [{ processId: 4242, startTime: "17" }],
+		});
+		for (const invalid of [
+			{ stopBackgroundWork: false },
+			{ stopProcesses: [] },
+			{ stopProcesses: [{ processId: 1, startTime: "17" }] },
+			{ stopProcesses: [{ processId: 4242, startTime: "x" }] },
+		]) {
+			expect(agentRuntimeHibernateBody({ ...body, ...invalid })).toBeUndefined();
+		}
+	});
+
+	it("names no process where the backend can't be read (#4681)", async () => {
+		const process = { processId: 4242, startTime: "17", program: "node" };
+		const read = { backgroundProcesses: [process], moreBackgroundProcesses: 0 };
+		mocks.backgroundProcesses.mockResolvedValueOnce(read);
+		await expect(agentBackgroundProcesses(AGENT)).resolves.toEqual(read);
+		mocks.backgroundProcesses.mockRejectedValueOnce(new Error("unsupported"));
+		await expect(agentBackgroundProcesses(AGENT)).resolves.toBeNull();
+		mocks.route.mockReturnValue(undefined);
+		await expect(agentBackgroundProcesses(AGENT)).resolves.toBeNull();
 	});
 
 	it("says how an ended session goes on only by itself, and never leaves out that there is no conversation", () => {

@@ -29,10 +29,25 @@ impl<'a> PreparedInput<'a> {
         effect: ControllerInputEffect,
         admission: InputAdmission,
     ) -> Result<Self, InputTransactionFailure> {
-        Ok(Self {
-            encoded: input
+        // This exact, guarded shortcut is a command to the working
+        // provider. Scanning its escape sequence as text would manufacture
+        // a draft and block the next message in the same burst.
+        let effect = match admission {
+            InputAdmission::DraftGuarded {
+                scope: hmux_host::terminal_replay::DraftGuardScope::QueuedPrompt,
+                ..
+            } => ControllerInputEffect::NonInsertingKey,
+            _ => effect,
+        };
+        let encoded = match admission {
+            // Answers reach the hook as they are, and the PTY not at all.
+            InputAdmission::QuestionAnswers(_) => Cow::Borrowed(&[][..]),
+            _ => input
                 .encode(host, fence)
                 .map_err(InputTransactionFailure::before_write)?,
+        };
+        Ok(Self {
+            encoded,
             written: 0,
             effect,
             admission,
@@ -70,6 +85,9 @@ impl<'a> PreparedInput<'a> {
         read: ProgramStatusRead,
         write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
     ) -> Result<InputStep, InputTransactionFailure> {
+        if let InputAdmission::QuestionAnswers(given) = &self.admission {
+            return question_answers::hand_over(host, fence, given).map(InputStep::Complete);
+        }
         // The caller holds the serialized PTY input frame here, so no other
         // keystroke can land between this check and the first written byte.
         if self.written == 0 {
@@ -116,6 +134,12 @@ impl<'a> PreparedInput<'a> {
         let prefix = &self.encoded[start..self.written];
         if !prefix.is_empty() {
             self.admitted_revision = prepared_revision;
+        }
+        if start == 0 && !prefix.is_empty() {
+            if let Some(key) = self.admission.fresh_prompt_key() {
+                host.fresh_prompt_reached_terminal(fence, key)
+                    .map_err(InputTransactionFailure::after_write)?;
+            }
         }
         // Any keypress may answer a raised attention; focus and pointer
         // reports cannot. An attention response is itself the answer, so a

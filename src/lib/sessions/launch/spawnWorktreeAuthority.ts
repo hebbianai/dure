@@ -9,7 +9,6 @@ import {
 	type ResolvedExistingWorktreeHandle,
 	type SpawnReceipt,
 } from "@/lib/ipc";
-import { agentNamedWorktree } from "@/lib/scm/worktrees/worktreePlan";
 import {
 	SagaStepError,
 	type SagaRequest,
@@ -176,29 +175,34 @@ export function worktreeIntentFromReceipt(
 		: undefined;
 }
 
+/** What a start is about to make. A request without a plan has no answer. */
 export function resolveWorktreeIntent(
-	projectPath: string,
 	agentName: string,
 	worktreePlan: SagaRequest["worktreePlan"],
-): SpawnWorktreeIntent {
-	if (worktreePlan) {
-		return {
+): SpawnWorktreeIntent | undefined {
+	return (
+		worktreePlan && {
 			path: worktreePlan.worktreePath,
 			branch: worktreePlan.branch,
 			agentName,
 			mode: "planned",
-		};
-	}
-	const { worktreePath, branch } = agentNamedWorktree(projectPath, agentName);
-	return { path: worktreePath, branch, agentName, mode: "named" };
+		}
+	);
 }
 
 export async function materializeWorktree(
 	project: Project,
-	intent: SpawnWorktreeIntent,
+	intent: SpawnWorktreeIntent | undefined,
 	worktreePlan: SagaRequest["worktreePlan"],
 	allowInterruptedAdoption: boolean,
 ): Promise<{ worktree: ProvisionedAgentWorktree; created: boolean }> {
+	if (!intent) {
+		throw new SagaStepError(
+			"worktree",
+			"worktree_plan_missing",
+			"a start in a new worktree needs a provision plan",
+		);
+	}
 	const preExisting = await listDir(intent.path)
 		.then(() => true)
 		.catch(() => false);
@@ -232,6 +236,9 @@ export async function materializeWorktree(
 			"durable worktree intent has no provision plan",
 		);
 	}
+	// No start is written in `named` mode any more. Only a start that an older
+	// app journaled with that intent, and did not finish, comes here without a
+	// plan; its worktree is still made from the agent's name.
 	// A worktree saga is local: preflight refuses SSH projects with a worktree.
 	const worktree = await provisionAgentWorktree({
 		project,

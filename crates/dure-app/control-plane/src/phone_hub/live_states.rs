@@ -257,6 +257,10 @@ impl HostReader for LiveStates {
         })
     }
 
+    fn reads_host_changes(&self) -> bool {
+        self.rows.writes()
+    }
+
     fn reads_working(&self) -> bool {
         self.rows.writes()
     }

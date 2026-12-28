@@ -106,6 +106,18 @@ describe("resolveAboutSummary", () => {
 });
 
 describe("resolveAboutLaunchFacts", () => {
+	it("doesn't call an unread selection Auto while the backend starts, and keeps a known one (#4418)", () => {
+		const shown = (selection?: { model: string | null; effort: string | null }, unread?: boolean) => {
+			const facts = resolveAboutLaunchFacts({ provider: "claude", selection, editable: true, unread });
+			expect(facts.model?.editable).toBe(facts.model?.display !== "—");
+			return [facts.model?.display, facts.effort?.display];
+		};
+		const auto = [t("agents.quickDispatch.autoModel"), t("agents.quickDispatch.autoEffort")];
+		expect(shown(undefined, true)).toEqual(["—", "—"]);
+		expect(shown({ model: null, effort: null }, true)).toEqual(auto);
+		expect(shown()).toEqual(auto);
+	});
+
 	it("returns editable Model and Effort pickers from backend selection and catalog without a pane", () => {
 		const facts = resolveAboutLaunchFacts({
 			provider: "claude",
@@ -163,6 +175,41 @@ describe("resolveAboutLaunchFacts", () => {
 		expect(
 			resolveAboutLaunchFacts({ provider: "claude", editable: false }),
 		).toEqual({});
+	});
+
+	it("surfaces unsupported-version and sign-in catalog refusals and allows custom model entry or local sign-in accordingly", () => {
+		const unsupported = resolveAboutLaunchFacts({
+			provider: "grok",
+			selection: { model: null, effort: null },
+			catalogFailure: "version_unsupported",
+			editable: true,
+		});
+		expect(unsupported.model).toMatchObject({
+			status: t("agents.catalog.versionUnsupported", {
+				provider: "Grok Build",
+			}),
+			allowCustomModel: true,
+		});
+		expect(unsupported.model?.allowSignIn).toBeUndefined();
+
+		const signedOut = resolveAboutLaunchFacts({
+			provider: "grok",
+			selection: { model: null, effort: null },
+			catalogFailure: "not_signed_in",
+			editable: true,
+		});
+		expect(signedOut.model?.status).toBe(t("agents.catalog.notSignedIn"));
+		expect(signedOut.model?.allowCustomModel).toBeUndefined();
+		expect(signedOut.model?.allowSignIn).toBe(true);
+
+		const remoteSignedOut = resolveAboutLaunchFacts({
+			provider: "grok",
+			selection: { model: null, effort: null },
+			catalogFailure: "not_signed_in",
+			catalogRemote: true,
+			editable: true,
+		});
+		expect(remoteSignedOut.model?.allowSignIn).toBeUndefined();
 	});
 });
 

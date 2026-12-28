@@ -1,4 +1,11 @@
 export const ipcEnglishTranslations: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"Antigravity's first setup is still open for {account}. Start an agent on it without a task and answer its questions in its terminal, or start this one as a Chat. Then try again.",
+	"ipc.dureRun.antigravityUnchanged":
+		"Nothing changed. Antigravity's first setup is still open for {account}. Start an agent on it without a task and answer its questions in its terminal. Then try again.",
+	"ipc.dureRun.antigravitySchedule": "Antigravity's first setup is still open.",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"Antigravity's first setup is still open for {account}. Answer its questions in the agent's terminal. Do not send the task again.",
 	"ipc.dureRun.providerNotFound":
 		"This agent's CLI isn't installed where it would run, or isn't on PATH. Install it there, then try again.",
 	"ipc.dureRun.providerNotExecutable":
@@ -26,7 +33,7 @@ export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "Message delivery could not be confirmed. Check the conversation before sending again.",
 	"ipc.dureBackend.generationChanged": "The Dure backend generation has changed. Retry with the same request.",
 	"ipc.dureBackend.operationNotListed": "This version of Dure can't do this. Update Dure and try again.",
-	"ipc.dureBackend.stoppedOnTheWay": "Couldn't reach the backend through its jump hosts. Settings → Servers says why.",
+	"ipc.dureBackend.stoppedOnTheWay": "Couldn't reach the backend through its jump hosts. Settings → {page} says why.",
 	"ipc.dureBackend.projectRootWritableByOthers": "Other users can write to the project folder, so Dure will not run agents in it. Remove their write access with chmod go-w <project-folder>, then retry. Group write is accepted only when the folder's group is your private group.",
 	"ipc.dureBackend.projectRootUnsafe": "The project folder must be a directory you own, named by its real path without symbolic links, that other users cannot write to. Fix the folder or choose another, then retry.",
 	"ipc.dureCoordinator.bindingMismatch": "The coordinator binding response does not match the current pane.",

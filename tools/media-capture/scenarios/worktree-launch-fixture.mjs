@@ -16,6 +16,11 @@ export function createWorktreeLaunchFixture() {
       provider: "codex",
       runtime: "hmux",
       useWorktree: true,
+      worktreePlan: {
+        branch: `agent/${AGENT_NAME}`,
+        worktreePath: `${REPO_PATH}/.worktrees/${AGENT_NAME}`,
+        action: "create-new-branch",
+      },
     },
     worktree: {
       schemaVersion: 1,

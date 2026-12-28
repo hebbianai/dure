@@ -11,7 +11,7 @@
 
 use hmux_session_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentStartupGate,
+    AgentStartupGate, AgentTurnFailure,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -39,6 +39,9 @@ pub struct Reading {
     /// older Host does not say.
     #[serde(default, deserialize_with = "readable")]
     pub attention_since_unix_ms: Option<u64>,
+    /// Presentation only. Never enters the attention rule.
+    #[serde(default, deserialize_with = "readable")]
+    pub compacting_since_unix_ms: Option<u64>,
     /// The prompt the provider is stopped at, such as its sign-in.
     #[serde(default)]
     pub startup_gate: Option<AgentStartupGate>,
@@ -56,6 +59,10 @@ pub struct Reading {
     /// (`parseHeldPrompts`), so it never costs the reading.
     #[serde(default, deserialize_with = "readable")]
     pub held_prompts: Option<HeldPrompts>,
+    /// Why the provider's last turn failed, beside `attention: error` (#4724).
+    /// Presentation only (`row_state`); unreadable or newer values read as absent.
+    #[serde(default, deserialize_with = "readable")]
+    pub turn_failure: Option<AgentTurnFailure>,
 }
 
 /// The field when it reads, otherwise absent.

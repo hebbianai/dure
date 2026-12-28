@@ -1,12 +1,20 @@
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
-import { accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
-import { describeLaunchAccount } from "./launchAccountNotice";
+import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
+import { describeLaunchAccount, launchAccountName } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { newAgentFolder, startWorktree } from "./newAgentCheckout";
-import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
+import {
+	newAgentFolder,
+	separateStartedWorktreePath,
+	startWorktree,
+} from "./newAgentCheckout";
+import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
+import { placeStart } from "./startPlace";
+import { goOnHere, refusedThere } from "./goOnHere";
+import { unknownPlace } from "./startPlaceNotice";
+import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
@@ -233,8 +241,12 @@ async function unlock(
 	throw new NewAgentNotStarted(cause, { ...request, files });
 }
 
-export const startNewAgent: StartNewAgent = async (request) => {
+export const startNewAgent: StartNewAgent = async (asked) => {
 	let attempt = readNewAgentAttempt();
+	// The cloud refused this start, and it went on here under its second key.
+	const request = attempt?.request.requestId === hereKey(asked.requestId)
+		? { ...asked, requestId: attempt.request.requestId }
+		: asked;
 	if (attempt && attempt.request.requestId !== request.requestId)
 		throw new Error(t("work.new.startPending"));
 	if (attempt) {
@@ -246,7 +258,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
-		} else if (removedRun(status)) {
+		} else if (removedRun(status) && (request.checkOnly || attempt.prepared.chosenPlace?.kind !== "cloud")) {
 			return unlock(attempt, new Error(whyEnded(status)));
 		} else {
 			if (!attempt.uncertain) {
@@ -258,25 +270,43 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				asRecord(status.result.receipt)?.state === "succeeded" ||
 				asRecord(status.result.receipt)?.state === "prompt_delivery_uncertain"
 			) {
-				return completeStart(request, attempt.prepared, status);
+				const unknown = attempt.prepared.chosenPlace?.kind === "cloud" &&
+					!(await refusedThere(attempt, status).catch(() => undefined));
+				return completeStart(request, attempt.prepared, status, unknown);
 			}
+			const here = await goOnHere(attempt, status, prepare).catch((cause: unknown) => {
+				throw agentRunTransportError(cause);
+			});
+			if (here) return sendOnHere(here);
+			if (removedRun(status)) return unlock(attempt, new Error(whyEnded(status)));
 		}
 	} else {
 		if (request.checkOnly)
 			throw new NewAgentNotStarted(new Error(t("work.new.notStarted")));
 		try {
+			const prepared = await placeStart(request, await prepare(request));
+			const { chosenPlace } = prepared;
 			attempt = {
 				schemaVersion: 1,
-				request,
-				prepared: await prepare(request),
+				// New hadn't read the repository's choice yet. An older app reads a
+				// chosen place only beside `cloudIfPossible`.
+				request: chosenPlace && !request.cloudIfPossible
+					? { ...request, cloudIfPossible: true, cloudSetFor: (chosenPlace.kind === "cloud" && chosenPlace.setFor) || "" }
+					: request,
+				prepared,
 				uncertain: false,
 			};
 		} catch (cause) {
 			throw new NewAgentNotStarted(cause);
 		}
 	}
+	return sendKept(request, attempt);
+};
+
+async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt): Promise<StartedNewAgent> {
 	// A stored attempt can still read an earlier answer on this build.
-	if (attempt.request.cloud && !cloudWriter(attempt.request.provider))
+	const cloud = startCloud(attempt.request, attempt.prepared.chosenPlace);
+	if (cloud && !cloudWriter(attempt.request.provider))
 		throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
 	const previousUncertainty = attempt.uncertain;
 	attempt.uncertain = true;
@@ -310,7 +340,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				const status = await statusOf(retained);
 				if (missingReceipt(status)) {
 					const message =
-						request.cloud &&
+						cloud &&
 						cloudProvider(request.provider)?.failure(cause.code);
 					return unlock(
 						retained,
@@ -324,9 +354,17 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			throw agentRunTransportError(cause);
 		});
 	const settled = await folderAnswered(attempt, call);
+	// Without an answer Dure doesn't know that the cloud refused it.
+	const here = await goOnHere(attempt, settled, prepare).catch(() => undefined);
+	if (here) return sendOnHere(here);
 	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
-	return completeStart(request, attempt.prepared, settled);
-};
+	return completeStart(request, attempt.prepared, settled, attempt.prepared.chosenPlace?.kind === "cloud");
+}
+
+function sendOnHere(here: { next: NewAgentAttempt } | { said: string }): Promise<StartedNewAgent> {
+	if ("said" in here) throw new Error(here.said);
+	return sendKept(here.next.request, here.next);
+}
 
 /** How often New looks whether its start's folder question is answered. */
 const FOLDER_ANSWER_POLL_MS = 1_500;
@@ -379,16 +417,20 @@ async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse>
 	const { body, route } = prepared;
 	const client = createAgentStartClient();
 	const profile = body.executionProfile;
-	const choice = !prepared.accountNotice && profile &&
+	// The login of a place that Dure chose was checked together with it.
+	const choice = prepared.chosenPlace?.kind !== "cloud" && !prepared.accountNotice && profile &&
 		(profile.kind === "provider_default" || profile.credential_generation)
 		? request.accountChoice ?? (!request.cloud && profile.kind === "credential_reference" ? "fixed" : undefined)
 		: undefined;
 	let preview: DureBackendResponse | undefined;
 	if (choice) {
-		try {
-			preview = await client.start({ ...body, prepareOnly: true, accountChoice: choice }, route);
-		} catch (cause) {
-			if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud))) throw cause;
+		for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : [choice]) {
+			try {
+				preview = await client.start({ ...body, prepareOnly: true, accountChoice: wanted }, route);
+				break;
+			} catch (cause) {
+				if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud, wanted))) throw cause;
+			}
 		}
 		if (preview) {
 			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);
@@ -430,11 +472,37 @@ function placeOf(
 		: undefined;
 }
 
+function startedWorktreePath(
+	receipt: Record<string, unknown> | undefined,
+	planned: Record<string, unknown> | undefined,
+	place: string,
+	cloud: boolean,
+): string | undefined {
+	if (cloud) return undefined;
+	const worktree = asRecord(planned?.worktree);
+	if (worktree?.kind === "project_root" || worktree?.kind === "cloud") {
+		return undefined;
+	}
+	const registration = asRecord(receipt?.checkoutRegistration);
+	const regInstance = asRecord(registration?.instance);
+	const worktreeInstance = asRecord(worktree?.instance);
+	const candidate =
+		(typeof regInstance?.canonicalPath === "string" && regInstance.canonicalPath) ||
+		(typeof worktree?.checkoutPath === "string" && worktree.checkoutPath) ||
+		(typeof worktreeInstance?.canonicalPath === "string" &&
+			worktreeInstance.canonicalPath) ||
+		undefined;
+	return separateStartedWorktreePath({ place, worktreePath: candidate, cloud });
+}
+
 async function completeStart(
 	request: StartNewAgentRequest,
 	start: PreparedNewAgent,
 	call: DureBackendResponse,
+	/** Whether Dure chose the cloud and can't tell if it took the task. */
+	unknown = false,
 ): Promise<StartedNewAgent> {
+	const cloud = startCloud(request, start.chosenPlace);
 	const receipt = asRecord(call.result.receipt);
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
@@ -454,13 +522,13 @@ async function completeStart(
 		!isDureWireTokenV1(authority?.backendGeneration) ||
 		(planned?.idempotencyKey !== undefined &&
 			planned.idempotencyKey !== request.requestId) ||
-		!sameCloudPlace(planned?.worktree, request.cloud) ||
-		((request.accountChoice || request.cloud || start.body.executionProfile?.kind === "credential_reference") &&
+		!sameCloudPlace(planned?.worktree, cloud) ||
+		((request.accountChoice || cloud || start.body.executionProfile?.kind === "credential_reference") &&
 			(planned?.providerId !== request.provider ||
 				!login ||
 				!start.body.executionProfile ||
 				!sameAgentExecutionProfileV1(login, start.body.executionProfile))) ||
-		(request.cloud && asRecord(plan?.launch)?.interactionProfile !== "structured_protocol") ||
+		(cloud && asRecord(plan?.launch)?.interactionProfile !== "structured_protocol") ||
 		!isDureDomainIdV1(plan?.agentId) ||
 		typeof planned?.agentName !== "string" ||
 		!planned.agentName.trim()
@@ -475,7 +543,11 @@ async function completeStart(
 			recovery: lifecycle.recovery,
 		};
 		if (lifecycle.state === "retry_required") {
-			throw stageFailed(failedStep(lifecycle.recovery, planned), details);
+			const step = failedStep(lifecycle.recovery, planned);
+			const sentence = unknown && step.stage === "structured_prompt_delivery"
+				? unknownPlace(request.provider, step.errorCode)
+				: undefined;
+			throw stageFailed(sentence ? { ...step, sentence } : step, details);
 		}
 		throw new DureAgentRunError(
 			lifecycle.recovery.errorCode ??
@@ -505,22 +577,40 @@ async function completeStart(
 	// hold a successful start open for a second read of the running agent.
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
+	const worktreePath = startedWorktreePath(
+		receipt,
+		planned,
+		place,
+		Boolean(cloud),
+	);
+	const accounts = request.hostId ? [] : useStore.getState().accounts;
+	const registry = knownBackendLogins(start.route.profileId, request.provider);
+	const nameOf = (id: string) => launchAccountName(id, request.provider, accounts, registry) ?? id;
+	const chosen = start.chosenPlace;
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
 		...(start.accountNotice && login
 			? { accountNotice: describeLaunchAccount(
 				start.accountNotice, request.accountId, login.kind === "credential_reference" ? login.reference_id : null,
-				request.provider, request.hostId ? [] : useStore.getState().accounts,
-				knownBackendLogins(start.route.profileId, request.provider), request.cloud,
+				request.provider, accounts, registry, cloud,
 			) } : {}),
+		...(chosen
+			? { placeNotice: {
+				place: chosen, provider: request.provider,
+				...(login?.kind === "credential_reference" ? { account: nameOf(login.reference_id) } : {}),
+				...(chosen.kind === "here" && chosen.why.id !== undefined ? { elsewhere: nameOf(chosen.why.id) } : {}),
+			} }
+			: {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
 		conversation: note.conversation,
 		seq: note.seq,
-		place: request.cloud
+		place: cloud
 			? cloudProvider(request.provider)?.name ?? request.provider
 			: place,
+		...(cloud ? { cloud: true as const } : {}),
+		...(worktreePath ? { worktreePath } : {}),
 	};
 }
 

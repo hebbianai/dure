@@ -1,3 +1,4 @@
+import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { notePageRead } from "@/lib/workspace/performance/pageWork";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
@@ -156,7 +157,7 @@ export type DureRequestFailureV1 =
 
 /** An error is stored, logged and sent in a crash report, so one whose route
  * stopped on the way names no jump host, neither in `message` nor in `details`:
- * `failedJumpHostOf` does, for Settings → Backends (#2458). */
+ * `failedJumpHostOf` does, for Settings → Servers (#2458). */
 export class DureBackendRequestError extends Error {
 	readonly details?: Record<string, unknown>;
 
@@ -168,7 +169,7 @@ export class DureBackendRequestError extends Error {
 	) {
 		super(
 			failedJumpHostIn(details)
-				? t("ipc.dureBackend.stoppedOnTheWay")
+				? t("ipc.dureBackend.stoppedOnTheWay", { page: t("settings.nav.servers") })
 				: message,
 		);
 		this.name = "DureBackendRequestError";
@@ -394,6 +395,14 @@ export function dureBackendInvokeFailure(
 					: backendCode && !backendCode.startsWith("backend_transport_")
 						? { kind: "operation", disposition: "retry_same" }
 						: { kind: "transport" };
+	if (code === "antigravity_first_setup_open") {
+		const key = details?.unchanged
+			? "ipc.dureRun.antigravityUnchanged"
+			: "ipc.dureRun.antigravityFirstSetup";
+		const account = firstSetupLogin(details ?? {})
+			?? t(details?.accountId ? "agents.account.unnamedLogin" : "work.new.defaultAccount");
+		return new DureBackendRequestError(code, t(key, { account }), failure, details);
+	}
 	return new DureBackendRequestError(code, message, failure, details);
 }
 
@@ -481,9 +490,8 @@ export function createDureBackendRequester<
 			);
 		}
 		const { backend, routeAuthority, result } = response;
-		// A request waits for the app's backend start, as a send does (a
-		// subscription does not), so its answer proves sends can reach the
-		// backend again.
+		// A request waits for the app's backend start, as a send does, so its
+		// answer proves sends can reach the backend again.
 		dureBackendAnswers.note(routeAuthority.profileId);
 		if (
 			request?.kind === "exact" &&

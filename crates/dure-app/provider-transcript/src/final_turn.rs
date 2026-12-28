@@ -24,10 +24,22 @@ pub enum InputOrigin {
     InboxWake(InboxWake),
     /// The input carries Dure's send header; it is no proof of an author.
     AgentMessage,
+    /// The input is the text Dure types for a Work message, and this is the
+    /// number it names ([`TypedMessage`]). Anyone can copy the text: only
+    /// Work's own record of the delivery proves that the agent was given it.
+    WorkMessage(u64),
+    /// Claude's note that the person stopped the agent. It ends no turn there,
+    /// so what the turn took before it may be what its answer leaves out.
+    Interrupted,
     Provider,
     /// No marker says who supplied this text.
     Unattributed,
 }
+
+/// Reads the number of the Work message an input is, when the input is word
+/// for word what Dure types for one. The caller supplies it, because this
+/// crate doesn't know the words (`dure_app::typed_work_message` does).
+pub type TypedMessage = fn(&str) -> Option<u64>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinalTurn {
@@ -50,7 +62,68 @@ pub fn read(
     provider: &str,
     conversation: &str,
 ) -> Result<Option<FinalTurn>, String> {
-    read_for_reply(roots, provider, conversation, None)
+    read_for_reply(roots, provider, conversation, None, None)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeReplyError {
+    Interleaved,
+    Interrupted,
+    Unconfirmed,
+}
+
+/// Only the appended records of one explicitly requested Claude turn.
+/// The caller recorded the byte position while the terminal was idle.
+/// Earlier input (even a turn with no final marker) cannot join this one.
+pub fn claude_reply_after(
+    path: &Path,
+    mut offset: u64,
+    prompt: &str,
+) -> Result<FinalTurn, ClaudeReplyError> {
+    use ClaudeReplyError::*;
+    use std::io::{Seek, SeekFrom};
+    const LIMIT: u64 = 512 * 1024;
+    let mut file = std::fs::File::open(path).map_err(|_| Unconfirmed)?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| Unconfirmed)?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Unconfirmed)?;
+    if bytes.len() as u64 > LIMIT || !bytes.ends_with(b"\n") {
+        return Err(Unconfirmed);
+    }
+    let mut collector = Collector::new(true, None);
+    // Only call another input an interruption of this request once
+    // the transcript proves the request itself was present.
+    for record in bytes.split_inclusive(|b| *b == b'\n') {
+        collector
+            .read_records(record, &mut offset, "claude", crate::claude_turn, None)
+            .map_err(|_| Unconfirmed)?;
+        if collector.inputs.last() == Some(&InputOrigin::Interrupted) {
+            return Err(Interrupted);
+        }
+        if collector
+            .initial_prompt
+            .as_deref()
+            .is_some_and(|s| s != prompt)
+        {
+            return Err(Unconfirmed);
+        }
+        if collector.inputs.len() > 1
+            || (!collector.first_turn && collector.last_finished.is_some())
+        {
+            return Err(Interleaved);
+        }
+    }
+    collector
+        .finish()
+        .filter(|turn| {
+            turn.inputs_complete
+                && turn.inputs.len() == 1
+                && turn.initial_prompt.as_deref() == Some(prompt)
+        })
+        .ok_or(Unconfirmed)
 }
 
 /// Prefer the first prompt's answer when the caller still needs it and
@@ -64,6 +137,7 @@ pub fn read_for_reply(
     provider: &str,
     conversation: &str,
     initial_prompt_at: Option<u64>,
+    typed: Option<TypedMessage>,
 ) -> Result<Option<FinalTurn>, String> {
     let (parse, _) = provider_parsers(provider)?;
     let path = conversation_path(roots, provider, conversation)?;
@@ -77,6 +151,7 @@ pub fn read_for_reply(
             None,
             Limits {
                 initial_prompt_at,
+                typed,
                 ..Limits::DEFAULT
             },
             None,
@@ -84,7 +159,7 @@ pub fn read_for_reply(
         )
         .map(|window| window.final_turn);
     }
-    FOLLOWED.read(&path, provider, parse, initial_prompt_at)
+    FOLLOWED.read(&path, provider, parse, initial_prompt_at, typed)
 }
 
 static FOLLOWED: Followed = Followed(Mutex::new(VecDeque::new()));
@@ -113,9 +188,10 @@ impl Followed {
         provider: &str,
         parse: TurnParser,
         initial_prompt_at: Option<u64>,
+        typed: Option<TypedMessage>,
     ) -> Result<Option<FinalTurn>, String> {
         Ok(self
-            .history(path, provider, parse, initial_prompt_at, None)?
+            .history(path, provider, parse, initial_prompt_at, typed, None)?
             .turns
             .pop())
     }
@@ -126,12 +202,14 @@ impl Followed {
         provider: &str,
         parse: TurnParser,
         initial_prompt_at: Option<u64>,
+        typed: Option<TypedMessage>,
         before: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<ReplyHistory, String> {
         let lock = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let same = |it: &Follow| {
             it.path == path
                 && it.initial_prompt_at == initial_prompt_at
+                && it.collector.typed.is_some() == typed.is_some()
                 && it.finished.is_some() == before.is_some()
         };
         // Out of the list while it is read: a second reader of the same
@@ -143,8 +221,15 @@ impl Followed {
                 .position(same)
                 .and_then(|index| followed.remove(index))
         };
-        let (mut follow, history) =
-            Follow::read(earlier, path, provider, parse, initial_prompt_at, before)?;
+        let (mut follow, history) = Follow::read(
+            earlier,
+            path,
+            provider,
+            parse,
+            initial_prompt_at,
+            typed,
+            before,
+        )?;
         follow.bytes = follow.heap_bytes();
         let mut followed = lock();
         followed.retain(|it| !same(it));
@@ -213,6 +298,7 @@ impl Follow {
         provider: &str,
         parse: TurnParser,
         initial_prompt_at: Option<u64>,
+        typed: Option<TypedMessage>,
         before: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<(Self, ReplyHistory), String> {
         let read_error = |error| format!("read provider transcript: {error}");
@@ -263,7 +349,7 @@ impl Follow {
                 let follow = Self {
                     path: path.to_owned(),
                     initial_prompt_at,
-                    collector: Collector::new(start == 0, initial_prompt_at),
+                    collector: Collector::new(start == 0, initial_prompt_at).reading(typed),
                     finished,
                     bytes: 0,
                     archive,
@@ -371,6 +457,7 @@ impl FinalTurn {
 #[derive(Clone, Default)]
 pub(crate) struct Collector {
     initial_prompt_at: Option<u64>,
+    typed: Option<TypedMessage>,
     turn_key: Option<String>,
     inputs: Vec<InputOrigin>,
     started_at: Option<String>,
@@ -404,6 +491,22 @@ impl Collector {
         }
     }
 
+    /// Knows the text Dure types for a Work message with `typed`.
+    pub(crate) fn reading(self, typed: Option<TypedMessage>) -> Self {
+        Self { typed, ..self }
+    }
+
+    /// Where `text` came from. Only the number a typed message names is
+    /// kept of it.
+    fn origin(&self, text: &str) -> InputOrigin {
+        match (input_origin(text), self.typed) {
+            (InputOrigin::Unattributed, Some(typed)) => {
+                typed(text).map_or(InputOrigin::Unattributed, InputOrigin::WorkMessage)
+            }
+            (origin, _) => origin,
+        }
+    }
+
     pub(crate) fn unread_record(&mut self) {
         self.inputs_complete = false;
         self.after_completion = false;
@@ -416,6 +519,16 @@ impl Collector {
     }
 
     pub(crate) fn record(&mut self, provider: &str, value: &Value, offset: u64, parse: TurnParser) {
+        // Claude records its own summary as a user message. It neither
+        // starts a turn nor adds another person's input to one in progress.
+        if provider == "claude"
+            && value
+                .get(crate::CLAUDE_SUMMARY_FLAG)
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return;
+        }
         let parsed = parse(value);
         let payload = value.get("payload").unwrap_or(value);
         let started = payload.get("type").and_then(Value::as_str) == Some("task_started");
@@ -425,7 +538,16 @@ impl Collector {
             return;
         }
         let input = match parsed.as_ref() {
-            Some((ConversationTurnRole::User, text)) => Some(input_origin(text)),
+            Some((ConversationTurnRole::User, text)) => Some(self.origin(text)),
+            _ if provider == "claude"
+                && value.get("type").and_then(Value::as_str) == Some("user")
+                && value
+                    .pointer("/message/content")
+                    .and_then(crate::text_content)
+                    .is_some_and(|text| crate::claude_interrupt_marker(&text)) =>
+            {
+                Some(InputOrigin::Interrupted)
+            }
             // Even input the visible transcript leaves out separates turns.
             _ if (value.get("type").and_then(Value::as_str) == Some("user")
                 && value
@@ -683,6 +805,65 @@ mod tests {
         json!({"type":"assistant", "uuid":id, "timestamp":"2026-12-21T01:00:05Z", "message":{"content":text,"stop_reason":"end_turn"}})
     }
 
+    #[test]
+    fn a_handover_reads_only_the_exact_new_prompt_and_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("record");
+        let old = format!("{}\n", input("old"));
+        let read = |records: Vec<Value>| {
+            fs::write(
+                &file,
+                format!(
+                    "{old}{}",
+                    records
+                        .iter()
+                        .map(|row| format!("{row}\n"))
+                        .collect::<String>()
+                ),
+            )
+            .unwrap();
+            claude_reply_after(&file, old.len() as u64, "handover")
+        };
+        assert_eq!(
+            read(vec![input("handover"), done("answer", "Yes")])
+                .unwrap()
+                .response
+                .as_deref(),
+            Some("Yes")
+        );
+        assert_eq!(
+            read(vec![
+                input("handover"),
+                json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
+                json!({"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Earlier work"}}),
+                done("answer","Continue here"),
+            ]).unwrap().response.as_deref(),
+            Some("Continue here")
+        );
+        assert_eq!(
+            read(vec![input("other"), done("answer", "Wrong")]),
+            Err(ClaudeReplyError::Unconfirmed)
+        );
+        assert_eq!(
+            read(vec![
+                input("handover"),
+                input("later"),
+                done("answer", "Wrong")
+            ]),
+            Err(ClaudeReplyError::Interleaved)
+        );
+        assert_eq!(
+            read(vec![
+                input("handover"),
+                done("one", "Yes"),
+                input("other"),
+                done("two", "Wrong")
+            ]),
+            Err(ClaudeReplyError::Interleaved)
+        );
+        assert!(read(vec![input("handover")]).is_err());
+    }
+
     fn claude_reply(between: &str, next: &str, answer: &str) -> FinalTurn {
         let root = tempfile::tempdir().unwrap();
         let roots = TranscriptRoots::in_state_directory(root.path());
@@ -695,7 +876,7 @@ mod tests {
             done("two", answer)
         );
         std::fs::write(project.join("test.jsonl"), history).unwrap();
-        let held = read_for_reply(&roots, "claude", "test", Some(0))
+        let held = read_for_reply(&roots, "claude", "test", Some(0), None)
             .unwrap()
             .unwrap();
         assert_eq!(held, read(&roots, "claude", "test").unwrap().unwrap());
@@ -879,7 +1060,7 @@ mod tests {
 
     fn look(followed: &Followed, path: &Path, at: Option<u64>) -> Option<FinalTurn> {
         followed
-            .read(path, "claude", crate::claude_turn, at)
+            .read(path, "claude", crate::claude_turn, at, None)
             .unwrap()
     }
 
@@ -956,7 +1137,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(
             followed
-                .read(&path, "claude", crate::claude_turn, None)
+                .read(&path, "claude", crate::claude_turn, None, None)
                 .is_err()
         );
     }

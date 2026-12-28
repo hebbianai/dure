@@ -90,13 +90,18 @@ pub(crate) fn main_opened<R: Runtime>(app: &AppHandle<R>) {
 /// from the configuration when it has none. A `main` there after it and not
 /// before is the one it built: no other window is created while the main
 /// thread runs it. One a page made while main was closed is only revealed.
-/// The quick message shortcut brings main back the same way on every desktop.
 pub(crate) fn main_rebuilt_by<R: Runtime>(app: &AppHandle<R>, reopen: impl FnOnce()) {
     let absent = app.get_webview_window(MAIN_WINDOW_LABEL).is_none();
     reopen();
     if absent {
         main_opened(app);
     }
+}
+
+/// Explicit requests from a Windows launch or the quick message shortcut
+/// bring back main even when another window is visible. Run on the UI thread.
+pub(crate) fn reopen_main<R: Runtime>(app: &AppHandle<R>) {
+    main_rebuilt_by(app, || crate::durable_window_exit::reopen_main(app));
 }
 
 /// The window whose page calls, when it is a full window Rust opened and shows
@@ -183,6 +188,8 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_backend_pin_again",
     "dure_backend_repin_if_updated",
     "dure_backend_profile_remove",
+    "dure_backend_removal_plan",
+    "dure_backend_remove",
     "dure_backend_start_current",
     "dure_previous_backend",
     "dure_previous_backend_check",
@@ -201,7 +208,6 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
 /// The app's commands that answer every window that holds panes, and no other:
 /// an agent's pane signs in, switches its account and starts agents wherever it
 /// is shown. A diff, source control or presentation window has no such pane.
-/// The Windows app has a handler of its own without these lists (#1470).
 pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     // SSH logins the app keeps, and which Hosts use them.
     "ssh_secret_set",
@@ -212,6 +218,8 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     "ssh_credential_claim_reconcile",
     // Accounts, here and on an SSH Host.
     "create_account_dir",
+    "codex_sign_in_warning",
+    "antigravity_setup_command",
     "account_usage_profiles_sync",
     "ssh_copy_account",
     "ssh_prepare_account_overlay",

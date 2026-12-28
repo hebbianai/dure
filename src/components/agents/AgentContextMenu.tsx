@@ -6,6 +6,7 @@ import { PROVIDERS, type Agent, type Provider } from "@/types";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { forkAgent } from "@/lib/agents/fork";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapability";
 import {
   ContextMenu,
@@ -23,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
+import { AgentFollowChecksItem } from "@/components/agents/AgentFollowChecksItem";
 import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentRestartItem } from "@/components/agents/AgentRestartItem";
 import {
@@ -43,7 +45,7 @@ function useAgentFork(agent: Agent, presentFork: AgentForkPresenter) {
       try {
         forked = await forkAgent(agent.id, provider);
       } catch (e) {
-        await messageDialog(t("common.forkFailed", { e: String(e) }), {
+        await messageDialog(t("common.forkFailed", { e: serverSignInNeeded(e) ?? String(e) }), {
           kind: "error",
         });
         return;
@@ -134,7 +136,12 @@ function AgentContextMenuBody({
       {label}
       {lead}
       {renameAndRestart}
-      {more ?? <AgentKeepAwakeItem agent={agent} Item={Item} />}
+      {more ?? (
+        <>
+          <AgentKeepAwakeItem agent={agent} Item={Item} />
+          <AgentFollowChecksItem agent={agent} Item={Item} />
+        </>
+      )}
       {forkItems}
       {footer}
     </>

@@ -7,6 +7,7 @@ pub mod claude;
 pub mod claude_reader;
 pub mod codex_reader;
 pub mod collector;
+pub mod grok_reader;
 pub mod launch;
 mod snapshot;
 mod stored_login;
@@ -14,9 +15,10 @@ mod stored_login;
 pub use snapshot::{
     AccountUsageSnapshot, AntigravityUsageBucket, AntigravityUsageReading, ClaudeExtraUsage,
     ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind, CodexCredits,
-    CodexRateLimitUsage, CodexUsageReading, LoginRenewal, LoginRenewalOutcome,
+    CodexRateLimitUsage, CodexUsageReading, GrokUsageReading, LoginRenewal, LoginRenewalOutcome,
+    SignedOutObservation, SnapshotSignedOut,
 };
 pub use stored_login::{
     MAX_CREDENTIAL_BYTES, StoredLoginStamp, StoredLoginUnreadable, claude_login_present,
-    credential_file_stamp, read_credential_file,
+    credential_file_stamp, read_credential_file, sign_in_renews_itself,
 };

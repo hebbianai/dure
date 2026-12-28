@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { RUN_HELP, SPAWN_USAGE } from "../cli/lib/agent-run-help.mjs";
-import { parseLaunchArgs, parseOpts, RUN_OPTIONS, SPAWN_OPTIONS, SPAWN_ACTION_OPTIONS } from "../cli/lib/cli-options.mjs";
+import { checkedIdempotencyKey, parseLaunchArgs, parseOpts, RUN_OPTIONS, SPAWN_OPTIONS, SPAWN_ACTION_OPTIONS } from "../cli/lib/cli-options.mjs";
 import { classifyMessageArgs, flagTakenAsMessage } from "../cli/lib/message-arguments.mjs";
 import { installHmuxStub, runSessionCli } from "./lib/dure-session-test-fixture.mjs";
 
@@ -59,13 +59,21 @@ describe("message options at the CLI boundary", () => {
     const shared = [...parseOpts.toString().matchAll(/["'](--?[a-z][\w-]*)["']/g)].map((match) => match[1]);
     expect(shared).toContain("--permission-mode");
     for (const flag of new Set([...shared, ...Object.keys(options)])) {
-      const result = parseLaunchArgs(command, [...prefix, flag, "value", "tail"]);
+      const value = flag === "--issue" ? "123" : "value";
+      const result = parseLaunchArgs(command, [...prefix, flag, value, "tail"]);
       if (flag === "--help" || flag === "-h") {
         expect(result.help, flag).toBe(true);
       } else if (Object.hasOwn(options, flag)) {
         const values = options[flag];
-        expect(result.opts?.rest, flag).toEqual([...prefix, ...["value", "tail"].slice(values)]);
-        if (values) {
+        expect(result.opts?.rest, flag).toEqual([...prefix, ...[value, "tail"].slice(values)]);
+        if (flag === "--issue") {
+          expect(parseLaunchArgs(command, [flag, "--foreign"]).error).toBe("--issue needs one positive issue number.");
+        } else if (flag === "--idempotency-key") {
+          const { opts } = parseLaunchArgs(command, [...prefix, flag, "--foreign"]);
+          expect(opts.idempotencyKey).toBe("");
+          expect(opts.rest).toEqual([...prefix, "--foreign"]);
+          expect(() => checkedIdempotencyKey(opts.idempotencyKey)).toThrow(/nonempty key/);
+        } else if (values) {
           expect(parseLaunchArgs(command, [...prefix, flag, "--foreign"]).opts?.rest, flag).toEqual(prefix);
         }
       } else {

@@ -35,7 +35,7 @@ import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { saidUnreachable } from "@/lib/platform/backendStatus";
+import { type BackendStatus, saidGone, saidUnreachable } from "@/lib/platform/backendStatus";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
@@ -182,12 +182,32 @@ function serverOf(
 		: undefined;
 }
 
-/** "on build-box", and that its backend can't be reached while its status
- * says so. */
-function runsOnWords(location: string, unreachable: boolean): string {
-	return unreachable
-		? t("agents.row.runsOnUnreachable", { location })
-		: t("agents.row.runsOn", { location });
+/** What stops the way to the backend of profile `profileId`, as its status says. */
+const outOfReach =
+	(profileId: string | undefined) =>
+	(state: {
+		readonly backends: readonly BackendStatus[];
+	}): "gone" | "unreachable" | undefined =>
+		saidGone(profileId)(state)
+			? "gone"
+			: saidUnreachable(profileId)(state)
+				? "unreachable"
+				: undefined;
+
+/** "on build-box", and that its backend can't be reached or is gone from its
+ * server (#2245) while its status says so. */
+function runsOnWords(
+	location: string,
+	stopped: ReturnType<ReturnType<typeof outOfReach>>,
+): string {
+	switch (stopped) {
+		case "gone":
+			return t("agents.row.runsOnGone", { location });
+		case "unreachable":
+			return t("agents.row.runsOnUnreachable", { location });
+		default:
+			return t("agents.row.runsOn", { location });
+	}
 }
 
 /** Where `agentId` runs, in words, for its row. An agent listed under another
@@ -221,10 +241,8 @@ function useRunsElsewhere(
 				: undefined;
 		}),
 	);
-	const unreachable = useBackendCompatibilityStore(
-		saidUnreachable(elsewhere?.profileId),
-	);
-	return elsewhere && runsOnWords(elsewhere.location, unreachable);
+	const stopped = useBackendCompatibilityStore(outOfReach(elsewhere?.profileId));
+	return elsewhere && runsOnWords(elsewhere.location, stopped);
 }
 
 /** The same words for each of `agentIds` that a server runs, in their order,
@@ -248,17 +266,17 @@ export function useAgentsOnServers(
 	const profileIds = useStore(
 		useShallow((state) => serversOf(state).map((server) => server?.profileId)),
 	);
-	const unreachable = useBackendCompatibilityStore(
-		useShallow((state) => profileIds.map((id) => saidUnreachable(id)(state))),
+	const stopped = useBackendCompatibilityStore(
+		useShallow((state) => profileIds.map((id) => outOfReach(id)(state))),
 	);
 	return useMemo(
 		() =>
 			locations.map((location, index) =>
 				location === undefined
 					? undefined
-					: runsOnWords(location, unreachable[index]),
+					: runsOnWords(location, stopped[index]),
 			),
-		[locations, unreachable],
+		[locations, stopped],
 	);
 }
 
@@ -271,9 +289,10 @@ export function useAgentRecovery(
 	const continuesAtMs = useAgentAttention(
 		(state) => state.recoveryWaits[agentId],
 	);
+	const fault = useAgentAttention((state) => state.recoveryFaults[agentId]);
 	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
 	const limitResetsAtMs = useAgentAttention(
-		(state) => state.recoveryLimits[agentId],
+		(state) => state.recoveryLimits[agentId]?.resetsAtMs,
 	);
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],
@@ -281,7 +300,7 @@ export function useAgentRecovery(
 	const restingSinceMs = useAgentAttention(
 		(state) => state.restingSince[agentId],
 	);
-	return { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs };
+	return { continuesAtMs, fault, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs };
 }
 
 export function useAgentRowFacts(
@@ -294,7 +313,7 @@ export function useAgentRowFacts(
 		(state) => state.sessionAgentRuntimeState[sessionId],
 	);
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
-	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
+	const { continuesAtMs, fault, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
 		useAgentRecovery(agentId);
 	const restsAfterFailure = useAgentAttention((state) => state.restingAfterFailure[agentId]);
 	const heldAccount = useAgentAccountName(agent);
@@ -370,6 +389,7 @@ export function useAgentRowFacts(
 		...(questions ? { questions } : {}),
 		...(prompt ? { prompt } : {}),
 		...(continuesAtMs === undefined ? {} : { continuesAtMs }),
+		...(fault ? { fault } : {}),
 		...(heldReason ? { heldReason } : {}),
 		...(heldAccount ? { heldAccount } : {}),
 		...(switchingAccount ? { switchingAccount } : {}),

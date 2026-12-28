@@ -51,6 +51,7 @@ pub fn runtime(
         activity,
         attention,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: "3".into(),
@@ -63,6 +64,7 @@ pub fn runtime(
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     }
 }
 

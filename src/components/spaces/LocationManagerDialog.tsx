@@ -8,6 +8,7 @@ import {
 	Search,
 	Server,
 } from "lucide-react";
+import { ServerSentence } from "@/components/agents/AgentUpdateServers";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import {
 	AddRemoteProjectDialog,
@@ -38,8 +39,10 @@ import { localFolderSuggestions } from "@/lib/spaces/localFolderSuggestions";
 import { selectManagedLocations } from "@/lib/spaces/locationManagement";
 import { LocationActions } from "./LocationActions";
 import { t } from "@/lib/i18n";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { removeProjectAndKept } from "@/lib/team/keptOfProject";
+import { showErrorToast } from "@/lib/toast";
 import {
-	executeProjectRemoval,
 	planProjectRemoval,
 	type ProjectRemovalPlan,
 } from "@/lib/agents/resourceLifecycle";
@@ -148,7 +151,7 @@ export function LocationManagerDialog({
 	const removalQuestion = (plan: ProjectRemovalPlan) => {
 		const base = [t("spaces.locations.removeConfirm", {
 			name: plan.project?.name ?? plan.projectId,
-		}), t("spaces.locations.removeKeepsDisk")].join(" ");
+		}), t("spaces.locations.removeKeepsDisk"), ...(plan.project?.kind === "local" ? [t("spaces.locations.removeForgetsKept")] : [])].join(" ");
 		return plan.agents.length > 0
 			? `${base} ${t("spaces.locations.removeAgentsWarning", {
 					n: plan.agents.length,
@@ -158,7 +161,16 @@ export function LocationManagerDialog({
 	const executeRemoval = async (plan: ProjectRemovalPlan) => {
 		setRemovalBusy(true);
 		try {
-			await executeProjectRemoval(plan);
+			const { keptLeft } = await removeProjectAndKept(plan);
+			if (keptLeft) {
+				showErrorToast(t("spaces.locations.removeKeptLeft"), { action: {
+					label: t("common.openSettings"),
+					run: () => {
+						onOpenChange(false);
+						openSettingsPage("privacy");
+					},
+				} });
+			}
 		} catch (error) {
 			await messageDialog(
 				t("spaces.locations.removeKillFailed", {
@@ -201,6 +213,9 @@ export function LocationManagerDialog({
 							autoFocus
 							value={query}
 							onChange={(event) => setQuery(event.target.value)}
+							onKeyDown={(event) => {
+								if (event.key === "Enter") search.enter();
+							}}
 							inputClassName="h-8 pl-8 text-xs"
 							placeholder={t("spaces.locations.searchPlaceholder")}
 						/>
@@ -240,14 +255,22 @@ export function LocationManagerDialog({
 					</div>
 
 					<p role={search.error ? "status" : undefined} className="text-xs text-muted-foreground">
-						{t(search.error
-							? "spaces.locations.searchComputerFailed"
-							: "spaces.locations.searchComputerHint")}
+						{search.server ? (
+							<ServerSentence
+								messageKey="spaces.locations.searchServerHint"
+								server={search.server}
+							/>
+						) : (
+							t(search.error
+								? "spaces.locations.searchComputerFailed"
+								: "spaces.locations.searchComputerHint")
+						)}
 					</p>
-					<div className="min-h-0 overflow-y-auto rounded-md border border-border">
+					<div className="min-h-0 overflow-y-auto rounded-md border border-border empty:hidden">
 						{locations.length === 0 &&
 							suggestions.length === 0 &&
 							!scanning &&
+							!search.waitsForEnter &&
 							!search.error && (
 								<EmptyHint className="px-4 py-8">
 									{query.trim()
@@ -296,6 +319,7 @@ export function LocationManagerDialog({
 									<InlineConfirmRow
 										className="-mx-2 flex-1"
 										question={removalQuestion(confirmingRemoval)}
+										wholeQuestion={project.kind === "local"}
 										confirmLabel={t("spaces.locations.remove")}
 										busy={removalBusy}
 										onConfirm={() => void executeRemoval(confirmingRemoval)}

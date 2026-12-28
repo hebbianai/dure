@@ -14,6 +14,7 @@ use crate::SqliteDomainStore;
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::schema::{begin_immediate, finish_transaction};
 use crate::session_checkout::commit_or_rollback;
+use crate::stored_projection::already_holds;
 
 /// Only the fields Work needs before a runtime exists. Removal and retry
 /// always read the full, validated journal under the agent lock.
@@ -33,6 +34,7 @@ pub(crate) const RECENT_AGENT_START: &str = r#"
     SELECT CASE WHEN json_valid(r.receipt_json) AND r.plan_token = e.plan_token
         AND r.planned_agent_id = e.agent_id
         AND r.state = json_extract(r.receipt_json, '$.state')
+        AND (r.state != 'failed' OR json_type(r.receipt_json, '$.terminalCode') = 'text')
         AND r.updated_at_ms = json_extract(r.receipt_json, '$.updatedAtMs')
         AND r.last_sequence = json_extract(r.receipt_json, '$.lastSequence')
         AND r.operation_id = json_extract(r.receipt_json, '$.operationId')
@@ -479,12 +481,26 @@ pub(crate) async fn rebuild_receipts(pool: &SqlitePool) -> Result<usize, DomainS
             receipts.push(receipt);
         }
 
+        let rows = receipts
+            .iter()
+            .map(stored_receipt)
+            .collect::<Result<Vec<_>, _>>()?;
+        if already_holds(
+            &mut connection,
+            STORED_RECEIPTS,
+            &rows,
+            "rebuild_agent_spawn_receipts",
+        )
+        .await?
+        {
+            return Ok(rows.len());
+        }
         sqlx::query("DELETE FROM agent_spawn_receipts")
             .execute(&mut *connection)
             .await
             .map_err(|error| map_sqlx("rebuild_agent_spawn_receipts", error))?;
-        for receipt in &receipts {
-            persist_receipt(&mut connection, receipt).await?;
+        for row in &rows {
+            write_receipt(&mut connection, row).await?;
         }
         Ok(receipts.len())
     }
@@ -616,12 +632,51 @@ fn planned_agent_id(event: &AgentSpawnJournalEventV1) -> Option<&AgentIdV1> {
     }
 }
 
+/// A receipt's columns, in the order [`STORED_RECEIPTS`] reads them.
+type StoredReceipt = (String, String, String, String, i64, String, i64, i64);
+
+/// Every receipt, in the order the events are folded in.
+const STORED_RECEIPTS: &str = r#"
+    SELECT
+        operation_id,
+        idempotency_key,
+        plan_token,
+        state,
+        last_sequence,
+        receipt_json,
+        created_at_ms,
+        updated_at_ms
+    FROM agent_spawn_receipts
+    ORDER BY operation_id
+"#;
+
+fn stored_receipt(
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<StoredReceipt, DomainStoreErrorV1> {
+    Ok((
+        receipt.operation_id.as_str().into(),
+        receipt.plan.request.idempotency_key.clone(),
+        receipt.plan.plan_token.as_str().into(),
+        state_name(&receipt.state).into(),
+        i64::from(receipt.last_sequence),
+        serde_json::to_string(receipt)
+            .map_err(|error| serialization("agent_spawn_receipt", error))?,
+        receipt.created_at_ms,
+        receipt.updated_at_ms,
+    ))
+}
+
 async fn persist_receipt(
     connection: &mut SqliteConnection,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    let receipt_json = serde_json::to_string(receipt)
-        .map_err(|error| serialization("agent_spawn_receipt", error))?;
+    write_receipt(connection, &stored_receipt(receipt)?).await
+}
+
+async fn write_receipt(
+    connection: &mut SqliteConnection,
+    row: &StoredReceipt,
+) -> Result<(), DomainStoreErrorV1> {
     sqlx::query(
         r#"
         INSERT INTO agent_spawn_receipts (
@@ -644,14 +699,14 @@ async fn persist_receipt(
             updated_at_ms = excluded.updated_at_ms
         "#,
     )
-    .bind(receipt.operation_id.as_str())
-    .bind(&receipt.plan.request.idempotency_key)
-    .bind(receipt.plan.plan_token.as_str())
-    .bind(state_name(&receipt.state))
-    .bind(i64::from(receipt.last_sequence))
-    .bind(receipt_json)
-    .bind(receipt.created_at_ms)
-    .bind(receipt.updated_at_ms)
+    .bind(&row.0)
+    .bind(&row.1)
+    .bind(&row.2)
+    .bind(&row.3)
+    .bind(row.4)
+    .bind(&row.5)
+    .bind(row.6)
+    .bind(row.7)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("persist_agent_spawn_receipt", error))?;
@@ -1071,19 +1126,21 @@ impl SqliteDomainStore {
     pub async fn current_run_children(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
         use crate::agent_runtime_close::EFFECTIVE_CLOSE;
         let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT json_extract(receipt_json, '$.plan.agentId') FROM agent_spawn_receipts
-               WHERE (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+            r#"SELECT planned_agent_id FROM agent_spawn_receipts
+               WHERE CASE WHEN json_valid(receipt_json) THEN
+                 (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
                    OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL
                    OR json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL)
                  AND (EXISTS (
                     SELECT 1 FROM agent_runtime_selections AS selections
-                    WHERE selections.agent_id = json_extract(receipt_json, '$.plan.agentId')
+                    WHERE selections.agent_id = planned_agent_id
                       AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}))
                    OR (state = 'retry_required' AND json_extract(receipt_json, '$.recovery.stage')
                        IN ('worktree', 'runtime_launch', 'structured_launch')
                        AND (updated_at_ms > unixepoch('now', '-1 day', 'subsec') * 1000
                          OR EXISTS (SELECT 1 FROM held_agent_starts AS held
-                                    WHERE held.operation_id = agent_spawn_receipts.operation_id))))"#
+                                    WHERE held.operation_id = agent_spawn_receipts.operation_id))))
+                 END"#
         )))
         .fetch_all(&self.pool)
         .await
@@ -1111,6 +1168,32 @@ impl SqliteDomainStore {
                         dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
                     )
                 }))
+    }
+
+    /// Why the cloud took nothing of this start; see `refused_cloud_start_v1`.
+    /// None once its agent got a message that isn't the start's own, which can
+    /// have brought the task there after all.
+    pub async fn refused_cloud_start(
+        &self,
+        start: &AgentSpawnJournalReceiptV1,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        let failed = |error| map_sqlx("refused_cloud_start", error);
+        let mut connection = self.pool.acquire().await.map_err(failed)?;
+        let events = events_for_operation(&mut connection, &start.operation_id).await?;
+        let Some(refused) = dure_app::refused_cloud_start_v1(&events) else {
+            return Ok(None);
+        };
+        let messages: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM agent_turn_effects WHERE interaction_session_id = chat.interaction_session_id) \
+                  + (SELECT COUNT(*) FROM agent_queued_turns WHERE interaction_session_id = chat.interaction_session_id AND state = 'queued') \
+             FROM agent_interaction_sessions AS chat WHERE chat.agent_id = ?1",
+        )
+        .bind(start.plan.agent_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(failed)?
+        .unwrap_or(0);
+        Ok((messages <= refused.own_messages).then(|| refused.code.to_owned()))
     }
 
     /// For a project, select its last successful Cloud Run, including Default.

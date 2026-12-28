@@ -1,6 +1,8 @@
+import { fullGroupWindow, quotaFamilyWord, quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+export { quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
-import { accountLoginUsage } from "@/lib/usage/accountUsageSnapshots";
-import type { RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
+import { accountLoginUsage, USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
+import type { ModelGroups, ObservedModelGroups, RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 
 /** Where a usage report keeps a provider's quotas per group of models, for
@@ -16,6 +18,16 @@ export function reportsQuotaGroups(provider: Provider): boolean {
 	return QUOTA_GROUP_READINGS[provider] != null;
 }
 
+/** Whether one quota limits both models: they are in the same one of the
+ * account's `groups`, or of one family where those name no group for them. */
+export function shareQuota(a: string, b: string, groups: readonly string[]): boolean {
+	const group = quotaGroupForModel(a, groups);
+	const other = quotaGroupForModel(b, groups);
+	if (group !== null && other !== null) return group === other;
+	const family = quotaFamilyWord(a);
+	return a === b || (family !== null && family === quotaFamilyWord(b));
+}
+
 /** One account's latest reading of its quota groups, as the backend's
  * reader serves it, if the provider reports them. */
 export function accountQuotaGroups(
@@ -24,34 +36,6 @@ export function accountQuotaGroups(
 	credentialId: string,
 ): RegisteredLoginUsage | null {
 	return accountLoginUsage(QUOTA_GROUP_READINGS[provider]?.(report), credentialId);
-}
-
-/** The family word of a launch model's ID: its first run of letters, when
- * that run has two or more (`gemini-4-neon` → `gemini`). */
-function familyWord(model: string): string | null {
-	const word = /[a-z]+/iu.exec(model)?.[0];
-	return word && word.length >= 2 ? word.toLowerCase() : null;
-}
-
-/** Which of a provider's quota groups limits `model`, as agy groups its
- * models ("Gemini Models", "Claude and GPT models", #1925): the one group
- * whose name holds the model's family word. A model with no family word, or
- * one no group or more than one group names, has none, so nothing is ever
- * read from a group the model may not belong to. The Rust copy reads the
- * same table, `crates/dure-app/testdata/provider-quota-group-v1.json`. */
-export function quotaGroupForModel(
-	model: string | null | undefined,
-	groups: readonly string[],
-): string | null {
-	const word = model ? familyWord(model) : null;
-	if (!word) return null;
-	const named = groups.filter((group) =>
-		group
-			.toLowerCase()
-			.split(/[^a-z0-9]+/u)
-			.includes(word),
-	);
-	return named.length === 1 ? named[0] : null;
 }
 
 /** The quota group of `model` an account's latest reading shows used up,
@@ -65,21 +49,48 @@ export function exhaustedQuotaGroup(
 	model: string | null | undefined,
 	nowSec: number,
 ): { group: string; resetsAt: number } | null {
-	if (!usage) return null;
-	const group = quotaGroupForModel(model, [
-		...new Set([
-			...usage.quotaGroups,
-			...usage.groupWindows.map((window) => window.group),
-		]),
-	]);
-	const full = usage.groupWindows.filter(
-		(window) => window.group === group && window.usedPercent >= 100,
-	);
-	const resets = full.map((window) => window.resetsAtMs);
-	if (!group || full.length === 0) return null;
-	if (resets.some((resetsAtMs) => resetsAtMs == null)) return null;
-	const ahead = (resets as number[])
-		.map((resetsAtMs) => resetsAtMs / 1000)
-		.filter((resetsAt) => resetsAt > nowSec);
-	return ahead.length > 0 ? { group, resetsAt: Math.max(...ahead) } : null;
+	const full = fullGroupWindow(usage, model, nowSec * 1000);
+	return full ? { group: full.group, resetsAt: full.resetsAtMs / 1000 } : null;
+}
+
+/** The groups of `usage` around `model`; none for a login without limits per
+ * group, or a model of no known group. A group with no reading, an old one, or
+ * a full window that doesn't say when it resets has no room. */
+export function modelGroups(
+	usage: RegisteredLoginUsage,
+	model: string | null | undefined,
+	nowMs: number,
+): ObservedModelGroups | undefined {
+	const windows = usage.groupWindows ?? [];
+	const names = [...new Set([...(usage.quotaGroups ?? []), ...windows.map(({ group }) => group)])];
+	const own = quotaGroupForModel(model, names);
+	if (own === null) return undefined;
+	const ageMs = usage.capturedAtMs === null ? undefined : nowMs - usage.capturedAtMs;
+	const fresh = ageMs !== undefined && ageMs >= 0 && ageMs <= USAGE_OBSERVATION_FRESH_FOR_SECONDS * 1000;
+	const withRoom: string[] = [];
+	const full: { group: string; resetsAtMs?: number }[] = [];
+	for (const group of names) {
+		const read = windows.filter((window) => window.group === group);
+		const stops = read.filter(
+			({ usedPercent, resetsAtMs }) => usedPercent >= 100 && (resetsAtMs === null || resetsAtMs > nowMs),
+		);
+		if (stops.length > 0) {
+			const resets = stops.map(({ resetsAtMs }) => resetsAtMs);
+			full.push({ group, ...(resets.every((at) => at !== null) && { resetsAtMs: Math.max(...resets) }) });
+		} else if (fresh && read.length > 0) withRoom.push(group);
+	}
+	return { own, names, withRoom, full, readAtMs: usage.capturedAtMs };
+}
+
+/** The first of `models`, in the provider's own order, that a group with room
+ * covers, beside the group `usedUp`. */
+export function modelWithRoom<M extends { readonly value: string }>(
+	groups: ModelGroups,
+	usedUp: string | undefined,
+	models: readonly M[],
+): M | undefined {
+	return models.find(({ value }) => {
+		const group = quotaGroupForModel(value, groups.names);
+		return group !== null && group !== usedUp && groups.withRoom.includes(group);
+	});
 }

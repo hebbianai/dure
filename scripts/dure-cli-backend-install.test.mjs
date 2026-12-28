@@ -697,7 +697,7 @@ describe("dure backend install", () => {
       ],
     });
     const text = formatBackendInstallReport(report);
-    expect(text).toContain(`Not ready yet on ${HOST.id}`);
+    expect(text).toContain(`Not ready yet on ${HOST.name} (${HOST.id})`);
     // Signing a provider in on the host is the next step after any install.
     expect(text.split("\n").at(-1)).toBe(
       "To run agents there, sign a provider in on its host: dure accounts add PROVIDER --backend vm-1 " +
@@ -784,7 +784,7 @@ describe("dure backend install", () => {
     const startedText = formatBackendInstallReport(await started.run());
     const refusedText = formatBackendInstallReport(await refused.run());
 
-    const startsAgain = `${HOST.id} starts its backend again when it restarts.`;
+    const startsAgain = `${HOST.name} (${HOST.id}) starts its backend again when it restarts.`;
     expect(startedText).toContain(startsAgain);
     expect(refusedText).not.toContain(startsAgain);
     expect(refusedText).toMatch(/✗ start when the host boots — .*sudo loginctl enable-linger \$USER.*Access denied \[2J\)/);
@@ -1784,6 +1784,7 @@ describe("dure backend check", () => {
       apiVersion: "dure.backend-install/v1",
       kind: "dure.backend.install.check",
       hostId: HOST.id,
+      hostName: HOST.name,
       release: { version: VERSION, package: PAYLOAD },
       space: { neededBytes: (2 * PAYLOAD_KIB + 64 * 1024) * 1024, freeBytes: 50000000 * 1024 },
       stopsAtLogout: false,
@@ -1796,7 +1797,7 @@ describe("dure backend check", () => {
     expect(server.ranged).toEqual(["bytes=0-1", `bytes=${bytes.length - 4}-${bytes.length - 1}`]);
     expect(requests.filter((url) => url.endsWith(".sig"))).toEqual([]);
     expect(formatBackendInstallCheckReport(report)).toBe(
-      `Dure ${VERSION} can be installed on SSH host ${HOST.id}\n  needs 66 MB there; 48829 MB free`,
+      `Dure ${VERSION} can be installed on SSH host ${HOST.name} (${HOST.id})\n  needs 66 MB there; 48829 MB free`,
     );
   });
 
@@ -1809,7 +1810,7 @@ describe("dure backend check", () => {
     expect(report).toMatchObject({ stopsAtLogout: true, refusal: null });
     expect(host.calls).toEqual(["facts"]);
     expect(formatBackendInstallCheckReport(report).split("\n")).toEqual([
-      `Dure ${VERSION} can be installed on SSH host ${HOST.id}`,
+      `Dure ${VERSION} can be installed on SSH host ${HOST.name} (${HOST.id})`,
       "  needs 66 MB there; 48829 MB free",
       "  that host ends this user's processes at logout: the install first asks it to let this user linger, " +
         "which some hosts leave to an administrator (sudo loginctl enable-linger $USER)",
@@ -1876,7 +1877,7 @@ describe("dure backend check", () => {
     expect(report.refusal.code).toBe("backend_install_disk_insufficient");
     expect(report.refusal.message).toContain("installing needs 66 MB");
     expect(formatBackendInstallCheckReport(report).split("\n")[0]).toBe(
-      `Dure ${VERSION} can't be installed on SSH host ${HOST.id}: ${report.refusal.message}`,
+      `Dure ${VERSION} can't be installed on SSH host ${HOST.name} (${HOST.id}): ${report.refusal.message}`,
     );
   });
 
@@ -2038,7 +2039,7 @@ describe("dure backend update", () => {
     // What that did to the agents there, and what 0.2.80 ended when it was replaced (#3099).
     expect(formatBackendInstallReport(report).split("\n")).toContain(
       "Its agents keep running, and Chats keep their turn and the commands they started. " +
-        "A Chat that can't be reattached keeps running for up to 15 minutes, then restarts, and commands it started end then. " +
+        "A Chat that can't be reattached keeps running for up to 15 minutes, then restarts: it loses the commands it started, though a script may run on by itself. " +
         "A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.",
     );
   });

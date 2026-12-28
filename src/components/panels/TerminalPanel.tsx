@@ -30,6 +30,7 @@ import type {
 import { projectManagedPaneConversationIdentity } from "@/lib/terminal/managedPaneConversationIdentity";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import { projectShellPaneWorkingDirectory } from "@/lib/terminal/shellPaneWorkingDirectory";
+import { notifyTerminalEnded } from "@/lib/terminal/terminalEndedNotice";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
 import {
   hmuxPaneConversationId,
@@ -89,7 +90,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
   const paneContext = `pane=${props.api.id} session=${sessionId}${
     effectiveCwd ? ` cwd=${effectiveCwd}` : ""
   }`;
-  useDetachedTerminalPane(props.api.id, isHmux ? paneContext : undefined);
+  useDetachedTerminalPane(props.api.id, paneContext, isHmux ? binding : undefined);
   const paramsRef = useRef(props.params);
   paramsRef.current = props.params;
   const remoteTransitionInFlight = useRef(false);
@@ -233,7 +234,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       current.remoteHmuxTransition,
       current.remoteHmuxManagedReturn,
     );
-    if (!planned) return;
+    if (!planned) return false;
     const {
       remoteHmuxManagedReturn: _managedReturn,
       ...withoutManagedReturn
@@ -244,6 +245,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       ...replacePaneBinding(withoutTransition, planned.binding),
       ...(planned.transition ? { remoteHmuxTransition: planned.transition } : {}),
     });
+    return true;
   }, [commitRemoteParameters]);
 
   const handleHmuxSessionExit = useCallback(
@@ -255,14 +257,15 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
         props.api.close();
         return;
       }
-      const current = paramsRef.current.binding;
+      const { binding: current, sessionId: ended } = paramsRef.current;
+      // A remote pane may go back to the shell its agent was started from.
       if (
-        current?.runtime === "hmux_standalone_v1" &&
-        current.source === "local"
+        !(current?.runtime === "hmux_standalone_v1" && current.source === "local") &&
+        handleRemoteHmuxExit()
       ) {
         return;
       }
-      handleRemoteHmuxExit();
+      notifyTerminalEnded(ended, receipt);
     },
     [handleRemoteHmuxExit, props.api],
   );

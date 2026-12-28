@@ -20,6 +20,11 @@ export async function observeApp({ directory, descriptor, fetchImpl, now = Date.
       ageMs: registry.updatedAtMs === null ? null : Math.max(0, now() - registry.updatedAtMs),
       ...(presentation ?? { spaces: [] }),
     },
-    nextAction: "Use an exact pane ID with app_pane_state to discover current actions, parameters and availability. Pane state reads only panes a window has mounted; for each saved pane's session liveness and idle time, including unmounted panes, use `dure spaces show <space-id>`. An Agent pane's ID also selects its Agent for `dure read`, `dure send` and `dure wait`, mounted or not.",
+    sshHosts: registry.sshHosts.map(({ id, name, sshConfigAlias }) => ({
+      id,
+      name,
+      ...(sshConfigAlias ? { sshConfigAlias } : {}),
+    })),
+    nextAction: "Use an exact pane ID with app_pane_state to discover current actions, parameters and availability. Pane state opens the pane's Space behind what is on screen when no window has it; for each saved pane's session liveness and idle time without opening anything, use `dure spaces show <space-id>`. An Agent pane's ID also selects its Agent for `dure read`, `dure send` and `dure wait`, mounted or not.",
   };
 }

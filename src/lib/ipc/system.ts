@@ -128,10 +128,18 @@ export interface AccountLoginIdentity {
 export const accountLoginIdentity = (provider: Provider, dir?: string) =>
 	invokePageRead<AccountLoginIdentity>("account_login_identity", { provider, dir });
 
+/** Prepared locally, after checking that this folder still holds a private login. */
+export const antigravitySetupCommand = (dir: string) =>
+	invoke<string | null>("antigravity_setup_command", { dir });
+
+/** Local app settings only. A remote login is never checked here. */
+export const codexSignInWarning = (dir: string | null) =>
+	invoke<"keyring" | "auto" | null>("codex_sign_in_warning", { dir });
+
 /** One account the app's periodic account usage check reads. A null
  * credential is the provider's default login (never Antigravity's). */
 export interface AccountUsageProfileInput {
-	providerId: "claude" | "codex" | "antigravity";
+	providerId: UsageRefreshProvider;
 	credentialId: string | null;
 	directory: string | null;
 }
@@ -176,6 +184,9 @@ export interface UsageRecentReport {
 	 * read as the backend reads them: a window over one group of models
 	 * each (`groupWindows`), and how its latest check went. */
 	antigravityLogins?: AccountLoginUsage[];
+	/** The plan of the person's own Grok Build login from its account usage
+	 * check, and how its latest check went. */
+	grokLogins?: AccountLoginUsage[];
 }
 
 interface UsageScanTelemetry {
@@ -250,9 +261,6 @@ export interface ClipboardImageBytes {
 	ext: string;
 }
 
-export const readClipboardImage = () =>
-	invoke<ClipboardImageBytes | null>("read_clipboard_image");
-
 export const saveTempImage = (image: ClipboardImageBytes) =>
 	invoke<string>("save_temp_image", {
 		dataB64: image.dataB64,
@@ -263,6 +271,9 @@ export interface DroppedFilePayload {
 	fileName: string;
 	dataB64: string;
 }
+
+export const readClipboardFiles = () =>
+	invoke<DroppedFilePayload[]>("read_clipboard_files");
 
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });
@@ -363,6 +374,25 @@ export interface QrMatrix {
 	modules: boolean[];
 }
 
+/** A hint for the server step. The native start still checks the binary it uses. */
+export const mobilePairingSupportsHostIds = () =>
+	invoke<boolean>("mobile_pairing_supports_host_ids");
+
+export interface PhoneAccess {
+	deviceId: string;
+	hosts: { id: string; installed: boolean; unconfirmed: boolean; unmanaged: boolean }[];
+}
+
+export type AccessOutcome =
+	| "added" | "removed" | "connectionsPending" | "unmanaged" | "updateRequired" | "unreachable"
+	| "identityChanged" | "notSent";
+
+export const mobilePairingAccess = () => invoke<PhoneAccess[]>("mobile_pairing_access");
+export const mobilePairingSetAccess = (deviceId: string, hostId: string, enabled: boolean) =>
+	invoke<AccessOutcome>("mobile_pairing_set_access", { deviceId, hostId, enabled });
+export const onMobilePairingAccess = (callback: () => void) =>
+	listen<unknown>("mobile-pairing-access-changed", () => callback());
+
 export const mobilePairingNetworks = () =>
 	invoke<NetworkChoice[]>("mobile_pairing_networks");
 
@@ -455,6 +485,8 @@ export const remoteLoginPosture = () =>
 
 export interface PairedDevice {
 	device_id: string;
+	/** Whether this phone has ever connected. Older hubs omit this. */
+	connected?: boolean;
 	label: string;
 	/** Set on a phone that redeemed a one-time code: when, and whether it has
 	 *  connected since. */
@@ -574,9 +606,7 @@ export const onHubRemovals = (callback: () => void): Promise<UnlistenFn> =>
  *  it stays paired. */
 export type CodeWithdrawal = "withdrawn" | "redeemed" | "gone";
 
-/** Take back the one-time code drawn for `deviceId`, unless a phone has used it.
- *  The server keys its SSH invite gave go as a removed phone's do
- *  ({@link hubRemovals}). */
+/** Withdraw an unused code. A phone that used it can finish installing keys. */
 export const hubCodeWithdraw = (deviceId: string) =>
 	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId });
 
@@ -603,12 +633,14 @@ export const hubPairingOffer = (
 	advertisedAddress: string,
 	relayEndpoint: string,
 	oneTime: boolean,
+	sshHostIds: readonly string[],
 ) =>
 	invoke<PairingOffer>("hub_pairing_offer", {
 		deviceLabel,
 		advertisedAddress,
 		relayEndpoint,
 		oneTime,
+		sshHostIds,
 	});
 
 /** Where this app's phone connection lives, as the host task last published it. */

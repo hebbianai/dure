@@ -12,7 +12,8 @@ import { withSenderClaim } from "./orchestration-sender-claim.mjs";
 import { deferredWake, inboxReadWakeNotice } from "./deferred-wake.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { compactEventRead } from "./orchestration-compact-read.mjs";
-import { runEntryPoint } from "./process-exit.mjs";
+import { requireClosedHome } from "./app-control-location.mjs";
+import { isEntryPoint, runEntryPoint } from "./process-exit.mjs";
 import { completionRequestSchema } from "./contracts/orchestration-completion.mjs";
 import { answerDecisionRequestSchema, interactionOpenRequestSchema } from "./contracts/orchestration-interaction.mjs";
 import {
@@ -237,7 +238,7 @@ const tools = [
   {
     name: "agent_goal_put",
     description:
-      "Start or update an explicitly requested Dure goal. The common backend continues successful segments in the same conversation; no tracker or mandatory next-work Decision is introduced. Preserve the upper objective and latest revision from agent_goal_get (0 only for a new goal). Keep active while useful work remains, pause for actual waiting, and mark complete only after verifying the full outcome. A stale revision is a changed direction to reconcile, not a mutation to resend blindly. Pausing stops future continuation without interrupting already admitted work. Goals need a structured conversation such as the app's chat; an agent running a native CLI is refused with agent_goal_interaction_profile_unsupported, which is terminal.",
+      "Start or update an explicitly requested Dure goal. The common backend continues successful segments in the same conversation; no tracker or mandatory next-work Decision is introduced. Preserve the upper objective and latest revision from agent_goal_get (0 only for a new goal). Keep active while useful work remains, pause for actual waiting, and mark complete only after verifying the full outcome. A stale revision is a changed direction to reconcile, not a mutation to resend blindly. Pausing stops future continuation without interrupting already admitted work. Goals go on only in Chat (a structured conversation); in a terminal (native CLI), starting a first goal or setting status to active is refused with agent_goal_interaction_profile_unsupported (terminal), while an existing goal can still be marked complete or paused.",
     inputSchema: {
       type: "object",
       required: ["body"],
@@ -745,11 +746,14 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  requireClosedHome();
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of lines) {
     let message;
     try {
       message = JSON.parse(line);
+      // The home may have been made since, and not by this account.
+      requireClosedHome();
       const result = await handleMcpRequest(message, process.env, { integrationReceipt });
       if (message.id === undefined) continue;
       process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`);
@@ -766,4 +770,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) await runEntryPoint(main);
+if (isEntryPoint(import.meta)) await runEntryPoint(main);

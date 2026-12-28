@@ -348,7 +348,7 @@ fn process_resources() -> (Option<u32>, Option<u32>) {
     (resources.open_descriptors, resources.threads)
 }
 
-/// The process sampler is Unix-only; Windows reports no counts.
+/// The app reads no counts elsewhere.
 #[cfg(not(unix))]
 fn process_resources() -> (Option<u32>, Option<u32>) {
     (None, None)

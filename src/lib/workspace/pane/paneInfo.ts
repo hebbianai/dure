@@ -6,6 +6,7 @@ import type {
 	HmuxPaneHealth,
 	HmuxPaneHealthState,
 } from "@/lib/terminal/terminalHealth";
+import { paneHealthReasonWords } from "@/lib/workspace/pane/paneHealthReason";
 import type { Agent, Project, Provider } from "@/types";
 
 export type PaneInfoSectionKey =
@@ -40,6 +41,7 @@ export type PaneInfoFieldKey =
 	| "paneHealth"
 	| "diagnostic"
 	| "healthReason"
+	| "healthDetails"
 	| "runtimeHost"
 	| "hostBuild"
 	| "outputSequence"
@@ -64,6 +66,7 @@ type PaneInfoValueKind =
 	| "lifecycle"
 	| "control-health"
 	| "pane-health"
+	| "health-reason"
 	| "timestamp";
 
 export interface PaneInfoField {
@@ -132,10 +135,7 @@ function compactFields(fields: Array<PaneInfoField | null>): PaneInfoField[] {
 
 function paneKind(component: string): string {
 	if (component === "fileviewer") return "file";
-	if (component === "githubissue") return "github";
-	if (
-		["agent", "terminal", "ssh", "git", "github", "browser"].includes(component)
-	) {
+	if (["agent", "terminal", "ssh", "git", "browser"].includes(component)) {
 		return component;
 	}
 	return "other";
@@ -257,6 +257,7 @@ export function buildPaneInfoModel(
 		sections.push({ key: "session", fields: sessionFields });
 	}
 
+	const reason = input.paneHealth?.reason;
 	const healthFields = compactFields([
 		field("controlHealth", metadata?.health, "control-health"),
 		field(
@@ -270,7 +271,9 @@ export function buildPaneInfoModel(
 				? `${metadata.diagnostic.code} · ${metadata.diagnostic.message} · ${metadata.diagnostic.retry}`
 				: undefined,
 		),
-		field("healthReason", input.paneHealth?.reason),
+		field("healthReason", reason, "health-reason"),
+		// What the reason came as, where words stand in its place.
+		field("healthDetails", reason && paneHealthReasonWords(reason) ? reason : undefined),
 		field("runtimeHost", metadata?.runtimeHost),
 		field("hostBuild", metadata?.hostBuildVersion),
 		field("outputSequence", metadata?.outputSeq),

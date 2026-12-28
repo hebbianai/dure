@@ -1,3 +1,5 @@
+mod attention_response;
+
 use crate::connection::{
     AcceptedRecord, BufferedRecordRead, TerminalInputWriterCapability, TerminalProjectionHandle,
     TerminalSurfaceDetachHandle,
@@ -529,6 +531,9 @@ pub struct TerminalSurfaceAttachment {
     delivery_queue: VecDeque<TerminalSurfaceDelivery>,
     delivery_queue_bytes: usize,
     deferred_delivery_error: Option<ClientError>,
+    /// The newest frame that [`Self::read_delivery_record_without_frames`]
+    /// left out.
+    skipped_frame: Option<TerminalDeliveryBatch>,
     read_mode: Option<TerminalSurfaceReadMode>,
     next_record_id: u64,
     next_viewport_intent_seq: u64,
@@ -845,26 +850,80 @@ impl TerminalSurfaceAttachment {
         sent
     }
 
-    /// Opens one exact local managed generation to answer the attention it
-    /// is waiting on. An answer is the person's input, so it attaches as the
-    /// person's terminal surface does, without a managed authorization proof
-    /// (Hosts admit one only for a provider stop, a state report or an agent
-    /// prompt); the Host's attention fence decides whether it is written.
+    /// A best-effort key after a confirmed prompt. Reopen the exact generation
+    /// and check its current conversation and program state. Guard the key
+    /// under the Host writer too. Give the provider up to two seconds to
+    /// process the paste and redraw an empty prompt.
     #[cfg(feature = "local-runtime")]
-    fn connect_local_attention_response(
+    pub fn send_local_working_key(
         catalog: &LocalSessionCatalog,
-        expected: &SessionFence,
-    ) -> Result<Self, ClientError> {
+        fence: &SessionFence,
+        expected: &crate::ProviderConversationIdentitySeed,
+        key: (&str, &str, u32),
+        timeout: Duration,
+    ) -> Result<InputReceipt, ClientError> {
         let session = open_exact_local_managed(
             catalog,
-            expected,
-            "hmux_attention_response_requires_managed",
-            "an attention response requires a managed session",
+            fence,
+            "hmux_managed_key_requires_managed",
+            "guarded key input requires a managed session",
         )?;
-        let options = Self::connection_options(TerminalSurfaceAccess::ReadOnly, None)
-            .with_terminal_attention_response_input();
-        let connection = session.connect_with_options(options)?;
-        Self::from_connection(connection)
+        let options = Self::connection_options_with_capabilities(
+            TerminalSurfaceAccess::Writer,
+            None,
+            &[hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY],
+        );
+        let mut surface = Self::from_connection(session.connect_with_options(options)?)?;
+        let keys = vec![KeyInputIntent {
+            key: key.0.to_owned(),
+            code: key.1.to_owned(),
+            modifiers: key.2,
+            repeat: false,
+        }];
+        let result = if !surface.working_in(expected) {
+            Err(ClientError::transport(
+                "hmux_managed_key_not_admitted",
+                "the expected conversation is not working",
+            ))
+        } else if !surface.supports_queued_message_key(&keys) {
+            Err(ClientError::MissingCapability {
+                capability: hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY,
+            })
+        } else {
+            surface
+                .send_draft_guarded_keys_confirmed(keys, Duration::from_secs(2), timeout)
+                .map_err(|error| error.source)
+        };
+        let _ = surface.detach();
+        result
+    }
+
+    #[cfg(feature = "local-runtime")]
+    pub(crate) fn supports_queued_message_key(&self, keys: &[KeyInputIntent]) -> bool {
+        self.supports_draft_guarded_keys(keys)
+            && self.selected_capabilities().iter().any(|capability| {
+                capability == hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY
+            })
+    }
+
+    #[cfg(feature = "local-runtime")]
+    fn working_in(&self, expected: &crate::ProviderConversationIdentitySeed) -> bool {
+        self.initial_provider_conversation_identity()
+            .is_some_and(|identity| {
+                identity.source == crate::ProviderConversationIdentitySource::ProviderEvent
+                    && identity.provider_id == expected.provider_id()
+                    && identity.conversation_id == expected.conversation_id()
+            })
+            && self.initial_agent_runtime_state().is_some_and(|runtime| {
+                runtime.lifecycle == crate::AgentRuntimeLifecycle::Running
+                    && runtime.activity == crate::AgentRuntimeActivity::Working
+                    && runtime.attention == crate::AgentRuntimeAttention::None
+                    && runtime.attention_id.is_none()
+                    && !runtime.background_work
+                    && runtime.program_status.as_ref().is_some_and(|program| {
+                        program.state == hmux_session_protocol::ProgramStatusState::Working
+                    })
+            })
     }
 
     /// Installs the complete viewport frame consumed during the real attach
@@ -963,6 +1022,7 @@ impl TerminalSurfaceAttachment {
             delivery_queue: VecDeque::new(),
             delivery_queue_bytes: 0,
             deferred_delivery_error: None,
+            skipped_frame: None,
             read_mode: None,
             next_record_id: 1,
             next_viewport_intent_seq,
@@ -1056,16 +1116,32 @@ impl TerminalSurfaceAttachment {
 
     /// As [`Self::read_delivery_record`], for a consumer that presents no
     /// screen: every record but the frames, in order. The frames are still
-    /// validated and applied to this surface.
+    /// validated and applied to this surface. The newest one left out comes
+    /// just before the exit: it is the session's last screen, and nobody can
+    /// ask for it afterwards.
     pub fn read_delivery_record_without_frames(&mut self) -> Result<ConnectionRecord, ClientError> {
         self.select_read_mode(TerminalSurfaceReadMode::Delivery)?;
         loop {
             while self.front_is_unemitted_replaceable_viewport() {
-                if let Some(frame) = self.delivery_queue.pop_front() {
+                if let Some(delivery) = self.delivery_queue.pop_front() {
                     self.delivery_queue_bytes = self
                         .delivery_queue_bytes
-                        .saturating_sub(frame.accounted_bytes());
+                        .saturating_sub(delivery.accounted_bytes());
+                    if let TerminalSurfaceDelivery::Terminal(mut frame) = delivery {
+                        frame.replaceable_viewport = false;
+                        self.skipped_frame = Some(frame);
+                    }
                 }
+            }
+            if self
+                .delivery_queue
+                .front()
+                .is_some_and(TerminalSurfaceDelivery::is_exit)
+                && let Some(frame) = self.skipped_frame.take()
+            {
+                let last_screen = TerminalSurfaceDelivery::Terminal(frame);
+                self.delivery_queue_bytes += last_screen.accounted_bytes();
+                self.delivery_queue.push_front(last_screen);
             }
             if let Some(record) = self.pop_staged_delivery_record() {
                 return Ok(record);
@@ -1752,64 +1828,6 @@ impl TerminalSurfaceAttachment {
                 Err(error) => return Err(error),
             }
         }
-    }
-
-    /// Answers the attention `expected_attention_id` names with these keys,
-    /// written as one Host transaction. The Host refuses with nothing written
-    /// (`hmux_attention_response_changed`) unless that attention is still
-    /// the current one and no key input reached the terminal since it was
-    /// raised, so a stale view can never type into a later prompt. A Host
-    /// that predates the operation refuses before anything is sent
-    /// (`hmux_attention_response_unavailable`). There is no retry.
-    fn send_attention_response_confirmed(
-        &mut self,
-        expected_attention_id: &str,
-        keys: &[(&str, &str)],
-        timeout: Duration,
-    ) -> Result<InputReceipt, ClientError> {
-        validate_timeout(timeout)?;
-        let keys = keys
-            .iter()
-            .map(|(key, code)| KeyInputIntent {
-                key: (*key).to_owned(),
-                code: (*code).to_owned(),
-                modifiers: 0,
-                repeat: false,
-            })
-            .collect();
-        if !self
-            .input_writer
-            .as_ref()
-            .is_some_and(TerminalInputWriterCapability::supports_attention_response_input)
-        {
-            return Err(ClientError::transport(
-                "hmux_attention_response_unavailable",
-                "this session's Host cannot answer an attention from here; nothing was written",
-            ));
-        }
-        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-            ClientError::transport(
-                "hmux_attention_response_deadline_invalid",
-                "attention response deadline overflowed",
-            )
-        })?;
-        let expected_attention_id = expected_attention_id.to_owned();
-        let receipt = self.send_intent_before(
-            move |_| InputIntent {
-                intent: Some(input_intent::Intent::AttentionResponse(
-                    AttentionResponseInputIntent {
-                        expected_attention_id,
-                        keys,
-                    },
-                )),
-            },
-            ReceiptKind::Input,
-            deadline,
-        )?;
-        let TerminalIntentReceipt::Input(input) = receipt else {
-            unreachable!("attention response always expects an input receipt")
-        };
-        require_written_attention_response(input)
     }
 
     /// Delivers a fresh managed-agent prompt as one capability-gated Host
@@ -2579,7 +2597,8 @@ fn require_written_input(receipt: InputReceipt) -> Result<InputReceipt, ClientEr
                 failed.reason
             ),
         )),
-        None => Err(ClientError::transport(
+        // Only answers are handed over, and those are not written.
+        Some(input_receipt::Outcome::AnswersHandedOver(_)) | None => Err(ClientError::transport(
             "hmux_terminal_input_receipt_invalid",
             "Hmux Host returned a semantic input receipt without a final outcome",
         )),
@@ -2700,19 +2719,6 @@ fn attention_response_changed() -> ClientError {
 /// The caller's own rule turns the answer down: nothing was written.
 fn attention_response_not_admitted(message: &'static str) -> ClientError {
     ClientError::transport("hmux_attention_response_not_admitted", message)
-}
-
-/// An attention that moved on is a definite not-written outcome with its own
-/// stable code: the person may already have answered it in the terminal.
-fn require_written_attention_response(receipt: InputReceipt) -> Result<InputReceipt, ClientError> {
-    if matches!(
-        receipt.outcome.as_ref(),
-        Some(input_receipt::Outcome::Refused(refused))
-            if refused.reason == InputRefusalReason::AttentionChanged as i32
-    ) {
-        return Err(attention_response_changed());
-    }
-    require_written_input(receipt)
 }
 
 /// Guarded keys as the guarded write carries them: a plain Enter that ends
@@ -2893,7 +2899,7 @@ fn require_written_agent_prompt(
             "hmux_agent_prompt_failed",
             format!("Hmux Host failed the agent prompt ({})", failed.reason),
         )),
-        None => Err(ClientError::transport(
+        Some(input_receipt::Outcome::AnswersHandedOver(_)) | None => Err(ClientError::transport(
             "hmux_agent_prompt_receipt_invalid",
             "Hmux Host returned an agent prompt receipt without a final outcome",
         )),
@@ -2973,6 +2979,7 @@ mod tests {
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::ApprovalRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
@@ -2994,6 +3001,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         assert!(approval_offered(
             Some(&pending),
@@ -3067,6 +3075,7 @@ mod tests {
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::InputRequired,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
@@ -3076,14 +3085,14 @@ mod tests {
             approval_request: None,
             question_request: Some(Box::new(AgentQuestionRequest {
                 questions: vec![question.clone()],
-                dialog: None,
-                drawing: None,
                 dialog_name: Some("answer: Which database? (PostgreSQL · SQLite)".into()),
+                ..Default::default()
             })),
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let offered = |runtime: Option<&_>, attention_id, asked, option| {
             offered_option(runtime, attention_id, asked, option)
@@ -3223,6 +3232,7 @@ mod tests {
                     input_output_timing: None,
                     find: None,
                     content_reduced: false,
+                    exit_tail: None,
                 },
             ))),
         }

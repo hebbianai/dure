@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use super::notices::Sender;
 use super::personal_ops::{Versioned, decided, here, opened, parse, personal_error};
 use crate::backend_log::event::WorkStep;
-use crate::team::{Decided, PersonalWorkspace, Said, record_work_failed};
+use crate::team::{Decided, PersonalWorkspace, Said, Versions, record_work_failed};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPEN: &str = "team.personal_open";
@@ -123,6 +123,13 @@ pub(super) fn failed_start(
         return None;
     }
     let stage = match state {
+        State::Failed if code == Some(crate::folder_questions::DECLINED) => {
+            return Some(FailedStart {
+                start_failed_at_ms: at as u64,
+                stage: StartStage::FolderNotTrusted,
+                reason: None,
+            });
+        }
         State::RetryRequired if code != Some(crate::folder_questions::WAITING) => match stage? {
             Stage::Worktree => StartStage::Worktree,
             Stage::RuntimeLaunch => StartStage::RuntimeLaunch,
@@ -162,12 +169,7 @@ async fn phone_name(
     if matches!(observed, AgentRuntimeObservedV1::Unmanaged) {
         match state.store.recent_agent_start(&id).await {
             Ok(Some(run)) if run.backend_id == state.descriptor.backend_id => {
-                if run.state == AgentSpawnJournalStateV1::Failed {
-                    if run.code.as_deref() == Some(crate::agent_spawn_discard::DISCARDED) {
-                        discarded.insert(agent.clone());
-                    }
-                    return Ok(None);
-                }
+                let ended = run.state == AgentSpawnJournalStateV1::Failed;
                 if !run.launched
                     && matches!(
                         run.state,
@@ -191,6 +193,12 @@ async fn phone_name(
                     now,
                 ) {
                     starts.insert(agent.as_str().to_owned(), Some(start));
+                }
+                if ended {
+                    if run.code.as_deref() == Some(crate::agent_spawn_discard::DISCARDED) {
+                        discarded.insert(agent.clone());
+                    }
+                    return Ok(None);
                 }
             }
             Err(_) => {
@@ -318,7 +326,7 @@ impl KeptAt {
 /// What became of keeping a notice.
 #[derive(Clone, Debug)]
 pub(crate) enum Keeping {
-    Kept(KeptAt),
+    Kept(KeptAt, Versions),
     /// Why not, by the contract's name, and the core's refusal when it
     /// refused.
     NotKept(&'static str, Option<Value>),
@@ -373,13 +381,16 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
         .say(&home, agent, sender.name.clone(), said, client_id)
         .await;
     match posted {
-        Ok(Decided::Done((conversation, seq, answers_the_person))) => Keeping::Kept(KeptAt {
-            organization: opened.organization.clone(),
-            conversation,
-            seq,
-            answers_the_person,
-            secret,
-        }),
+        Ok(Decided::Done(placed)) => Keeping::Kept(
+            KeptAt {
+                organization: opened.organization.clone(),
+                conversation: placed.conversation,
+                seq: placed.seq,
+                answers_the_person: placed.answers_the_person,
+                secret,
+            },
+            placed.versions,
+        ),
         Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Err(error) => {

@@ -21,6 +21,7 @@ import { SessionRegion } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
+import { useAgentSessionWindowRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 import {
   useAgentSessionWindowChatRuntime,
   useAgentSessionWindowToolbarRuntime,
@@ -49,7 +50,6 @@ import {
   isHmuxPaneBinding,
   type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
-import { useNativeWindowTheme } from "@/lib/platform/windowAppearance";
 import { useResolvedDark } from "@/lib/theme/themePreference";
 import { toggleWindowMaximizeAtomic } from "@/lib/ipc/system";
 import {
@@ -79,6 +79,7 @@ import {
 import { beginLargeViewReturnToWindow } from "@/lib/workspace/window/largeViewReturnHandoff";
 import { LargeViewSurfaceRetirementDrain } from "@/lib/workspace/window/largeViewReturnTransaction";
 import {
+  secondaryTitleInset,
   shellChromeClass,
   shellEdgeOverlayClass,
   useWindowShellShape,
@@ -111,7 +112,6 @@ export function AgentSessionWindowRoot({
   /** Development-only durable-store-independent agent used by native QA. */
   agentOverride?: Agent;
 }) {
-  useNativeWindowTheme();
   const fullscreen = useWindowShellShape();
   useNativeShellGlass(fullscreen, useResolvedDark());
   useNativeTrafficLightDrop(fullscreen);
@@ -375,7 +375,8 @@ export function AgentSessionWindowRoot({
     >
       <header
         data-tauri-drag-region
-        className="z-10 flex h-[var(--app-chrome-bar-height)] shrink-0 items-center border-b border-border/60 bg-sidebar pr-3 pl-[82px] text-sidebar-foreground select-none"
+        className="z-10 flex h-[var(--app-chrome-bar-height)] shrink-0 items-center border-b border-border/60 bg-sidebar pr-3 text-sidebar-foreground select-none"
+        style={{ paddingLeft: secondaryTitleInset() }}
         onMouseDown={onHeaderMouseDown}
       >
         <AgentSessionWindowHeading agentId={agent?.id} title={title} />
@@ -462,6 +463,7 @@ function AgentSessionWindowTerminal({
   "windowFocusProbe" | "onGeometryObserved" | "onStructuredSurfaceRetirement"
 >) {
   const runtime = useAgentSessionWindowToolbarRuntime(agent, source);
+  const rehost = useAgentSessionWindowRehost(agent.id, source);
   const { ended, recovery, signInRequired } = useAgentSessionWindowRecovery(
     agent,
     source,
@@ -492,6 +494,7 @@ function AgentSessionWindowTerminal({
           <NativeAgentResponseView
             agent={agent}
             disabled={runtime.transitioning || runtime.conversationViewDisabled}
+            rehost={rehost}
             launchSelection={runtime.launchSelection}
             setView={runtime.view.setView}
           >

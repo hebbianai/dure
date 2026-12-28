@@ -20,6 +20,7 @@ fn turn_ended_with_background_work() -> AgentStateReport {
         scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
+        compaction: None,
         turn_failure: None,
     }
 }
@@ -115,7 +116,11 @@ fn an_older_host_receives_background_work_as_the_working_report() {
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "stty -echo; sleep 30".into()],
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "stty -echo; sleep 120".into(),
+        ],
         24,
         80,
     )

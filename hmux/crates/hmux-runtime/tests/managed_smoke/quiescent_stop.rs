@@ -15,7 +15,11 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "stty -echo; sleep 30".into()],
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "stty -echo; sleep 120".into(),
+                ],
                 24,
                 80,
             )
@@ -50,6 +54,7 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
     assert!(matches!(
         reporter
@@ -247,7 +252,11 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "stty -echo; sleep 30".into()],
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "stty -echo; sleep 120".into(),
+                ],
                 24,
                 80,
             )
@@ -287,6 +296,7 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
             )
             .unwrap();

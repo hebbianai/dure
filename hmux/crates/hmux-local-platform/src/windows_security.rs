@@ -6,7 +6,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
     CopySid, GetLengthSid, GetTokenInformation, IsValidSid, PSECURITY_DESCRIPTOR, PSID,
@@ -107,19 +108,32 @@ pub(crate) struct PrivateSecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 impl PrivateSecurityDescriptor {
     pub(crate) fn new() -> Result<Self, WindowsSecurityError> {
-        Self::with_inheritance("")
+        Self::from_sddl(&Self::owner_and_system("")?)
     }
 
     /// For a folder: the same two entries, also inherited (`OICI`) by what
     /// is made inside it without a descriptor of its own, so a file another
     /// writer creates there is the owner's and SYSTEM's alone too.
     pub(crate) fn for_directories() -> Result<Self, WindowsSecurityError> {
-        Self::with_inheritance("OICI")
+        Self::from_sddl(&Self::owner_and_system("OICI")?)
     }
 
-    fn with_inheritance(flags: &str) -> Result<Self, WindowsSecurityError> {
+    /// For a pipe: a label keeps out this account's own programs that run
+    /// with low integrity, as sandboxed ones do. It is medium also when an
+    /// administrator's program makes the pipe.
+    pub(crate) fn for_pipes() -> Result<Self, WindowsSecurityError> {
+        let access = Self::owner_and_system("")?;
+        Self::from_sddl(&format!("{access}S:(ML;;NWNR;;;ME)"))
+    }
+
+    fn owner_and_system(flags: &str) -> Result<String, WindowsSecurityError> {
         let sid = current_process_sid()?.to_string()?;
-        let sddl = format!("O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)");
+        Ok(format!(
+            "O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)"
+        ))
+    }
+
+    fn from_sddl(sddl: &str) -> Result<Self, WindowsSecurityError> {
         let mut encoded = sddl.encode_utf16().collect::<Vec<_>>();
         encoded.push(0);
         let mut descriptor = null_mut();
@@ -141,6 +155,10 @@ impl PrivateSecurityDescriptor {
         Ok(Self(descriptor))
     }
 
+    pub(crate) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+
     pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>())
@@ -158,6 +176,24 @@ impl Drop for PrivateSecurityDescriptor {
             LocalFree(self.0);
         }
     }
+}
+
+/// The account that `text`, as in `S-1-5-18`, names.
+pub(crate) fn sid_from_text(text: &str) -> Result<OwnedSid, WindowsSecurityError> {
+    let mut encoded = text.encode_utf16().collect::<Vec<_>>();
+    encoded.push(0);
+    let mut sid = null_mut();
+    // SAFETY: `encoded` is NUL-terminated and `sid` is writable.
+    if unsafe { ConvertStringSidToSidW(encoded.as_ptr(), &raw mut sid) } == 0 {
+        return Err(os_error("ConvertStringSidToSidW"));
+    }
+    let copied = copy_sid(sid, "ConvertStringSidToSidW");
+    // SAFETY: the conversion allocated `sid` with LocalAlloc, and it is not
+    // used after this.
+    unsafe {
+        LocalFree(sid);
+    }
+    copied
 }
 
 impl OwnedSid {

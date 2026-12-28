@@ -19,6 +19,7 @@ import type {
 	PaneInfoModel,
 	PaneInfoSectionKey,
 } from "@/lib/workspace/pane/paneInfo";
+import { paneHealthReasonWords } from "@/lib/workspace/pane/paneHealthReason";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 
@@ -57,6 +58,7 @@ const FIELD_LABELS: Record<PaneInfoFieldKey, () => string> = {
 	paneHealth: () => t("workspace.paneInfo.field.paneConnection"),
 	diagnostic: () => t("workspace.paneInfo.field.diagnostic"),
 	healthReason: () => t("workspace.paneInfo.field.healthReason"),
+	healthDetails: () => t("common.details"),
 	runtimeHost: () => t("Runtime host"),
 	hostBuild: () => t("workspace.paneInfo.field.hostBuild"),
 	outputSequence: () => t("Output seq"),
@@ -82,6 +84,7 @@ const TECHNICAL_FIELDS = new Set<PaneInfoFieldKey>([
 	"sessionId",
 	"workspaceId",
 	"conversationId",
+	"healthDetails",
 	"runtimeHost",
 	"hostBuild",
 	"outputSequence",
@@ -110,7 +113,6 @@ function formatPaneInfoValue(field: PaneInfoField): string {
 				terminal: () => t("common.terminal"),
 				ssh: () => t("workspace.paneKind.ssh"),
 				git: () => "Git",
-				github: () => "GitHub",
 				browser: () => t("workspace.paneKind.browser"),
 				file: () => t("common.file"),
 				other: () => t("workspace.paneKind.other"),
@@ -163,7 +165,10 @@ function formatPaneInfoValue(field: PaneInfoField): string {
 				recovering: () => t("workspace.health.recovering"),
 				stale: () => t("workspace.health.notResponding"),
 				error: () => t("workspace.health.connectionError"),
+				ended: () => t("common.exited"),
 			});
+		case "health-reason":
+			return paneHealthReasonWords(field.value) ?? field.value;
 		case "timestamp": {
 			const timestamp = Number(field.value);
 			return Number.isFinite(timestamp)
@@ -286,7 +291,14 @@ export function PaneInfoDialog({
 											{tone && (
 												<StatusDot tone={tone} className="mt-[7px]" />
 											)}
-											<span className="min-w-0 flex-1 break-all">
+											<span
+												className={cn(
+													"min-w-0 flex-1",
+													field.valueKind === "health-reason"
+														? "[overflow-wrap:anywhere]"
+														: "break-all",
+												)}
+											>
 												{displayValue}
 											</span>
 											{/* IconButton at the field row's 20px so the value column keeps

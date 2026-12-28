@@ -434,3 +434,30 @@ VALUES ('at-rest-6a3e1d2c0b9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a392817061
 -- step 101 -> 102
 INSERT INTO agent_sent_inputs (interaction_session_id, client_message_id)
 VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_sent_inputs.client_message_id');
+
+-- step 105 -> 106
+UPDATE schedule_occurrences SET progress_json = '{"kind":"blocked","reason":"no_turn","turn":0}'
+WHERE idempotency_key = 'schedule_occurrences.idempotency_key.succeeded';
+UPDATE schedules SET auto_pause_json = '{"reason":"no_turn","atMs":1699999980000}', progress_since_revision = 1
+WHERE schedule_id = 'schedules.schedule_id';
+
+-- step 107 -> 108
+INSERT INTO agents_following_checks (agent_id) VALUES ('agents.agent_id');
+INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state, attempt, input_id)
+VALUES ('https://github.com/example/app/pull/12', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'agents.agent_id', 'told', 1, 'pr-checks-235a003d50260fb65ac10a6f371948ab');
+
+-- step 108 -> 109
+UPDATE agent_runtime_at_rest_changes SET goes_on_from = 'terminal-1:attention-1';
+
+-- step 109 -> 110
+UPDATE agent_runtime_closes SET stopped_by_json = '{"agent":{"agentId":"agents.agent_id"}}';
+
+-- step 110 -> 111
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)
+VALUES ('agent-1', 'chat-1', NULL, 'handover-1', 1, 100, '{"asked_at_ms":100,"progress_at_ms":100,"attempts":0,"waiting":false,"agent":"agent-1","revision":1,"conversation":"old-1","chat":"chat-1","terminal":null,"key":"handover-1","compact":false,"earlier":[],"step":"Waiting"}');
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)
+VALUES ('agent-2', NULL, 'terminal-2', 'handover-2', 1, 100, '{"asked_at_ms":100,"progress_at_ms":150,"attempts":0,"waiting":false,"agent":"agent-2","revision":2,"conversation":"old-2","chat":null,"terminal":"terminal-2","key":"handover-2","compact":false,"earlier":[],"step":{"Ready":"Message"}}');
+
+-- step 111 -> 112
+INSERT INTO child_result_terminal_deliveries (outcome_id, message_id)
+VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-results.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');

@@ -5,7 +5,9 @@ import { t } from "./i18n";
 import type { FailedStart } from "./workList";
 
 export function startWords(start: FailedStart): string {
+	if (start.stage === "folder_not_trusted") return t("agents.startFailure.folderNotTrusted");
 	const state = t("agents.startFailure.general");
+	if (start.stage === "other") return state;
 	if (start.stage === "interrupted") return `${state} ${t("work.failedStart.cutOff")}`;
 	const reason = startStepSentence({
 		stage: start.stage,
@@ -55,19 +57,23 @@ export function renderFailedStart(
 	dismiss: () => void,
 	ask: (target: RemovableAgent) => void,
 ): HTMLElement {
-	const { name, agentId, hubId, startFailedAtMs } = start;
+	const { name, agentId, hubId, startFailedAtMs, hideOnRemove } = start;
 	const { host, panel } = sheetShell(name, dismiss, "sheet--tray failed-start");
 	host.setAttribute("role", "dialog");
 	host.setAttribute("aria-modal", "true");
 	host.setAttribute("aria-label", name);
 	const said = element("div", "failed-start__said");
-	said.append(element("div", "work-row__facts", startPlace(start)), element("p", "failed-start__reason", startWords(start)));
+	const reason = element("p", "failed-start__reason", startWords(start));
+	if (start.stage === "folder_not_trusted") reason.classList.add("failed-start__reason--muted");
+	said.append(element("div", "work-row__facts", startPlace(start)), reason);
 	panel.append(said);
 	const remove = element("button", "pair-button pair-button--outline pair-button--block", t("agentRemove.action"));
 	remove.type = "button";
 	remove.dataset.remove = "";
 	remove.disabled = !start.reachable;
-	remove.addEventListener("click", () => ask({ title: name, agentId, hubId, startFailedAtMs }));
+	remove.addEventListener("click", () => ask({
+		title: name, agentId, hubId, startFailedAtMs, ...(hideOnRemove ? { hideOnRemove } : {}),
+	}));
 	const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
 	close.type = "button";
 	close.addEventListener("click", dismiss);

@@ -42,6 +42,7 @@ fn list_and_inspect_preserve_the_same_host_progress() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
     let reporter = ManagedAgentStateReporter::new(
         env!("CARGO_BIN_EXE_hmux-runtime"),
@@ -221,6 +222,7 @@ fn list_and_inspect_report_how_long_a_quiet_agent_has_been_idle() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compaction: None,
                 },
             )
             .unwrap(),
@@ -350,7 +352,7 @@ fn list_and_inspect_report_the_load_of_the_provider_process_tree() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                format!("{busy} & {busy} & sleep 30"),
+                format!("{busy} & {busy} & sleep 120"),
             ],
         ))
         .unwrap();

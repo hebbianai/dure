@@ -104,6 +104,14 @@ function observe(reports, { args = ["session-1", "--workspace", "workspace-1"], 
   };
 }
 
+test("a manual compaction between turns cannot satisfy dure wait", async () => {
+  const { result } = observe([
+    snapshot({ runtime: { activity: "waiting", compacting_since_unix_ms: 900 } }),
+    snapshot({ revision: "2", runtime: { activity: "waiting" } }),
+  ]);
+  expect(await result).toMatchObject({ state: "unknown", exitCode: 124, error: { code: "wait_timeout" } });
+});
+
 test("unchanged output and waiting activity cannot replace a completion event", async () => {
   const { result, querySession } = observe([snapshot({ runtime: { activity: "waiting" } })]);
   expect(await result).toMatchObject({ state: "unknown", exitCode: 124, error: { code: "wait_timeout" } });
@@ -529,4 +537,236 @@ test.each([
   });
   const requests = fs.readFileSync(remote.requestLog, "utf8").trim().split("\n").map(JSON.parse);
   expect(requests.map((request) => request.operation).sort()).toEqual(["agent_spawn.list", "agent_spawn.status", ...reads]);
+});
+
+test.each([
+  [{ state: "let_go", reason: "person_prompt" }, "failed", 1],
+  [{ state: "written" }, "completed", 0],
+  [null, "unknown", 2],
+])("a wait for a held send ends on its own terminal's answer %j", async (answer, state, exitCode) => {
+  const held = snapshot({ runtime: { fresh_prompt: { state: "held" } } });
+  const last = answer ? snapshot({ runtime: { fresh_prompt: answer } }) : { error: { code: "hmux_session_not_found" } };
+  const { result, querySession } = observe([held, last], {
+    args: ["session-1", "--workspace", "workspace-1", "--first-prompt", "terminal-1"],
+  });
+  const report = await result;
+  expect(report).toMatchObject({ state, exitCode, firstPrompt: answer ?? { state: "unknown" } });
+  expect(querySession).toHaveBeenCalledTimes(2);
+  if (exitCode === 1) {
+    expect(report.error.message).toContain("something was typed");
+    expect(report.error.message).toContain("dure send session-1 --workspace workspace-1 --file");
+  }
+  if (exitCode === 2) expect(report.error.message).toContain("may not have received");
+});
+
+test("a second start cannot answer the first prompt wait", async () => {
+  const { result } = observe([snapshot({ runtime: { fresh_prompt: { state: "written" } } })], {
+    args: ["session-1", "--workspace", "workspace-1", "--first-prompt", "old"],
+  });
+  expect(await result).toMatchObject({ state: "unknown", firstPrompt: { state: "unknown" } });
+});
+
+test.each([
+  [{ state: "let_go", reason: "agent_exited" }, "failed", 1],
+  [{ state: "written" }, "completed", 0],
+  [{ state: "unknown" }, "unknown", 2],
+])("a held Run's wait ends with the first prompt %j without changing its receipt", async (answer, state, exitCode) => {
+  const original = { operationId: "op-1", state: "prompt_delivery_uncertain", lastSequence: 1,
+    plan: { agentId: "agent-1", request: { agentName: "worker" } } };
+  const queryRun = sequence([{ receipt: original, firstPrompt: { state: "held" } }, { receipt: original, firstPrompt: answer }]);
+  const { result } = observe([], { args: ["--operation-id", "op-1"], queryRun });
+  expect(await result).toMatchObject({ state, exitCode, firstPrompt: answer, observation: original });
+  expect(queryRun).toHaveBeenCalledTimes(2);
+});
+
+test("a delegated task with a lost first prompt ends without waiting for a result", async () => {
+  const firstPrompt = { state: "let_go", reason: "agent_exited" };
+  const queryTask = sequence([{ receipt: { status: "active", session: {sessionId: "worker", workspaceId: "project"},
+    promptDelivery: { state: "failed", errorCode: "agent_exited" } }, firstPrompt }]);
+  const { result } = observe([], { args: ["--task", "task.a", "--dispatch", "dispatch.a", "--generation", "7"], queryTask });
+  expect(await result).toMatchObject({ state: "failed", exitCode: 1, firstPrompt, error: { code: "wait_task_start_failed" } });
+  expect(queryTask).toHaveBeenCalledTimes(1);
+});
+
+test("a task wait ends on explicit unknown, not a missing answer", async () => {
+  const receipt = { status: "active", session: { sessionId: "worker", workspaceId: "project" } };
+  const queryTask = sequence([{ receipt, firstPrompt: { state: "held" } }, { receipt }, { receipt, firstPrompt: { state: "unknown" } }]);
+  const { result } = observe([], { args: ["--task", "task.a", "--dispatch", "dispatch.a", "--generation", "7"], queryTask });
+  expect(await result).toMatchObject({ state: "unknown", exitCode: 2, firstPrompt: { state: "unknown" } });
+  expect(queryTask).toHaveBeenCalledTimes(3);
+});
+
+test("an exact Host can settle a wait after the backend lost the held answer", async () => {
+  const { result } = observe([{
+    ...snapshot({ runtime: { fresh_prompt: { state: "written" } } }), firstPrompt: { state: "unknown" },
+  }], { args: ["session-1", "--workspace", "workspace-1", "--first-prompt", "terminal-1"] });
+  expect(await result).toMatchObject({ state: "completed", exitCode: 0, firstPrompt: { state: "written" } });
+});
+
+const firstArgs = ["session-1", "--workspace", "workspace-1", "--first-prompt", "terminal-1"];
+const taskArgs = ["--task", "task.a", "--dispatch", "dispatch.a", "--generation", "7"];
+const slowRead = { error: { code: "backend_transport_timeout" } };
+
+test("a held send survives a slow read and a missing answer", async () => {
+  const state = (state) => snapshot({ runtime: { fresh_prompt: { state } } });
+  const { result } = observe([state("held"), slowRead, snapshot(), state("written")], { args: firstArgs });
+  expect(await result).toMatchObject({ exitCode: 0, firstPrompt: { state: "written" } });
+});
+
+test("a held wait that runs out of time never recommends a second send", async () => {
+  const { result } = observe([snapshot({ runtime: { fresh_prompt: { state: "held" } } }), slowRead], { args: firstArgs });
+  const report = await result;
+  expect(report).toMatchObject({ exitCode: 124, firstPrompt: { state: "held" } });
+  expect(JSON.stringify(report)).not.toContain("send it again");
+});
+
+test("a task completed after a second send wins over the earlier loss", async () => {
+  const active = { status: "active", session: { sessionId: "worker", workspaceId: "project" } };
+  const firstPrompt = { state: "let_go", reason: "person_prompt" };
+  const queryTask = sequence([{ receipt: active, firstPrompt: { state: "held" } }, slowRead, { receipt: active },
+    { receipt: { ...active, status: "completed" }, firstPrompt }]);
+  expect(await observe([], { args: taskArgs, queryTask }).result)
+    .toMatchObject({ exitCode: 0, state: "completed", firstPrompt });
+});
+
+test("a Run with a completed turn after a second send keeps the original prompt outcome", async () => {
+  const receipt = succeededNativeReceipt({ sessionId: "session-1" });
+  receipt.completed.pop();
+  Object.assign(receipt.completed[1].evidence.session, hostGeneration());
+  receipt.state = "prompt_delivery_uncertain";
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const queryRun = sequence([{ receipt, firstPrompt: { state: "held" } }, slowRead, { receipt }, { receipt, firstPrompt }]);
+  const { result } = observe([snapshot({ count: "1" })], { args: ["--operation-id", receipt.operationId], queryRun });
+  expect(await result).toMatchObject({ exitCode: 0, state: "completed", observation: receipt, firstPrompt });
+  expect(queryRun).toHaveBeenCalledTimes(4);
+});
+
+test("a first prompt wait does not treat a later turn as a delivery answer", async () => {
+  const { result } = observe([snapshot(), snapshot({ count: "1" }),
+    snapshot({ count: "1", runtime: { fresh_prompt: { state: "let_go", reason: "person_prompt" } } })],
+  { args: firstArgs });
+  expect(await result).toMatchObject({ exitCode: 1, firstPrompt: { state: "let_go" } });
+});
+
+test.each([slowRead, { error: { code: "hmux_session_query_failed" } }])("the Run wait retries %j reading the turn after a second send", async unread => {
+  const receipt = succeededNativeReceipt({ sessionId: "session-1" });
+  receipt.completed.pop();
+  Object.assign(receipt.completed[1].evidence.session, hostGeneration());
+  receipt.state = "prompt_delivery_uncertain";
+  const firstPrompt = { state: "let_go", reason: "person_prompt" };
+  const queryRun = sequence([{ receipt, firstPrompt }]);
+  const { result } = observe([unread, snapshot({ count: "1" })], { args: ["--operation-id", receipt.operationId], queryRun });
+  expect(await result).toMatchObject({ exitCode: 0, firstPrompt });
+});
+
+test("a stale Session reading cannot prove the Run finished after a second send", async () => {
+  const receipt = succeededNativeReceipt({ sessionId: "session-1" });
+  receipt.completed.pop();
+  Object.assign(receipt.completed[1].evidence.session, hostGeneration());
+  receipt.state = "prompt_delivery_uncertain";
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const queryRun = sequence([{ receipt, firstPrompt }]);
+  const stale = snapshot({ count: "1" });
+  stale.session.liveness.exactGeneration = false;
+  const { result } = observe([stale], { args: ["--operation-id", receipt.operationId], queryRun });
+  expect(await result).toMatchObject({ exitCode: 1, firstPrompt });
+});
+
+test.each(["task", "run"])("a %s wait sees the first turn through after a second send", async (subject) => {
+  const firstPrompt = { state: "let_go", reason: "person_prompt" };
+  const task = subject === "task";
+  const receipt = task ? { status: "active", session: { sessionId: "worker", workspaceId: "project" } }
+    : { operationId: "op", state: "prompt_delivery_uncertain", lastSequence: 1, plan: { agentId: "worker" } };
+  const args = task ? taskArgs : ["--operation-id", "op"];
+  const query = () => sequence([{ receipt, firstPrompt, settlement: { state: "working" } },
+    { receipt: task ? { ...receipt, status: "completed" } : receipt, firstPrompt, settlement: { state: "turn_completed" } }]);
+  const read = query();
+  const context = { queryRun: read, queryTask: read, pause: async () => {} };
+  const output = vi.fn();
+  expect(await runWaitCommand(args, { resolveContext: async () => context, output })).toBe(0);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(output.mock.calls[0][0]).toContain("may belong to");
+  expect(output.mock.calls[0][0]).not.toContain("send it again");
+  expect(await observe([], { args, queryRun: query(), queryTask: query() }).result)
+    .toMatchObject({ state: "completed", firstPrompt });
+});
+
+test.each([
+  [{ state: "written" }, 0],
+  [{ state: "let_go", reason: "write_failed" }, 1],
+])("a missing Session can still have the remembered first prompt answer %o", async (firstPrompt, exitCode) => {
+  const backend = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: ["agent_spawn.first_prompt.v1"] } } };
+  const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, firstPrompt,
+    session: { session_id: "session-1", workspace_id: "workspace-1", terminal_epoch: "terminal-1" } } }));
+  expect(await observe([], { args: firstArgs, querySession: collectSessionQuery, backend, requestBackend }).result)
+    .toMatchObject({ exitCode, firstPrompt });
+  expect(requestBackend).toHaveBeenCalledTimes(1);
+});
+
+test.each(["input_required", "approval_required", "exited"])("a run wait reports %s after the loss", async (state) => {
+  const receipt = { operationId: "op", plan: { agentId: "worker" }, state: "prompt_delivery_uncertain" };
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const queryRun = sequence([{ receipt, firstPrompt, settlement: { state: "working" } }, { receipt, firstPrompt, settlement: { state } }]);
+  const report = await observe([], { args: ["--operation-id", "op"], queryRun }).result;
+  expect(queryRun).toHaveBeenCalledTimes(2);
+  expect(report).toMatchObject({ firstPrompt, error: { code: state === "exited" ? "wait_response_exited" : "wait_response_attention_required" } });
+  expect(report.error.message).not.toContain("send it again");
+});
+
+test("a held Run at sign-in needs the person's action immediately", async () => {
+  const receipt = { operationId: "op", state: "prompt_delivery_uncertain", lastSequence: 1,
+    completed: [], recovery: { error_code: "agent_spawn_prompt_behind_login" }, plan: { agentId: "worker" } };
+  for (const state of ["input_required", "working", "unavailable", undefined]) {
+    const queryRun = sequence([{ receipt, firstPrompt: { state: "held" }, settlement: state && { state } }]);
+    const report = await observe([], { args: ["--operation-id", "op"], queryRun }).result;
+    expect(report).toMatchObject({ exitCode: 2, error: { code: "wait_operation_action_required" } });
+    expect(report.error.message).toMatch(/sign[ -]?in|signed in/i);
+    expect(queryRun).toHaveBeenCalledTimes(1);
+  }
+});
+
+test("a finished turn without workflow done leaves a delegated task incomplete", async () => {
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const queryTask = sequence(["unavailable", "working", "turn_completed"].map(state => ({
+    receipt: { status: "active" }, firstPrompt, settlement: { state },
+  })));
+  const report = await observe([], { args: taskArgs, queryTask }).result;
+  expect(queryTask).toHaveBeenCalledTimes(3);
+  expect(report).toMatchObject({ firstPrompt, exitCode: 2, error: { code: "wait_task_incomplete" } });
+  expect(report.error.message).not.toContain("send");
+});
+
+test("a resumed Run follows the new terminal without assigning it the original prompt", async () => {
+  const receipt = { operationId: "op", state: "prompt_delivery_uncertain", lastSequence: 1 };
+  const backend = { profile: { id: "local", expected: { capabilities: ["agent_spawn.first_prompt.v1"] } } };
+  const requestBackend = sequence(["unavailable", "working", "turn_completed"].map(state => ({
+    result: { schemaVersion: 1, receipt, firstPrompt: { state: "unknown", settlement: { state } } },
+  })));
+  const queryRun = async ({ requestBackend }) =>
+    (await requestBackend(backend.profile, { operation: "agent_spawn.status", requiredCapabilities: [] })).result;
+  const report = await observe([], { args: ["--operation-id", "op"], backend, queryRun, requestBackend }).result;
+  expect(report).toMatchObject({ state: "completed", firstPrompt: { state: "unknown" } });
+  expect(requestBackend).toHaveBeenCalledTimes(3);
+});
+
+test("one unread Host cannot settle a held send", async () => {
+  const { result } = observe([{ error: { code: "hmux_session_query_failed" } },
+    snapshot({ runtime: { fresh_prompt: { state: "written" } } })], { args: firstArgs });
+  expect(await result).toMatchObject({ exitCode: 0, firstPrompt: { state: "written" } });
+});
+
+test("a Host that already exited cannot keep a held send waiting", async () => {
+  const { result } = observe([{ error: { code: "hmux_session_exited" } }], { args: firstArgs });
+  expect(await result).toMatchObject({ exitCode: 2, firstPrompt: { state: "unknown" } });
+});
+
+test.each([
+  { error: { code: "backend_transport_remote_error", remoteCode: "hmux_session_not_found" } },
+  { error: { code: "backend_transport_remote_error", remoteCode: "hmux_session_exited" } },
+  snapshot({ session: { lifecycle: "exited", health: "exited", agentRuntimeState: null } }),
+])("a gone Host with no remembered answer settles a held prompt", async ended => {
+  const unread = { error: { code: "backend_transport_remote_error", remoteCode: "hmux_session_query_failed" } };
+  const { result, querySession } = observe([unread, ended], { args: firstArgs });
+  expect(await result).toMatchObject({ exitCode: 2, firstPrompt: { state: "unknown" } });
+  expect(querySession).toHaveBeenCalledTimes(2);
 });

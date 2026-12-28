@@ -20,13 +20,18 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
+import type { Agent } from "@/types";
 import { needsAnotherAccount } from "@/lib/agents/agentRuntimeRepair";
 import {
 	waitsForBackgroundWork,
 	waitsForBackgroundWorkOrAsked,
 } from "@/lib/agents/agentUpdate";
 import { backendSupportsStopBackgroundWork } from "@/lib/agents/agentUpdateAutomatic";
-import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import {
+	agentBackgroundProcesses,
+	agentUpdateBackend,
+} from "@/lib/agents/agentUpdateBackend";
 import {
 	type AgentUpdateRow,
 	askAgentsToFinish,
@@ -40,8 +45,10 @@ import {
 	updateAgentNow,
 } from "@/lib/agents/agentUpdateRun";
 import {
+	agentUpdateLeftProcesses,
 	agentUpdateRowText,
 	agentUpdateStatusText,
+	stopBackgroundConfirmText,
 } from "@/lib/agents/agentUpdateText";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
@@ -49,19 +56,21 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { closeSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import type { BackgroundProcessesV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 function AgentUpdateListRow({
 	row,
 	stoppedHere,
 	canStopBackground,
 }: {
-	row: AgentUpdateRow;
+	row: AgentUpdateRow & { restarting?: Agent };
 	/** The run stopped at this agent. */
 	stoppedHere: boolean;
 	/** The agent waits only for background work and its backend supports an
 	 * explicit restart over that background work. */
 	canStopBackground: boolean;
 }) {
+	const restart = useFinishAgentRestart(row.restarting);
 	const failed = row.state.kind === "start_failed";
 	// Dure can't restart it at all, or its sign-in file stops every start:
 	// Start again would do nothing.
@@ -73,17 +82,35 @@ function AgentUpdateListRow({
 	// on Update agents does, and carry them over.
 	const scheduled =
 		row.state.kind === "waiting" && row.state.reason === "scheduled_tasks";
-	const [confirmStopBackground, setConfirmStopBackground] = useState(false);
+	// "Restart anyway" first reads which processes it stops, and then asks with
+	// their names: the person agrees to that list and no other.
+	const [stopBackground, setStopBackground] = useState<
+		"reading" | { read: BackgroundProcessesV1 | null } | null
+	>(null);
+	const reading = useRef(0);
+	const askStopBackground = async () => {
+		const read = ++reading.current;
+		setStopBackground("reading");
+		const answer = await agentBackgroundProcesses(row.agentId);
+		if (reading.current === read) setStopBackground({ read: answer });
+	};
+	const dropStopBackground = () => {
+		reading.current += 1;
+		setStopBackground(null);
+	};
 	const server = useServerName(row.hostId);
 	const item = useRef<HTMLLIElement>(null);
 	useEffect(() => {
-		if (!canStopBackground) setConfirmStopBackground(false);
+		if (canStopBackground) return;
+		reading.current += 1;
+		setStopBackground(null);
 	}, [canStopBackground]);
 	// In a long list, the agent the run stopped at may be out of sight.
 	useEffect(() => {
 		if (stoppedHere) item.current?.scrollIntoView?.({ block: "nearest" });
 	}, [stoppedHere]);
-	const showingConfirm = canStopBackground && confirmStopBackground;
+	const toConfirm =
+		canStopBackground && stopBackground !== "reading" ? stopBackground : null;
 	return (
 		<li
 			ref={item}
@@ -95,7 +122,7 @@ function AgentUpdateListRow({
 			<div
 				className={cn(
 					"flex items-center gap-2",
-					(startable || scheduled || (canStopBackground && !showingConfirm)) &&
+					(restart?.action || startable || scheduled || (canStopBackground && !toConfirm)) &&
 						"pe-2",
 				)}
 			>
@@ -142,16 +169,30 @@ function AgentUpdateListRow({
 					<span
 						className={cn(
 							"mt-0.5 block text-xs break-words",
-							failed ? "text-destructive" : "text-muted-foreground",
+							failed
+								? "text-destructive"
+								: agentUpdateLeftProcesses(row.state)
+									? "text-status-warn"
+									: "text-muted-foreground",
 						)}
 					>
-						{agentUpdateRowText(row.state, {
+						{restart?.text ?? agentUpdateRowText(row.state, {
 							from: row.fromVersion,
 							to: row.toVersion,
 						})}
 					</span>
 				</button>
-				{startable ? (
+				{restart?.action ? (
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						disabled={restart.busy}
+						onClick={restart.finish}
+					>
+						{restart.action}
+					</Button>
+				) : startable ? (
 					<Button
 						type="button"
 						size="sm"
@@ -173,22 +214,28 @@ function AgentUpdateListRow({
 						{t("agents.update.updateNow")}
 					</Button>
 				) : null}
-				{canStopBackground && !showingConfirm ? (
+				{canStopBackground && !toConfirm ? (
 					<Button
 						type="button"
 						size="sm"
 						variant="outline"
 						className="shrink-0"
-						onClick={() => setConfirmStopBackground(true)}
+						disabled={stopBackground === "reading"}
+						onClick={() => void askStopBackground()}
 					>
 						{t("agents.update.restartAnyway")}
 					</Button>
 				) : null}
 			</div>
-			{showingConfirm ? (
+			{canStopBackground && stopBackground === "reading" ? (
+				<p role="status" className="px-2 pb-2 text-xs text-muted-foreground">
+					{t("agents.update.stopProcessesReading")}
+				</p>
+			) : null}
+			{toConfirm ? (
 				<div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
-					<span className="text-xs text-destructive">
-						{t("agents.update.stopBackgroundConfirm")}
+					<span className="min-w-0 text-xs break-words text-status-warn">
+						{stopBackgroundConfirmText(toConfirm.read)}
 					</span>
 					<div className="flex items-center gap-1.5">
 						<Button
@@ -196,8 +243,12 @@ function AgentUpdateListRow({
 							size="xs"
 							variant="destructive"
 							onClick={() => {
-								setConfirmStopBackground(false);
-								restartAgentOverBackgroundWork(row, agentUpdateBackend);
+								dropStopBackground();
+								restartAgentOverBackgroundWork(
+									row,
+									agentUpdateBackend,
+									toConfirm.read?.backgroundProcesses ?? [],
+								);
 							}}
 						>
 							{t("agents.update.stopAndUpdate")}
@@ -206,7 +257,7 @@ function AgentUpdateListRow({
 							type="button"
 							size="xs"
 							variant="ghost"
-							onClick={() => setConfirmStopBackground(false)}
+							onClick={dropStopBackground}
 						>
 							{t("common.cancel")}
 						</Button>
@@ -247,15 +298,17 @@ function AgentUpdateAutomaticLine() {
  * Closing it leaves the run going. */
 export function AgentUpdateDialog() {
 	const run = useAgentUpdateRun();
-	const older = useOlderAgents();
+	const older = useOlderAgents(true);
 	const unchecked = useUncheckedServers();
 	const rows = useAgentUpdateRows(run, older);
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	if (!run.dialogOpen) return null;
 	const running = isAgentUpdateRunning(run);
 	// Agents the run doesn't have, as beside one a pane handed over.
+	const held = rows.filter((row) => row.restarting);
+	const restarting = new Set(held.map((row) => row.agentId));
 	const outside = older.filter(
-		(candidate) => !agentUpdateRowInHand(candidate.agentId, run),
+		(candidate) => !restarting.has(candidate.agentId) && !agentUpdateRowInHand(candidate.agentId, run),
 	);
 	const stopped =
 		rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
@@ -268,7 +321,7 @@ export function AgentUpdateDialog() {
 			: [];
 	// Waiting agents are updated when they rest, but not while the run stops.
 	const waits =
-		run.stoppedAt === null && rows.some((row) => row.state.kind === "waiting");
+		run.stoppedAt === null && rows.some((row) => !row.restarting && row.state.kind === "waiting");
 
 	return (
 		<Dialog open onOpenChange={(open) => !open && closeAgentUpdate()}>
@@ -276,7 +329,7 @@ export function AgentUpdateDialog() {
 				<DialogHeader>
 					<DialogTitle>{t("agents.update.title")}</DialogTitle>
 					<DialogDescription role="status">
-						{agentUpdateStatusText(run, running, older)}
+						{agentUpdateStatusText(run, running, older.length ? older : held)}
 					</DialogDescription>
 					{/* A server whose agents aren't listed: Settings › Backends
 					    says why. */}

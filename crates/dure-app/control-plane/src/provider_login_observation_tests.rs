@@ -1,9 +1,8 @@
 use super::*;
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
-    CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
-    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
-    UsageSourceV1, UsageWindowV1,
+    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK, CODEX_USAGE_CHECK,
+    GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1, OtherUsageWindowV1, ResetUsageWindowV1,
+    ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1, UsageSourceV1, UsageWindowV1,
 };
 use serde_json::json;
 
@@ -31,6 +30,60 @@ fn window(used_percent: f64, resets_at_s: Option<i64>, captured_at_s: i64) -> Us
         used_percent,
         resets_at_ms: resets_at_s.map(|at| at * 1000),
         captured_at_ms: captured_at_s * 1000,
+    }
+}
+
+#[test]
+fn account_switch_windows_match_launch_limits() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../testdata/account-switch-limit.json")).unwrap();
+    for row in cases {
+        let home = tempfile::tempdir().unwrap();
+        let provider = row["provider"].as_str().unwrap();
+        let cache = if provider == "codex" {
+            CODEX_USAGE_CHECK
+        } else {
+            CLAUDE_USAGE_CHECK
+        };
+        let reset = NOW_S + 3600;
+        let weekly_reset = reset + row["weeklyDelaySeconds"].as_i64().unwrap_or_default();
+        let captured = NOW_S - row["ageSeconds"].as_i64().unwrap_or_default();
+        write(
+            &home.path().join(cache),
+            &json!({"schemaVersion": 1, "snapshots": [{
+                "credentialId": "work", "capturedAt": captured, "attemptedAt": captured,
+                "rateLimits": [{"limitId": "codex", "usedPercent": row["fiveHour"],
+                    "resetsAt": reset - 1, "usedPercentWeekly": row["weekly"],
+                    "weeklyResetsAt": weekly_reset, "credits": {"balance": row["balance"].to_string()}}],
+                "windows": [
+                    {"kind": "weekly", "usedPercent": row["weekly"], "resetsAt": weekly_reset},
+                    {"kind": "modelWeekly", "model": "Opus", "usedPercent": row["opus"], "resetsAt": reset}
+                ]
+            }]}),
+        );
+        let login = observe(
+            provider,
+            &ProviderLoginLocationV1 {
+                application_home: home.path(),
+                platform_home: home.path(),
+                profile_directory: None,
+                reference_ids: &["work".into()],
+            },
+            NOW_MS,
+        );
+        let limit = json!(login.launch_limit(row["model"].as_str(), NOW_MS));
+        assert_eq!(limit["window"], row["window"], "{row}");
+        assert_eq!(limit["scope"], row["scope"], "{row}");
+        if !limit.is_null() {
+            let at = if row["window"] == "5h" {
+                reset - 1
+            } else if row["scope"].is_null() {
+                weekly_reset
+            } else {
+                reset
+            };
+            assert_eq!(limit["resetsAtMs"], at * 1000, "{row}");
+        }
     }
 }
 
@@ -80,6 +133,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     assert_eq!(
         observe_at(Some(&profile)),
         ProviderLoginObservationV1 {
+            pay_by_use: false,
             usage: LoginUsageV1 {
                 captured_at_ms: Some((NOW_S - 60) * 1000),
                 source: Some(UsageSourceV1::StatusLine),
@@ -90,6 +144,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
             account: Some("account-work".into()),
             organization: None,
             signed_in: None,
+            signed_out: None,
         }
     );
     let work = observe_at(Some(&profile));
@@ -655,6 +710,8 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
             login.usage.weekly.map(|window| window.used_percent),
             Some(100.0)
         );
+        // Paid usage is no room for a start that Dure sends to the cloud.
+        assert!(!login.has_included_room(15.0), "{id}");
         // A model's own weekly window is not the account's limit.
         assert!(login.exhausted_for_model(Some("fable")), "{id}");
     }
@@ -676,6 +733,7 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         Some((Some(60.0), (NOW_S - 60) * 1000))
     );
     assert_eq!(room.limit_resets_at_ms(), Some(reset_ms));
+    assert!(room.has_included_room(15.0));
     // An active session's newer statusLine reading wins, and the check's
     // extra usage still covers its full window.
     let line = observe_as("acc-line");
@@ -740,6 +798,7 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     assert_eq!(
         observe_at(Some(&profile), &["acc-work", "acc-work-alias"]),
         ProviderLoginObservationV1 {
+            pay_by_use: false,
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
                 source: Some(UsageSourceV1::Check),
@@ -771,6 +830,7 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
                 kind: None,
             }),
             signed_in: None,
+            signed_out: None,
         }
     );
     let alias = observe_at(Some(&profile), &["acc-work", "acc-work-alias"]);
@@ -791,6 +851,24 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let out = application_home.join("accounts/codex-out");
     let signed_out = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_out.signed_in, Some(false));
+    // A missing file cannot confirm an older sign-out or expiration when
+    // the login may now be in the keyring.
+    let system = out.join("etc/codex");
+    fs::create_dir_all(&system).unwrap();
+    for store in ["keyring", "auto", "other"] {
+        fs::write(
+            system.join("config.toml"),
+            format!("cli_auth_credentials_store = '{store}'"),
+        )
+        .unwrap();
+        for id in ["acc-out", "acc-expired"] {
+            let unknown = observe_at(Some(&out), &[id]);
+            assert_eq!(unknown.signed_in, None, "{store} {id}");
+            assert_eq!(unknown.usage.last_check, None);
+            assert_eq!(unknown.usage.weekly, signed_out.usage.weekly);
+        }
+    }
+    fs::remove_file(system.join("config.toml")).unwrap();
     // The check found no credential, so one stored now is a sign-in since,
     // however old a copy it is.
     write(&out.join("auth.json"), &json!({"tokens": {}}));
@@ -910,8 +988,11 @@ fn a_window_read_before_it_started_is_unknown_one_length_after_the_reading() {
 fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let captured = NOW_S - 60;
     let login = RegisteredLoginObservationV1 {
+        first_setup_open: None,
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
+        signed_out: None,
+        login_expires_at_ms: None,
         confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
@@ -945,6 +1026,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 checked_at_ms: NOW_MS,
                 error: Some("claude_usage_rate_limited".into()),
             }),
+            signed_out: None,
             last_renewal: Some(LoginRenewalV1 {
                 requested_at_ms: (NOW_S - 30) * 1000,
                 outcome: "stillExpired".into(),
@@ -977,20 +1059,97 @@ fn claude_auth_status_treats_a_logged_out_or_expired_login_as_signed_out() {
     let status = |value: Value| claude_auth_status(&serde_json::to_vec(&value).unwrap(), NOW_MS);
     assert_eq!(status(json!({"loggedIn": false})), Some(false));
     assert_eq!(
+        claude_auth_status_detail(br#"{"loggedIn":false}"#, NOW_MS),
+        Some(ClaudeAuthStatus::NotSignedIn)
+    );
+    assert_eq!(
         status(json!({"loggedIn": true, "loginExpiresAt": at(NOW_S - 1)})),
         Some(false)
+    );
+    assert_eq!(
+        claude_auth_status_detail(
+            &serde_json::to_vec(&json!({"loggedIn": true, "loginExpiresAt": at(NOW_S - 1)}))
+                .unwrap(),
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::Expired {
+            expired_at_ms: (NOW_S - 1) * 1000,
+        })
     );
     assert_eq!(
         status(json!({"loggedIn": true, "loginExpiresAt": at(NOW_S + 3600)})),
         Some(true)
     );
+    assert_eq!(
+        claude_auth_status_detail(
+            &serde_json::to_vec(&json!({"loggedIn": true, "loginExpiresAt": at(NOW_S + 3600)}))
+                .unwrap(),
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: Some((NOW_S + 3600) * 1000),
+        })
+    );
+    assert_eq!(
+        claude_auth_status_detail(br#"{"loggedIn":true}"#, NOW_MS),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: None,
+        })
+    );
     assert_eq!(status(json!({"loggedIn": true})), Some(true));
+    assert_eq!(
+        claude_auth_status_detail(
+            br#"{"loggedIn":true,"loginExpiresAt":"not a date"}"#,
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: None,
+        })
+    );
     assert_eq!(
         status(json!({"loggedIn": true, "loginExpiresAt": "not a date"})),
         Some(true)
     );
     assert_eq!(status(json!({"authMethod": "none"})), None);
     assert_eq!(claude_auth_status(b"Not logged in", NOW_MS), None);
+}
+
+#[test]
+fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
+    let profile = dure_app::ProviderCredentialProfileV1 {
+        schema_version: 1,
+        provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+        reference_id: "acc-work".into(),
+        credential_generation: "credential-v2-work".into(),
+    };
+    let mut login = RegisteredLoginObservationV1 {
+        first_setup_open: None,
+        credential_generation: "credential-v2-work".into(),
+        signed_in: Some(true),
+        first_setup_open: None,
+        signed_out: None,
+        login_expires_at_ms: Some((NOW_S + 86_400) * 1000),
+        confirmed: true,
+        renewed_at_ms: Some((NOW_S - 60) * 1000),
+        usage: None,
+        organization: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&login).unwrap()["loginExpiresAtMs"],
+        json!((NOW_S + 86_400) * 1000)
+    );
+    login.apply_signed_out_report(&ProviderRecoverySignedOutV1 {
+        profile,
+        signed_out_at_ms: NOW_MS,
+    });
+    assert_eq!(login.signed_in, Some(false));
+    assert_eq!(login.login_expires_at_ms, None);
+    assert!(
+        serde_json::to_value(&login)
+            .unwrap()
+            .get("loginExpiresAtMs")
+            .is_none()
+    );
 }
 
 /// Recovery matches a used-up model by the name its provider gives,
@@ -1067,6 +1226,34 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
     limit.identity = None;
     let room = mixed.move_window(&limit, &[Some("fable".into())]).unwrap();
     assert_eq!((room.used_percent, room.captured_at_ms), (99., older));
+    // Only agents whose models have no weekly limit of their own can spare
+    // the used-up ones; an agent without a selected model may run any.
+    for (models, spares_other_model) in [
+        (vec![Some("haiku")], true),
+        (vec![Some("fable")], false),
+        (vec![Some("haiku"), Some("fable")], false),
+        (vec![None], false),
+    ] {
+        assert_eq!(
+            mixed.week(&models, NOW_MS),
+            Some(dure_app::ProviderAccountWeekV1 {
+                ends_at_ms: (NOW_S + 6000) * 1000,
+                spares_other_model,
+            })
+        );
+    }
+    assert_eq!(login.week(&[Some("haiku")], NOW_MS), None);
+    let mut ended = login.clone();
+    ended.usage.reset_windows = vec![ResetUsageWindowV1 {
+        kind: ResetWindowKindV1::Weekly,
+        name: None,
+        reset_at_ms: NOW_MS - 1000,
+        captured_at_ms: NOW_MS - 60_000,
+    }];
+    assert_eq!(
+        ended.week(&[None], NOW_MS).unwrap().ends_at_ms,
+        NOW_MS + dure_app::ProviderAccountWeekV1::LENGTH_MS
+    );
     limit.identity = Some(("model", "Unknown".into()));
     assert!(login.move_window(&limit, &[Some("fable".into())]).is_none());
     assert_eq!(login.launch_window(None), None);
@@ -1343,6 +1530,7 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
     assert_eq!(
         observe_at(Some(&profile), &["acc-work"]),
         ProviderLoginObservationV1 {
+            pay_by_use: false,
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
                 source: Some(UsageSourceV1::Check),

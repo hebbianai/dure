@@ -4,8 +4,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, AgentNamedByV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
+    AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, AgentTurnEffectStateV1,
+    ProviderAccountNameV1,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
@@ -14,6 +16,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
+use crate::start_attendance::Attendance;
 use crate::team::Decided;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 
@@ -22,6 +25,10 @@ pub(crate) const SUGGEST_NAME: &str = "agent_spawn.suggest_name";
 pub(crate) const CAPABILITY: &str = "agent_spawn.start.v1";
 
 mod attachments;
+mod cloud_choice;
+pub(crate) use cloud_choice::{CLOUD_CHOICE, cloud_choice};
+mod destination;
+pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
 mod environments;
 pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;
@@ -44,11 +51,23 @@ struct Start {
     name: Option<String>,
     #[serde(default)]
     prepare_only: bool,
+    /// The caller knows that nobody is at this start to answer its provider:
+    /// `dure run` in a script (`agent_spawn.unattended.v1`). Never recorded,
+    /// so a start that goes on once a person trusted its folder is theirs.
+    #[serde(default)]
+    unattended: bool,
     #[serde(flatten)]
     launch: Map<String, Value>,
 }
 
 pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
+    if body["providerId"] == "auto"
+        && !capabilities
+            .iter()
+            .any(|cap| cap == "agent_spawn.provider_choice.v1")
+    {
+        return false;
+    }
     if body.get("accountChoice").is_some()
         && !capabilities
             .iter()
@@ -232,6 +251,11 @@ pub(crate) async fn start(
     if incoming.schema_version != 1
         || !crate::valid_token(&incoming.idempotency_key)
         || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
+        || (body["providerId"] == "auto"
+            && (!matches!(source, Source::DesktopOrCli)
+                || !incoming.prepare_only
+                || incoming.launch.contains_key("executionProfile")
+                || incoming.launch.contains_key("accountChoice")))
     {
         return Err(invalid());
     }
@@ -338,21 +362,37 @@ pub(crate) async fn start(
         "includePresentationProject".into(),
         json!(project.projection().id != agent_id.as_str()),
     );
+    // The phone knows only this computer's accounts, not which one the app has
+    // selected. A person who picks none there leaves the choice to Dure, also
+    // on a phone too old to show why: no account it showed is left.
+    if matches!(source, Source::Phone) && !cloud && !preview.contains_key("executionProfile") {
+        preview.insert("accountChoice".into(), json!("automatic"));
+    }
     let preview = Value::Object(preview);
     if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
     }
-    let planned = crate::agent_spawn_preview::preview_agent_spawn_at(
+    let mut planned = match crate::agent_spawn_preview::preview_agent_spawn_at(
         state,
         authority,
         &preview,
         Some((project, &nonce, !resolved.owned)),
     )
     .await
-    .map_err(|code| crate::agent_spawn_preview_failure(state, &preview, code))?;
+    {
+        Ok(planned) => planned,
+        Err(error) if error.details.is_some() => return Err(error),
+        Err(error) => {
+            let code = error.message;
+            return Err(crate::agent_spawn_preview_failure(state, &preview, code).await);
+        }
+    };
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
     drop(names);
+    if matches!(source, Source::Phone) {
+        name_account(state, &receipt.plan.request, &mut planned).await;
+    }
     if incoming.prepare_only {
         let mut result = planned;
         result["place"] = place_projection(&receipt, project.root());
@@ -454,22 +494,68 @@ pub(crate) async fn start(
         apply,
         crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
+        if incoming.unattended {
+            Attendance::Nobody
+        } else {
+            Attendance::Recorded
+        },
     )
     .await?;
     let mut result = applied;
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = note_projection(note);
-    if let Some(project) = planned.get("presentationProject") {
-        result["presentationProject"] = project.clone();
+    for field in ["presentationProject", "accountNotice"] {
+        if let Some(value) = planned.get(field) {
+            result[field] = value.clone();
+        }
     }
     Ok(result)
+}
+
+/// The phone knows accounts only by the names its offer gave, so the notice of
+/// an account Dure chose carries that name. The start stands without one.
+async fn name_account(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewRequestV1,
+    planned: &mut Value,
+) {
+    let AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation,
+    } = &request.execution_profile
+    else {
+        return;
+    };
+    if planned["accountNotice"].is_null() {
+        return;
+    }
+    let names = state
+        .store
+        .provider_account_names(&request.provider_id)
+        .await
+        .unwrap_or_default();
+    let name = account_label(&names, reference_id, credential_generation.as_deref());
+    planned["accountNotice"]["name"] = json!(name);
+}
+
+/// What the phone calls an account: the name a person gave its login, or its ID.
+pub(crate) fn account_label<'a>(
+    names: &'a [ProviderAccountNameV1],
+    reference_id: &'a str,
+    credential_generation: Option<&str>,
+) -> &'a str {
+    names
+        .iter()
+        .find(|name| Some(name.credential_generation.as_str()) == credential_generation)
+        .map_or(reference_id, |name| name.name.as_str())
 }
 
 /// Only an agent on another computer sends a parent client, in any place.
 /// A local parent agent can also mean a person chose "Reports to". The phone
 /// has its own entry point and desktop sends only Folder or NoProject. Keep
 /// a local agent's `dure run` with NoProject on the person's side too, so
-/// an ambiguous start never loses the person's first message and reply.
+/// an ambiguous start never loses the person's first message and reply. Its
+/// key tells once the note is read again, in [`order_parent`].
 ///
 /// The plan doesn't store the original place, so use this request's on replay.
 /// For previously stored notes without that request, see [`order_parent`].
@@ -485,11 +571,12 @@ fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place:
         )
 }
 
-/// Before #4086 even orders had a personal note. Only the CLI generates
-/// run- plus twelve lowercase hex digits (cli/dure.mjs). Desktop New uses
-/// a UUID and phone New uses press-*. Both can set parentAgent, even with
-/// a bound session. Leave arbitrary retry keys alone. For new starts and
-/// replays with the original place, see [`started_by_agent`].
+/// Before #4086 even orders had a personal note. A person's New is known by
+/// its key: the desktop's is a UUID, the phone's press-*. Both can set
+/// parentAgent, even with a bound session. Any other key is `dure run`'s,
+/// generated or given with --idempotency-key. One given in New's form can't
+/// be told apart and stays the person's. For new starts and replays with
+/// the original place, see [`started_by_agent`].
 pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&AgentIdV1> {
     let request = &run.request;
     if !start_identity(
@@ -502,15 +589,21 @@ pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&Agent
     if let Some(parent) = &request.parent_client {
         return Some(&parent.agent_id);
     }
-    let suffix = request.idempotency_key.strip_prefix("run-")?;
-    if suffix.len() != 12
-        || !suffix
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if made_by_new(&request.idempotency_key) {
         return None;
     }
     Some(&request.parent_agent.as_ref()?.agent_id)
+}
+
+/// Whether New on the desktop (`crypto.randomUUID`) or on the phone
+/// (`actionId`) made this key.
+pub(crate) fn made_by_new(key: &str) -> bool {
+    let uuid = key.len() == 36
+        && key.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    uuid || key.starts_with("press-")
 }
 
 fn start_identity(agent: &AgentIdV1, backend: &str, key: &str) -> bool {
@@ -533,8 +626,8 @@ pub(crate) fn is_note_delivery(delivery: &DeliveryId) -> bool {
 }
 
 /// The journal owns this delivery only when both the start identity and
-/// the delivery match and the terminal actually launched.
-pub(crate) async fn terminal_note(
+/// the delivery match and a runtime actually launched.
+pub(crate) async fn start_note(
     state: &ServiceState,
     agent: &AgentIdV1,
     delivery: &DeliveryId,
@@ -550,9 +643,61 @@ pub(crate) async fn terminal_note(
             matches!(
                 stage.evidence,
                 dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
+                    | dure_app::AgentSpawnStageEvidenceV1::StructuredLaunch { .. }
             )
         }))
     .then_some(receipt)
+}
+
+/// The exact runtime must still be able to answer an open command.
+/// A durable binding alone can survive a failed restart.
+pub(crate) async fn delivery_effect(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+    message: &dure_app::AgentClientMessageIdV1,
+) -> Result<Option<dure_app::AgentTurnEffectReceiptV1>, dure_app::DomainStoreErrorV1> {
+    let mut effect = state
+        .store
+        .agent_delivery_effect(&binding.interaction_session_id, message)
+        .await?;
+    if let Some(effect) = &mut effect
+        && effect.state == AgentTurnEffectStateV1::Prepared
+        && (effect.intent.runtime != binding.runtime
+            || state.agent_conversation_runtimes.resolve(binding).is_err())
+    {
+        effect.state = AgentTurnEffectStateV1::Uncertain;
+    }
+    Ok(effect)
+}
+
+/// The spawn journal records the handoff once. Only the original
+/// prompt's effect can resolve an unconfirmed handoff afterwards.
+pub(crate) async fn structured_prompt(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Option<(
+    dure_app::AgentTurnIdV1,
+    dure_app::AgentClientMessageIdV1,
+    AgentTurnEffectStateV1,
+)> {
+    let (turn, id) = dure_app::structured_prompt_identity(&receipt.operation_id)?;
+    if receipt.completed.iter().any(|stage| {
+        matches!(&stage.evidence,
+            dure_app::AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
+                turn_id, client_message_id, ..
+            } if turn_id == &turn && client_message_id == &id)
+    }) {
+        return Some((turn, id, AgentTurnEffectStateV1::Accepted));
+    }
+    let binding = crate::agent_spawn_apply::structured_binding(receipt).ok()?;
+    let effect = delivery_effect(state, binding, &id).await.ok()??;
+    let status = if dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref()) {
+        AgentTurnEffectStateV1::Uncertain
+    } else {
+        effect.state
+    };
+    (effect.intent.turn_id == turn && effect.intent.client_message_id == id)
+        .then_some((turn, id, status))
 }
 
 pub(crate) async fn finish_note(

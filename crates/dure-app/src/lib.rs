@@ -145,9 +145,10 @@ pub use agent_spawn::{
     AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1,
     AgentSpawnStageReceiptV1, AgentSpawnStageV1, AgentSpawnStartupGateKindV1,
     AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorkspaceLeaseV1,
-    AgentSpawnWorktreePolicyV1, create_agent_spawn_plan_from_defaults_v1,
-    create_agent_spawn_plan_v1, fold_agent_spawn_journal_v1, structured_prompt_identity,
-    valid_agent_name, validate_agent_spawn_plan_intent_v1, worktree_directory_name,
+    AgentSpawnWorktreePolicyV1, RefusedCloudStartV1, create_agent_spawn_plan_from_defaults_v1,
+    create_agent_spawn_plan_v1, fold_agent_spawn_journal_v1, refused_cloud_start_v1,
+    structured_prompt_identity, valid_agent_name, validate_agent_spawn_plan_intent_v1,
+    worktree_directory_name,
 };
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;
@@ -384,12 +385,13 @@ pub use provider_launch_defaults::{
 pub use provider_quota_group::{quota_family_word, quota_group_for_model};
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{
-    CLAUDE_HOOK_TIMEOUT_SECONDS_V1, CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1,
-    CODEX_NOTIFY_SCRIPT_FILE_V1, CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,
-    PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
-    ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
-    ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_native_launcher_v1, codex_user_notify_wrapper_v1, is_app_channel_name_v1,
+    CLAUDE_HOOK_TIMEOUT_SECONDS_V1, CLAUDE_PRE_COMPACT_SEARCH_MS_V1,
+    CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1, CODEX_NOTIFY_SCRIPT_FILE_V1,
+    CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
+    PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1, ProviderRuntimeIntegrationContractErrorV1,
+    ProviderRuntimeIntegrationV1, ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1,
+    claude_native_hook_shim_v1, claude_program_hook_settings_v1, codex_native_launcher_v1,
+    codex_user_notify_wrapper_v1, is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{
@@ -402,9 +404,10 @@ pub use runtime_adapter_registry::{
 };
 pub use schedule::{
     SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAgentPromptV1,
-    ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleLaunchStateV1, ScheduleMutationErrorV1,
-    ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1,
-    ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
+    ScheduleAutoPauseV1, ScheduleBlockReasonV1, ScheduleDeleteRequestV1, ScheduleIdV1,
+    ScheduleLaunchStateV1, ScheduleMutationErrorV1, ScheduleOccurrenceRecordV2, ScheduleProgressV1,
+    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1, ScheduleRunTemplateV1,
+    ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 pub use session_checkout::{
     AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeRemovalV1,
@@ -412,7 +415,7 @@ pub use session_checkout::{
     SessionCheckoutOwnerV1, SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
-pub use work_message::work_message_preview;
+pub use work_message::{typed_work_message, work_message_preview};
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,

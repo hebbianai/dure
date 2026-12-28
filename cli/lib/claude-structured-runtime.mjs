@@ -4,8 +4,8 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
 } from "node:fs";
+import { ownerDirectory as isOwnerDirectory, ownerOnly, realPath, regularProgram, writableByOthers } from "./owner-file.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const DRIVER_DIRECTORY = join("provider-drivers", "claude");
@@ -13,6 +13,7 @@ const RELAY_COMMAND =
   process.platform === "win32"
     ? "dure-claude-process-relay.exe"
     : "dure-claude-process-relay";
+const NODE_COMMAND = process.platform === "win32" ? "node.exe" : "node";
 const VERSION = /^\d+\.\d+\.\d+$/u;
 
 /** What a bundle with each fault has wrong, as a person reads it, and what
@@ -67,7 +68,7 @@ function regularFile(pathname, { executable = false, reason, bundled = true }) {
   try {
     stat = lstatSync(pathname, { bigint: true });
     if (stat.isSymbolicLink()) invalid(reason);
-    path = realpathSync(pathname);
+    path = realPath(pathname);
   } catch (error) {
     if (error instanceof ClaudeStructuredRuntimeBundleError) throw error;
     invalid(reason, { cause: error });
@@ -76,12 +77,13 @@ function regularFile(pathname, { executable = false, reason, bundled = true }) {
     !stat.isFile() ||
     stat.size < 1n ||
     stat.size > 512n * 1024n * 1024n ||
-    (executable && (stat.mode & 0o111n) === 0n)
+    (executable && !regularProgram(stat)) ||
+    (process.platform === "win32" && !ownerOnly(stat))
   ) {
     invalid(reason);
   }
   // Last, so that the fault names a file whose write access is all that is wrong.
-  if ((stat.mode & 0o022n) !== 0n) {
+  if (writableByOthers(stat)) {
     invalid(reason, bundled ? { fault: "writable_by_others" } : {});
   }
   return path;
@@ -94,16 +96,10 @@ function ownerDirectory(pathname, reason) {
   } catch (error) {
     invalid(reason, { cause: error });
   }
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o077n) !== 0n ||
-    (typeof process.getuid === "function" &&
-      stat.uid !== BigInt(process.getuid()))
-  ) {
+  if (!isOwnerDirectory(stat)) {
     invalid(reason);
   }
-  return realpathSync(pathname);
+  return realPath(pathname);
 }
 
 function ensureRuntimeRoot(appRoot) {
@@ -120,7 +116,7 @@ function ensureRuntimeRoot(appRoot) {
     }
     ownerDirectory(directory, "runtime_root_unsafe");
   }
-  return realpathSync(runtimeRoot);
+  return realPath(runtimeRoot);
 }
 
 function pathExists(pathname) {
@@ -230,24 +226,39 @@ export function resolveBundledClaudeStructuredRuntimePayload({
   });
 }
 
+/** The Node that starts a bundle's runtime: the one that runs this CLI, or, for
+ * another release's bundle made for another version, the one that bundle carries.
+ * The CLI starts an older backend again where that is installed, and a release may
+ * bring a new Node. The driver itself checks its version once more as it starts. */
+function nodeOf(cliScriptPath) {
+  const running = { bundled: false, executable: process.execPath, version: process.versions.node };
+  const cliRoot = dirname(resolve(cliScriptPath));
+  const executable = join(cliRoot, NODE_COMMAND);
+  const manifest = join(cliRoot, DRIVER_DIRECTORY, "package.json");
+  if (!pathExists(executable) || !pathExists(manifest)) return running;
+  const version = readJson(manifest, "driver_manifest_invalid").engines?.node;
+  const same = version === running.version || realPath(executable) === realPath(process.execPath);
+  if (same || !VERSION.test(version ?? "")) return running;
+  return { bundled: true, executable, version };
+}
+
 export function resolveBundledClaudeStructuredRuntime({
   appRoot,
   cliScriptPath,
-  nodeExecutable = process.execPath,
-  nodeVersion = process.versions.node,
-  platform = process.platform,
+  nodeExecutable,
+  nodeVersion,
 }) {
-  if (platform !== "darwin" && platform !== "linux") return null;
+  const node = nodeOf(cliScriptPath);
   const payload = resolveBundledClaudeStructuredRuntimePayload({
     cliScriptPath,
-    nodeVersion,
+    nodeVersion: nodeVersion ?? node.version,
   });
   if (!payload) return null;
   return Object.freeze({
     ...payload,
-    // The Node that runs this CLI, which may be the person's own, not the bundle's.
-    nodeBin: regularFile(nodeExecutable, {
-      bundled: false,
+    // The Node that runs this CLI may be the person's own, not the bundle's.
+    nodeBin: regularFile(nodeExecutable ?? node.executable, {
+      bundled: node.bundled && !nodeExecutable,
       executable: true,
       reason: "node_invalid",
     }),

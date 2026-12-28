@@ -1,16 +1,86 @@
 // What the agent of a conversation is doing now (#2967), read where the app
 // holds it: the one place the line under its last message reads the store.
-import { agentIndexOf } from "@/components/agents/useAgentIndex";
+import { agentRecoveryText } from "@/components/agents/AgentRow";
+import { useAgentRecovery } from "@/components/agents/useAgentRowFacts";
+import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
+import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { restingText } from "@/lib/agents/restingWords";
+import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import { presentTurnFailure, type TurnFailureRecovery, turnFailureRowCopy } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
-import { type AgentNow, agentNow, workedFor } from "@/lib/work/agentNow";
+import { t } from "@/lib/i18n";
+import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, workedFor } from "@/lib/work/agentNow";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
+
+/** A Chat's line and its waiting messages read the same live session. */
+export function useChatCompaction(binding: { agentId: string; interactionSessionId: string }) {
+	const agent = useIndexedAgent(binding.agentId);
+	const sinceMs = useAgentCompactingSince(agent, binding.interactionSessionId);
+	const title = useAgentTitle(sinceMs === undefined ? undefined : agent);
+	return sinceMs === undefined ? undefined : {
+		sinceMs,
+		caption: t("team.notDelivered.compacting", { agent: title || t("common.agent") }),
+	};
+}
+
+/** The transcript and pane badge can show a compaction even between turns. */
+export function useAgentCompactingSince(agent: Agent | undefined, interactionSessionId?: string) {
+	return useStore((state) => {
+		if (!agent) return undefined;
+		const profile = agent.interactionProfile;
+		if (profile?.kind === "structured_protocol") {
+			if (interactionSessionId && profile.interactionSessionId !== interactionSessionId) return undefined;
+			return structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs;
+		}
+		const runtime = state.sessionAgentRuntimeState[agent.sessionId];
+		const observers = state.sessionAgentRuntimeObservers[agent.sessionId];
+		return hostCompactingSince(runtime, hasSessionAgentRuntimeObservation(runtime, observers));
+	});
+}
+
+/** Whether an ended session of one of this app's agents may only rest. This
+ * computer's backend ends the sessions of agents it puts to rest (#3928), and
+ * until it is up it can't say which those are (#4418). */
+function useExitUnsaid(id: string | undefined): boolean {
+	const unsaid = useAgentAttention((facts) => id !== undefined && facts.recoveryUnknown[id] === true);
+	return useAgentBackendStart(id) !== null && unsaid;
+}
+
+function useAgentBackendStart(id: string | undefined) {
+	return useBackendStart(
+		useStore((store) => {
+			const agent = id === undefined ? undefined : agentIndexOf(store.agents).get(id);
+			return agent && agentBackendProfileId(agent);
+		}),
+	);
+}
+
+/** The state a list marks one of this app's agents with: none while its
+ * backend, still to come up, hasn't said it (#4418). */
+export function useAgentMarkedState(id: string | undefined): AgentDisplayState | undefined {
+	const state = useAgentShownState(id);
+	const start = useAgentBackendStart(id);
+	const unsaid = useExitUnsaid(id);
+	const unread = unsaid || start === "starting" || start === "failed";
+	return unread && state === "unknown" ? undefined : state;
+}
+
+/** The state of one of this app's agents, as its row shows it. */
+export function useAgentShownState(id: string | undefined): AgentDisplayState | undefined {
+	const state = useAgentAttention((facts) => (id === undefined ? undefined : facts.displayStates[id]));
+	const unsaid = useExitUnsaid(id);
+	return unsaid && state === "exited" ? "unknown" : state;
+}
 
 /** What one of this app's agents is doing now, read as its own mark reads
  * it, with its runtime; `null` for an agent the app doesn't run. */
@@ -18,11 +88,11 @@ export function useAppAgentNow(
 	id: string | undefined,
 	askedAtMs: number | undefined,
 ): AgentNow | undefined | null {
-	const sessionId = useStore((state) =>
-		id === undefined ? undefined : agentIndexOf(state.agents).get(id)?.sessionId,
-	);
+	const agent = useStore((state) => id === undefined ? undefined : agentIndexOf(state.agents).get(id));
+	const sessionId = agent?.sessionId;
+	const chatSince = useAgentCompactingSince(agent?.interactionProfile ? agent : undefined);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
-	const resolved = useAgentAttention((state) => (id === undefined ? undefined : state.displayStates[id]));
+	const resolved = useAgentShownState(id);
 	const runtime = useStore((state) =>
 		sessionId === undefined ? undefined : state.sessionAgentRuntimeState[sessionId],
 	);
@@ -37,15 +107,56 @@ export function useAppAgentNow(
 					state.sessionAgentRuntimeObservers[sessionId],
 				),
 	);
-	const restingSinceMs = useAgentAttention((state) => (id === undefined ? undefined : state.restingSince[id]));
+	const error = useStore(
+		useShallow((state) => {
+			const agent = id === undefined ? undefined : agentIndexOf(state.agents).get(id);
+			return agent && reportedError(agent, state);
+		}),
+	);
+	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
+	// A Chat's backend reports no error while it repairs a passing fault
+	// (#4529), and lists the wait only while that failure is the latest.
+	const cutOff = error ?? (agent?.interactionProfile && recovery.fault ? {} : undefined);
+	const restsAfterFailure = useAgentAttention((facts) => (id === undefined ? undefined : facts.restingAfterFailure[id]));
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
 		observed,
+		chatCompactingSinceMs: chatSince,
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,
+		restsAfterFailure,
+		error: cutOff,
+		recovery,
 	});
+}
+
+/** Why an agent stopped, for its row and the line under its conversation
+ * alike (#4550), when, where the words name no time of their own, and what
+ * its person can do about it. `row`: the reason in a few words, where the
+ * sentence is long for a row. `atLimit`: its mark says that a limit stopped it. */
+export function stopWords(
+	{ sinceMs, limitResetsAtMs, promptWaits, reason, cause }: AgentStop,
+	nowMs = Date.now(),
+	atLimit = false,
+): { text: string; row?: string; atMs?: number; atLimit?: true; recoveries: readonly TurnFailureRecovery[] } {
+	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
+	const limit =
+		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
+			? agentRecoveryText({ limitResetsAtMs }, nowMs)
+			: undefined;
+	if (limit) return { text: limit, atLimit: true, recoveries: [] };
+	const failure = reason && presentTurnFailure(reason, cause);
+	// Going on at a limit only meets it again.
+	const limited = atLimit || failure?.atLimit;
+	return {
+		text: t(failure?.copy ?? (limited ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")),
+		...(reason && failure && { row: t(turnFailureRowCopy(reason, cause)) }),
+		...(limited && { atLimit: true }),
+		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
+		recoveries: limited ? [] : ["go_on"],
+	};
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it

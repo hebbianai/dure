@@ -81,6 +81,16 @@ beforeEach(() => {
 	inspectDirectoryMock.mockImplementation(async (path: string) => path);
 });
 
+it("finds a Windows project however its folder is spelled", () => {
+	const added: Project = { id: "app", name: "app", path: "C:/Work/App", kind: "local", isRepo: true };
+	for (const path of ["C:\\Work\\App", "\\\\?\\C:\\Work\\App", "c:\\work\\app\\"]) {
+		const { projects, project } = planProjectRegistration([added], { ...added, id: "again", path });
+		expect(projects).toEqual([added]);
+		expect(project).toBe(added);
+	}
+	expect(planProjectRegistration([added], { ...added, id: "other", path: "C:\\Work\\App2" }).projects).toHaveLength(2);
+});
+
 describe("projectNameForPath", () => {
 	it("마지막 경로 이름을 쓴다", () => {
 		expect(projectNameForPath("/a/b/HebbianIDE")).toBe("HebbianIDE");

@@ -2,6 +2,7 @@
 // invoke 래퍼는 architecture fitness 규칙에 따라 ipc 경계만 소유한다.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { LimitNotice } from "@/lib/ipc/dureAgentNotices";
 
 /** The Host an agent runs on through its own backend (`host_hub.rs`). */
 export interface AlertingHost {
@@ -59,6 +60,8 @@ export interface RelayedAgentNotice {
 	/** The server's id of the notice. */
 	readonly notice: string;
 	readonly limitCount?: number;
+	/** What a limit notice's text says, for the phones' own words. */
+	readonly limit?: LimitNotice;
 	/** The key the phone lists the sender under, when it is an agent. */
 	readonly key?: string;
 	readonly text: string;
@@ -270,8 +273,8 @@ export const notificationDispatch = (
 		...(target ? { target } : {}),
 	});
 
-/** What a withdrawal took back: bundled Dure on macOS and the app on Linux
- * can. */
+/** What a withdrawal took back: bundled Dure on macOS, and the app on Linux
+ * and Windows can. */
 export interface NotificationWithdrawReceipt {
 	supported: boolean;
 	withdrawn: number;

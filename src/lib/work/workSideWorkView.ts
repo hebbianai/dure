@@ -3,9 +3,13 @@
 // (conversation vs in-place terminal vs structured chat, which view-switch and
 // large-window controls apply, and where clicking an attention mark opens) out
 // of React components so every case has direct behavior tests.
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
+import { olderBackendOf } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import { nativeAgentRequests } from "@/lib/agents/chat/nativeAgentRequests";
 import {
 	nativeConversationRecord,
@@ -188,7 +192,7 @@ export function resolveWorkAttentionRoute({
 	if (!target) {
 		return { kind: "none" };
 	}
-	if (display === "error") {
+	if (isFailedDisplayState(display)) {
 		if (target.kind === "chat") return { kind: "show_work" };
 		return { kind: runtime?.lifecycle === "exited" ? "none" : "terminal" };
 	}
@@ -211,7 +215,11 @@ export function resolveWorkAttentionRoute({
 	}
 	// Approval or input on a native terminal agent: if Work's #3091/#3085 card
 	// can answer it directly, open the card at the top of the side panel.
-	const requests = nativeAgentRequests(runtime, undefined);
+	const requests = nativeAgentRequests(
+		runtime,
+		undefined,
+		olderBackendOf(agent),
+	);
 	if (requests.answersHere) {
 		return { kind: "work_card" };
 	}

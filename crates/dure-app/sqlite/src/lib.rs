@@ -41,7 +41,9 @@ mod agent_manager_choices;
 mod agent_mutes;
 mod agent_names;
 mod agent_person_inputs;
+pub use agent_person_inputs::DeliveredInput;
 mod agent_queue;
+pub use agent_queue::context::{ContextAction, ContextAside, ContextStep, UnconfirmedMessage};
 mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
@@ -71,8 +73,10 @@ mod client_link_delivery;
 mod client_outbox;
 mod client_views;
 mod conversation_account;
+pub use conversation_account::UsageBinding;
 mod error;
 mod held_agent_starts;
+mod open_steps;
 mod operations;
 mod orchestration;
 mod personal_nudges;
@@ -83,6 +87,7 @@ mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
+pub use provider_recovery_usage::Run as AccountRun;
 mod pull_request_events;
 mod records;
 mod remote_message_notices;
@@ -96,6 +101,7 @@ pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
+mod stored_projection;
 mod tool_call_input;
 mod work_claims;
 mod workflow;
@@ -106,10 +112,11 @@ mod write_receipts;
 
 pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
-pub use agent_runtime_close::RestingTurn;
+pub use agent_runtime_close::{RestingTurn, StopRequester};
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
 pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
+pub use open_steps::{OnOpenStep, OpenStep};
 pub use session_agents::sole_lead;
 pub use session_checkout::SessionCheckoutAdmission;
 pub use write_receipts::{KEPT_SOURCE_RECEIPTS, WriteReceiptTrim, WriteReceiptTrimStep};
@@ -120,8 +127,10 @@ pub use orchestration::{
     OrchestrationDispatchContextResolutionV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
-    SESSION_REBOUND_WAKE_REASON, message_progress::OrchestrationMessageProgressV1,
-    session_identity as orchestration_session_identity, wake_messages::WokenInteractionV1,
+    SESSION_REBOUND_WAKE_REASON, WORK_CHECK_AT_REST, WORK_REBOUND_WAKE_REASON,
+    message_progress::OrchestrationMessageProgressV1,
+    session_identity as orchestration_session_identity,
+    wake_messages::{WokenInteractionV1, owner_work_message},
     wake_retries::QueuedOrchestrationWakeV1,
 };
 
@@ -159,34 +168,35 @@ impl SqliteDomainStore {
     /// are enabled, so a database requiring a newer host fails closed before
     /// any domain schema or record is changed.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, DomainStoreErrorV1> {
-        let (pool, path, schema_info) = schema::open_database(path.as_ref()).await?;
-        let store = Self {
+        Self::open_observed(path, &|_| {}).await
+    }
+
+    /// [`Self::open`] that tells `on_step` each step as it begins.
+    pub async fn open_observed(
+        path: impl AsRef<Path>,
+        on_step: OnOpenStep<'_>,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        Self::open_boxed(path.as_ref().to_owned(), on_step).await
+    }
+
+    /// Boxed, so that this crate compiles the schema and its migrations once: a
+    /// program that awaits an `async fn` compiles its body again.
+    fn open_boxed(path: PathBuf, on_step: OnOpenStep<'_>) -> DomainStoreFuture<'_, Self> {
+        Box::pin(Self::open_at(path, on_step))
+    }
+
+    async fn open_at(path: PathBuf, on_step: OnOpenStep<'_>) -> Result<Self, DomainStoreErrorV1> {
+        let (pool, path, schema_info) = schema::open_database(&path, on_step).await?;
+        if let Err(error) = open_steps::rebuild(&pool, on_step).await {
+            pool.close().await;
+            return Err(error);
+        }
+        Ok(Self {
             pool,
             path,
             schema_info,
             busy_retry_delays: schema::BEGIN_IMMEDIATE_RETRY_DELAYS,
-        };
-        if let Err(error) = operations::rebuild_receipts(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = agent_spawn::rebuild_receipts(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = plugin_apply::rebuild_receipts(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = plugin_native_target_binding::rebuild_bindings(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = plugin_apply::rebuild_ownership(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        Ok(store)
+        })
     }
 
     /// When a row of a conversation's timeline was written, in Unix
@@ -656,7 +666,7 @@ impl AgentDispatchStopStore for SqliteDomainStore {
             dure_app::AgentRuntimeCloseRecordV1,
         ),
     > {
-        Box::pin(agent_dispatch_stop::authorize(&self.pool, request))
+        Box::pin(agent_dispatch_stop::authorize(&self.pool, request, None))
     }
 
     fn terminalize_agent_dispatch_stop<'a>(
@@ -857,14 +867,44 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
+    fn recover_agent_turn_effects<'a>(
+        &'a self,
+        binding: &'a dure_app::AgentInteractionBindingV1,
+        at_ms: i64,
+        queues_steers: bool,
+    ) -> DomainStoreFuture<'a, ()> {
+        Box::pin(agent_timeline::recover_turn_effects(
+            &self.pool,
+            binding,
+            at_ms,
+            queues_steers,
+        ))
+    }
+
+    fn complete_agent_background_steer<'a>(
+        &'a self,
+        completion: &'a dure_app::AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
+        Box::pin(agent_timeline::complete_turn_effect(
+            &self.pool, completion, None, true,
+        ))
+    }
+
     fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
         deferred: Option<dure_app::AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::complete_turn_effect(
-            &self.pool, completion, deferred,
+            &self.pool, completion, deferred, false,
         ))
+    }
+
+    fn agent_runs_in_cloud<'a>(
+        &'a self,
+        agent_id: &'a dure_app::AgentIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(SqliteDomainStore::agent_runs_in_cloud(self, agent_id))
     }
 
     fn record_agent_turn_stop_asked<'a>(

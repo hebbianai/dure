@@ -46,7 +46,7 @@ pub(crate) async fn trusted(
     let directory = cwd.to_path_buf();
     let home = profile
         .map(std::path::Path::to_path_buf)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
         .filter(|path| path.is_absolute())
         .ok_or_else(|| failure("cloud_claude_trust"))?;
     // Use the selected login's recorded decision without preparing its profile
@@ -96,7 +96,7 @@ fn failure(code: &str) -> CommandError {
 fn unconfirmed() -> CommandError {
     // Claude queues each send separately even when its receipt is lost.
     CommandError::new(
-        "agent_conversation_turn_unconfirmed",
+        AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
         "Claude did not confirm delivery. Check Claude before sending again.",
     )
 }
@@ -285,7 +285,7 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
             journal.start_session().await.map_err(|_| unavailable())?;
         }
         let mut monitor = Monitor::new(journal, context.cwd, Forge::on_path(), &binding);
-        monitor.restore().await.map_err(|_| unavailable())?;
+        monitor.restore(&binding).await.map_err(|_| unavailable())?;
         let commands = ClaudeCloud {
             profiles: self.credential_profiles.clone(),
             first_message,
@@ -294,8 +294,12 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         };
         self.host
             .runtime_registry
-            .register(binding.clone(), Arc::new(commands))
-            .map_err(|_| conflict())?;
+            .register_attached(&self.conversation_service, &binding, Arc::new(commands))
+            .await
+            .map_err(|error| match error {
+                crate::agent_conversation_api::AgentConversationApiErrorV1::Conflict => conflict(),
+                _ => unavailable(),
+            })?;
         Ok(binding)
     }
 
@@ -327,6 +331,14 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         ))
     }
 }
+
+/// Dure sees nothing of a hosted session but its push, and takes that for the
+/// end of the turn.
+const PUSH_ONCE: &str =
+    "When you push, do it once, after the work for every message you have by then is done.";
+
+/// Claude's hosted sessions take no Stop.
+pub(crate) const STOPS: bool = false;
 
 struct ClaudeCloud {
     profiles: Arc<ProviderCredentialProfileRegistry<SqliteDomainStore>>,
@@ -380,33 +392,51 @@ impl ClaudeCloud {
         &self,
         binding: &AgentInteractionBindingV1,
         intent: &AgentStartTurnIntentV1,
+        starting: bool,
     ) -> Result<Value, CommandError> {
         let mut monitor = self.monitor.lock().await;
         let _sending = monitor.gate.clone().lock_owned().await;
         let mut command = self.command(binding).await?;
         command.current_dir(&monitor.cwd);
-        cli::check(&self.program).await?;
+        cli::check(&self.program)
+            .await
+            .map_err(CommandError::never_sent)?;
+        let mut added = None;
         let (id, watch, delivery) = match binding.provider_conversation_ref.as_deref() {
             None if self.first_message == intent.client_message_id => {
+                let repository = github::verify(&monitor.cwd, &monitor.forge, &monitor.branch)
+                    .await
+                    .map_err(CommandError::never_sent)?;
+                let watch = Watch::start(repository.clone());
                 let repository =
-                    github::verify(&monitor.cwd, &monitor.forge, &monitor.branch).await?;
-                let watch = Watch::start(repository);
-                let prompt = format!(
-                    "If the task calls for pushing changes, use branch {} in {}. Only publish what the task requests.\n\n{}",
-                    monitor.branch, watch.repository, intent.input
-                );
-                let id = cli::launch(command, &prompt).await?;
+                    destination::repository::named(&monitor.cwd, &monitor.forge, repository).await;
+                // The person's lasting yes was given for Codex Cloud alone.
+                let asked =
+                    destination::push_request::push_request(&monitor.branch, &repository, false);
+                let prompt = format!("{} {PUSH_ONCE}\n\n{}", asked.text, intent.input);
+                let id = match cli::launch(command, &prompt).await {
+                    Err(error) if error.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE => {
+                        // Claude may have it all the same, with what Dure added.
+                        let _ = monitor.asked(intent, asked.added).await;
+                        return Err(error);
+                    }
+                    id => id?,
+                };
+                added = Some(asked.added);
                 (id, watch, "sent")
             }
             Some(id) if cli::valid_session(id) => {
                 let watch = monitor.before_followup().await?;
+                if starting {
+                    monitor.watching(intent, &watch).await?;
+                }
                 cli::send(command, id, &intent.input).await?;
                 (id.to_owned(), watch, "queued")
             }
             _ => return Err(failure("cloud_claude_session")),
         };
         monitor
-            .sent(intent, &id, watch, delivery)
+            .sent(intent, &id, watch, delivery, added)
             .await
             .map_err(|_| unconfirmed())?;
         Ok(
@@ -421,9 +451,12 @@ impl AgentProviderCommands for ClaudeCloud {
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(self.deliver(binding, intent))
+        Box::pin(self.deliver(binding, intent, true))
     }
     fn steers(&self) -> bool {
+        true
+    }
+    fn queues_steers(&self) -> bool {
         true
     }
     fn steer_turn<'a>(
@@ -431,7 +464,7 @@ impl AgentProviderCommands for ClaudeCloud {
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(self.deliver(binding, intent))
+        Box::pin(self.deliver(binding, intent, false))
     }
     fn answer_pending<'a>(
         &'a self,
@@ -447,7 +480,7 @@ impl AgentProviderCommands for ClaudeCloud {
         })
     }
     fn stops(&self) -> bool {
-        false
+        STOPS
     }
     fn interrupt_turn<'a>(
         &'a self,

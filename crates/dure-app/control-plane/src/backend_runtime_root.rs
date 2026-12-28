@@ -11,6 +11,11 @@ use super::{ControlPlaneError, assert_owner_directory};
 const BACKEND_ALIAS_DIGEST_HEX: usize = 16;
 const UNIX_SOCKET_PATH_LIMIT: usize = 100;
 
+/// The socket `name` of the runtime `directory` below an address root.
+pub(crate) fn endpoint_in(address_root: &Path, directory: &str, name: &str) -> PathBuf {
+    address_root.join(directory).join(name)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BackendRuntimeRoot {
     durable: PathBuf,
@@ -286,8 +291,8 @@ mod tests {
         assert_eq!(root.durable(), home.path().join("backend"));
         assert_ne!(durable_state, address_state);
         assert_eq!(
-            fs::canonicalize(&address_state).unwrap(),
-            fs::canonicalize(&durable_state).unwrap()
+            dunce::canonicalize(&address_state).unwrap(),
+            dunce::canonicalize(&durable_state).unwrap()
         );
         assert_eq!(
             resolve_socket_parent(address_state.parent().unwrap()).unwrap(),

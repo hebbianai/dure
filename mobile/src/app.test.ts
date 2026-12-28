@@ -5,6 +5,8 @@ import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalState
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
+import { en } from "./locales/en";
+import { ko } from "./locales/ko";
 import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
@@ -42,6 +44,7 @@ let refuseNextAgentRemove: string | undefined;
 let catalogLagsAgentSetting = false;
 let lateCatalog: (() => void) | undefined;
 let hubCatalogSessions: HubProbeSession[] | undefined;
+let resumeAnswer: (() => Promise<unknown>) | undefined;
 let hubNewOffered = false;
 let removedFailed = false;
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
@@ -420,6 +423,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         });
       case "attach_session":
       case "attach_hub_session": {
+        if (command === "attach_hub_session" && hubFailures.length) return Promise.reject(hubFailures.shift());
         const attachmentId = `test-attach-${++nextAttachment}`;
         const attached = {
           session_id:
@@ -614,6 +618,8 @@ vi.mock("@tauri-apps/api/core", () => ({
         );
         return Promise.resolve({ removed: true, detail: null, code: null });
       }
+      case "hub_resume_session":
+        return resumeAnswer?.();
       case "hub_switch_session_account": {
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
@@ -660,6 +666,8 @@ vi.mock("@tauri-apps/api/core", () => ({
           { index: 0, hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
           { index: 1, hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
         ]);
+      case "hub_mark_agent_read":
+        return Promise.resolve({ applied: true, readThrough: (args.input as { readThrough: number }).readThrough, code: null });
       case "hub_agent_chat_timeline":
         return Promise.resolve({
           outcome: "timeline",
@@ -752,6 +760,7 @@ const HUB_ID = "SHA256:krpKSjgWfSmiaJCRvXm2jSibE95Y4/hDhN2FJDsr3Wk";
 /**
  * 저장된 컴퓨터. 기본은 **비어 있다** — 컴퓨터를 보는 시험만 자기 것을 채운다.
  */
+let hubFailures: { code: string; message: string }[] = [];
 let hubRows: {
   id: string;
   box_label: string;
@@ -1072,6 +1081,7 @@ async function openAllSessions(): Promise<HTMLElement> {
 // 그 증상은 이 파일 어디에서도 컴퓨터를 언급하지 않는 시험이 깨지는 모양으로
 // 나타난다.
 beforeEach(() => {
+  hubFailures = [];
   hubRows = [];
   hubNewOffered = false;
   removedFailed = false;
@@ -1082,6 +1092,7 @@ beforeEach(() => {
   catalogLagsAgentSetting = false;
   lateCatalog = undefined;
   hubCatalogSessions = undefined;
+  resumeAnswer = undefined;
   sshTranscriptError = undefined;
   sshFirstEntry = { role: "user", text: "Deploy the fix" };
   discoveredSessions = undefined;
@@ -5265,6 +5276,112 @@ describe("페어링한 컴퓨터", () => {
     expect(root.textContent ?? "").toContain("배선");
   });
 
+  it("leaving while the hub opens interrupts the wait before a late answer", async () => {
+    hubRows = [hubRow()];
+    holdNextWritableAttach = true;
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    pick(root, ".work-foot__settings").click();
+    await settle();
+    expect(invocations.some(({ command, args }) => command === "detach_session" && args.attachmentId === null)).toBe(true);
+    releaseHeldWritableAttach?.("superseded");
+    await settle();
+    expect(root.querySelector(".session")).toBeNull();
+    expect(invocations.filter(({ command }) => command === "attach_hub_session")).toHaveLength(1);
+  });
+
+  it.each(["Back", "dispose"])("%s interrupts a Retry waiting for the hub", async (action) => {
+    hubRows = [hubRow()];
+    hubFailures = [{ code: "hub_attach_failed", message: "verify" }];
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    holdNextWritableAttach = true;
+    pick(root, ".session .banner__action").click();
+    await settle();
+    expect(releaseHeldWritableAttach).toBeDefined();
+    if (action === "Back") pick(root, ".session__back").click();
+    else disposeApp?.();
+    await settle();
+    expect(invocations.some(({ command, args }) => command === "detach_session" && args.attachmentId === null)).toBe(true);
+    releaseHeldWritableAttach?.("superseded");
+    await settle();
+    expect(root.querySelector(".terminal")).toBeNull();
+    expect(invocations.filter(({ command }) => command === "attach_hub_session")).toHaveLength(2);
+  });
+
+  it.each([
+    "verify", "capabilities", "start", "not_told", "password", "rsa_host_key", "rsa_login",
+    "no_key_file", "key_locked", "key_unusable", "untrusted", "revoked", "route",
+    "other_host_key", "login_refused", "unreachable", "other_host", "future", "unknown", "lost",
+  ])("shows the last terminal opening failure in place and retries (%s)", async (reason) => {
+    hubRows = [hubRow()];
+    const failed = (message: string) => ({ code: "hub_attach_failed", message });
+    const known = !["future", "unknown", "lost"].includes(reason);
+    const failure = reason === "lost"
+      ? { code: "hmux_transport_interrupted", message: "the Hmux transport read was interrupted" } : failed(reason);
+    hubFailures = known ? [failure] : [failure, failure];
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    const roles = () => invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args.writable);
+    expect(roles()).toEqual(known ? [true] : [true, false]);
+    const key = known ? `terminal.attach.${reason}` : "terminal.connectionLost";
+    const banner = pick(root, ".session .banner");
+    expect(en[key]).toBeTruthy();
+    expect(ko[key]).toMatch(/[가-힣]/);
+    expect(banner.textContent).toContain(t(key));
+    expect(root.querySelector(".terminal")).toBeNull();
+    pick(root, ".session .banner__action").click();
+    await settle();
+    expect(roles()).toEqual(known ? [true, true] : [true, false, true]);
+    expect(root.querySelector(".session .banner")).toBeNull();
+    expect(root.querySelector(".terminal")).not.toBeNull();
+  });
+
+  it("shows the observer's reason after a controller conflict", async () => {
+    hubRows = [hubRow()];
+    hubFailures = [
+      { code: "hmux_controller_conflict", message: "Another client controls the session" },
+      { code: "hub_attach_failed", message: "login_refused" },
+    ];
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args.writable)).toEqual([true, false]);
+    expect(pick(root, ".session .banner").textContent).toContain(t("terminal.attach.login_refused"));
+  });
+
+  it.each([
+    ["hmux_transport_closed", "Hmux Host refused attach (TransportClosed): local Hmux attach failed"],
+    ["hmux_transport_closed", "Hmux could not deliver the initial terminal viewport: queue unavailable"],
+    ["hmux_unexpected_frame", "Hmux Host sent output while client expected hello_ack"],
+    ["hmux_transport_write_not_started", "The frame was refused before admission"],
+    ["hmux_transport_interrupted", "the Hmux transport read was interrupted"],
+  ])("keeps the Hmux diagnostic in session info and preserves refusal placement (%s, %s)", async (code, message) => {
+    hubRows = [hubRow()];
+    hubFailures = [{ code, message: "First failure" }, { code, message }];
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args.writable)).toEqual([true, false]);
+    const diagnostic = `${message} (${code})`;
+    if (code === "hmux_transport_interrupted") {
+      expect(pick(root, ".session .banner").textContent).toContain(t("terminal.connectionLost"));
+      pick(root, ".session__back").click();
+      await settle();
+    } else {
+      expect(root.querySelector(".session .banner")).toBeNull();
+      expect(pick(root, ".toast--destructive .toast__title").textContent).toBe(diagnostic);
+    }
+    await holdRow(pick(root, ".work-row__open"));
+    await settle();
+    [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")].find((item) => item.textContent === t("sessionInfo.action"))?.click();
+    await settle();
+    expect(pick(root, '.session-info [data-fact="lastError"] dd').textContent).toContain(diagnostic);
+  });
+
   it("살아 있는 허브 세션을 누르면 터미널을 연다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
@@ -5600,6 +5717,30 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
   });
 
+  it("shares a result seen in the agent's chat when the next Work refresh first lists its turn", async () => {
+    hubRows = [hubRow()];
+    const chat = {
+      ...remoteSession(), session_id: "build", session_class: "chat_owned", provider_id: "claude",
+      workspace_id: "", box_id: "this-laptop", box_label: "Laptop", agent_chat: true, mark_read: true,
+    };
+    const read = { terminalEpoch: "chat-build", turns: 0, readThrough: 0 };
+    hubCatalogSessions = [{ ...chat, presentation: { displayState: "working", read } }];
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await vi.waitFor(() => expect(root.textContent).toContain("The build passes."));
+    const activityAt = Date.now();
+    pick(root, ".list-back").click();
+    await settle();
+    const marks = () => invocations.filter(({ command }) => command === "hub_mark_agent_read");
+    expect(marks()).toHaveLength(0);
+
+    hubCatalogSessions = [{ ...chat, presentation: { displayState: "waiting", activityAt, read: { ...read, turns: 1 } } }];
+    await pullDown(root);
+    expect(marks().map(({ args }) => args)).toEqual([
+      { id: HUB_ID, input: { agentId: "build", terminalEpoch: "chat-build", readThrough: 1 } },
+    ]);
+  });
+
   /** #3089: home stands over the agent last open, as a drawer, and keeps it
    * across launches. */
   it("stands home over the agent last open, and its edge opens that agent again", async () => {
@@ -5625,6 +5766,27 @@ describe("페어링한 컴퓨터", () => {
     // A new launch stands over it again.
     const again = await launch();
     expect(again.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+  });
+
+  it.each(["Back", "New"])("retains the failed terminal's context for %s", async (action) => {
+    hubRows = [hubRow()];
+    const session = { ...remoteSession(), box_id: "this-laptop", box_label: "Computer" };
+    hubCatalogSessions = [
+      { ...session, session_id: "hub-live", presentation: { kind: "agent", projectId: "demo-project", projectName: "Website" } },
+      { ...session, session_id: "hub-asks", presentation: { kind: "agent", displayState: "error", activityAt: Date.now() } },
+    ];
+    hubFailures = [{ code: "hub_attach_failed", message: "verify" }];
+    const root = await launch();
+    pick(root, '.work-row__open[data-session-id="hub-live"]').click();
+    await settle();
+    expect(pick(root, ".session .banner").textContent).toContain(t("terminal.attach.verify"));
+    if (action === "Back") {
+      expect(pick(root, ".session__back").getAttribute("aria-label")).toBe(t("work.back.waiting", { n: 1 }));
+    } else {
+      pick(root, ".work-foot__add").click();
+      await settle();
+      expect(pick(root, ".new-agent__to").textContent).toBe(t("new.to", { place: "Website" }));
+    }
   });
 
   /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
@@ -5748,6 +5910,54 @@ describe("페어링한 컴퓨터", () => {
     }
   }, 20_000);
 
+  it("says in an agent's open chat when the limit that stopped it resets, and keeps the keyboard in the box (#4588)", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    let presentation: object = { displayState: "working" };
+    let failed = false;
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, boxes: [], sessions: [{
+        ...remoteSession(), session_id: "wiring", session_name: "wiring", box_id: "this-laptop", box_label: "Laptop", provider_id: "claude",
+        session_class: "chat_owned", lifecycle: "ready", ready: true, agent_chat: true, chat_watch: true,
+        presentation: { kind: "agent", agentId: "wiring", ...presentation },
+      }],
+    }) as never);
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => ({ outcome: "timeline", timeline: { provider_id: "claude",
+      items: failed ? [{ kind: "status", state: "turn_failed", reason: "usage_limit", sequence: 7 }] : [], older: null, history_complete: true,
+      latest: 7, turn: failed ? null : { turn_id: "turn" }, live_text: null, pending: [], queued: [], latest_failure: failed ? { sequence: 7 } : null } }) as never);
+    let changed = () => {};
+    const watch = vi.spyOn(ipc, "hubAgentChatWatch").mockImplementation(async (_hub, _target, onNotice) => {
+      changed = () => onNotice("changed");
+      return () => {};
+    });
+    try {
+      const root = await launch();
+      await vi.waitFor(() => expect(root.querySelector(".work-row__open")?.textContent).toContain("wiring"));
+      pick(root, ".work-row__open").click();
+      await vi.waitFor(() => expect(watch).toHaveBeenCalled());
+      const input = root.querySelector<HTMLTextAreaElement>(".agent-chat .chat__input")!;
+      input.focus();
+      const row = () => root.querySelector(".agent-chat__failure")?.textContent;
+
+      failed = true;
+      presentation = { displayState: "error" };
+      changed();
+      await vi.waitFor(() => expect(row()).toBe(t("agents.chat.turnFailure.usageLimit")));
+      const limitResetsAtMs = Date.now() + 3_600_000;
+      presentation = { displayState: "error", limitResetsAtMs };
+      await vi.waitFor(() => expect(row()).toContain(t("agents.chat.turnFailure.resets", { time: "" }).trim()), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+
+      // It moved to another account: the failure stays its last turn.
+      presentation = { displayState: "error" };
+      await vi.waitFor(() => expect(row()).toBe(t("agents.chat.turnFailure.usageLimit")), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [probe, read, watch]) mock.mockRestore();
+    }
+  }, 20_000);
+
   describe("a message the terminal has not taken (#4125)", () => {
     afterEach(() => vi.restoreAllMocks());
 
@@ -5780,7 +5990,7 @@ describe("페어링한 컴퓨터", () => {
         if (away && query.read === "recent") return { failed: "unavailable" };
         return { result: { answer: query.read === "recent"
           ? { answer: "recent", with: { organizationId: "org", items: id === place ? [item] : [] } }
-          : { answer: "messages", with: { messages: [message], more: false } } } };
+          : { answer: "messages", with: { messages: [message], more: false, receipts: [{ seq: 1, status: "sent" }] } } } };
       });
       vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (id, notify) => {
         if (id === place) changed = () => notify("changed");
@@ -5797,7 +6007,7 @@ describe("페어링한 컴퓨터", () => {
       await vi.waitFor(() => expect(row()).toBeDefined());
       row()!.click();
       await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta")?.textContent).toContain(
-        kind === "taken" ? t("talk.receipt.sent") : t("talk.delivery.other", { agent: "Login" })));
+        kind === "taken" ? t("talk.receipt.saved") : t("talk.delivery.other", { agent: "Login" })));
       return { root, disconnect: () => { away = true; changed(); } };
     }
 
@@ -5858,6 +6068,23 @@ describe("페어링한 컴퓨터", () => {
       await settle();
       expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args))
         .toEqual([expect.objectContaining({ hubId: "SHA256:studio", session: expect.objectContaining({ session_id: "studio-this-laptop" }) })]);
+    });
+
+    it("keeps the conversation and reading position behind a failed terminal", async () => {
+      const { root } = await waitingTalk();
+      const talk = pick(root, ".talk");
+      const scroll = pick(root, ".talk .chat__scroll");
+      Object.defineProperty(scroll, "scrollHeight", { value: 900 });
+      scroll.scrollTop = 120;
+      scroll.dispatchEvent(new Event("scroll"));
+      hubFailures = [{ code: "hub_attach_failed", message: "unreachable" }];
+      pick(root, ".talk .chat__meta .needs-you__action--primary").click();
+      await settle();
+      expect(pick(root, ".session .banner").textContent).toContain(t("terminal.attach.unreachable"));
+      pick(root, ".session__back").click();
+      await settle();
+      expect(root.querySelector(".talk")).toBe(talk);
+      expect(pick(root, ".talk .chat__scroll").scrollTop).toBe(120);
     });
 
     it.each(["this-laptop", "build"])("opens the terminal on %s and comes back to the draft and reading position", async (boxId) => {
@@ -6137,6 +6364,165 @@ describe("페어링한 컴퓨터", () => {
       expect(root.querySelector(".chat__closed button")).toBeNull();
       expect(command).not.toHaveBeenCalled();
     });
+  });
+
+  function interrupted(name: string): HubProbeSession & { session_name: string } {
+    const session = serverAgentSession();
+    return { ...session, box_id: "this-laptop", box_label: "Laptop", session_name: name, session_id: name,
+      lifecycle: "exited", ready: false, last_conversation: true, resume_session: true,
+      presentation: { agentId: name, displayState: "exited" },
+      failure: { code: "provider_exited", terminal_epoch: session.terminal_epoch, occurred_unix_ms: "1700000000000" } };
+  }
+
+  async function openEndedRow(root: HTMLElement, name: string) {
+    const row = () => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+      .find((item) => item.textContent?.includes(name));
+    if (!row()) {
+      pick(root, ".work-search").click();
+      await settle();
+    }
+    row()?.click();
+    await vi.waitFor(() => expect(root.querySelector(".agent-chat-screen")?.textContent).toContain(name));
+  }
+
+  it.each([
+    ["resumed", "other agent"], ["removed", "other agent"], ["resumed", "home"], ["removed", "home"],
+  ])("a late phone resume (%s) leaves the current screen open: %s", async (outcome, destination) => {
+    hubRows = [hubRow()];
+    const first = interrupted("Interrupted");
+    const other = interrupted("Another agent");
+    hubCatalogSessions = [first, other];
+    const root = await launch();
+    await openEndedRow(root, first.session_name);
+    let finish!: (value: unknown) => void;
+    resumeAnswer = () => new Promise((resolve) => { finish = resolve; });
+    pick(root, ".chat__closed button").click();
+    await settle();
+    expect(root.querySelector(".chat__closed button")?.getAttribute("aria-busy")).toBe("true");
+    if (destination === "home") {
+      pick(root, ".agent-chat-screen .session__header button").click();
+      await settle();
+    } else {
+      await openEndedRow(root, other.session_name);
+    }
+    hubCatalogSessions = [other, { ...serverAgentSession(), box_id: first.box_id, box_label: first.box_label, session_id: "replacement" }];
+    finish({ outcome, session_id: "replacement" });
+    await settle();
+    if (destination === "home") expect(root.querySelector(".workspace--detail")).toBeNull();
+    else expect(root.querySelector(".workspace--detail .agent-chat-screen")?.textContent).toContain(other.session_name);
+    expect(invocations.some((item) => item.command === "attach_hub_session")).toBe(false);
+  });
+
+  it.each([true, false])("a phone resume reads a lagging catalog just once more: arrives %s", async (arrives) => {
+    hubRows = [hubRow()];
+    const first = interrupted("Interrupted");
+    hubCatalogSessions = [first];
+    const root = await launch();
+    await openEndedRow(root, first.session_name);
+    const reads = () => invocations.filter((item) => item.command === "hub_open").length;
+    const before = reads();
+    resumeAnswer = async () => {
+      if (arrives) lateCatalog = () => {
+        hubCatalogSessions = [{ ...serverAgentSession(), box_id: first.box_id, box_label: first.box_label, session_id: "replacement" }];
+      };
+      return { outcome: "resumed", session_id: "replacement" };
+    };
+    pick(root, ".chat__closed button").click();
+    await vi.waitFor(() => expect(reads()).toBe(before + 2));
+    await settle();
+    if (arrives) {
+      expect(invocations.find((item) => item.command === "attach_hub_session")?.args.session).toMatchObject({ session_id: "replacement" });
+    } else {
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeFailed") + t("terminal.recovery.resume"));
+    }
+    expect(reads()).toBe(before + 2);
+  });
+
+  it.each([
+    ["en", "account_unavailable", "The agent's current account can't be used where it runs. Check it on the computer."],
+    ["ko", "account_unavailable", "에이전트가 지금 쓰는 계정을 실행되는 곳에서 쓸 수 없습니다. 컴퓨터에서 확인하세요."],
+    ["en", "folder_gone", "The agent's folder is no longer there."],
+    ["ko", "folder_gone", "에이전트의 폴더가 더 이상 없습니다."],
+    ["en", "future", "That did not work — it is safe to try again."],
+    ["ko", "future", "이번엔 안 됐어요 — 다시 시도해도 안전해요."],
+  ])("a phone resume explains a failed start in %s for %s and allows a new press", async (language, reason, sentence) => {
+    const locale = vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+    try {
+      hubRows = [hubRow()];
+      hubCatalogSessions = [interrupted("Interrupted")];
+      const root = await launch();
+      await openEndedRow(root, "Interrupted");
+      resumeAnswer = async () => ({ outcome: "failed", reason });
+      const button = pick(root, ".chat__closed button");
+      button.click();
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(sentence + t("terminal.recovery.resume"));
+      expect(button.disabled).toBe(false);
+      const next = reason === "folder_gone" ? "account_unavailable" : "folder_gone";
+      resumeAnswer = async () => ({ outcome: "failed", reason: next });
+      button.click();
+      await settle();
+      const message = next === "folder_gone"
+        ? t("agents.startFailure.folderGone")
+        : t("agents.runtime.keptLogin.check", { check: t("terminal.recovery.checkOnComputer") });
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(message + t("terminal.recovery.resume"));
+      expect(button.disabled).toBe(false);
+      const presses = invocations.filter((item) => item.command === "hub_resume_session");
+      expect(presses).toHaveLength(2);
+      expect(presses[1].args.input).not.toEqual(presses[0].args.input);
+    } finally {
+      locale.mockRestore();
+    }
+  });
+
+  it.each(["resumed", "already_resumed", "removed", "refused", "failed"])("follows a phone resume after a lost answer: %s", async (outcome) => {
+    hubRows = [hubRow()];
+    const session = { ...serverAgentSession(), box_id: "this-laptop", box_label: "Laptop",
+      session_name: "Interrupted", presentation: { agentId: "agent-1", displayState: "exited" as const } };
+    hubCatalogSessions = [{ ...session, lifecycle: "exited", ready: false, last_conversation: true, resume_session: true,
+      failure: { code: "provider_exited", terminal_epoch: session.terminal_epoch, occurred_unix_ms: "1700000000000" } }];
+    const root = await launch();
+    pick(root, ".work-search").click();
+    await settle();
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("Interrupted"))?.click();
+    await settle();
+    const button = () => pick(root, ".chat__closed button");
+    resumeAnswer = async () => { throw new Error("lost answer"); };
+    button().click();
+    await settle();
+    expect(root.textContent).toContain(t("terminal.recovery.resumeFailed"));
+    resumeAnswer = async () => {
+      if (outcome === "failed" || outcome === "refused") return { outcome };
+      hubCatalogSessions = outcome === "removed" ? [] : [{ ...session, session_id: "replacement", terminal_epoch: "new" }];
+      return { outcome, session_id: "replacement" };
+    };
+    const reads = () => invocations.filter((item) => item.command === "hub_open").length;
+    const before = reads();
+    button().click();
+    if (outcome === "refused") {
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeRefused"));
+      expect(root.querySelector(".chat__closed button")).toBeNull();
+      expect(reads()).toBe(before + 1);
+      return;
+    }
+    if (outcome === "failed") {
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeFailed") + t("terminal.recovery.resume"));
+      expect(button().disabled).toBe(false);
+      return;
+    }
+    await vi.waitFor(() => expect(root.querySelector(".chat__closed")).toBeNull());
+    const presses = invocations.filter((item) => item.command === "hub_resume_session").map((item) => item.args);
+    expect(presses).toHaveLength(2);
+    expect(presses[0]).toEqual(presses[1]);
+    expect(presses[0]).toMatchObject({ id: HUB_ID, input: {
+      box_id: session.box_id, workspace_id: session.workspace_id, session_id: session.session_id,
+      terminal_epoch: session.terminal_epoch, agent_id: "agent-1", action_id: expect.stringMatching(/^press-/),
+    } });
+    const attached = invocations.filter((item) => item.command === "attach_hub_session");
+    if (outcome === "removed") expect(attached).toHaveLength(0);
+    else expect(attached.map((item) => item.args.session)).toMatchObject([{ session_id: "replacement" }]);
   });
 
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
@@ -7725,7 +8111,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
   };
   const CONFIRM = ".confirm-dialog__button--confirm";
 
-  async function failedConversation(first = false) {
+  async function failedConversation(first = false, declined = false) {
     pairedLaptop();
     hubNewOffered = true;
     hubCatalogSessions = [];
@@ -7733,14 +8119,14 @@ describe("세션 화면의 데스크탑 묶음", () => {
     const item = { conversation: "cnv-failed", kind: "dm", with: [{ principal: "prn-worker", kind: "agent",
       agentId: "agent-dead-1", name: "broken-worker", project: "Atlas", provider: "codex" }],
       newest: { seq: 1, atMs: 123, author: "prn-person", text: "Note", files: 0 }, unread: 0, lastReadSeq: 1 };
-    let failure: unknown = { stage: "runtime_launch", reason: "agent_runtime_workspace_unavailable", startFailedAtMs: 123 };
+    let failure: unknown = declined ? { stage: "folder_not_trusted", startFailedAtMs: 123 } : { stage: "runtime_launch", reason: "agent_runtime_workspace_unavailable", startFailedAtMs: 123 };
     let changed = () => {};
     let timeout = false;
     const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async () => {
       if (first) return { failed: "remote_unsupported" as const };
       if (timeout) throw new Error("timed out");
       return { result: { answer: { answer: "recent", with: { organizationId: "org-1",
-        items: removedFailed ? [] : [{ ...item, failedStart: failure }] } } } };
+        items: removedFailed && !declined ? [] : [{ ...item, failedStart: failure }] } } } };
     });
     const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_id, notify) => {
       changed = () => notify("changed");
@@ -7749,6 +8135,9 @@ describe("세션 화면의 데스크탑 묶음", () => {
     });
     return {
       started: () => { first = false; },
+      changed: () => changed(),
+      later: () => { failure = { stage: "folder_not_trusted", startFailedAtMs: 124 }; changed(); },
+      reply: () => { item.newest.seq++; item.newest.author = "prn-worker"; failure = undefined; changed(); },
       refresh: (lost: boolean) => { timeout = lost; if (!lost) failure = undefined; changed(); },
       restore: () => { query.mockRestore(); watch.mockRestore(); },
     };
@@ -7811,6 +8200,46 @@ describe("세션 화면의 데스크탑 묶음", () => {
     } finally { source.restore(); }
   });
 
+  it("keeps a declined folder muted and only hides a confirmed removal through refresh and restart", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    const source = await failedConversation(false, true);
+    try {
+      const { root, row, press, removals } = await openRemovable();
+      expect(row()?.querySelector(".work-row__words")?.textContent).toBe(t("agents.startFailure.folderNotTrusted"));
+      expect(row()?.querySelector(".session-row__badge")).toBeNull();
+      expect(row()?.closest(".work-row--folder-declined")).toBeTruthy();
+      for (const refusal of ["remove_failed", "screen_silent", undefined]) {
+        row()?.click();
+        await settle();
+        expect(root.querySelector(".failed-start__reason")?.textContent).toBe(t("agents.startFailure.folderNotTrusted"));
+        pick(root, ".failed-start button[data-remove]").click();
+        await settle();
+        expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.failedStart"));
+        refuseNextAgentRemove = refusal;
+        await press(CONFIRM);
+        const sent = removals();
+        expect(sent[sent.length - 1].args.input).toMatchObject({ agentId: "agent-dead-1", actionId: expect.stringMatching(/^start:123:/) });
+        source.changed();
+        await settle();
+        expect(!!row()).toBe(!!refusal);
+      }
+      const restarted = await openRemovable();
+      expect(restarted.row()).toBeUndefined();
+      source.later();
+      await settle();
+      expect(restarted.row()?.textContent).toContain(t("agents.startFailure.folderNotTrusted"));
+      restarted.row()?.click();
+      await settle();
+      pick(restarted.root, ".failed-start button[data-remove]").click();
+      await settle();
+      await restarted.press(CONFIRM);
+      expect(restarted.row()).toBeUndefined();
+      source.reply();
+      await settle();
+      expect(restarted.row()).toBeTruthy();
+    } finally { source.restore(); }
+  });
+
   it("opens a failed start without a composer and keeps its reason until Remove succeeds", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
     const source = await failedConversation();
@@ -7841,6 +8270,21 @@ describe("세션 화면의 데스크탑 묶음", () => {
       expect(removals().slice(before)).toHaveLength(2);
       expect(row()).toBeUndefined();
     } finally { source.restore(); }
+  });
+
+  it("closes a failed terminal when its agent is removed", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    removableRow();
+    hubFailures = [{ code: "hub_attach_failed", message: "verify" }];
+    const { root, row, pressRemove, press } = await openRemovable();
+    row()?.click();
+    await settle();
+    expect(pick(root, ".session .banner").textContent).toContain(t("terminal.attach.verify"));
+    await pressRemove();
+    await press(CONFIRM);
+    expect(row()).toBeUndefined();
+    expect(root.querySelector(".session .banner")).toBeNull();
+    expect(pick(root, ".workspace__empty h1").textContent).toBe(t("workspace.selectSession"));
   });
 
   it("removes an agent from the row menu after the confirmation", async () => {

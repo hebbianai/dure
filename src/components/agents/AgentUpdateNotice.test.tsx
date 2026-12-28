@@ -22,21 +22,32 @@ import {
 	SCHEDULED_WORK_HOLDS_CAPABILITY,
 	STOP_BACKGROUND_WORK_CAPABILITY,
 } from "@/lib/agents/agentUpdateAutomatic";
-import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
+	agentBackgroundProcesses,
+	agentUpdateBackend,
+} from "@/lib/agents/agentUpdateBackend";
+import {
+	AGENT_UPDATE_RETRY_MS,
 	addAgentUpdate,
+	getAgentUpdateRun,
+	isAgentUpdateRunning,
+	openAgentUpdate,
 	resetAgentUpdateRunForTest,
 } from "@/lib/agents/agentUpdateRun";
 import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { BackgroundProcessesV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import { stopBackgroundConfirmText } from "@/lib/agents/agentUpdateText";
 import { sentences, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import {
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
@@ -49,6 +60,10 @@ const fake = vi.hoisted(() => ({
 	asks: {} as Record<string, object>,
 }));
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
+	agentBackgroundProcesses: vi.fn(async () => ({
+		backgroundProcesses: [],
+		moreBackgroundProcesses: 0,
+	})),
 	agentUpdateBackend: {
 		message: vi.fn(async () => "sent" as const),
 		asks: () => ({ ...fake.asks }),
@@ -213,6 +228,88 @@ describe("Update agents", () => {
 			).toHaveLength(2),
 		);
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a held restart on its Update agents row across Host changes", async () => {
+		seed(["Builder"]);
+		openAgentUpdate();
+		renderCorner();
+		const list = within(await screen.findByRole("list", { name: t("agents.update.title") }));
+		vi.useFakeTimers();
+		try {
+			const agent = useStore.getState().agents[0]!;
+			act(() => useStore.setState({ agentRuntimeLaunchPresentation: applyingRestartFixture(agent) }));
+			expect(list.getByText(t("agents.restart.restarting"))).toBeTruthy();
+			const button = { name: t("agents.restart.finish") };
+			expect(list.queryByRole("button", button)).toBeNull();
+			expect(screen.queryByRole("button", { name: t("agents.update.startOne") })).toBeNull();
+			act(() => {
+				useStore.setState({ agentActivity: { [agent.id]: "exited" } });
+				// The next Host list can lose the old process before Hmux finishes.
+				useAgentHostBuildStore.setState({ backends: {} });
+				vi.advanceTimersByTime(29_999);
+			});
+			expect(list.getByText(t("agents.restart.restarting"))).toBeTruthy();
+			expect(list.queryByRole("button", button)).toBeNull();
+			act(() => { vi.advanceTimersByTime(1); });
+			const current = within(screen.getByRole("list", { name: t("agents.update.title") }));
+			expect(current.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+			expect(current.getByRole("button", button)).toBeTruthy();
+			expect(agentUpdateBackend.update).not.toHaveBeenCalled();
+			act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+			expect(screen.queryByText(t("agents.restart.unfinished"))).toBeNull();
+			expect(screen.queryByRole("button", button)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows the current restart even if a previous session finished an update", async () => {
+		seed(["Builder"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({ kind: "updated" });
+		openAgentUpdate();
+		renderCorner();
+		const start = { name: t("agents.update.startOne") };
+		fireEvent.click(await screen.findByRole("button", start));
+		expect(await screen.findByText(t("agents.update.state.updated"))).toBeTruthy();
+		const next = {
+			...useStore.getState().agents[0]!,
+			sessionId: "next",
+			runtimeBinding: managedBindingFixture({ sessionId: "next" }),
+		};
+		act(() => {
+			seedAgentHostBuild(next, "0.2.148");
+			useStore.setState({
+				agents: [next],
+				agentRuntimeLaunchPresentation: applyingRestartFixture(next, Date.now() - 30_000),
+			});
+		});
+		expect(screen.queryByRole("button", start)).toBeNull();
+		expect(screen.getByText("0.2.148 → 0.2.150")).toBeTruthy();
+		expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("agents.restart.finish") })).toBeTruthy();
+	});
+
+	it("replaces Update now on a waiting row until its named restart ends", async () => {
+		seed(["Builder"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({
+			kind: "waiting", reason: "scheduled_tasks", message: "",
+		});
+		openAgentUpdate();
+		renderCorner();
+		fireEvent.click(await screen.findByRole("button", { name: t("agents.update.startOne") }));
+		const update = { name: t("agents.update.updateNow") };
+		expect(await screen.findByRole("button", update)).toBeTruthy();
+		const agent = useStore.getState().agents[0]!;
+		act(() => useStore.setState({
+			agentRuntimeLaunchPresentation: applyingRestartFixture(agent, Date.now() - 30_000),
+		}));
+		expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+		expect(screen.queryByRole("button", update)).toBeNull();
+		expect(screen.getByRole("button", { name: t("agents.restart.finish") })).toBeTruthy();
+		act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+		expect(screen.queryByText(t("agents.restart.unfinished"))).toBeNull();
+		expect(screen.getByRole("button", update)).toBeTruthy();
 	});
 
 	it("offers Update agents for the others while an agent its pane handed over waits", async () => {
@@ -1096,8 +1193,8 @@ describe("Background progress indicator and restarting over background work", ()
 			}),
 		).toBeNull();
 
-		// Closing the dialog shows the indicator again; dismissing its close
-		// button hides only the indicator while updates keep running.
+		// Closing the dialog shows the indicator again; its × hides only the
+		// indicator while updates keep running.
 		fireEvent.click(
 			screen.getAllByRole("button", { name: t("common.close") })[0]!,
 		);
@@ -1105,7 +1202,9 @@ describe("Background progress indicator and restarting over background work", ()
 			name: t("agents.update.autoCardTitle", { version: "0.2.150" }),
 		});
 		fireEvent.click(
-			within(reopenedRegion).getByRole("button", { name: t("common.close") }),
+			within(reopenedRegion).getByRole("button", {
+				name: t("agents.update.hideProgress"),
+			}),
 		);
 		expect(
 			screen.queryByRole("region", {
@@ -1118,6 +1217,157 @@ describe("Background progress indicator and restarting over background work", ()
 		await waitFor(() =>
 			expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2),
 		);
+	});
+
+	/** Starts the update of both agents, closes the list once the run settled,
+	 * and returns the indicator with its title. */
+	async function progressInCorner() {
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		await act(async () => {
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("agents.update.startMany", { count: 2 }),
+				}),
+			);
+		});
+		fireEvent.click(
+			screen.getAllByRole("button", { name: t("common.close") })[0]!,
+		);
+		const title = t("agents.update.autoCardTitle", { version: "0.2.150" });
+		return {
+			title,
+			region: within(await screen.findByRole("region", { name: title })),
+		};
+	}
+	const hideButton = { name: t("agents.update.hideProgress") };
+	const hint = () =>
+		document.querySelector<HTMLElement>('[data-slot="tooltip-content"]');
+
+	it("names the × Hide progress and says on keyboard focus that the update continues", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update).mockReturnValue(new Promise(() => {}));
+		const { region, title } = await progressInCorner();
+
+		const hide = region.getByRole("button", hideButton);
+		expect(region.queryByRole("button", { name: t("common.close") })).toBeNull();
+		expect(hint()).toBeNull();
+		focusByKeyboard(hide);
+		expect(
+			within(hint()!).getByText(t("agents.update.hideProgress"), {
+				selector: '[data-slot="tooltip-label"]',
+			}),
+		).toBeTruthy();
+		expect(
+			within(hint()!).getByText(t("agents.update.goesOn"), {
+				selector: '[data-slot="tooltip-description"]',
+			}),
+		).toBeTruthy();
+		// A screen reader has the name from the button; the hint adds the rest.
+		expect(screen.getByRole("tooltip").textContent).toBe(
+			t("agents.update.goesOn"),
+		);
+
+		// Escape closes the hint, and the progress stays.
+		fireEvent.keyDown(hide, { key: "Escape" });
+		expect(hint()).toBeNull();
+		expect(region.getByRole("button", hideButton)).toBe(hide);
+
+		fireEvent.click(region.getByText(title));
+		expect(
+			await screen.findByRole("dialog", { name: t("agents.update.title") }),
+		).toBeTruthy();
+	});
+
+	it("doesn't say that the update continues once it stopped at an agent", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValueOnce({
+			kind: "start_failed",
+			cause: null,
+		});
+		const { region, title } = await progressInCorner();
+		const said = region.getByRole("status");
+		expect(said.textContent).toBe(
+			t("agents.update.stoppedLine", { name: "Builder" }),
+		);
+		// It wraps, with the agent's name in one piece.
+		expect(said.className).not.toContain("truncate");
+		expect(within(said).getByText("Builder").textContent).toBe("Builder");
+
+		focusByKeyboard(region.getByRole("button", hideButton));
+		expect(hint()?.textContent).toContain(t("agents.update.hideProgress"));
+		expect(screen.queryByText(t("agents.update.goesOn"))).toBeNull();
+
+		fireEvent.click(region.getByText(title));
+		expect(
+			await screen.findByRole("dialog", { name: t("agents.update.title") }),
+		).toBeTruthy();
+	});
+
+	it("doesn't say that the update continues while it waits only for the person", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		const { region } = await progressInCorner();
+
+		focusByKeyboard(region.getByRole("button", hideButton));
+		expect(hint()?.textContent).toContain(t("agents.update.hideProgress"));
+		expect(screen.queryByText(t("agents.update.goesOn"))).toBeNull();
+	});
+
+	it("finishes both agents after the progress is hidden while one still waits", async () => {
+		seed(["Builder", "Reviewer"]);
+		let wake: () => void = () => {};
+		const tick = vi.spyOn(agentUpdateBackend, "tick").mockImplementation((next) => {
+			wake = next;
+			return () => {};
+		});
+		const now = vi.spyOn(agentUpdateBackend, "now");
+		try {
+			vi.mocked(agentUpdateBackend.update)
+				.mockImplementationOnce(async () => {
+					restarted(0);
+					return { kind: "updated" };
+				})
+				.mockResolvedValueOnce({
+					kind: "waiting",
+					reason: "agent_working",
+					message: "",
+				})
+				.mockImplementationOnce(async () => {
+					restarted(1);
+					return { kind: "updated" };
+				});
+			const { region, title } = await progressInCorner();
+			expect(
+				region.getByText(t("agents.update.settings.restsOne"), { exact: false }),
+			).toBeTruthy();
+
+			fireEvent.click(region.getByRole("button", hideButton));
+			expect(screen.queryByRole("region", { name: title })).toBeNull();
+			expect(isAgentUpdateRunning()).toBe(true);
+
+			// The waiting agent is asked again later, with the progress hidden.
+			now.mockReturnValue(AGENT_UPDATE_RETRY_MS);
+			await act(async () => wake());
+			await waitFor(() => expect(isAgentUpdateRunning()).toBe(false));
+			expect(
+				vi.mocked(agentUpdateBackend.update).mock.calls.map(([one]) => one.agentId),
+			).toEqual(["agent-0", "agent-1", "agent-1"]);
+			expect(getAgentUpdateRun().rows.map((row) => row.state.kind)).toEqual([
+				"updated",
+				"updated",
+			]);
+			expect(screen.queryByRole("region", { name: title })).toBeNull();
+		} finally {
+			tick.mockRestore();
+			now.mockRestore();
+		}
 	});
 
 	it("offers Restart anyway with inline confirmation for background-work rows when the backend supports it", async () => {
@@ -1163,8 +1413,9 @@ describe("Background progress indicator and restarting over background work", ()
 			name: t("agents.update.restartAnyway"),
 		});
 		fireEvent.click(restartButton);
+		// Its backend names no process, so a script may still run.
 		expect(
-			screen.getByText(t("agents.update.stopBackgroundConfirm")),
+			await screen.findByText(t("agents.update.stopBackgroundConfirm")),
 		).toBeTruthy();
 		expect(agentUpdateBackend.update).not.toHaveBeenCalled();
 
@@ -1183,6 +1434,99 @@ describe("Background progress indicator and restarting over background work", ()
 			expect(
 				screen.getByText(t("agents.update.state.updatedUntold")),
 			).toBeTruthy(),
+		);
+	});
+
+	it("names the processes Restart anyway stops before it asks, and restarts with exactly that list (#4681)", async () => {
+		seed(["Builder"]);
+		const background = {
+			kind: "waiting",
+			reason: "agent_background_work",
+			message: "",
+		} as const;
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-0": { activity: "working", backgroundWork: true },
+			} as never,
+		});
+		fake.resting = { "agent-0": background };
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({
+			kind: "updated",
+			agreed: {
+				stopped: [],
+				stillRunning: [{ processId: 101, program: "node" }],
+				notice: "",
+			},
+		});
+		const processes = Array.from({ length: 10 }, (_, index) => ({
+			processId: 101 + index,
+			startTime: `${index}`,
+			program: "node",
+		}));
+		let answer: (read: BackgroundProcessesV1) => void = () => {};
+		vi.mocked(agentBackgroundProcesses).mockReturnValueOnce(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		useBackendCompatibilityStore.setState({
+			profiles: localBackendProfile([]),
+		});
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		const anyway = { name: t("agents.update.restartAnyway") };
+		fireEvent.click(await screen.findByRole("button", anyway));
+		// Nothing can be agreed to while the names are read.
+		const confirm = { name: t("agents.update.stopAndUpdate") };
+		expect(screen.getByRole("button", anyway)).toHaveProperty("disabled", true);
+		expect(screen.queryByRole("button", confirm)).toBeNull();
+		const checking = t("agents.update.stopProcessesReading");
+		expect(screen.getByText(checking)).toBeTruthy();
+
+		await act(async () =>
+			answer({ backgroundProcesses: processes, moreBackgroundProcesses: 5 }),
+		);
+		expect(screen.queryByText(checking)).toBeNull();
+		// Each process that is sent is named: nobody agrees to a hidden one.
+		const names = processes
+			.map(({ processId }) => `node (${processId})`)
+			.join(", ");
+		expect(
+			screen.getByText(
+				sentences([
+					t("agents.update.stopProcessesConfirm", { processes: names }),
+					t("agents.update.stopProcessesMore.other", { n: 5 }),
+				]),
+			),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.update.stopBackgroundConfirm")),
+		).toBeNull();
+		expect(agentUpdateBackend.update).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByRole("button", confirm));
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenCalledWith(
+				expect.objectContaining({
+					stopBackgroundWork: true,
+					stopProcesses: processes,
+				}),
+			),
+		);
+		const still = await screen.findByText(
+			t("agents.update.state.stillRuns", { processes: "node (101)" }),
+		);
+		expect(still.className).toContain("text-status-warn");
+	});
+
+	it("says that the processes couldn't be listed, and still lets the person restart (#4681)", () => {
+		const mayRun = t("agents.update.stopBackgroundConfirm");
+		const none = { backgroundProcesses: [], moreBackgroundProcesses: 0 };
+		expect(stopBackgroundConfirmText(none)).toBe(mayRun);
+		expect(stopBackgroundConfirmText(null)).toBe(
+			sentences([mayRun, t("agents.update.stopProcessesUnread")]),
 		);
 	});
 });

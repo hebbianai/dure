@@ -340,6 +340,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
                 working_directory: repo_root_text.clone(),
                 prelaunch_command: None,
                 first_run_prompts: Vec::new(),
+                unattended: false,
             },
             account_a_env.clone(),
             None,
@@ -1262,7 +1263,7 @@ impl PublicationServer {
                     accepted = listener.accept() => {
                         let (stream, _) = accepted.unwrap();
                         let state = Arc::clone(&state);
-                        requests.spawn(async move { handle_connection(state, stream).await.unwrap() });
+                        requests.spawn(async move { handle_connection(state, stream.into()).await.unwrap() });
                     }
                     Some(result) = requests.join_next(), if !requests.is_empty() => { result.unwrap(); }
                 }

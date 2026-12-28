@@ -13,6 +13,7 @@ import { type AgentApprovalRequest, parseAgentApprovalRequest } from "@/lib/agen
 import { type AgentInputReason, parseInputReason } from "@/lib/agents/inputReason";
 import { type AgentQuestionRequest, parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { type AgentStartupGate, parseStartupGate } from "@/lib/agents/startupGate";
+import { type TerminalTurnFailure, parseTerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 
 type AgentAttention = "none" | "input_required" | "approval_required" | "error";
 
@@ -21,6 +22,7 @@ type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error";
 
 export interface AgentRuntimeState {
   readonly lifecycle: "starting" | "running" | "exited";
+  readonly compactingSinceMs?: number;
   readonly activity: "working" | "waiting";
   readonly attention: AgentAttention;
   /** The identity of the moment that wants attention — an approval's id, while one is pending. */
@@ -78,6 +80,11 @@ export interface AgentRuntimeState {
    * `working`; missing from older computers.
    */
   readonly backgroundWork?: true;
+  /**
+   * Why the provider's last turn failed, beside `attention: "error"` (#4724).
+   * Missing from older computers and for a reason this build does not know.
+   */
+  readonly turnFailure?: TerminalTurnFailure;
 }
 
 /**
@@ -160,11 +167,14 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
   const backgroundWork = payload.background_work === true && activity === "working";
   const heldPrompts = lifecycle === "running" ? parseHeldPrompts(payload.held_prompts) : undefined;
   const inputReason = parseInputReason({ attention, inputReason: payload.input_reason }, heldPrompts);
+  const turnFailure = parseTerminalTurnFailure({ lifecycle, attention, turnFailure: payload.turn_failure });
 
   return {
     lifecycle,
     activity,
     attention,
+    ...(lifecycle === "running" && Number.isSafeInteger(payload.compacting_since_unix_ms)
+      ? { compactingSinceMs: payload.compacting_since_unix_ms as number } : {}),
     ...(attentionId === undefined ? {} : { attentionId }),
     revision,
     turnCompletedCount: turnCompletedCount ?? "0",
@@ -175,6 +185,7 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     ...(heldPrompts ? { heldPrompts } : {}),
     ...(programStatus ? { programStatus } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),
+    ...(turnFailure ? { turnFailure } : {}),
   };
 }
 

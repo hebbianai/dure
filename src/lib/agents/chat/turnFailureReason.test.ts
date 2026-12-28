@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+	cloudTurnFailure,
 	parseTurnFailureReason,
 	presentTurnFailure,
+	stoppedByLimit,
 	type TurnFailureCause,
+	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
 
 describe("parseTurnFailureReason", () => {
@@ -35,6 +38,28 @@ describe("presentTurnFailure", () => {
 		expect(recoveries("context_window_exceeded")).toEqual([]);
 	});
 
+	it("asks for the step a cloud waits for, and keeps its words for after Not now", () => {
+		const step = (code: string, reason: TurnFailureReason) =>
+			presentTurnFailure(reason, {
+				error: null,
+				status: null,
+				requiredRuntimeVersion: null,
+				words: cloudTurnFailure(code) ?? null,
+			});
+		expect(step("cloud_sign_in", "authentication_failed")).toMatchObject({
+			copy: "agents.chat.turnFailure.authenticationFailed",
+			detail: { key: "work.cloud.signIn" },
+			asks: "agents.chat.cloudStep.signIn",
+			recoveries: ["sign_in", "switch_account", "retry"],
+		});
+		expect(step("cloud_environment_unavailable", "provider_error")).toMatchObject({
+			detail: { key: "work.cloud.publish" },
+			asks: "agents.chat.cloudStep.environment",
+			recoveries: ["set_up_environment", "retry"],
+		});
+		expect(step("cloud_turn_failed", "provider_error").asks).toBeUndefined();
+	});
+
 	// A transient cause may pass by itself, so it offers to send the message
 	// again; the others would fail the same way.
 	it("words a provider error by the provider's own cause, as Claude reports each shape", () => {
@@ -43,7 +68,7 @@ describe("presentTurnFailure", () => {
 		const missingModel =
 			"There's an issue with the selected model (claude-qa).";
 		const refused = "API Error: 400 messages: text content blocks must be non-empty";
-		for (const [given, copy, detail, recoveries] of [
+		for (const [given, copy, detail, recoveries, passing] of [
 			// The runtime is Dure's: Dure's sentence names it, Claude's words stay.
 			[
 				cause("unknown", 400, tooNew, "2.1.290"),
@@ -72,18 +97,28 @@ describe("presentTurnFailure", () => {
 				"agents.chat.turnFailure.connectionLost",
 				"API Error: Connection dropped (ECONNRESET)",
 				["retry"],
+				"agents.recovery.fault.connectionLost",
+			],
+			[
+				cause(null, 408, null),
+				"agents.chat.turnFailure.connectionLost",
+				"HTTP 408",
+				["retry"],
+				"agents.recovery.fault.connectionLost",
 			],
 			[
 				cause("server_error", 529, "API Error: 529 Overloaded."),
 				"agents.chat.turnFailure.providerUnavailable",
 				"API Error: 529 Overloaded.",
 				["retry"],
+				"agents.recovery.fault.overloaded",
 			],
 			[
 				cause(null, 502, null),
 				"agents.chat.turnFailure.providerUnavailable",
 				"HTTP 502",
 				["retry"],
+				"agents.recovery.fault.serverError",
 			],
 			// Claude's class alone says nothing more: Dure's generic sentence
 			// leads and the raw words stay.
@@ -98,6 +133,8 @@ describe("presentTurnFailure", () => {
 				copy,
 				detail,
 				recoveries,
+				// What it says while Dure goes on by itself (#4529).
+				passing,
 			});
 		}
 	});
@@ -110,6 +147,7 @@ describe("presentTurnFailure", () => {
 			presentTurnFailure("usage_limit", cause("rate_limit", 429, words)),
 		).toEqual({
 			copy: "agents.chat.turnFailure.usageLimit",
+			atLimit: true,
 			detail: words,
 			recoveries: ["switch_account"],
 		});
@@ -119,6 +157,28 @@ describe("presentTurnFailure", () => {
 		expect(
 			presentTurnFailure("rate_limit", cause("rate_limit", 429, null)).detail,
 		).toBe("HTTP 429");
+	});
+
+	it("says a used-up quota is the model's when the provider says only that (#1925)", () => {
+		expect(presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null))).toEqual({
+			copy: "agents.chat.turnFailure.thisModelLimit",
+			atLimit: true,
+			detail: null,
+			recoveries: ["switch_account"],
+		});
+		// Still where a reading says when, but not that other models have room.
+		expect(
+			stoppedByLimit(
+				presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null)),
+				{ resetsAtMs: Date.UTC(2026, 11, 29) },
+				"en",
+				Date.UTC(2026, 11, 28),
+			),
+		).toMatchObject({
+			copy: "agents.chat.turnFailure.thisModelLimit",
+			atLimit: true,
+			detail: { key: "agents.chat.turnFailure.resets" },
+		});
 	});
 
 	it("keeps a credential reason's sentence and recoveries, with the provider's words", () => {
@@ -134,5 +194,33 @@ describe("presentTurnFailure", () => {
 			detail: words,
 			recoveries: ["sign_in", "switch_account"],
 		});
+	});
+});
+
+describe("a limit Dure knows (#4493)", () => {
+	const words = "You've hit your Opus limit · resets Dec 29 at 6pm";
+	const said = presentTurnFailure("rate_limit", cause("rate_limit", null, words));
+	const now = new Date(2026, 11, 27, 9).getTime();
+	const resetsAtMs = new Date(2026, 11, 29, 18).getTime();
+
+	it("names its model, and offers another one after the account", () => {
+		expect(stoppedByLimit(said, { model: "Opus" }, "en", now)).toEqual({
+			copy: "agents.chat.turnFailure.modelLimit",
+			vars: { model: "Opus" },
+			atLimit: true,
+			detail: words,
+			recoveries: ["switch_account", "choose_model"],
+		});
+	});
+
+	it("says when it resets in the reader's language, and keeps the provider's words", () => {
+		const read = stoppedByLimit(said, { resetsAtMs }, "ko", now);
+		expect(read).toMatchObject({ copy: "agents.chat.turnFailure.usageLimit", said: words, recoveries: ["switch_account"] });
+		expect(read.detail).toEqual({
+			key: "agents.chat.turnFailure.resets",
+			vars: { time: expect.stringMatching(/^12월 29일 .*6:00$/) },
+		});
+		const today = new Date(2026, 11, 27, 18).getTime();
+		expect(stoppedByLimit(said, { resetsAtMs: today }, "ko", now).detail).toMatchObject({ vars: { time: expect.stringMatching(/^\D*6:00$/) } });
 	});
 });

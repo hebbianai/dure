@@ -9,10 +9,19 @@
 
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
+import {
+	type SignedOutDetail,
+	mergeSignedOutDetails,
+	parseLoginExpiresAtMs,
+	parseSignedOutDetail,
+	signedOutFromCheckError,
+} from "@/lib/usage/signedOutDetail";
 
 /** One limit window that had not reset when the host looked. */
 export interface LoginUsageWindow {
 	usedPercent: number;
+	/** A model reading can predate the general windows. */
+	capturedAtMs?: number;
 	/** Epoch milliseconds; null when the provider did not say. */
 	resetsAtMs: number | null;
 }
@@ -59,8 +68,9 @@ export interface RegisteredLoginUsage {
 	weekly: LoginUsageWindow | null;
 	/** Each model's own weekly window, by the provider's name for the model. */
 	modelWeekly: (LoginUsageWindow & { model: string })[];
-	/** Windows Dure does not know. Their names are identifiers, not shown. */
-	otherWindows: LoginUsageWindow[];
+	/** Windows beside those above. Their names are identifiers, not shown,
+	 * so only one Dure has a word for keeps it. */
+	otherWindows: (LoginUsageWindow & { name?: "monthly" })[];
 	/** Windows over one group of models (Antigravity's quotas). */
 	groupWindows: (LoginUsageWindow & { group: string; window: string })[];
 	/** Every group of models the reading names, its windows that reset
@@ -72,6 +82,8 @@ export interface RegisteredLoginUsage {
 	/** How many usage resets the provider offers the account. */
 	usageResetsAvailable: number | null;
 	lastCheck: LoginUsageCheck | null;
+	/** Signed-out timestamp and observation recorded by the usage check. */
+	signedOut?: SignedOutDetail | null;
 }
 
 /** One registered login as its backend observed it on its host. */
@@ -80,6 +92,13 @@ export interface RegisteredLoginReading {
 	 * agent that found it signed out since its last reading outranks a
 	 * stored login that still looks valid. */
 	signedIn: boolean | null;
+	/** Absent when the host could not tell or does not report setup. */
+	firstSetupOpen?: boolean;
+	/** When and how this login was observed signed out, when signed out. */
+	signedOut?: SignedOutDetail | null;
+	/** Epoch milliseconds when the provider says this sign-in ends, when known
+	 * and still signed in (e.g. Claude's `loginExpiresAt`). */
+	loginExpiresAtMs?: number | null;
 	/** Null when nothing describes the login's use. */
 	usage: RegisteredLoginUsage | null;
 }
@@ -97,9 +116,11 @@ function epochMs(value: unknown): number | null {
 
 function usageWindow(value: unknown): LoginUsageWindow | null {
 	const window = asRecord(value);
+	const capturedAtMs = epochMs(window?.capturedAtMs);
 	return window && Number.isFinite(window.usedPercent)
 		? {
 				usedPercent: window.usedPercent as number,
+				...(capturedAtMs !== null && { capturedAtMs }),
 				resetsAtMs: epochMs(window.resetsAtMs),
 			}
 		: null;
@@ -180,8 +201,17 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 	const usage = asRecord(value);
 	if (!usage) return null;
 	const resets = usage.usageResetsAvailable;
+	const parsedCheck = lastCheck(usage.lastCheck);
+	const capturedAtMs = epochMs(usage.capturedAtMs);
+	const parsedSignedOut = parseSignedOutDetail(usage.signedOut);
+	const fallbackSignedOut =
+		parsedCheck &&
+		(capturedAtMs === null || parsedCheck.checkedAtMs >= capturedAtMs)
+			? signedOutFromCheckError(parsedCheck.error, parsedCheck.checkedAtMs)
+			: null;
+	const signedOut = mergeSignedOutDetails(parsedSignedOut, fallbackSignedOut);
 	return {
-		capturedAtMs: epochMs(usage.capturedAtMs),
+		capturedAtMs,
 		source:
 			usage.source === "check" || usage.source === "statusLine"
 				? usage.source
@@ -190,7 +220,11 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 		weekly: usageWindow(usage.weekly),
 		modelWeekly: namedWindows(usage.modelWeekly, "model"),
 		otherWindows: namedWindows(usage.otherWindows, "name").map(
-			({ usedPercent, resetsAtMs }) => ({ usedPercent, resetsAtMs }),
+			({ name, usedPercent, resetsAtMs }) => ({
+				...(name === "monthly" && { name }),
+				usedPercent,
+				resetsAtMs,
+			}),
 		),
 		groupWindows: namedWindows(usage.groupWindows, "group", "window"),
 		quotaGroups: (Array.isArray(usage.quotaGroups) ? usage.quotaGroups : []).filter(
@@ -203,20 +237,31 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 			Number.isSafeInteger(resets) && (resets as number) >= 0
 				? (resets as number)
 				: null,
-		lastCheck: lastCheck(usage.lastCheck),
+		lastCheck: parsedCheck,
+		...(signedOut ? { signedOut } : {}),
 	};
 }
 
-/** Credential generations of the logins an agent found signed out since
- * their last usage reading (`signedOut`). */
-function signedOutGenerations(value: unknown): Set<string> {
-	return new Set(
-		(Array.isArray(value) ? value : []).flatMap((report) => {
-			const generation = asRecord(asRecord(report)?.profile)
-				?.credentialGeneration;
-			return isDureDomainIdV1(generation) ? [generation] : [];
-		}),
-	);
+/** Standing Agent sign-out reports by credential generation (`signedOut`),
+ * preserving when an agent first saw the provider refuse the sign-in. */
+function signedOutReports(value: unknown): Map<string, SignedOutDetail> {
+	const reports = new Map<string, SignedOutDetail>();
+	for (const report of Array.isArray(value) ? value : []) {
+		const record = asRecord(report);
+		const generation = asRecord(record?.profile)?.credentialGeneration;
+		if (!isDureDomainIdV1(generation)) continue;
+		const sinceMs = epochMs(record?.signedOutAtMs);
+		const detail: SignedOutDetail = {
+			sinceMs,
+			lastSeen: sinceMs !== null ? "login_refused" : null,
+		};
+		const existing = reports.get(generation);
+		reports.set(
+			generation,
+			mergeSignedOutDetails(existing, detail) ?? detail,
+		);
+	}
+	return reports;
 }
 
 /** Each observed login's reading by credential generation, from a
@@ -226,20 +271,60 @@ export function registeredLoginReadings(
 	result: Record<string, unknown>,
 ): Map<string, RegisteredLoginReading> | null {
 	if (!Array.isArray(result.logins)) return null;
-	const signedOut = signedOutGenerations(result.signedOut);
+	const reports = signedOutReports(result.signedOut);
 	const readings = new Map<string, RegisteredLoginReading>();
 	for (const entry of result.logins) {
 		const login = asRecord(entry);
 		const generation = login?.credentialGeneration;
 		if (!isDureDomainIdV1(generation)) continue;
-		readings.set(generation, {
-			signedIn: signedOut.has(generation)
+		const usage = parseLoginUsage(login?.usage);
+		const report = reports.get(generation);
+		const signedIn =
+			report !== undefined
 				? false
 				: typeof login?.signedIn === "boolean"
 					? login.signedIn
-					: null,
-			usage: parseLoginUsage(login?.usage),
+					: null;
+		const backendSignedOut = parseSignedOutDetail(login?.signedOut);
+		const signedOut =
+			signedIn === false
+				? mergeSignedOutDetails(
+						report,
+						backendSignedOut,
+						// Only fall back to usage.signedOut for backends that predate
+						// login.signedOut so a superseded usage check never overrides a
+						// newer stretch after re-sign-in.
+						backendSignedOut === null && report === undefined
+							? usage?.signedOut
+							: null,
+					)
+				: null;
+		const loginExpiresAtMs =
+			signedIn !== false ? parseLoginExpiresAtMs(login?.loginExpiresAtMs) : null;
+		readings.set(generation, {
+			signedIn,
+			...(signedOut ? { signedOut } : {}),
+			...(loginExpiresAtMs !== null ? { loginExpiresAtMs } : {}),
+			...(typeof login?.firstSetupOpen === "boolean" ? { firstSetupOpen: login.firstSetupOpen } : {}),
+			usage,
 		});
 	}
 	return readings;
+}
+
+/** The groups of models a login's limits cover: every one its latest reading
+ * names, and those it shows room in, where another model goes on with the
+ * same login (#4621). */
+export interface ModelGroups {
+	readonly names: readonly string[];
+	readonly withRoom: readonly string[];
+}
+
+/** Those groups around the model an agent runs. */
+export interface ObservedModelGroups extends ModelGroups {
+	/** The group of that model. */
+	readonly own: string;
+	/** The used-up ones, and when each runs again, where that is known. */
+	readonly full: readonly { readonly group: string; readonly resetsAtMs?: number }[];
+	readonly readAtMs: number | null;
 }

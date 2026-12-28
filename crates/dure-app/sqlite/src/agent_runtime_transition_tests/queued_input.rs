@@ -10,14 +10,14 @@ use dure_app::{
     AgentTimelineReadV1, AgentTurnIdV1,
 };
 
-fn chat_selection() -> AgentRuntimeSelectionV1 {
+pub(super) fn chat_selection() -> AgentRuntimeSelectionV1 {
     AgentRuntimeSelectionV1 {
         interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         ..native_selection()
     }
 }
 
-fn chat_binding() -> AgentInteractionBindingV1 {
+pub(super) fn chat_binding() -> AgentInteractionBindingV1 {
     let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = structured_authority()
     else {
         unreachable!()
@@ -27,7 +27,7 @@ fn chat_binding() -> AgentInteractionBindingV1 {
 
 /// An Agent on `selection` with a conversation: its current one on chat, the
 /// one it had before in a terminal.
-async fn agent_with_conversation(
+pub(super) async fn agent_with_conversation(
     temp_dir: &TempDir,
     selection: &AgentRuntimeSelectionV1,
 ) -> SqliteDomainStore {
@@ -56,7 +56,7 @@ fn input(name: &str, at_ms: i64) -> AgentStartTurnIntentV1 {
     }
 }
 
-fn to_terminal(operation: &str) -> AgentRuntimeTransitionIntentV1 {
+pub(super) fn to_terminal(operation: &str) -> AgentRuntimeTransitionIntentV1 {
     AgentRuntimeTransitionIntentV1 {
         source: chat_selection(),
         source_authority: structured_authority(),
@@ -66,7 +66,7 @@ fn to_terminal(operation: &str) -> AgentRuntimeTransitionIntentV1 {
     }
 }
 
-fn to_chat(operation: &str) -> AgentRuntimeTransitionIntentV1 {
+pub(super) fn to_chat(operation: &str) -> AgentRuntimeTransitionIntentV1 {
     AgentRuntimeTransitionIntentV1 {
         requested_at_ms: 140,
         ..intent(operation, &format!("{operation}-key"))
@@ -74,7 +74,7 @@ fn to_chat(operation: &str) -> AgentRuntimeTransitionIntentV1 {
 }
 
 /// Takes the switch's next step from wherever its journal is.
-async fn step(
+pub(super) async fn step(
     store: &SqliteDomainStore,
     plan: &AgentRuntimeTransitionIntentV1,
     next: AgentRuntimeTransitionAdvanceV1,
@@ -116,7 +116,10 @@ async fn queued_state(
 
 /// Commits the switch: the terminal publishes its authority, then the
 /// selection moves to it.
-async fn commit_to_terminal(store: &SqliteDomainStore, plan: &AgentRuntimeTransitionIntentV1) {
+pub(super) async fn commit_to_terminal(
+    store: &SqliteDomainStore,
+    plan: &AgentRuntimeTransitionIntentV1,
+) {
     let identity = dure_app::agent_runtime_native_launch_identity_v1(&plan.operation_id);
     let AgentRuntimeBindingAuthorityV1::NativeCli { mut authority } = native_authority() else {
         unreachable!()
@@ -194,6 +197,47 @@ async fn commit(
     .await;
     let committed = step(store, plan, AgentRuntimeTransitionAdvanceV1::Committed, 170).await;
     assert_eq!(committed.state, AgentRuntimeTransitionStateV1::Committed);
+}
+
+#[tokio::test]
+async fn switching_to_a_terminal_retires_a_reserved_queue_attempt_as_uncertain() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = agent_with_conversation(&temp_dir, &chat_selection()).await;
+    let prompt = input("reserved", 135);
+    let session = &prompt.interaction_session_id;
+    store.enqueue_agent_turn(&prompt, None).await.unwrap();
+    store
+        .prepare_queued_agent_turn_with_admission(session, &prompt.runtime, 136, true, None)
+        .await
+        .unwrap()
+        .expect("reserved for cloud admission");
+    let plan = to_terminal("switch-to-terminal");
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    step(
+        &store,
+        &plan,
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        150,
+    )
+    .await;
+    commit_to_terminal(&store, &plan).await;
+
+    assert!(!store.has_queued_agent_turns(session).await.unwrap());
+    let kept = store
+        .inspect_agent_input(session, &prompt.client_message_id)
+        .await
+        .unwrap();
+    let Some(AgentInputReceiptV1::Turn { receipt }) = kept else {
+        panic!("the canceled input should expose its reserved attempt");
+    };
+    assert_eq!(receipt.state, dure_app::AgentTurnEffectStateV1::Uncertain);
+    assert!(
+        store
+            .interrupted_turn(&chat_binding())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

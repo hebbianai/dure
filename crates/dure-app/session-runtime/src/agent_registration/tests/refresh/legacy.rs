@@ -1,4 +1,5 @@
 use super::*;
+use crate::AbandonedCreation;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
@@ -6,7 +7,7 @@ use dure_app::{
     advance_agent_runtime_close_v1,
 };
 
-fn root(created: &CreatedManagedSession) -> ManagedCreateReconcileRequest {
+pub(super) fn root(created: &CreatedManagedSession) -> ManagedCreateReconcileRequest {
     let receipt = created.receipt();
     ManagedCreateReconcileRequest::new(
         receipt.idempotency_key(),
@@ -122,9 +123,13 @@ async fn mixed_version_source(
     let legacy = ready(
         fixture
             .runtime
-            .execute_create(target, None, true, move |creator, _| {
-                creator.replace_current_and_advance(request)
-            })
+            .execute_create(
+                target,
+                None,
+                true,
+                AbandonedCreation::Close,
+                move |creator, _| creator.replace_current_and_advance(request),
+            )
             .await
             .unwrap(),
     );

@@ -3,12 +3,14 @@
 // what a draft's mentions will not reach. Each is one row of a table keyed
 // by the core's open names, so a new reason is a row, and a reason this
 // build does not know still says something true.
+import { t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { DELIVERY_UNCONFIRMED, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
 	TeamChannelsSnapshot,
+	TeamNotice,
 	TeamOutcome,
 } from "@/lib/team/teamModel";
 
@@ -32,7 +34,11 @@ const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
 	["delivery.refused", "team.notDelivered.refused"],
 	["delivery.expired", "team.notDelivered.expired"],
 	[DELIVERY_WAITING, "team.notDelivered.waiting"],
-	["delivery.unconfirmed", "team.notDelivered.unconfirmed"],
+	[DELIVERY_UNCONFIRMED, "team.notDelivered.unconfirmed"],
+	// A first prompt its agent never got, by what the agent's Host says (#4363).
+	["delivery.person_prompt", "team.notDelivered.personPrompt"],
+	["delivery.agent_exited", "team.notDelivered.agentExited"],
+	["delivery.write_failed", "team.notDelivered.writeFailed"],
 ]);
 
 export function notDeliveredKey(reason: string): string {
@@ -126,6 +132,18 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["secret.target_unavailable", "team.secret.targetUnavailable"],
 	["secret.label_unavailable", "team.secret.labelUnavailable"],
 	["secret.unknown", "team.secret.sendUnknown"],
+	// What is kept on this computer for a project (#4625).
+	["hosting.kept_store", "team.secret.keptUnreadable"],
+	["hosting.kept_gone", "team.secret.keptGone"],
+	["hosting.kept_moved", "team.secret.keptMoved"],
+	["hosting.kept_long", "team.secret.keptLong"],
+	["hosting.kept_taken", "team.secret.keptTaken"],
+	["hosting.kept_label", "team.secret.keptInvalid"],
+	["not_kept.kept_store", "team.secret.notKept"],
+	["not_kept.kept_gone", "team.secret.notKept"],
+	["not_kept.kept_long", "team.secret.notKeptLong"],
+	["not_kept.kept_taken", "team.secret.notKeptTaken"],
+	["not_kept.kept_label", "team.secret.notKeptInvalid"],
 	["hosting.secret_not_sent", "team.notice.secretNotSent"],
 	["hosting.personal_off", "team.notice.personalOff"],
 	["hosting.personal_switch_off", "team.notice.personalSwitchOff"],
@@ -171,6 +189,26 @@ export const NOTICE_LINKS: ReadonlyMap<
 export function noticeKey(reason: string, profile?: string): string {
 	if (reason === UNAVAILABLE && profile === LOCAL_BACKEND_PROFILE) return "team.notice.localUnavailable";
 	return NOTICE.get(reason) ?? "team.notice.notDone";
+}
+
+/** Inline notices and timeline toasts give the same directions. */
+export function noticeText(notice: TeamNotice, personalPage: "workspaces" | "appearance" | undefined): string {
+	const key = noticeKey(notice.reason, notice.profile);
+	switch (key) {
+		case "team.notice.personalOff":
+			if (!personalPage) return t("team.notice.personalOffNoSwitch");
+			return t(key, {
+				page: t(personalPage === "workspaces" ? "team.flows.settings.title" : "settings.nav.appearance"),
+			});
+		case "team.notice.foundingUnsettled":
+		case "team.notice.hostingOff":
+			return t(key, { page: t("team.flows.settings.title") });
+		case "team.notice.hostingRoute":
+		case "team.notice.hostingHub":
+			return t(key, { page: t("settings.nav.phone") });
+		default:
+			return t(key, { count: notice.count ?? 0 });
+	}
 }
 
 /** Reasons that say what was asked is already so: told as done, not as a

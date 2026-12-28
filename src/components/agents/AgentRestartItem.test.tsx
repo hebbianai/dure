@@ -10,6 +10,8 @@ import { resetAgentUpdateRunForTest } from "@/lib/agents/agentUpdateRun";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { managedAgentFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({ update: vi.fn(), toast: vi.fn() }));
@@ -61,6 +63,7 @@ beforeEach(() => {
 			{ id: "project-1", name: "repo", path: "/repo", kind: "local" } as never,
 		],
 		agentActivity: {},
+		agentRuntimeLaunchPresentation: {},
 	});
 	useBackendCompatibilityStore.setState({
 		localBackend: {
@@ -78,6 +81,57 @@ afterEach(() => {
 });
 
 describe("an agent menu's Restart", () => {
+	it.each(["applying", "unavailable"] as const)("names the restart action for %s without a status warning", (state) => {
+		useStore.setState({
+			agentRuntimeLaunchPresentation: {
+				[agent.id]: {
+					ownerKey: agentRuntimePresentationOwnerKey(agent),
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: { model: null, effort: null, permissionMode: "default" },
+					pendingNativeRehost: state === "applying"
+						? { state, operationId: "held", startedAtMs: Date.now() - 30_000 }
+						: { state },
+				},
+			},
+		});
+		show();
+		expect(entry()).toBe(state === "applying" ? t("agents.restart.finish") : t("agents.restart.action"));
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("forgets an operation when it ends and gives the next one its own 30 seconds", () => {
+		vi.useFakeTimers();
+		try {
+			const held = (operationId: string) => ({
+				ownerKey: agentRuntimePresentationOwnerKey(agent),
+				routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+				selectionRevision: 1,
+				launchSelection: { model: null, effort: null, permissionMode: "default" as const },
+				pendingNativeRehost: { state: "applying" as const, operationId },
+			});
+			const showHeld = (operationId: string) => useStore.setState({
+				agentRuntimeLaunchPresentation: { [agent.id]: held(operationId) },
+			});
+			showHeld("first");
+			show();
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(29_999); });
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(1); });
+			expect(entry()).toBe(t("agents.restart.finish"));
+			act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+			act(() => showHeld("second"));
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(29_999); });
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(1); });
+			expect(entry()).toBe(t("agents.restart.finish"));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("hands the agent to the run, can be taken back while it waits, and isn't listed as an update", async () => {
 		const waiting: AgentUpdateRowState = {
 			kind: "waiting",

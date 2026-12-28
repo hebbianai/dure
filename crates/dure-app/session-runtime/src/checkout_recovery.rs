@@ -10,7 +10,9 @@ use hmux_client::{
 };
 
 use crate::{
-    SessionCheckoutError, managed_cleanup::reconcile_creation, namespace::runtime_namespace,
+    SessionCheckoutError,
+    managed_cleanup::{AbandonedCreation, reconcile_creation},
+    namespace::runtime_namespace,
 };
 
 /// Reconcile this product's actual checkout users before confirmed removal.
@@ -141,9 +143,18 @@ pub async fn reconcile_catalog_checkout_users(
         for (namespace, reconcile) in identities {
             let root = PathBuf::from(&namespace);
             let executable = executable.clone();
-            reconcile_creation(store.clone(), namespace, reconcile, move || {
-                Ok(ManagedSessionCreateReconciler::new(executable()?).with_discovery_root(root))
-            })
+            reconcile_creation(
+                store.clone(),
+                namespace,
+                reconcile,
+                AbandonedCreation::CloseChain,
+                move || {
+                    Ok(
+                        ManagedSessionCreateReconciler::new(executable()?)
+                            .with_discovery_root(root),
+                    )
+                },
+            )
             .await?;
         }
         Ok(())

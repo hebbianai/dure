@@ -27,6 +27,7 @@ type TerminalPaneStatus =
 	| "connecting"
 	| "attached"
 	| "attach_failed"
+	| "ended"
 	| "detached";
 export type ChatPaneStatus =
 	| "idle"
@@ -148,9 +149,15 @@ function selectedEntry(paneId: string): PaneStatusEntry | undefined {
 function orderedEntries(paneId: string): readonly OwnedPaneActionEntry[] {
 	const list = entries.get(paneId) ?? [];
 	const selected = selectedEntry(paneId);
-	return selected
+	const ordered = selected
 		? [selected, ...list.filter((entry) => entry !== selected)]
 		: list;
+	const mounted = ordered.filter((entry) => entry.status !== "detached");
+	// What a pane offers for want of a terminal ends where one is mounted, also
+	// one that takes no input now.
+	return selected?.status === "detached"
+		? [...mounted, ...ordered.filter((entry) => entry.status === "detached")]
+		: mounted;
 }
 
 function actionNames(list: readonly PaneActionEntry[]): string[] {

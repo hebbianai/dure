@@ -217,7 +217,8 @@ impl Host<'_> {
                 Query::Search {
                     conversation: None, ..
                 }
-                | Query::Recent { .. } => {
+                | Query::Recent { .. }
+                | Query::DirectWith { .. } => {
                     (action::CONVERSATION_READ, organization(), Kept::OthersOnce)
                 }
                 // Reading the audit is recorded for everyone who does.
@@ -264,12 +265,14 @@ impl Host<'_> {
     /// refused, so there is no read to record.
     fn reads_nothing(&self, actor: &Actor, caller: &Caller, request: Request<'_>) -> bool {
         let Request::Query(Query::Search {
-            conversation: None, ..
+            conversation: None,
+            kinds,
+            ..
         }) = request
         else {
             return false;
         };
-        searched(self, actor, caller, None).is_ok_and(|(covered, _)| covered.is_empty())
+        searched(self, actor, caller, kinds, None).is_ok_and(|(covered, _)| covered.is_empty())
     }
 
     /// What is recorded of a caller that speaks for an agent and is not

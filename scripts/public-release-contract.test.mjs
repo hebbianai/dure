@@ -588,6 +588,35 @@ test("a release holds the SSH Host programs its app lists, and stops without the
   expect(() => inspect(complete)).toThrow("host_tools_archives_mismatch");
 });
 
+test("a release whose app and packages carry the programs passes with the files it always had", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-carried-"));
+  roots.push(work);
+  const carry = (resources, triples) => {
+    for (const triple of triples) {
+      fs.mkdirSync(path.join(work, resources, "hmux-remote", triple, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(work, resources, "hmux-remote", triple, "install.json"), "{}");
+      fs.writeFileSync(path.join(work, resources, "hmux-remote", triple, "bin/hmux"), triple);
+    }
+  };
+  const linuxHosts = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
+  carry("Dure.app/Contents/Resources/resources", ["aarch64-apple-darwin", ...linuxHosts]);
+  execFileSync("tar", ["-czf", path.join(work, "app.tar.gz"), "-C", work, "Dure.app"], { env: ENV });
+  const fixture = signedFiles(fs.readFileSync(path.join(work, "app.tar.gz")));
+  const mac = ["Dure.app.tar.gz", "Dure.app.tar.gz.sig", "Dure_0.2.29_aarch64.dmg", "latest.json"];
+  const names = (directory) => inspectReleaseFiles(directory, "v0.2.29", fixture.key).assets.map((asset) => asset.name);
+  expect(names(fixture.root)).toEqual(mac);
+
+  carry("usr/lib/Dure/resources", linuxHosts);
+  const packages = signedLinuxPackages(fixture);
+  const deb = debWithHostTools(work, {});
+  for (const name of LINUX_PACKAGES.filter((file) => file.endsWith(".deb"))) {
+    fs.writeFileSync(path.join(packages, name), deb);
+    fs.writeFileSync(path.join(packages, `${name}.sig`), fixture.signFile(deb, name));
+  }
+  expect(names(assembled(fixture, packages)))
+    .toEqual([...mac, ...LINUX_FILES.flatMap((name) => [name, `${name}.sig`])].sort());
+});
+
 test("the Linux packages list the programs of the same archives", () => {
   const fixture = signedFilesWithHostTools();
   const inspect = (lists) =>

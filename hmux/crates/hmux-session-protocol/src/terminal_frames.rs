@@ -136,6 +136,102 @@ impl AgentInputReason {
     }
 }
 
+/// What became of the brief a fresh agent's sender left with the Host
+/// (`hold_until_admitted`). Every subscriber decodes it without negotiation,
+/// so a state or reason a newer Host adds reads as `Unknown`, "not known",
+/// instead of failing the whole frame.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FreshPromptProjection {
+    pub state: FreshPromptState,
+    /// Why the brief was let go. Only beside `let_go`; read it through
+    /// `let_go_reason`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<FreshPromptLetGoReason>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshPromptState {
+    /// The Host still holds the brief for the agent's start.
+    Held,
+    /// The brief reached the agent's terminal, whole or in part, so it is
+    /// never sent again. A write that broke off after its first byte reads
+    /// so too: a second one would repeat what the program already took.
+    Written,
+    /// The Host let the brief go, and nothing of it reached the terminal.
+    LetGo,
+    /// A state this build does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshPromptLetGoReason {
+    /// A prompt of someone else's went first: something was typed in the
+    /// terminal before the brief could be.
+    PersonPrompt,
+    /// The agent, or its Host, ended before it could take the brief.
+    AgentExited,
+    /// The terminal took nothing of the brief, twice.
+    WriteFailed,
+    /// A reason this build does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+impl FreshPromptProjection {
+    pub const HELD: Self = Self {
+        state: FreshPromptState::Held,
+        reason: None,
+    };
+    pub const WRITTEN: Self = Self {
+        state: FreshPromptState::Written,
+        reason: None,
+    };
+
+    #[must_use]
+    pub const fn let_go(reason: FreshPromptLetGoReason) -> Self {
+        Self {
+            state: FreshPromptState::LetGo,
+            reason: Some(reason),
+        }
+    }
+
+    /// Why the brief was let go, when the Host says so in words this build
+    /// knows. `None` is "not known", never a reason to say it was not given.
+    #[must_use]
+    pub fn let_go_reason(&self) -> Option<FreshPromptLetGoReason> {
+        self.reason.filter(|reason| {
+            self.state == FreshPromptState::LetGo && *reason != FreshPromptLetGoReason::Unknown
+        })
+    }
+}
+
+impl FreshPromptState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Written => "written",
+            Self::LetGo => "let_go",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl FreshPromptLetGoReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PersonPrompt => "person_prompt",
+            Self::AgentExited => "agent_exited",
+            Self::WriteFailed => "write_failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Why a provider turn ended on an API error, as its adapter read it from the
 /// provider's own failure event; it is never inferred from terminal output.
 /// The vocabulary is provider-neutral and matches the structured drivers'
@@ -608,6 +704,12 @@ pub struct AgentRuntimeStateProjection {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
+    /// Start on the clock of the computer running the agent, even between turns.
+    /// The Host omits it after 45 minutes even if compaction continues. Readers
+    /// clamp elapsed time at zero and never use this timestamp for ordering.
+    /// Older Hosts omit it and older readers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     // Additive turn-completion counter. Completed turns are counted rather
     // than modeled as an activity value so a completion that leaves the
@@ -675,6 +777,13 @@ pub struct AgentRuntimeStateProjection {
     /// and older Hosts never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<AgentInputReason>,
+    /// What became of the brief the sender left with the Host for this
+    /// terminal epoch's agent, once the Host was asked to hold one. It stays
+    /// after the provider exited, for as long as the Host answers, and says
+    /// nothing about another epoch's agent. Additive, so older decoders
+    /// ignore it; without it the Host is older, or was never asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_prompt: Option<FreshPromptProjection>,
 }
 
 /// How many messages the person's input holds back, from whom, and since when.
@@ -839,6 +948,7 @@ impl AgentRuntimeStateProjection {
     pub fn is_semantically_quiescent(&self) -> bool {
         self.lifecycle == AgentRuntimeLifecycle::Running
             && self.activity == AgentRuntimeActivity::Waiting
+            && self.compacting_since_unix_ms.is_none()
             && self.attention == AgentRuntimeAttention::None
             && self.attention_id.is_none()
             && !self.background_work
@@ -927,6 +1037,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("attention", &self.attention)
             .field("has_attention_id", &self.attention_id.is_some())
             .field("attention_since_unix_ms", &self.attention_since_unix_ms)
+            .field("compacting_since_unix_ms", &self.compacting_since_unix_ms)
             .field("source", &self.source)
             .field("turn_completed_count", &self.turn_completed_count)
             .field("program_status", &self.program_status)
@@ -937,6 +1048,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
             .field("input_reason", &self.input_reason)
+            .field("fresh_prompt", &self.fresh_prompt)
             .finish()
     }
 }
@@ -1409,6 +1521,24 @@ impl fmt::Debug for ManagedAuthorizationGrantReceipt {
 /// establish task completion on semantic-quiescent-stop Hosts.
 pub const AGENT_STATE_REPORT_MAX_WORKING_TTL_MS: u64 = 86_400_000;
 
+/// A provider's signal about one compaction, independent of turn completion.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCompaction {
+    /// Claude alone may prepare a summary while working. The Host shows
+    /// nothing until Claude's terminal status confirms compaction.
+    Pending,
+    Started,
+    Ended,
+}
+
+// A newer signal must not cost an older reader the rest of the report.
+fn read_compaction<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<AgentCompaction>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
+}
+
 /// One externally observed, provider-neutral agent state report. The reporter
 /// never names a provider or client surface: activity, attention, and the
 /// completion fact are the entire semantic vocabulary. Lifecycle is
@@ -1510,6 +1640,13 @@ pub struct AgentStateReport {
     /// report, which changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_startup_gate: Option<AgentStartupGate>,
+    /// An optional compaction signal, independent of turn completion.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_compaction"
+    )]
+    pub compaction: Option<AgentCompaction>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1738,4 +1875,44 @@ mod tests {
         assert_eq!(AgentProvider::from_id("CoDeX"), None);
         assert_eq!(AgentProvider::from_id("unknown"), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn compaction_is_optional_in_both_directions() {
+    #[derive(Deserialize)]
+    struct Old {
+        activity: AgentRuntimeActivity,
+    }
+    let old = serde_json::json!({"activity":"working","attention":"none","request_id":"one","turn_completed":false});
+    let mut report: AgentStateReport = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&report).unwrap(), old);
+    for phase in ["pending", "started", "ended", "future"] {
+        let mut wire = old.clone();
+        wire["compaction"] = serde_json::json!(phase);
+        let report: AgentStateReport = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            if phase == "future" { old.clone() } else { wire }
+        );
+    }
+    report.compaction = Some(AgentCompaction::Started);
+    let old_reader: Old = serde_json::from_value(serde_json::to_value(report).unwrap()).unwrap();
+    assert_eq!(old_reader.activity, AgentRuntimeActivity::Working);
+    let mut pending = old.clone();
+    pending["activity"] = serde_json::json!("waiting");
+    pending["compaction"] = serde_json::json!("pending");
+    let current: AgentStateReport = serde_json::from_value(pending.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&current).unwrap(), pending);
+    assert_eq!(
+        serde_json::from_value::<Old>(pending).unwrap().activity,
+        AgentRuntimeActivity::Waiting
+    );
+    let old = serde_json::json!({"activity":"working","attention":"none","terminal_epoch":"terminal",
+        "revision":"1","observed_through_output_seq":"1","source":"provider_event","lifecycle":"running"});
+    let mut state: AgentRuntimeStateProjection = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&state).unwrap(), old);
+    state.compacting_since_unix_ms = Some(42);
+    let old_reader: Old = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+    assert_eq!(old_reader.activity, AgentRuntimeActivity::Working);
 }

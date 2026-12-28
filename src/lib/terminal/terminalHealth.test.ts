@@ -76,4 +76,15 @@ describe("Hmux pane health observations", () => {
 			updatedAt: 2,
 		});
 	});
+
+	it("stays ended when its last frame paints late, until a session follows", () => {
+		const frame = (terminalEpoch: string) =>
+			({ kind: "frame_presented", terminalEpoch, sequence: "9" }) as const;
+		const live = observeHmuxPaneHealth(undefined, frame("terminal-1"), 1);
+		const ended = observeHmuxPaneHealth(live, { kind: "connection", state: "ended" }, 2);
+		expect(observeHmuxPaneHealth(ended, frame("terminal-1"), 3)).toBe(ended);
+		expect(observeHmuxPaneHealth(ended, frame("terminal-2"), 3)?.state).toBe("live");
+		const again = observeHmuxPaneHealth(ended, { kind: "connection", state: "connecting" }, 3);
+		expect(again?.state).toBe("connecting");
+	});
 });

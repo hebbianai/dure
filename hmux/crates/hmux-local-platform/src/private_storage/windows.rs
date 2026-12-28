@@ -2,13 +2,13 @@ use super::{PrivateFileIdentity, PrivateFileMetadata, SecurityViolation, Storage
 use crate::windows_security::{
     OwnedHandle, OwnedSid, PrivateSecurityDescriptor, current_process_sid,
 };
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs::{self, File};
 use std::io;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, LocalFree,
@@ -29,6 +29,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
+mod entry;
+pub use entry::{
+    EntryAccess, EntryFacts, entry_facts, final_path, open_entry, open_entry_to_own, own_entry,
+};
+
 const SHARING: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +51,18 @@ pub fn create_directory(path: &Path) -> Result<(), StorageError> {
     if super::path_entry_exists(path)? {
         return validate_directory(path);
     }
+    match create_new_directory(path) {
+        Err(error) if !is_already_exists(&error) => Err(error),
+        _ => validate_directory(path),
+    }
+}
+
+/// Creates `path` as a new folder that only this account and the system may
+/// open, and what is made inside it too. The list is set as it is made.
+///
+/// Unlike [`create_directory`], one that exists is an error, and a drive
+/// without access lists is not refused: [`entry_facts`] tells.
+pub fn create_new_directory(path: &Path) -> Result<(), StorageError> {
     let encoded = wide_path(path)?;
     let descriptor = PrivateSecurityDescriptor::for_directories().map_err(|error| {
         StorageError::io(
@@ -57,14 +74,13 @@ pub fn create_directory(path: &Path) -> Result<(), StorageError> {
     let attributes = descriptor.attributes();
     // SAFETY: both UTF-16 path and security descriptor stay live for the call.
     if unsafe { CreateDirectoryW(encoded.as_ptr(), &raw const attributes) } == 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error()
-            != Some(i32::try_from(ERROR_ALREADY_EXISTS).expect("Win32 error fits i32"))
-        {
-            return Err(StorageError::io("create private directory", path, error));
-        }
+        return Err(StorageError::io(
+            "create private directory",
+            path,
+            io::Error::last_os_error(),
+        ));
     }
-    validate_directory(path)
+    Ok(())
 }
 
 pub fn validate_directory(path: &Path) -> Result<(), StorageError> {
@@ -77,7 +93,7 @@ pub fn validate_directory(path: &Path) -> Result<(), StorageError> {
     validate_handle(path, handle.raw(), ExpectedKind::Directory).map(|_| ())
 }
 
-/// Who owns an entry on Windows, as [`path_owner`] reads it.
+/// Who owns an entry on Windows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathOwner {
     /// This process's account.
@@ -91,65 +107,36 @@ pub enum PathOwner {
     Other,
 }
 
-/// What [`path_owner`] read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PathOwnerFacts {
-    pub owner: PathOwner,
-    pub directory: bool,
-}
-
-/// The owner of the entry at `path`, and whether it is a folder. A link (a
-/// symbolic link or a junction) is read itself, or with `follow` what it
-/// leads to. Nothing is changed and the access list is not judged, unlike
-/// [`validate_directory`]: this serves a caller that keeps a folder it did
-/// not make.
-pub fn path_owner(path: &Path, follow: bool) -> Result<PathOwnerFacts, StorageError> {
-    let flags = if follow {
-        FILE_FLAG_BACKUP_SEMANTICS
-    } else {
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-    };
-    let handle = open_path_handle(
-        path,
-        FILE_READ_ATTRIBUTES | READ_CONTROL,
-        flags,
-        "open path to read its owner",
-    )?;
-    let mut information = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: information is writable and handle is live for this call.
-    if unsafe { GetFileInformationByHandle(handle.raw(), &raw mut information) } == 0 {
-        return Err(StorageError::io(
-            "inspect path to read its owner",
-            path,
-            io::Error::last_os_error(),
-        ));
-    }
-    let security = SecurityInfo::read(path, handle.raw(), OWNER_SECURITY_INFORMATION)?;
+/// This process's account, and the system.
+fn current_sids(path: &Path) -> Result<(OwnedSid, OwnedSid), StorageError> {
     let current = current_process_sid()
         .map_err(|error| StorageError::io("read current Windows SID", path, error.into_io()))?;
-    let is = |sid: &OwnedSid| {
-        // SAFETY: the owner is non-null (checked below before use) and both
-        // SIDs are owned by live values.
-        unsafe { EqualSid(security.owner, sid.as_ptr()) != 0 }
-    };
-    let owner = if security.owner.is_null() {
-        PathOwner::Other
-    } else if is(&current) {
+    Ok((
+        current,
+        well_known_sid(WinLocalSystemSid, "LocalSystem", path)?,
+    ))
+}
+
+fn administrators_sid(path: &Path) -> Result<OwnedSid, StorageError> {
+    well_known_sid(WinBuiltinAdministratorsSid, "Administrators", path)
+}
+
+/// Which kind of owner `owner` is, a SID in a live descriptor or null.
+fn owner_of(path: &Path, owner: PSID) -> Result<PathOwner, StorageError> {
+    if owner.is_null() {
+        return Ok(PathOwner::Other);
+    }
+    // SAFETY: `owner` is non-null and both SIDs belong to live values.
+    let is = |sid: &OwnedSid| unsafe { EqualSid(owner, sid.as_ptr()) != 0 };
+    let (current, system) = current_sids(path)?;
+    Ok(if is(&current) {
         PathOwner::CurrentUser
-    } else if is(&well_known_sid(WinLocalSystemSid, "LocalSystem", path)?) {
+    } else if is(&system) {
         PathOwner::LocalSystem
-    } else if is(&well_known_sid(
-        WinBuiltinAdministratorsSid,
-        "Administrators",
-        path,
-    )?) {
+    } else if is(&administrators_sid(path)?) {
         PathOwner::Administrators
     } else {
         PathOwner::Other
-    };
-    Ok(PathOwnerFacts {
-        owner,
-        directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
     })
 }
 
@@ -262,6 +249,16 @@ pub fn open_private_file_identity(path: &Path, file: &File) -> Result<(u64, u64)
 }
 
 pub fn open_new_file(path: &Path) -> Result<File, StorageError> {
+    let file = create_new_file(path)?;
+    validate_handle(path, file.as_raw_handle(), ExpectedKind::File)?;
+    Ok(file)
+}
+
+/// Creates `path` as a new file, open for reading and writing, that only this
+/// account and the system may open. The list is set as it is made. Unlike
+/// [`open_new_file`], a drive without access lists is not refused:
+/// [`entry_facts`] tells.
+pub fn create_new_file(path: &Path) -> Result<File, StorageError> {
     let encoded = wide_path(path)?;
     let descriptor = PrivateSecurityDescriptor::new().map_err(|error| {
         StorageError::io(
@@ -286,7 +283,6 @@ pub fn open_new_file(path: &Path) -> Result<File, StorageError> {
     };
     let handle = OwnedHandle::from_file(raw)
         .ok_or_else(|| StorageError::io("create private file", path, io::Error::last_os_error()))?;
-    validate_handle(path, handle.raw(), ExpectedKind::File)?;
     // SAFETY: ownership of this valid file handle moves from OwnedHandle to File.
     Ok(unsafe { File::from_raw_handle(handle.into_raw()) })
 }
@@ -506,8 +502,7 @@ fn validate_security(path: &Path, handle: *mut c_void) -> Result<(), StorageErro
         handle,
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
     )?;
-    let current = current_process_sid()
-        .map_err(|error| StorageError::io("read current Windows SID", path, error.into_io()))?;
+    let (current, system) = current_sids(path)?;
     // SAFETY: owner and current are valid SIDs owned by live descriptors.
     if owner.is_null() || unsafe { EqualSid(owner, current.as_ptr()) } == 0 {
         return Err(StorageError::security(
@@ -540,11 +535,15 @@ fn validate_security(path: &Path, handle: *mut c_void) -> Result<(), StorageErro
             SecurityViolation::WindowsDaclUnprotected,
         ));
     }
-    validate_dacl(path, dacl, &current)
+    validate_dacl(path, dacl, &current, &system)
 }
 
-fn validate_dacl(path: &Path, dacl: *mut ACL, current: &OwnedSid) -> Result<(), StorageError> {
-    let system = well_known_sid(WinLocalSystemSid, "LocalSystem", path)?;
+fn validate_dacl(
+    path: &Path,
+    dacl: *mut ACL,
+    current: &OwnedSid,
+    system: &OwnedSid,
+) -> Result<(), StorageError> {
     // SAFETY: dacl is non-null and belongs to the live security descriptor.
     let ace_count = unsafe { (*dacl).AceCount };
     let mut owner_rights = false;
@@ -649,6 +648,8 @@ fn well_known_sid(
 }
 
 fn wide_path(path: &Path) -> Result<Vec<u16>, StorageError> {
+    let long = long_path(path)?;
+    let path = long.as_deref().unwrap_or(path);
     let mut encoded = path.as_os_str().encode_wide().collect::<Vec<_>>();
     if encoded.contains(&0) {
         return Err(StorageError::io(
@@ -659,6 +660,38 @@ fn wide_path(path: &Path) -> Result<Vec<u16>, StorageError> {
     }
     encoded.push(0);
     Ok(encoded)
+}
+
+/// The longest path a call takes as it is; a new folder's may have 247 units.
+const MAX_PLAIN_PATH: usize = 240;
+
+/// `path` in the form that has no such limit, when it is longer.
+fn long_path(path: &Path) -> Result<Option<PathBuf>, StorageError> {
+    if path.as_os_str().len() <= MAX_PLAIN_PATH {
+        return Ok(None);
+    }
+    // That form is taken literally, so the path has to be whole and plain.
+    let path = std::path::absolute(path)
+        .map_err(|error| StorageError::io("make a long path absolute", path, error))?;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Ok(None);
+    };
+    let text = path.as_os_str();
+    let long = match prefix.kind() {
+        Prefix::Disk(_) => {
+            let mut long = OsString::from(r"\\?\");
+            long.push(text);
+            long
+        }
+        Prefix::UNC(..) => {
+            let mut long = r"\\?\UNC".encode_utf16().collect::<Vec<_>>();
+            // One of the two that start it stays.
+            long.extend(text.encode_wide().skip(1));
+            OsString::from_wide(&long)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(long.into()))
 }
 
 fn is_already_exists(error: &StorageError) -> bool {
@@ -773,59 +806,24 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_owner_of_a_folder_a_link_and_what_the_link_leads_to() {
-        let temporary = tempfile::tempdir().unwrap();
-        let target = temporary.path().join("target");
-        create_directory(&target).unwrap();
-        assert_eq!(
-            path_owner(&target, false).unwrap(),
-            PathOwnerFacts {
-                owner: PathOwner::CurrentUser,
-                directory: true,
-            }
-        );
-        // What this process makes without a descriptor is the token's default
-        // owner: this account, or the Administrators group on Windows Server.
-        let plain = temporary.path().join("plain");
-        fs::create_dir(&plain).unwrap();
-        let made = path_owner(&plain, false).unwrap().owner;
-        assert_ne!(made, PathOwner::Other);
-
-        let link = temporary.path().join("link");
-        symlink_dir(&target, &link).unwrap();
-        assert_eq!(path_owner(&link, false).unwrap().owner, made);
-        assert_eq!(
-            path_owner(&link, true).unwrap(),
-            PathOwnerFacts {
-                owner: PathOwner::CurrentUser,
-                directory: true,
-            }
-        );
-        let file = target.join("file");
-        fs::write(&file, b"").unwrap();
-        assert!(!path_owner(&file, false).unwrap().directory);
-    }
-
-    #[test]
     fn reads_an_owner_icacls_gave() {
         let temporary = tempfile::tempdir().unwrap();
         let folder = temporary.path().join("given");
+        let owner = || {
+            entry_facts(&folder, &open_entry(&folder).unwrap())
+                .unwrap()
+                .owner
+        };
         fs::create_dir(&folder).unwrap();
         if !give_owner(&folder, "*S-1-5-32-545") {
             eprintln!("skipped: setting another owner needs an elevated test run");
             return;
         }
-        assert_eq!(path_owner(&folder, false).unwrap().owner, PathOwner::Other);
+        assert_eq!(owner(), PathOwner::Other);
         assert!(give_owner(&folder, "*S-1-5-32-544"));
-        assert_eq!(
-            path_owner(&folder, false).unwrap().owner,
-            PathOwner::Administrators
-        );
+        assert_eq!(owner(), PathOwner::Administrators);
         assert!(give_owner(&folder, "*S-1-5-18"));
-        assert_eq!(
-            path_owner(&folder, false).unwrap().owner,
-            PathOwner::LocalSystem
-        );
+        assert_eq!(owner(), PathOwner::LocalSystem);
     }
 
     #[test]

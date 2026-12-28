@@ -185,7 +185,7 @@ async fn submit_form(
         .await
         .map_err(|error| error.to_string())?;
     let url = format!("http://{}/upload", listener.local_addr().unwrap());
-    let mut server = tokio::spawn(async move {
+    let mut server = crate::spawn(async move {
         let (mut socket, _) = listener.accept().await.map_err(|error| error.to_string())?;
         let mut request = Vec::new();
         let header_end = loop {

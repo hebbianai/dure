@@ -1,0 +1,619 @@
+//! Whether a new task can run in the cloud, for a start that leaves the place
+//! to Dure (#4429). A read: the start that follows is an ordinary one.
+use super::*;
+use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1};
+use crate::claude_structured_runtime::cloud as claude;
+use crate::managed_structured_runtime::cloud;
+use crate::provider_login_observation::ProviderLoginObservationV1;
+use dure_app::{
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1,
+    OperationIdV1, ProviderIdV1, ProviderRecoveryStore,
+};
+use dure_source_control::{Budget, GitReader};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
+
+/// What a login must have left for a task nobody sent there by name.
+const ROOM_PERCENT: f64 = 15.0;
+/// The task is better off here than waiting longer for an answer.
+pub(crate) const CHOOSE_PLACE_CHECKS: Duration = Duration::from_secs(45);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    schema_version: u16,
+    idempotency_key: String,
+    provider_id: ProviderIdV1,
+    execution_profile: AgentExecutionProfileV1,
+    /// The person or agent named the account, so no other may take the task.
+    account_fixed: bool,
+    #[serde(default)]
+    parent_claim: Option<AgentSpawnParentClaimV1>,
+    place: Place,
+    /// The start names no place: only the person's choice for the repository
+    /// may send it to the cloud. Known since `agent_spawn.cloud_choice.v1`.
+    #[serde(default)]
+    only_if_chosen: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Destination {
+    #[serde(rename_all = "camelCase")]
+    Cloud {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        environment_id: Option<String>,
+        /// The login the task was checked for, for the start to take: it may be
+        /// another than the one asked with. None when only that one can.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        execution_profile: Option<AgentExecutionProfileV1>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        left_percent: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resets_at_ms: Option<i64>,
+        /// The repository whose person chose this, for a start without a place.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        set_for: Option<String>,
+        /// This start went there and the cloud surely took nothing of it, so
+        /// its task may go on here. An older client starts it again as it was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<Refused>,
+    },
+    Here {
+        why: Why,
+    },
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Refused {
+    code: String,
+    /// The login it was refused for.
+    execution_profile: AgentExecutionProfileV1,
+    /// The agent that never got its task, and the start that made it.
+    agent_id: AgentIdV1,
+    operation_id: OperationIdV1,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+enum Why {
+    /// The start names no place, and the person didn't choose this provider's
+    /// cloud for the repository: an ordinary start.
+    NotChosen,
+    /// Dure can't tell what the login's plan has left, so a start that nobody
+    /// sent to the cloud might use paid usage there.
+    Unmeasured,
+    /// The same start was planned here before.
+    Planned,
+    /// Dure starts nothing in a cloud of this provider.
+    Provider,
+    /// The project has no repository on GitHub, where the cloud takes it from.
+    Repository,
+    /// Git couldn't say what the cloud would see, or the checks took too long.
+    Unreadable,
+    /// The cloud wouldn't see these.
+    Unpublished { files: usize, commits: usize },
+    /// Git doesn't know which branch GitHub starts from.
+    DefaultBranch,
+    /// Pushed, but this checkout isn't at the branch the cloud starts from:
+    /// it has `ahead` commits of its own and lacks `behind`.
+    Branch {
+        name: String,
+        ahead: usize,
+        behind: usize,
+    },
+    /// No cloud task of this project ran with a login Dure may take yet, so
+    /// nothing shows that an environment is for this project.
+    Unused,
+    /// This account ran the project there and has room, but Dure may not or
+    /// can't take it by itself.
+    Account { id: String },
+    /// Something is missing that the start itself would be refused for.
+    Setup { code: String },
+    /// No login that can run the project there has room.
+    Room,
+}
+
+pub(crate) async fn choose_place(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let request: Request = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
+    if request.schema_version != 1 {
+        return Err(invalid());
+    }
+    request
+        .execution_profile
+        .validate()
+        .map_err(|_| invalid())?;
+    let chosen = tokio::time::timeout(CHOOSE_PLACE_CHECKS, choose(state, &request)).await;
+    let chosen = match chosen.unwrap_or(Ok(Err(Why::Unreadable)))? {
+        Ok(cloud) => cloud,
+        Err(why) => Destination::Here { why },
+    };
+    let mut answer = json!({ "schemaVersion": 1 });
+    answer["destination"] = json!(chosen);
+    Ok(answer)
+}
+
+async fn choose(
+    state: &ServiceState,
+    request: &Request,
+) -> Result<Result<Destination, Why>, BackendDispatchError> {
+    let (provider, login) = (&request.provider_id, &request.execution_profile);
+    // A repeated start keeps its place, whatever changed since.
+    if let Some(planned) = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(&request.idempotency_key)
+        .await
+        .map_err(crate::agent_spawn_support::store_error)?
+    {
+        let refused = (state.store.refused_cloud_start(&planned).await)
+            .map_err(crate::agent_spawn_support::store_error)?
+            .map(|code| Refused {
+                code,
+                execution_profile: planned.plan.request.execution_profile.clone(),
+                agent_id: planned.plan.agent_id.clone(),
+                operation_id: planned.operation_id.clone(),
+            });
+        return Ok(match planned.plan.request.worktree {
+            AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {
+                environment_id,
+                // The account Dure took then, which may be another than the
+                // one selected now.
+                execution_profile: (!request.account_fixed)
+                    .then_some(planned.plan.request.execution_profile),
+                left_percent: None,
+                resets_at_ms: None,
+                set_for: None,
+                refused,
+            }),
+            _ if request.only_if_chosen => Err(Why::NotChosen),
+            _ => Err(Why::Planned),
+        });
+    }
+    let set_for = if request.only_if_chosen {
+        match cloud_choice::chosen_for(state, &request.place, provider).await? {
+            None => return Ok(Err(Why::NotChosen)),
+            repository => repository,
+        }
+    } else {
+        None
+    };
+    if !matches!(provider.as_str(), "claude" | "codex") {
+        return Ok(Err(Why::Provider));
+    }
+    let Some(resolved) = place::lookup(state, &request.place).await? else {
+        return Ok(Err(Why::Repository));
+    };
+    let root = resolved.project.root().to_path_buf();
+    // Claude's own check compares the checkout with GitHub itself.
+    let starts_from_default = provider.as_str() == "codex";
+    // Nobody named the cloud, so what the caller has only here must not be
+    // missed: an agent often works in a worktree of its own in the project.
+    let asked_from = (request.only_if_chosen)
+        .then(|| request.place.path().map(PathBuf::from))
+        .flatten();
+    let seen = tokio::task::spawn_blocking({
+        let root = root.clone();
+        move || {
+            published(&root, starts_from_default)?;
+            asked_from.map_or(Ok(()), |folder| published_beside(&root, &folder))
+        }
+    })
+    .await
+    .unwrap_or(Err(Why::Unreadable));
+    if let Err(why) = seen {
+        return Ok(Err(why));
+    }
+    let setup = |code: String| Ok(Err(Why::Setup { code }));
+    let Some(runtime) = state.structured_runtimes.resolve(provider) else {
+        return setup("cloud_runtime_unsupported".into());
+    };
+    if let Err(error) = runtime.cloud_preflight().await {
+        return setup(error.code);
+    }
+    let project = resolved.project.projection().id.clone();
+    let codex = provider.as_str() == "codex";
+    if !codex && let Err(error) = claude::checkout(&root).await {
+        return setup(error.code);
+    }
+    let now = crate::now_ms().map_err(|_| invalid())?;
+    let own = observe(state, provider, login, now).await;
+    let unused = codex
+        && proven_environment(state, provider, login, &project)
+            .await
+            .is_none();
+    let mut why = if unused {
+        Some(Why::Unused)
+    } else if !has_room(own.as_ref()) {
+        Some(Why::Room)
+    } else {
+        (request.only_if_chosen && !measured(own.as_ref(), now)).then_some(Why::Unmeasured)
+    };
+    let profiles = &state.credential_profiles;
+    if why.is_none() && profiles.login_signed_out(provider, login, now).await {
+        let code = match provider.as_str() {
+            "claude" => "cloud_claude_login",
+            _ => "cloud_sign_in",
+        };
+        why = Some(Why::Setup { code: code.into() });
+    }
+    if why.is_none() && !codex {
+        why = trust(state, provider, login, &root)
+            .await?
+            .map(|code| Why::Setup { code });
+    }
+    let mut taken = (None, own);
+    if !request.account_fixed {
+        let may_leave = (taken.1.as_ref()).is_none_or(|own| own.allows_alternative(login));
+        let stays = why.is_none();
+        if may_leave
+            && let start = start_as(state, request, &project).await?
+            && let Some(other) = crate::agent_spawn_preview::for_cloud(
+                state,
+                &start,
+                now,
+                &root,
+                stays,
+                ROOM_PERCENT,
+            )
+            .await
+        {
+            let observed = observe(state, provider, &other, now).await;
+            why = (request.only_if_chosen && !measured(observed.as_ref(), now))
+                .then_some(Why::Unmeasured);
+            taken = (Some(other), observed);
+        } else {
+            // Named too, so that the start doesn't choose again by other rules.
+            taken.0 = Some(login.clone());
+        }
+    }
+    if let Some(why) = why {
+        let elsewhere = why == Why::Unused && !request.account_fixed;
+        let blocked = match elsewhere {
+            true => blocked_account(state, provider, &project, now).await,
+            false => None,
+        };
+        return Ok(Err(blocked.unwrap_or(why)));
+    }
+    let (execution_profile, observed) = taken;
+    // An environment belongs to its login, so it is the taken login's own.
+    let environment_id = if codex {
+        let login = execution_profile.as_ref().unwrap_or(login);
+        match proven_environment(state, provider, login, &project).await {
+            Some(environment_id) => environment_id,
+            None => return Ok(Err(Why::Unused)),
+        }
+    } else {
+        None
+    };
+    let left = observed.and_then(|login| login.week_left(None, now));
+    let (left_percent, resets_at_ms) = left.unzip();
+    Ok(Ok(Destination::Cloud {
+        environment_id,
+        execution_profile,
+        left_percent,
+        resets_at_ms: resets_at_ms.flatten(),
+        set_for,
+        refused: None,
+    }))
+}
+
+/// The environment of this project's last cloud task that ran with `login`:
+/// the only proof that Codex Cloud can run the project with it. The inner
+/// `None` is the login's default environment.
+pub(crate) async fn proven_environment(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+    project: &str,
+) -> Option<Option<String>> {
+    let runs = state
+        .store
+        .recent_cloud_runs(provider, login, Some(project))
+        .await
+        .ok()?;
+    match runs.into_iter().next()?.plan.request.worktree {
+        AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Some(environment_id),
+        _ => None,
+    }
+}
+
+/// Why no listed account that did run the project in the cloud was taken, when
+/// there is one.
+async fn blocked_account(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    project: &str,
+    now: i64,
+) -> Option<Why> {
+    let policy = state
+        .store
+        .provider_recovery_policy(provider)
+        .await
+        .ok()??;
+    let mut blocked = None;
+    for account in policy.accounts.iter().filter(|_| policy.enabled) {
+        let login = account.execution_profile();
+        if proven_environment(state, provider, &login, project)
+            .await
+            .is_none()
+        {
+            continue;
+        }
+        if has_room(observe(state, provider, &login, now).await.as_ref()) {
+            let id = login.reference_id()?.to_owned();
+            return Some(Why::Account { id });
+        }
+        blocked = Some(Why::Room);
+    }
+    blocked
+}
+
+async fn observe(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+    now: i64,
+) -> Option<ProviderLoginObservationV1> {
+    state
+        .credential_profiles
+        .observe_profile_login(provider, login, now)
+        .await
+}
+
+/// The start as the account choice of a real one sees it.
+async fn start_as(
+    state: &ServiceState,
+    request: &Request,
+    project: &str,
+) -> Result<AgentSpawnPreviewIntentV1, BackendDispatchError> {
+    let mut start: AgentSpawnPreviewIntentV1 = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "idempotencyKey": request.idempotency_key,
+        "projectId": project,
+        "providerId": request.provider_id,
+        "executionProfile": request.execution_profile,
+        "agentName": "cloud",
+        "worktree": { "kind": "cloud" },
+        "promptDigest": null,
+    }))
+    .map_err(|_| invalid())?;
+    // The lead's own login comes after the others.
+    if let Some(claim) = &request.parent_claim {
+        let lead = agent_spawn_parent_claim::for_preview(state, claim, None).await?;
+        (start.parent, start.parent_agent) = (lead.parent, lead.parent_agent);
+    }
+    Ok(start)
+}
+
+/// Why Claude wouldn't send the folder with this login without asking first.
+async fn trust(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+    root: &Path,
+) -> Result<Option<String>, BackendDispatchError> {
+    let profile = state
+        .credential_profiles
+        .resolve(provider, login)
+        .await
+        .map_err(|error| BackendDispatchError::terminal(error.code()))?;
+    let directory = profile.as_ref().map(|profile| profile.directory());
+    let trusted = claude::trusted(root, directory).await;
+    Ok(trusted.err().map(|error| error.code))
+}
+
+/// A login without a reading may be used: nothing says that it is near a limit.
+fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
+    login.is_none_or(|login| login.has_included_room(ROOM_PERCENT))
+}
+
+/// Whether a recent reading says how much of the plan is used.
+fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
+    login.is_some_and(|ProviderLoginObservationV1 { usage, .. }| {
+        (usage.five_hour.is_some() || usage.weekly.is_some())
+            && (usage.captured_at_ms)
+                .is_some_and(|at| dure_app::ProviderRecoveryUsageV1::is_recent(at, now))
+    })
+}
+
+fn reader(folder: &Path) -> GitReader {
+    GitReader::new(folder, Budget::new(Duration::from_secs(10), 1024 * 1024))
+}
+
+fn count(git: &GitReader, arguments: &[&str]) -> Result<usize, Why> {
+    git.read(arguments)
+        .ok()
+        .and_then(|out| out.trim().parse().ok())
+        .ok_or(Why::Unreadable)
+}
+
+/// Nothing in this checkout is only here.
+fn pushed(git: &GitReader) -> Result<(), Why> {
+    let files = git
+        .read(&[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ])
+        .map_err(|_| Why::Unreadable)?
+        .lines()
+        .count();
+    let commits = count(
+        git,
+        &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"],
+    )?;
+    if files > 0 || commits > 0 {
+        return Err(Why::Unpublished { files, commits });
+    }
+    Ok(())
+}
+
+/// The same for the folder a start was asked from, where that is another
+/// checkout than the project's.
+fn published_beside(root: &Path, folder: &Path) -> Result<(), Why> {
+    let checkout = |git: &GitReader| {
+        git.read(&["rev-parse", "--show-toplevel"])
+            .ok()
+            .and_then(|top| dunce::canonicalize(top.trim_end_matches(['\r', '\n'])).ok())
+            .ok_or(Why::Unreadable)
+    };
+    let git = reader(folder);
+    if checkout(&git)? == checkout(&reader(root))? {
+        return Ok(());
+    }
+    pushed(&git)
+}
+
+/// Whether the cloud would see the project as it is here.
+fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
+    let git = reader(root);
+    let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
+    let origin = read(&["remote", "get-url", "--all", "origin"]).unwrap_or_default();
+    if cloud::github_repository(&origin).is_none() {
+        return Err(Why::Repository);
+    }
+    pushed(&git)?;
+    if !starts_from_default {
+        return Ok(());
+    }
+    // Never a guess: the name is what the clone or a later fetch recorded.
+    let branch = read(&["symbolic-ref", "refs/remotes/origin/HEAD"])
+        .ok()
+        .filter(|name| read(&["rev-parse", "--verify", "--quiet", name]).is_ok())
+        .ok_or(Why::DefaultBranch)?;
+    let ahead = count(&git, &["rev-list", "--count", &format!("{branch}..HEAD")])?;
+    let behind = count(&git, &["rev-list", "--count", &format!("HEAD..{branch}")])?;
+    if ahead == 0 && behind == 0 {
+        return Ok(());
+    }
+    Err(Why::Branch {
+        name: branch.trim_start_matches("refs/remotes/origin/").to_owned(),
+        ahead,
+        behind,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
+
+    fn git(root: &Path, arguments: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Dure QA",
+                "-c",
+                "user.email=qa@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(arguments)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+
+    fn commit(root: &Path, name: &str) {
+        std::fs::write(root.join(name), name).unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", name]);
+    }
+
+    #[test]
+    fn a_project_goes_to_the_cloud_only_as_the_cloud_would_see_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        assert_eq!(published(root, true), Err(Why::Repository), "no repository");
+        git(root, &["init", "-q", "-b", "main"]);
+        commit(root, "one");
+        assert_eq!(published(root, true), Err(Why::Repository), "no origin");
+        git(
+            root,
+            &["remote", "add", "origin", "https://example.com/owner/name"],
+        );
+        assert_eq!(published(root, true), Err(Why::Repository), "not on GitHub");
+        git(
+            root,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/owner/name",
+            ],
+        );
+        let unpublished = |files, commits| Err(Why::Unpublished { files, commits });
+        assert_eq!(published(root, true), unpublished(0, 1));
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(published(root, true), Err(Why::DefaultBranch), "no guess");
+        assert_eq!(published(root, false), Ok(()));
+        let default = |name: &str| {
+            let target = format!("refs/remotes/origin/{name}");
+            git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", &target]);
+        };
+        default("main");
+        assert_eq!(published(root, true), Ok(()));
+
+        std::fs::write(root.join("one"), "changed").unwrap();
+        std::fs::write(root.join("new"), "new").unwrap();
+        assert_eq!(published(root, true), unpublished(2, 0));
+        commit(root, "two");
+        std::fs::write(root.join("new"), "again").unwrap();
+        assert_eq!(published(root, true), unpublished(1, 1), "both are said");
+
+        // Pushed to a branch of its own, which the cloud doesn't start from.
+        git(root, &["checkout", "-q", "--", "."]);
+        git(root, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        let branch = |name: &str, ahead, behind| {
+            let name = name.into();
+            Err(Why::Branch {
+                name,
+                ahead,
+                behind,
+            })
+        };
+        assert_eq!(published(root, true), branch("main", 1, 0));
+        // The repository's own default branch counts, whatever its name.
+        default("feature");
+        assert_eq!(published(root, true), Ok(()));
+        // An older checkout isn't what the cloud would work on.
+        git(root, &["checkout", "-q", "--detach", "HEAD~1"]);
+        assert_eq!(published(root, true), branch("feature", 0, 1));
+    }
+
+    #[test]
+    fn paid_usage_and_a_used_up_model_are_no_room() {
+        let observed = |five_hour: f64, model: f64| {
+            let window = |used_percent| UsageWindowV1 {
+                used_percent,
+                resets_at_ms: Some(1),
+                captured_at_ms: 0,
+            };
+            let mut login = ProviderLoginObservationV1::default();
+            login.usage.five_hour = Some(window(five_hour));
+            login.usage.weekly = Some(window(50.0));
+            login.usage.model_weekly = vec![ModelUsageWindowV1 {
+                model: "opus".into(),
+                window: window(model),
+            }];
+            login
+        };
+        assert!(has_room(None), "no reading says nothing");
+        assert!(has_room(Some(&observed(85.0, 85.0))));
+        assert!(!has_room(Some(&observed(100.0, 0.0))));
+        assert!(!has_room(Some(&observed(86.0, 0.0))));
+        assert!(!has_room(Some(&observed(0.0, 100.0))));
+    }
+}

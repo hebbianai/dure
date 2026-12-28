@@ -1,3 +1,4 @@
+use crate::first_prompt::FirstPrompt;
 use hmux_client::ManagedStopQuiescenceFence;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -29,6 +30,9 @@ pub(crate) enum HmuxSessionInspectionFailure {
     AuthorityStale,
     RuntimeIdentityChanged,
     DescriptorUnavailable,
+    /// Hmux got no answer from the Host in time, as on a busy computer: its
+    /// process was not shown to be gone.
+    DescriptorUnprobed,
     DescriptorTimeout,
     DescriptorMalformed,
     DescriptorMismatch,
@@ -41,7 +45,7 @@ impl HmuxSessionInspectionFailure {
         match self {
             Self::AuthorityStale => "agent_runtime_native_authority_stale",
             Self::RuntimeIdentityChanged => "hmux_runtime_identity_changed",
-            Self::DescriptorUnavailable => "hmux_descriptor_unavailable",
+            Self::DescriptorUnavailable | Self::DescriptorUnprobed => "hmux_descriptor_unavailable",
             Self::DescriptorTimeout => "hmux_descriptor_timeout",
             Self::DescriptorMalformed => "hmux_descriptor_malformed",
             Self::DescriptorMismatch => "hmux_descriptor_mismatch",
@@ -86,6 +90,7 @@ pub(crate) struct HmuxSessionInspection {
     #[serde(default)]
     created_unix_ms: Option<String>,
     pub(crate) health: String,
+    pub(crate) failure: Option<dure_hub_protocol::catalog::SessionFailureSummary>,
     #[serde(default, rename = "workingDirectory")]
     pub(crate) working_directory: Option<hmux_session_protocol::WorkingDirectoryProjection>,
     #[serde(default)]
@@ -229,6 +234,11 @@ impl HmuxSessionInspection {
             .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
     }
 
+    /// See [`AgentRuntimeState::working_turn`].
+    pub(crate) fn working_turn(&self) -> Option<u64> {
+        self.agent_runtime_state.as_ref()?.working_turn()
+    }
+
     /// See [`AgentRuntimeState::terminal_dialog`].
     pub(crate) fn terminal_dialog(&self) -> Option<&str> {
         self.agent_runtime_state.as_ref()?.terminal_dialog()
@@ -261,6 +271,7 @@ impl HmuxSessionInspection {
     pub(crate) fn is_agent_quiescent(&self) -> bool {
         self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.lifecycle == AgentRuntimeLifecycle::Running
+                && state.compacting_since_unix_ms.is_none()
                 && state.activity == AgentRuntimeActivity::Waiting
                 && state.attention == AgentRuntimeAttention::None
                 && state.attention_id.is_none()
@@ -423,7 +434,8 @@ impl HmuxSessionInspection {
         AgentActivityEvidence {
             attention_required: state.attention != AgentRuntimeAttention::None && !holds_messages,
             background_work: Some(state.background_work),
-            working: state.activity == AgentRuntimeActivity::Working,
+            working: state.activity == AgentRuntimeActivity::Working
+                || state.compacting_since_unix_ms.is_some(),
             input_pending,
         }
         .busy_reason()
@@ -432,6 +444,22 @@ impl HmuxSessionInspection {
 
     pub(crate) fn is_exited_exact(&self) -> bool {
         self.lifecycle == "exited" && self.health == "exited"
+    }
+
+    /// What this Host says became of the first prompt of the start that ran in
+    /// `terminal_epoch`. A session that runs another terminal by now, or whose
+    /// Host has stopped, can't say.
+    pub(crate) fn first_prompt(&self, terminal_epoch: &str) -> FirstPrompt {
+        if self.terminal_epoch != terminal_epoch {
+            return FirstPrompt::Unknown;
+        }
+        match &self.agent_runtime_state {
+            Some(state) if state.terminal_epoch == terminal_epoch => {
+                FirstPrompt::of(state.fresh_prompt.as_ref())
+            }
+            None if self.is_exited_exact() => FirstPrompt::Unknown,
+            _ => FirstPrompt::NotSaid,
+        }
     }
 
     /// The account's usage or rate limit the provider's turn settled on, as
@@ -616,6 +644,8 @@ pub(crate) struct AgentRuntimeState {
     /// Older Hosts never say it.
     #[serde(default)]
     attention_since_unix_ms: Option<u64>,
+    /// A manual compaction can hold the session between turns.
+    compacting_since_unix_ms: Option<u64>,
     /// Projected beside `working` by Hosts that negotiate background work:
     /// the turn ended while work the provider started is still running.
     #[serde(default)]
@@ -640,6 +670,17 @@ pub(crate) struct AgentRuntimeState {
     /// not know reads as a plain input wait.
     #[serde(default)]
     input_reason: Option<String>,
+    /// What became of the first prompt the Host was given to hold, for this
+    /// terminal. Anything this backend can't read is left out, never an
+    /// unreadable descriptor. Older Hosts never say it.
+    #[serde(default, deserialize_with = "readable_fresh_prompt")]
+    fresh_prompt: Option<hmux_session_protocol::FreshPromptProjection>,
+}
+
+fn readable_fresh_prompt<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<hmux_session_protocol::FreshPromptProjection>, D::Error> {
+    serde_json::Value::deserialize(value).map(|value| serde_json::from_value(value).ok())
 }
 
 impl AgentRuntimeState {
@@ -708,6 +749,7 @@ impl AgentRuntimeState {
         );
         self.is_well_formed(terminal_epoch)
             && self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.compacting_since_unix_ms.is_none()
             && ((self.activity == AgentRuntimeActivity::Waiting
                 && !self.background_work
                 && asks_nothing)
@@ -752,6 +794,26 @@ impl AgentRuntimeState {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.as_deref()
                 == Some(hmux_session_protocol::AgentStartupGate::Login.as_str())
+    }
+
+    /// The turns completed before the one the running provider works on,
+    /// with nothing open for a person and not only prompts it scheduled: a
+    /// turn its limit stopped, after a dialog over it was closed, reads so
+    /// too, as no hook ended it.
+    pub(crate) fn working_turn(&self) -> Option<u64> {
+        (self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.activity == AgentRuntimeActivity::Working
+            && self.attention == AgentRuntimeAttention::None
+            && !self.is_settled_with_scheduled_work())
+        .then(|| canonical_u64(&self.turn_completed_count))
+        .flatten()
+    }
+
+    /// The turns completed before the dialog the Host waits on, as
+    /// [`AgentRuntimeState::terminal_dialog`] reads it.
+    pub(crate) fn dialog_turn(&self) -> Option<u64> {
+        self.terminal_dialog()
+            .and_then(|_| canonical_u64(&self.turn_completed_count))
     }
 
     /// The attention of a dialog the running provider shows in its terminal,
@@ -905,7 +967,11 @@ fn parse_exact_hmux_session_with_lifecycle(
     if !exact_lifecycle {
         // A stale transport cannot prove that an in-flight stop retained its
         // provider. Keep observation failure separate from identity mismatch.
-        return Err(HmuxSessionInspectionFailure::DescriptorUnavailable);
+        return Err(if session.health == "unprobed" {
+            HmuxSessionInspectionFailure::DescriptorUnprobed
+        } else {
+            HmuxSessionInspectionFailure::DescriptorUnavailable
+        });
     }
     if session.agent_runtime_state.as_ref().is_some_and(|state| {
         let output_seq = canonical_u64(&session.output_seq);
@@ -1073,6 +1139,44 @@ mod tests {
     }
 
     #[test]
+    fn what_became_of_a_first_prompt_is_read_of_its_own_terminal_only() {
+        use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+        let of = |said: Option<serde_json::Value>, terminal_epoch: &str| {
+            let mut value = inspection();
+            if let Some(said) = said {
+                value["agentRuntimeState"]["fresh_prompt"] = said;
+            }
+            let session: HmuxSessionInspection = serde_json::from_value(value).unwrap();
+            // What it can't read of this costs nothing of the rest.
+            assert!(session.provider_reported());
+            session.first_prompt(terminal_epoch)
+        };
+        let gone = json!({"state": "let_go", "reason": "agent_exited"});
+        let own = "terminal-epoch-1";
+        assert_eq!(of(Some(gone.clone()), own), FirstPrompt::LetGo(AgentExited));
+        assert_eq!(of(Some(gone), "terminal-epoch-2"), FirstPrompt::Unknown);
+        // An older Host says nothing, and a newer one what this can't know.
+        assert_eq!(of(None, own), FirstPrompt::NotSaid);
+        for said in [
+            json!(null),
+            json!("held"),
+            json!({"reason": "agent_exited"}),
+            json!({"state": "handed_over"}),
+            json!({"state": "let_go", "reason": "moon_phase"}),
+        ] {
+            assert_eq!(of(Some(said), own), FirstPrompt::NotSaid);
+        }
+
+        let mut stopped = inspection();
+        stopped["lifecycle"] = json!("exited");
+        stopped["health"] = json!("exited");
+        stopped["agentRuntimeState"] = json!(null);
+        let stopped: HmuxSessionInspection = serde_json::from_value(stopped).unwrap();
+        assert_eq!(stopped.first_prompt(own), FirstPrompt::Unknown);
+    }
+
+    #[test]
     fn only_the_providers_own_report_counts_as_reported() {
         let parsed = |value: serde_json::Value| {
             serde_json::from_value::<HmuxSessionInspection>(value).unwrap()
@@ -1136,6 +1240,36 @@ mod tests {
                 Some(AgentBusyReason::StateUnavailable),
                 "{cannot_say}"
             );
+        }
+    }
+
+    #[test]
+    fn compaction_refuses_the_stop_fence_for_switch_when_idle_and_the_rest_clock() {
+        let mut observed = inspection();
+        observed["controllerInputPending"] = json!(false);
+        observed["semanticIdleMs"] = json!("1000");
+        let read = |value: &serde_json::Value| {
+            parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected()).unwrap()
+        };
+        let idle = read(&observed);
+        assert!(idle.is_agent_quiescent());
+        assert!(idle.managed_stop_quiescence_fence().is_ok());
+        assert_eq!(idle.semantic_idle_age(), Ok(Duration::from_secs(1)));
+        observed["agentRuntimeState"]["compacting_since_unix_ms"] = json!(123);
+        for activity in ["waiting", "working"] {
+            observed["agentRuntimeState"]["activity"] = json!(activity);
+            let busy = read(&observed);
+            assert!(!busy.is_agent_quiescent());
+            assert!(!busy.is_stop_boundary());
+            assert!(!busy.is_agent_at_rest());
+            let runtime = busy.agent_runtime_state.as_ref().unwrap();
+            assert!(!runtime.may_be_at_rest(&runtime.terminal_epoch));
+            assert_eq!(busy.busy_reason(), AgentBusyReason::Working);
+            assert_eq!(
+                busy.managed_stop_quiescence_fence().unwrap_err(),
+                "hmux_agent_runtime_not_quiescent"
+            );
+            assert!(busy.semantic_idle_age().is_err());
         }
     }
 
@@ -1639,6 +1773,13 @@ mod tests {
             assert_eq!(failure, HmuxSessionInspectionFailure::DescriptorUnavailable);
             assert!(!failure.proves_identity_mismatch());
         }
+
+        stale["health"] = json!("unprobed");
+        assert_eq!(
+            parse_exact_hmux_session(&serde_json::to_vec(&stale).unwrap(), &expected())
+                .unwrap_err(),
+            HmuxSessionInspectionFailure::DescriptorUnprobed
+        );
 
         stale["host_instance_id"] = json!("different-host");
         assert_eq!(

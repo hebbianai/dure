@@ -41,6 +41,23 @@ runs processes keeps its name until they exit, and nothing is deleted.
 other live process trees and the shared hook scripts, and `dure computer`
 permission failures name the copy macOS checks for the session.
 
+Its `refusals` section counts the starts, messages, account moves and restarts
+that a check stopped on this computer in the last 30 days, by first reason, and
+whether the next try got through. It reads the local backend's records without
+starting the backend, sends nothing and never changes the exit status.
+`coverage: partial` means that some refusals aren't counted; `not_recorded`
+names them and says why. `--since 2026-12-28` counts from that day on, for example
+from the day this computer got a release that records more.
+
+A start stopped outside its recorded stages and a message the backend refused
+leave no other record, so the backend adds a line to
+`backend/logs/refusals.jsonl` in the Dure home: the time, the Dure release, how
+far the start or message came, a reason code, who asked where that is known, and
+a digest that ties the tries of one request together. It never holds the
+message. One sent again from the app counts as a new message. Only you can open
+the file. It stays on this computer, keeps at most 256 KiB, and drops lines
+after 30 days.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect
@@ -172,14 +189,19 @@ receipts on stdout with exit code 2; successful evaluations exit 0.
 Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 [Apache License, Version 2.0 (Apache-2.0)](LICENSE).
 
-Message tracking: `dure send NAME --track --json "message"` returns a private
+For a held first message, follow the printed `dure wait` command or use
+`--track` to wait for the answer (`firstPrompt` in JSON).
+
+For an inbox, `dure send NAME --track --json "message"` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
 Every send starts terminal and chat input with a header the CLI builds:
 `[dure send · from AGENT]` when it runs for an Agent (in its managed Session or a
 Chat agent's tool shell, named as the app lists it or, when the app does not list
 it, by its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
-such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run
+such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run,
+as in a terminal that takes a long one for pasted text: over 800 characters or 3 lines in
+Claude Code, over 1,000 characters in Codex
 (`dure send --help`). The header marks input an
 agent or script sent; a missing header does not prove that a person typed the
 text, so approvals for money, limits or credentials must come from the person in
@@ -239,7 +261,7 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 Both apply on the chat runtime too: a chat-runtime agent is idle once its
 conversation has no running or queued turn and no open question.
 
-A schedule saved in the app while Default agent pane is Terminal records
+A schedule saved in the app with “New agents open in” set to Terminal records
 `interactionPreference: "native_cli"`, and its runs start as terminal sessions.
 Recording it needs `schedule.interaction_preference_v1`; on an older backend the
 app saves the schedule without it. `dure schedule set` keeps the recorded value.
@@ -261,6 +283,14 @@ and resume it with `--enabled`. The same command can change `--cron`, `--timezon
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,
 its ID and its revision history, and the backend refuses a stale revision.
 
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
+
 A scheduled run whose provider doesn't trust its folder waits for the person's
 answer in Dure while the app is open on the backend's computer. `dure schedule
 runs` names the folder, and only the person can answer. Runs of the schedule that
@@ -271,7 +301,7 @@ never start later. After Trust the waiting run starts. After Don't trust it ends
 existing trust decision in the selected account: for that folder, for its
 repository's main folder or, outside any repository, for a parent. Without one it
 fails with `schedule_claude_project_trust_required`; Dure does not accept trust
-dialogs or turn bypass approvals into folder trust. While the app is open there,
+dialogs or treat “Don't ask” as folder trust. While the app is open there,
 Dure asks at the next run: use a new run-once key or wait for the next occurrence.
 
 `dure schedule runs` and `inspect` distinguish launch acceptance, current provider

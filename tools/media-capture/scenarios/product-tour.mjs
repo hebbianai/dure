@@ -1,12 +1,46 @@
-import { readFileSync } from "node:fs";
 import { DURE_DESKTOP_CAPTURE_STAGE } from "../runtime/capture-stage.mjs";
-const pluginJson = (path) => JSON.parse(readFileSync(new URL(`../../../plugins/github/${path}`, import.meta.url), "utf8"));
+
 const githubPlugin = {
-  manifest: pluginJson("dure-plugin.json"),
+  manifest: {
+    schema_version: 2,
+    id: "dure.github",
+    publisher: "dure",
+    version: "0.1.0",
+    display_name: "GitHub",
+    description: { default: "Issues, pull requests, and projects for the workspace's GitHub repositories, read through the user's gh CLI." },
+    host_api: { min_inclusive: 1, max_inclusive: 2 },
+    activation: [{ kind: "workspace_contains", pattern: ".git" }],
+    contributions: [
+      { id: "dure.github.issue-tracker", family: "dure.issue-tracker", family_api: { min_inclusive: 1, max_inclusive: 1 }, required: true, placement: "workspace", resource: "./contributions/issue-tracker.json" },
+      { id: "dure.github.views", family: "dure.views", family_api: { min_inclusive: 1, max_inclusive: 1 }, required: true, placement: "ui", resource: "./contributions/views.json" },
+    ],
+    agent_integrations: [],
+    permissions: [
+      { kind: "dure.issue-tracker.read", parameters: { operations: ["activate", "list", "ready", "show", "watch"] } },
+      { kind: "dure.ui.contribute", parameters: { surfaces: ["primary_sidebar"] } },
+    ],
+  },
   compatibility: { status: "supported", negotiated_host_api_version: 2, contributions: [{ id: "dure.github.views", family: "dure.views", version: 1 }, { id: "dure.github.issue-tracker", family: "dure.issue-tracker", version: 1 }], ignored_optional_contributions: [], enabled_agent_integrations: [], ignored_optional_agent_integrations: [] },
   distribution: "bundled", installed: true, removable: false, settings_contribution: null,
-  issue_tracker_contributions: [{ contribution_id: "dure.github.issue-tracker", provider: pluginJson("contributions/issue-tracker.json") }],
-  view_contributions: [{ contribution_id: "dure.github.views", views: pluginJson("contributions/views.json") }],
+  issue_tracker_contributions: [{ contribution_id: "dure.github.issue-tracker", provider: { schema_version: 1, provider: "github", operations: ["list", "ready", "show", "watch"] } }],
+  view_contributions: [{
+    contribution_id: "dure.github.views",
+    views: {
+      schema_version: 1,
+      containers: [{ id: "dure.github.issues", location: "primary_sidebar", title: { default: "GitHub" }, icon: "github" }],
+      views: [{
+        id: "dure.github.issues.list",
+        container_id: "dure.github.issues",
+        title: { default: "Issues" },
+        kind: "issue_tracker",
+        provider_contribution_id: "dure.github.issue-tracker",
+        default_query: "list",
+        default_query_setting_key: "default_view",
+        watch_interval_setting_key: "watch_interval_seconds",
+        query_titles: { ready: { default: "Assigned to me" }, list: { default: "Open issues" } },
+      }],
+    },
+  }],
 };
 
 // Fixture mode provides an idle terminal only; execution output comes from live capture.
@@ -38,7 +72,7 @@ export const PRODUCT_TOUR_CLIPS = [
     [11000, "outcome", "Your layout changes. The agent sessions stay open."],
   ] },
   { id: "appearance", title: "Switch between light and dark themes", intro: "Change the whole workspace appearance.", durationMs: 11000, steps: [
-    [1100, "settings", "1. Open Settings → Appearance"],
+    [1100, "settings", "1. Open Settings → Appearance & language"],
     [3500, "theme", "2. Switch from dark to light"],
     [6500, "close-settings", "3. Return to the terminal to see the new theme"],
     [7300, "outcome", "A clear workspace-wide appearance change."],

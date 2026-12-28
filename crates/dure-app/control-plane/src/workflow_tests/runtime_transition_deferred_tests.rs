@@ -42,6 +42,7 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         wake_after_stop: false,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
         expected_idle: None,
     };
@@ -229,6 +230,7 @@ async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_
         wake_after_stop: true,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
     };
 
@@ -418,6 +420,7 @@ async fn a_restart_whose_wake_is_refused_says_so_again_on_a_replay() {
         wake_after_stop: true,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
     };
     for attempt in ["first answer", "replay"] {
@@ -493,6 +496,7 @@ async fn hibernate_names_a_source_without_a_resumable_conversation() {
         wake_after_stop: false,
         scheduled_work_holds: false,
         stop_background_work: false,
+        stop_processes: Vec::new(),
         ended_conversation: None,
         expected_idle: None,
     };
@@ -609,7 +613,7 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
 /// worktree folder.
 pub(super) async fn hibernated_native(
     agent: &str,
-    provider: &str,
+    provider: &'static str,
 ) -> (
     TempDir,
     ServiceState,
@@ -617,65 +621,8 @@ pub(super) async fn hibernated_native(
     AgentRuntimeTransitionRecordV1,
     PathBuf,
 ) {
-    let agent_id = AgentIdV1::new(agent).unwrap();
-    let (root, state, launcher, _, _) = fixture_with_source_launch_authority(
-        vec![LaunchOutcome::Succeed],
-        vec![DeliveryOutcome::Succeed],
-        vec![ActivityOutcome::Observed("9")],
-        HmuxPermissionMode::Default,
-        "coordinator-terminal",
-        SourceLaunchAuthorityFixture {
-            agent_id: agent_id.clone(),
-            conversation_id: Some("conversation-asleep".into()),
-            agent_provider_id: ProviderIdV1::new(provider).unwrap(),
-            ..SourceLaunchAuthorityFixture::default()
-        },
-    )
-    .await;
-    let checkout = root.path().join("project-checkout");
-    let worktree = checkout.join(".worktrees").join(agent);
-    fs::create_dir_all(&worktree).unwrap();
-    state
-        .store
-        .upsert_project(&ProjectRecordV1 {
-            project_id: ProjectIdV1::new("project-1").unwrap(),
-            root_path: checkout.to_string_lossy().into_owned(),
-            display_name: "Fixture project".into(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    state
-        .store
-        .upsert_workspace(&WorkspaceRecordV1 {
-            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
-            project_id: ProjectIdV1::new("project-1").unwrap(),
-            root_path: worktree.to_string_lossy().into_owned(),
-            base_commit_sha: None,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    let source = AgentRuntimeSelectionV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        provider_id: ProviderIdV1::new(provider).unwrap(),
-        interaction_profile: AgentInteractionProfileV1::NativeCli,
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
-        permission_mode: ProviderPermissionModeV1::Default,
-        model: None,
-        effort: None,
-        revision: 1,
-        selected_by_operation_id: None,
-        updated_at_ms: 10,
-    };
-    state
-        .store
-        .initialize_agent_runtime_selection(&source)
-        .await
-        .unwrap();
+    let (root, state, launcher, source, worktree) = native_before_sleep(agent, provider).await;
+    let agent_id = source.agent_id.clone();
     let authority = state
         .store
         .agent_checkpoint_binding_authority(&agent_id)
@@ -834,4 +781,390 @@ async fn a_woken_native_agent_retries_while_its_project_checkout_is_out_of_reach
     );
     assert!(launcher.requests().is_empty());
     assert!(is_recovery_candidate(&state, &agent_id).await);
+}
+
+async fn native_before_sleep(
+    agent: &str,
+    provider: &'static str,
+) -> (
+    TempDir,
+    ServiceState,
+    FakeLauncher,
+    AgentRuntimeSelectionV1,
+    PathBuf,
+) {
+    let agent_id = AgentIdV1::new(agent).unwrap();
+    let (root, state, launcher, _, _) = fixture_with_source_launch_authority(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed],
+        vec![ActivityOutcome::Observed("9")],
+        HmuxPermissionMode::Default,
+        "coordinator-terminal",
+        SourceLaunchAuthorityFixture {
+            agent_id: agent_id.clone(),
+            conversation_id: Some("conversation-asleep".into()),
+            source_provider_id: provider,
+            agent_provider_id: ProviderIdV1::new(provider).unwrap(),
+            ..SourceLaunchAuthorityFixture::default()
+        },
+    )
+    .await;
+    let checkout = root.path().join("project-checkout");
+    let worktree = checkout.join(".worktrees").join(agent);
+    fs::create_dir_all(&worktree).unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: checkout.to_string_lossy().into_owned(),
+            display_name: "Fixture project".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: worktree.to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let source = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: ProviderIdV1::new(provider).unwrap(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .initialize_agent_runtime_selection(&source)
+        .await
+        .unwrap();
+    (root, state, launcher, source, worktree)
+}
+
+#[tokio::test]
+async fn first_setup_refuses_a_terminal_switch_and_recovery_before_stopping_the_source() {
+    let (root, mut state, launcher, source, _) =
+        native_before_sleep("agy-move", "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    let work = agy_login(&state, root.path(), "work", false).await;
+    let agent = &source.agent_id;
+    let body =
+        || crate::agent_recovery::switch_body(agent, source.interaction_profile, 1, work.clone());
+    let switch = agent_runtime_transition_apply::apply(&state, "switch", body())
+        .await
+        .unwrap_err();
+    assert_eq!(switch.code, "antigravity_first_setup_open", "{switch:?}");
+    assert!(
+        switch.message.starts_with(
+            "Nothing changed. Antigravity's first setup is still open for this account."
+        ),
+        "{switch:?}"
+    );
+    let _guard = state.agent_operations.acquire(agent).await;
+    let recovery =
+        agent_runtime_transition_apply::apply_recovery_locked(&state, "recover", body(), false)
+            .await
+            .unwrap_err();
+    assert_eq!(recovery.code, switch.code);
+    assert!(recovery.message.starts_with("Nothing changed."));
+    assert!(launcher.requests().is_empty());
+    assert_eq!(
+        state.store.agent_runtime_selection(agent).await.unwrap(),
+        Some(source.clone())
+    );
+}
+
+#[tokio::test]
+async fn first_setup_keeps_a_terminal_asleep_on_a_message_and_a_wake() {
+    use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake, wake_for_kept_message};
+    let (_root, mut state, launcher, before, _) =
+        hibernated_native("agy-rest", "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &before.intent.source.agent_id;
+    let operation = &before.intent.operation_id;
+    let kept = wake_for_kept_message(&state, agent, dure_app::AgentStartCauseV1::Schedule)
+        .await
+        .unwrap_err();
+    assert_eq!(kept.code, "antigravity_first_setup_open");
+    assert!(kept.message.starts_with("Nothing changed."), "{kept:?}");
+    let refusal = wake(
+        &state,
+        "wake",
+        WakeBodyV1 {
+            schema_version: 1,
+            agent_id: agent.clone(),
+            operation_id: operation.clone(),
+            expected_journal_revision: before.journal_revision,
+            expected_provider_conversation_ref: None,
+            message: None,
+        },
+    )
+    .await
+    .expect_err("wake must refuse setup");
+    assert_eq!(refusal.code, kept.code);
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition(operation)
+            .await
+            .unwrap()
+            .unwrap(),
+        before
+    );
+    assert!(launcher.requests().is_empty());
+}
+
+async fn agy_login(
+    state: &ServiceState,
+    home: &Path,
+    login: &str,
+    finished: bool,
+) -> AgentExecutionProfileV1 {
+    let profile = dure_provider_profile::create_account_profile_directory_at_app_root(
+        "antigravity",
+        home,
+        home,
+        login,
+    )
+    .unwrap();
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "antigravity".into(),
+                reference_id: format!("acc-{login}"),
+                profile_directory_name: profile.file_name().unwrap().to_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    if finished {
+        let [_, folder] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(&profile);
+        let cache = folder.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(
+            cache.join("onboarding.json"),
+            r#"{"onboardingComplete":true}"#,
+        )
+        .unwrap();
+    }
+    AgentExecutionProfileV1::CredentialReference {
+        reference_id: registered.reference_id,
+        credential_generation: Some(registered.credential_generation),
+    }
+}
+
+#[tokio::test]
+async fn first_setup_terminal_replay_refuses_before_stop_and_allows_repair_after_stop() {
+    replay_first_setup_move(AgentInteractionProfileV1::NativeCli, true).await;
+}
+
+#[tokio::test]
+async fn first_setup_chat_to_terminal_replay_can_be_repaired_after_stop() {
+    replay_first_setup_move(AgentInteractionProfileV1::StructuredProtocol, true).await;
+}
+
+#[tokio::test]
+async fn first_setup_refused_terminal_replacement_leaves_the_repair_available() {
+    replay_first_setup_move(AgentInteractionProfileV1::NativeCli, false).await;
+}
+
+#[tokio::test]
+async fn first_setup_refused_chat_to_terminal_replacement_leaves_the_repair_available() {
+    replay_first_setup_move(AgentInteractionProfileV1::StructuredProtocol, false).await;
+}
+
+async fn replay_first_setup_move(mode: AgentInteractionProfileV1, replay: bool) {
+    use agent_runtime_transition_apply::{TransitionDriveOutcome, apply, drive_locked};
+    let (root, mut state, launcher, source, source_authority, conversation) =
+        if mode == AgentInteractionProfileV1::StructuredProtocol {
+            let (root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+            let agent_id = AgentIdV1::new("agy-chat").unwrap();
+            let provider_id = ProviderIdV1::new("antigravity").unwrap();
+            state
+                .store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent_id.clone(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: provider_id.clone(),
+                    display_name: "Chat".into(),
+                    created_at_ms: 2,
+                    updated_at_ms: 2,
+                })
+                .await
+                .unwrap();
+            let (source, binding) =
+                initialize_structured_source_for_provider(&state, agent_id, provider_id).await;
+            (
+                root,
+                state,
+                launcher,
+                source,
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+                "conversation-retained",
+            )
+        } else {
+            let (root, state, launcher, source, _) =
+                native_before_sleep("agy-terminal", "antigravity").await;
+            let authority = state
+                .store
+                .agent_checkpoint_binding_authority(&source.agent_id)
+                .await
+                .unwrap()
+                .unwrap();
+            (
+                root,
+                state,
+                launcher,
+                source,
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+                "conversation-asleep",
+            )
+        };
+    make_fixture_mutation_authority(&mut state);
+    state.agent_providers = Arc::new(provider_extension::test_launcher_provider_registry(
+        "antigravity",
+        root.path().join("codex-fixture").to_str().unwrap(),
+    ));
+    let open = agy_login(&state, root.path(), "open", false).await;
+    let ready = agy_login(&state, root.path(), "ready", true).await;
+    let [_, default_login] =
+        dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(root.path());
+    fs::write(
+        default_login.join(format!("conversations/{conversation}.db")),
+        "fixture",
+    )
+    .unwrap();
+    let (successor, _) = dure_app::agent_runtime_transition_identity("try-ready").unwrap();
+    project_move_tests::write_restart_inspection_for(
+        &mut state,
+        "antigravity",
+        json!({}),
+        false,
+        Some(&successor),
+        conversation,
+    );
+    let agent = source.agent_id.clone();
+    let operation_id = OperationIdV1::new("agy-first-move").unwrap();
+    let native = AgentInteractionProfileV1::NativeCli;
+    state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            idempotency_key: "agy-first-move-key".into(),
+            source,
+            source_authority,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                conversation,
+            )
+            .unwrap(),
+            target_interaction_profile: native,
+            target_execution_profile: if replay { open.clone() } else { ready.clone() },
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: 20,
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    let journal = async || {
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let advance = async |expected_journal_revision, advance| {
+        state
+            .store
+            .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: operation_id.clone(),
+                expected_journal_revision,
+                advance,
+                advanced_at_ms: 30 + expected_journal_revision,
+            })
+            .await
+            .unwrap()
+    };
+    if replay {
+        let admitted = journal().await;
+        assert_eq!(
+            drive_locked(&state, admitted.clone(), None)
+                .await
+                .unwrap_err(),
+            "antigravity_first_setup_open"
+        );
+        assert_eq!(journal().await, admitted);
+    }
+    let stopped = advance(1, AgentRuntimeTransitionAdvanceV1::SourceStopped).await;
+    let body = |profile| crate::agent_recovery::switch_body(&agent, native, 1, profile);
+    if replay {
+        assert!(matches!(
+            drive_locked(&state, stopped, None).await.unwrap(),
+            TransitionDriveOutcome::RepairRequired
+        ));
+        let parked = journal().await;
+        assert_eq!(parked.state, AgentRuntimeTransitionStateV1::RepairRequired);
+        assert_eq!(
+            parked.target_failure.unwrap().provider_code,
+            "antigravity_first_setup_open"
+        );
+    } else {
+        let parked = advance(
+            2,
+            AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                    "fixture_credential_unavailable",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            },
+        )
+        .await;
+        let error = apply(&state, "try-open", body(open)).await.unwrap_err();
+        assert_eq!(error.code, "antigravity_first_setup_open", "{error:?}");
+        assert!(error.message.starts_with("Nothing changed."));
+        assert_eq!(journal().await, parked);
+    }
+    assert!(launcher.requests().is_empty());
+    apply(&state, "try-ready", body(ready.clone()))
+        .await
+        .unwrap();
+    assert_eq!(journal().await.superseded_by_operation_id, Some(successor));
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile,
+        ready
+    );
+    assert_eq!(launcher.requests().len(), 1);
 }

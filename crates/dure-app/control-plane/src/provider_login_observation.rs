@@ -11,12 +11,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
-use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, UsageWindowV1, read_json,
-    read_login_usage, shown_identifier,
+use dure_app::{
+    ProviderAccountWeekV1, ProviderOrganizationKindV1, ProviderOrganizationV1,
+    ProviderRecoverySignedOutV1,
 };
-pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
+use dure_provider_profile::login_usage::{
+    ANTIGRAVITY_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, LoginUsageLocation,
+    ResetWindowKindV1, UsageWindowV1, read_json, read_login_usage, shown_identifier,
+};
+pub(crate) use dure_provider_profile::login_usage::{
+    LoginSignedOutV1, LoginUsageV1, SignedOutObservation, UsageCheckV1,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -31,6 +36,7 @@ const MAX_ORGANIZATION_NAME_CHARS: usize = 80;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) usage: LoginUsageV1,
+    pub(crate) pay_by_use: bool,
     /// The provider account this login signs in as, when the provider records
     /// it. Two logins with one account share its limits.
     pub(crate) account: Option<String>,
@@ -38,6 +44,8 @@ pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) organization: Option<ProviderOrganizationV1>,
     /// False when the app's latest check found the login signed out.
     pub(crate) signed_in: Option<bool>,
+    /// When and how a check found this login signed out, if any.
+    pub(crate) signed_out: Option<LoginSignedOutV1>,
 }
 
 pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
@@ -139,6 +147,51 @@ impl ProviderLoginObservationV1 {
             .max_by_key(|limit| limit.resets_at_ms)
     }
 
+    /// The login's week, for agents that run `models`. One that hasn't started,
+    /// or whose last one ended since the reading, loses nothing before a whole
+    /// week. An agent without a selected
+    /// model may run any, so it isn't sent to a login with a used-up model.
+    pub(crate) fn week(&self, models: &[Option<&str>], now: i64) -> Option<ProviderAccountWeekV1> {
+        let ends_at_ms = match self.usage.weekly {
+            Some(weekly) => weekly.resets_at_ms,
+            None => {
+                let mut ended = self.usage.reset_windows.iter();
+                ended.find(|window| window.kind == ResetWindowKindV1::Weekly)?;
+                None
+            }
+        };
+        let other_used_up = self
+            .usage
+            .model_weekly
+            .iter()
+            .any(|limited| limited.window.used_percent >= 100.0);
+        Some(ProviderAccountWeekV1 {
+            ends_at_ms: ends_at_ms.unwrap_or(now + ProviderAccountWeekV1::LENGTH_MS),
+            spares_other_model: other_used_up
+                && models
+                    .iter()
+                    .all(|model| model.is_some() && self.model_windows(*model).next().is_none()),
+        })
+    }
+
+    /// How much is left of the week for an agent that runs `model`, in percent,
+    /// and when that week ends. Its model's own weekly limit counts when it is
+    /// the fuller one. `None` without a week.
+    pub(crate) fn week_left(&self, model: Option<&str>, now: i64) -> Option<(u8, Option<i64>)> {
+        self.week(&[model], now)?;
+        let fullest = self
+            .usage
+            .weekly
+            .into_iter()
+            .chain(self.model_windows(model).map(|limited| limited.window))
+            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent));
+        let used = fullest.map_or(0.0, |window| window.used_percent);
+        Some((
+            (100.0 - used).clamp(0.0, 100.0).floor() as u8,
+            fullest.and_then(|window| window.resets_at_ms),
+        ))
+    }
+
     /// A general reading cannot stand in for a missing model or group
     /// reading. Rank the fullest applicable window by the oldest evidence.
     pub(crate) fn move_window(
@@ -181,19 +234,51 @@ impl ProviderLoginObservationV1 {
             .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
     }
 
+    /// Whether every window of the reading, each model's included, still has
+    /// `percent` of its own room: paid usage is no room. For a start whose
+    /// model the provider picks.
+    pub(crate) fn has_included_room(&self, percent: f64) -> bool {
+        let usage = &self.usage;
+        [usage.five_hour, usage.weekly]
+            .into_iter()
+            .flatten()
+            .chain(usage.model_weekly.iter().map(|limited| limited.window))
+            .chain(usage.group_windows.iter().map(|window| window.usage))
+            .all(|window| 100.0 - window.used_percent >= percent)
+    }
+
     fn launch_windows<'a>(
         &'a self,
         model: Option<&'a str>,
     ) -> impl Iterator<Item = UsageWindowV1> + 'a {
+        self.named_launch_windows(model).map(|(_, window)| window)
+    }
+
+    /// Keep each name attached. Different windows can have identical
+    /// readings, even when one belongs to a different model.
+    pub(crate) fn named_launch_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'static str, UsageWindowV1)> + 'a {
         let group = self.quota_group(model);
         // Include a full general window even when the login could keep
         // working on paid overage. It has no included room for a new Run.
-        [self.usage.five_hour, self.usage.weekly]
+        self.usage
+            .five_hour
             .into_iter()
-            .flatten()
-            .chain(self.model_windows(model).map(|limited| limited.window))
+            .map(|w| ("5h", w))
+            .chain(self.usage.weekly.map(|w| ("weekly", w)))
+            .chain(
+                self.model_windows(model)
+                    .map(|limited| ("weekly", limited.window)),
+            )
             .chain(self.usage.group_windows.iter().filter_map(move |window| {
-                (Some(window.group.as_str()) == group).then_some(window.usage)
+                let kind = match window.window.as_str() {
+                    "5h" => "5h",
+                    "weekly" => "weekly",
+                    _ => "usage",
+                };
+                (Some(window.group.as_str()) == group).then_some((kind, window.usage))
             }))
     }
 }
@@ -210,16 +295,23 @@ pub(crate) struct LaunchLimit {
     pub(crate) resets_at_ms: i64,
 }
 
+/// The provider's name for a limit's model or group of models, where a client
+/// can show it.
+pub(crate) fn shown_limit_scope(name: String) -> Option<String> {
+    dure_provider_profile::login_usage::shown_model_name(&name).then_some(name)
+}
+
 impl LaunchLimit {
+    /// The model or group of models it is for, by a name a client can show.
+    /// `None` for a limit of every model.
+    pub(crate) fn models(self) -> Option<String> {
+        self.identity.and_then(|(_, name)| shown_limit_scope(name))
+    }
+
     fn new(window: &'static str, scope: Option<(&'static str, String)>, resets_at_ms: i64) -> Self {
         let identity = scope.clone();
-        let scope = scope.map(|(_, name)| {
-            if dure_provider_profile::login_usage::shown_model_name(&name) {
-                name
-            } else {
-                "this model".into()
-            }
-        });
+        let scope =
+            scope.map(|(_, name)| shown_limit_scope(name).unwrap_or_else(|| "this model".into()));
         Self {
             window,
             identity,
@@ -269,6 +361,21 @@ impl ProviderLoginObservationV1 {
             resets_at_ms: resets_at_ms?,
             captured_at_ms: self.usage.captured_at_ms?,
         })
+    }
+
+    /// Whether the latest reading shows room for `model` in its quota group:
+    /// it names the group's windows, and none of them is full.
+    pub(crate) fn group_has_room(&self, model: Option<&str>) -> bool {
+        let Some(group) = self.quota_group(model) else {
+            return false;
+        };
+        let mut windows = self
+            .usage
+            .group_windows
+            .iter()
+            .filter(|window| window.group == group)
+            .peekable();
+        windows.peek().is_some() && windows.all(|window| window.usage.used_percent < 100.0)
     }
 
     /// The one group of the latest reading that limits `model`, by
@@ -334,6 +441,17 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// Whether a launch with this login finds it signed in, as recovery
     /// would find it; `None` when unknown.
     pub(crate) signed_in: Option<bool>,
+    /// Whether the person still needs to answer agy's first terminal questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_setup_open: Option<bool>,
+    /// When and how this host last saw the login signed out. Omitted unless
+    /// signed out with a known timestamp or observation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) signed_out: Option<LoginSignedOutV1>,
+    /// When the provider says this sign-in ends (epoch milliseconds), when
+    /// known and still signed in (for example, Claude's `loginExpiresAt`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) login_expires_at_ms: Option<i64>,
     /// The provider confirmed the login, beyond a stored credential.
     #[serde(skip)]
     pub(crate) confirmed: bool,
@@ -355,6 +473,24 @@ impl RegisteredLoginObservationV1 {
     pub(crate) fn supersedes(&self, report: &ProviderRecoverySignedOutV1) -> bool {
         self.credential_generation == report.profile.credential_generation
             && self.renewed_at_ms > Some(report.signed_out_at_ms)
+    }
+
+    /// Folds a standing Agent sign-out report into this login's observation.
+    pub(crate) fn apply_signed_out_report(&mut self, report: &ProviderRecoverySignedOutV1) {
+        if self.credential_generation != report.profile.credential_generation
+            || self.supersedes(report)
+        {
+            return;
+        }
+        self.signed_in = Some(false);
+        self.login_expires_at_ms = None;
+        self.signed_out = LoginSignedOutV1::merge(
+            self.signed_out,
+            Some(LoginSignedOutV1 {
+                since_ms: Some(report.signed_out_at_ms),
+                last_seen: Some(SignedOutObservation::LoginRefused),
+            }),
+        );
     }
 }
 
@@ -426,6 +562,7 @@ pub(crate) fn observe(
                     .as_ref()
                     .and_then(|record| record.get("oauthAccount")?.get(field))
             };
+            let signed_out_detail = reading.usage.signed_out;
             ProviderLoginObservationV1 {
                 usage: reading.usage,
                 account: text(account("accountUuid")),
@@ -436,23 +573,41 @@ pub(crate) fn observe(
                     account("organizationType"),
                 ),
                 signed_in: None,
+                signed_out: signed_out_detail,
+                pay_by_use: false,
             }
         }
         "codex" => {
-            let auth = match location.profile_directory {
-                Some(directory) => directory.join(CODEX_CREDENTIAL_FILE),
-                None => location
-                    .platform_home
-                    .join(".codex")
-                    .join(CODEX_CREDENTIAL_FILE),
-            };
-            let signed_in = signed_out.filter(|_| {
-                !reading
-                    .usage
+            let default = location.platform_home.join(".codex");
+            let home = location.profile_directory.unwrap_or(&default);
+            let auth = home.join(CODEX_CREDENTIAL_FILE);
+            let mut usage = reading.usage;
+            // An older check of a missing or expired file says nothing
+            // about a login that Codex may now keep in the keyring.
+            if matches!(
+                usage
                     .last_check
                     .as_ref()
-                    .is_some_and(|check| codex_login_stored_since(check, &auth))
+                    .and_then(|check| check.error.as_deref()),
+                Some(CODEX_NOT_SIGNED_IN | CODEX_LOGIN_EXPIRED)
+            ) && !auth.is_file()
+            {
+                #[cfg(test)]
+                let system = home.join("etc/codex");
+                #[cfg(not(test))]
+                let system = dure_provider_profile::sign_in::codex_system_directory();
+                if !dure_provider_profile::sign_in::codex_uses_file_store(home, &system) {
+                    usage.last_check = None;
+                    usage.signed_out = None;
+                }
+            }
+            let signed_in = signed_out.filter(|_| {
+                usage
+                    .last_check
+                    .as_ref()
+                    .is_some_and(|check| !codex_login_stored_since(check, &auth))
             });
+            let signed_out_detail = signed_in.and(usage.signed_out);
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
             let workspace = tokens.and_then(|tokens| tokens.get("account_id"));
@@ -462,7 +617,10 @@ pub(crate) fn observe(
                 .and_then(|tokens| tokens.get("id_token")?.as_str())
                 .and_then(jwt_claims);
             ProviderLoginObservationV1 {
-                usage: reading.usage,
+                usage,
+                pay_by_use: auth
+                    .as_ref()
+                    .is_some_and(|auth| auth["auth_mode"] == "apikey"),
                 account: text(workspace),
                 organization: organization(
                     provider_id,
@@ -473,41 +631,101 @@ pub(crate) fn observe(
                         .and_then(|claims| claims.pointer(CODEX_PLAN_CLAIM)),
                 ),
                 signed_in,
+                signed_out: signed_out_detail,
             }
         }
         // Only Dure accounts are checked: the person's own agy login is in
         // their keychain, which the app never has agy use.
         "antigravity" => location
             .profile_directory
-            .map(|directory| ProviderLoginObservationV1 {
-                usage: reading.usage,
-                // The check finds the account signed out when it holds no
-                // login, so a login here now is a sign-in since.
-                signed_in: signed_out.filter(|_| {
+            .map(|directory| {
+                let signed_in = signed_out.filter(|_| {
                     !dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1
                         .holds_login(directory)
                         .unwrap_or(false)
-                }),
-                ..ProviderLoginObservationV1::default()
+                });
+                let signed_out_detail = signed_in.and(reading.usage.signed_out);
+                ProviderLoginObservationV1 {
+                    usage: reading.usage,
+                    // The check finds the account signed out when it holds no
+                    // login, so a login here now is a sign-in since.
+                    signed_in,
+                    signed_out: signed_out_detail,
+                    ..ProviderLoginObservationV1::default()
+                }
             })
             .unwrap_or_default(),
         _ => ProviderLoginObservationV1::default(),
     }
 }
 
+/// What Claude Code's `auth status --json` reported about the login.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ClaudeAuthStatus {
+    SignedIn { login_expires_at_ms: Option<i64> },
+    NotSignedIn,
+    Expired { expired_at_ms: i64 },
+}
+
+impl ClaudeAuthStatus {
+    pub(crate) fn is_signed_in(self) -> bool {
+        matches!(self, Self::SignedIn { .. })
+    }
+
+    pub(crate) fn login_expires_at_ms(self) -> Option<i64> {
+        match self {
+            Self::SignedIn {
+                login_expires_at_ms,
+            } => login_expires_at_ms,
+            Self::NotSignedIn | Self::Expired { .. } => None,
+        }
+    }
+
+    pub(crate) fn signed_out_detail(self) -> Option<LoginSignedOutV1> {
+        match self {
+            Self::SignedIn { .. } => None,
+            Self::NotSignedIn => Some(LoginSignedOutV1 {
+                since_ms: None,
+                last_seen: Some(SignedOutObservation::NotSignedIn),
+            }),
+            Self::Expired { expired_at_ms } => Some(LoginSignedOutV1 {
+                since_ms: Some(expired_at_ms),
+                last_seen: Some(SignedOutObservation::LoginExpired),
+            }),
+        }
+    }
+}
+
 /// Claude Code's own `auth status --json` answer: not logged in, or a login
-/// past `loginExpiresAt` (its refresh token's end), is signed out.
-pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<bool> {
+/// past `loginExpiresAt` (its refresh token's end), is signed out. A future
+/// `loginExpiresAt` is kept alongside `SignedIn`.
+pub(crate) fn claude_auth_status_detail(
+    output: &[u8],
+    observed_at_ms: i64,
+) -> Option<ClaudeAuthStatus> {
     let status: Value = serde_json::from_slice(output).ok()?;
     if !status.get("loggedIn")?.as_bool()? {
-        return Some(false);
+        return Some(ClaudeAuthStatus::NotSignedIn);
     }
-    let expired = status
+    let expires_at = status
         .get("loginExpiresAt")
         .and_then(Value::as_str)
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .is_some_and(|at| at.timestamp_millis() <= observed_at_ms);
-    Some(!expired)
+        .map(|at| at.timestamp_millis());
+    Some(match expires_at {
+        Some(expired_at_ms) if expired_at_ms <= observed_at_ms => {
+            ClaudeAuthStatus::Expired { expired_at_ms }
+        }
+        login_expires_at_ms => ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms,
+        },
+    })
+}
+
+/// Claude Code's own `auth status --json` answer as a boolean.
+#[cfg(test)]
+pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<bool> {
+    claude_auth_status_detail(output, observed_at_ms).map(ClaudeAuthStatus::is_signed_in)
 }
 
 /// When a credential file was last written.

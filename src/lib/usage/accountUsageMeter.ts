@@ -1,3 +1,6 @@
+import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+import type { AccountLimit } from "../../../cli/lib/contracts/launch-account.mjs";
+import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import {
@@ -17,6 +20,8 @@ import {
 	codexModelMeters,
 	type CodexMeter,
 	fmtReset,
+	type GroupRoom,
+	limitReached,
 	type NamedLimitMeter,
 	type ProviderUsage,
 } from "@/lib/usage/usageMeter";
@@ -42,9 +47,13 @@ const EMPTY_USAGE: ProviderUsage = {
  * them; `unchecked` says the account's usage is not read until it is next
  * used. */
 export interface AccountUsageMeter extends CodexMeter {
+	full?: AccountLimit;
 	separate: readonly NamedLimitMeter[];
 	resetWindows: readonly ResetWindow[];
 	unchecked: UncheckedUsage | null;
+	/** A group of models has no current reading: its windows reset since the
+	 * last one, so nothing says that it is used up. */
+	unreadGroup?: boolean;
 }
 
 function accountMeter(
@@ -74,9 +83,10 @@ export function claudeAccountMeter(
 	report: UsageRecentReport,
 	credentialId: string | undefined | null,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	const usage = accountLoginUsage(report.claudeLogins, credentialId);
-	const meter = registeredLoginMeter(usage, nowSec);
+	const meter = registeredLoginMeter(usage, nowSec, model);
 	if (!usage || !meter) return null;
 	return {
 		...meter,
@@ -93,15 +103,27 @@ export function codexAccountMeter(
 	report: UsageRecentReport,
 	credentialId: string | undefined | null,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	const logged = codexAccountUsage(report.codexAccounts, credentialId)?.usage;
 	const login = accountLoginUsage(report.codexLogins, credentialId);
 	if (!logged && !login) return null;
 	const usage = withCodexCheck(logged ?? EMPTY_USAGE, login, nowSec);
-	return accountMeter(
+	const meter = accountMeter(
 		codexMeter(usage, nowSec),
 		codexModelMeters(usage, nowSec),
 	);
+	return withSwitchLimit(meter, login, model, nowSec);
+}
+
+function withSwitchLimit(
+	meter: AccountUsageMeter,
+	usage: RegisteredLoginUsage | null,
+	model: string | null | undefined,
+	nowSec: number,
+): AccountUsageMeter {
+	const full = model === undefined ? null : fullAccountWindow(usage, model, nowSec * 1000);
+	return full ? { ...meter, full } : meter;
 }
 
 const RESET_WINDOW: Record<
@@ -200,9 +222,9 @@ export function withCodexCheck(
 }
 
 /** A login's limits beside the two over every model that are current at
- * `nowSec`, 0% included: each model's own weekly window, then windows Dure
- * does not know, with no name to show (the provider's identifier is not
- * one). */
+ * `nowSec`, 0% included: each model's own weekly window, then the others: a
+ * monthly one by that name, and those Dure does not know with no name to show
+ * (the provider's identifier is not one). */
 export function loginSeparateMeters(
 	usage: RegisteredLoginUsage,
 	nowSec: number,
@@ -222,7 +244,13 @@ export function loginSeparateMeters(
 		...usage.otherWindows
 			.filter((window) => current(window, nowSec))
 			.map((window, index) =>
-				limitMeter(window, `other:${index}`, null, null, nowSec),
+				limitMeter(
+					window,
+					`other:${index}`,
+					window.name === "monthly" ? t("usage.window.monthly") : null,
+					null,
+					nowSec,
+				),
 			),
 	];
 }
@@ -251,6 +279,7 @@ export function loginResetWindows(usage: RegisteredLoginUsage): ResetWindow[] {
 export function registeredLoginMeter(
 	usage: RegisteredLoginUsage | null,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	if (!usage) return null;
 	const meter = accountMeter(
@@ -270,28 +299,82 @@ export function registeredLoginMeter(
 				groups.indexOf(a.group) - groups.indexOf(b.group) ||
 				Number(a.window === "weekly") - Number(b.window === "weekly"),
 		)
-		.map((window) =>
-			limitMeter(
+		.map((window) => ({
+			...limitMeter(
 				window,
 				`${window.group}/${window.window}`,
 				window.group,
 				window.window as "5h" | "weekly",
 				nowSec,
 			),
-		);
-	return { ...meter, separate: [...meter.separate, ...quotas] };
+			group: window.group,
+			resetsAtMs: window.resetsAtMs,
+		}));
+	const unreadGroup = [...groups, ...usage.quotaGroups].some(
+		(name) => !quotas.some(({ group }) => group === name),
+	);
+	return withSwitchLimit(
+		{
+			...meter,
+			separate: [...meter.separate, ...quotas],
+			...(unreadGroup ? { unreadGroup } : {}),
+		},
+		usage,
+		model,
+		nowSec,
+	);
 }
 
-/** What sums up an account with no limit over every model, such as
- * Antigravity's, whose quotas each cover a group of models: its fullest
- * quota. Null for an account with such a limit, or with no quota read. */
-export function tightestSeparateLimit(
+const fuller = (a: NamedLimitMeter, b: NamedLimitMeter) =>
+	(b.pct ?? -1) > (a.pct ?? -1) ? b : a;
+
+/** Which of a group's windows holds it: the fullest, or of two full ones the
+ * one that resets last, as fullGroupWindow has it. */
+const holding = (a: NamedLimitMeter, b: NamedLimitMeter) =>
+	limitReached(a.pct) && limitReached(b.pct)
+		? (b.resetsAtMs ?? 0) > (a.resetsAtMs ?? 0)
+			? b
+			: a
+		: fuller(a, b);
+
+/** An account's separate limits, each group of models by the one window that
+ * decides whether the group runs. */
+export function limitsByGroup(meter: AccountUsageMeter): NamedLimitMeter[] {
+	const limits = new Map<string, NamedLimitMeter>();
+	for (const limit of meter.separate) {
+		const key = limit.group ?? limit.limitId;
+		const fullest = limits.get(key);
+		limits.set(key, fullest ? holding(fullest, limit) : limit);
+	}
+	return [...limits.values()];
+}
+
+/** Which groups of models have room; undefined for an account that has no
+ * limits per group. */
+export function groupRoom(meter: AccountUsageMeter): GroupRoom | undefined {
+	const groups = limitsByGroup(meter).filter(({ group }) => group !== undefined);
+	if (groups.length === 0) return undefined;
+	const full = groups.filter(({ pct }) => limitReached(pct)).length;
+	if (full === 0) return "all";
+	return full < groups.length ? "some" : "none";
+}
+
+/** What sums up an account with no limit over every model: its fullest
+ * limit. Quotas that each cover a group of models, such as Antigravity's,
+ * count by the group with the most room: the account runs on while one group
+ * has room. Null for an account with a general reading, with no limit read,
+ * or whose groups that were read are full while another was not. */
+export function separateLimitSummary(
 	meter: AccountUsageMeter,
 ): NamedLimitMeter | null {
-	if (meter.pct != null || meter.separate.length === 0) return null;
-	return meter.separate.reduce((tightest, limit) =>
-		(limit.pct ?? -1) > (tightest.pct ?? -1) ? limit : tightest,
+	const limits = limitsByGroup(meter);
+	if (meter.pct != null || limits.length === 0) return null;
+	const groups = limits.filter((limit) => limit.group !== undefined);
+	if (groups.length === 0) return limits.reduce(fuller);
+	const roomiest = groups.reduce((a, b) =>
+		(b.pct ?? -1) < (a.pct ?? -1) ? b : a,
 	);
+	return meter.unreadGroup && limitReached(roomiest.pct) ? null : roomiest;
 }
 
 type ProviderAccountMeterResolver = (
@@ -299,20 +382,28 @@ type ProviderAccountMeterResolver = (
 	credentialId: string | undefined,
 	dir: string | undefined,
 	nowSec: number,
+	model?: string | null,
 ) => AccountUsageMeter | null;
 
 const ACCOUNT_METER_RESOLVERS: Partial<
 	Record<Provider, ProviderAccountMeterResolver>
 > = {
-	claude: (report, credentialId, _dir, nowSec) =>
-		claudeAccountMeter(report, credentialId, nowSec),
-	codex: (report, credentialId, _dir, nowSec) =>
-		codexAccountMeter(report, credentialId, nowSec),
-	antigravity: (report, credentialId, _dir, nowSec) =>
+	claude: (report, credentialId, _dir, nowSec, model) =>
+		claudeAccountMeter(report, credentialId, nowSec, model),
+	codex: (report, credentialId, _dir, nowSec, model) =>
+		codexAccountMeter(report, credentialId, nowSec, model),
+	antigravity: (report, credentialId, _dir, nowSec, model) =>
 		registeredLoginMeter(
 			accountLoginUsage(report.antigravityLogins, credentialId),
 			nowSec,
+			model,
 		),
+	grok: (report, credentialId, _dir, nowSec, model) => {
+		const usage = accountLoginUsage(report.grokLogins, credentialId);
+		const meter = registeredLoginMeter(usage, nowSec, model);
+		// The plan is the login's one limit, so it is kept at 0% too.
+		return usage && meter && { ...meter, separate: loginSeparateMeters(usage, nowSec) };
+	},
 };
 
 export function supportsProviderAccountMeter(provider: Provider): boolean {
@@ -327,9 +418,10 @@ export function providerAccountMeter(
 	credentialId: string | undefined,
 	dir: string | undefined,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	return (
-		ACCOUNT_METER_RESOLVERS[provider]?.(report, credentialId, dir, nowSec) ??
+		ACCOUNT_METER_RESOLVERS[provider]?.(report, credentialId, dir, nowSec, model) ??
 		null
 	);
 }

@@ -27,9 +27,7 @@ const DOWNLOAD_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HostTool {
-    #[cfg_attr(windows, allow(dead_code))]
     Hmux,
-    #[cfg_attr(windows, allow(dead_code))]
     HmuxRuntime,
     CheckoutHelper,
 }
@@ -190,7 +188,7 @@ impl HostTools {
         opts: &crate::ssh::SshOptions,
     ) -> Result<Self, String> {
         let unavailable = |error| format!("host_tools_unavailable: {error}");
-        let resources = app.path().resource_dir().map_err(unavailable)?;
+        let resources = crate::app_resources::resource_dir(app).map_err(unavailable)?;
         let kept = app
             .path()
             .app_cache_dir()
@@ -225,7 +223,6 @@ impl HostTools {
         }
     }
 
-    #[cfg(not(windows))]
     pub(crate) fn resources(&self) -> &Path {
         &self.resources
     }

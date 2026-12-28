@@ -25,7 +25,10 @@ function latestTurnBoundary(page: AgentTimelinePageV1) {
 	}
 }
 
-/** An exit can end the local client while the cloud turn still runs. */
+/** An exit can end the local client while the cloud turn still runs. The
+ * phone hub reads the same (`cloud_turn_unconfirmed` in
+ * `agent_conversation_outcome.rs`), held with this to
+ * `cloud-turn-unconfirmed-v1.json`. */
 export function observedCloudTurnUnconfirmed(page: AgentTimelinePageV1): boolean {
 	return (page.place?.kind === "cloud" && !!page.activeTurn) ||
 		remoteCloudSession(page.place, page)?.status === "unconfirmed" ||
@@ -46,13 +49,17 @@ function hasRunningTool(page: AgentTimelinePageV1): boolean {
 
 /** A completion counter can still name an earlier success after a cut-off
  * turn. A running tool leaves the answer open: it can finish without a
- * change in the activity feed, so the list can check again later. */
-export function observedTurnCompleted(page: AgentTimelinePageV1): boolean | undefined {
+ * change in the activity feed, so the list can check again later. A page
+ * that holds no turn's start or end says nothing either way. A turn that was
+ * stopped has no answer to wait for: "stopped", with nothing else open. */
+export function observedTurnCompleted(page: AgentTimelinePageV1): boolean | "stopped" | undefined {
 	if (page.activeTurn || page.latestFailure || page.pendingRequests.length ||
 		page.queuedInputs?.inputs.length || page.goal?.status === "active") return false;
 	const remote = remoteCloudSession(page.place, page);
-	if (remote && remote.status !== "result") return false;
-	if (latestTurnBoundary(page) !== "turn_completed") return false;
+	if (remote && remote.status !== "result" && remote.status !== "canceled") return false;
+	const boundary = latestTurnBoundary(page);
+	if (boundary === "turn_canceled") return "stopped";
+	if (boundary !== "turn_completed") return boundary && false;
 	return hasRunningTool(page) ? undefined : true;
 }
 
@@ -245,6 +252,7 @@ export function observedConversationTitle(
  * reported one. An explicit empty report clears previous choices. */
 export function observedProviderCatalog(
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
+	namespace?: string,
 ): readonly ObservedProviderModelV1[] | null {
 	if (!page) return null;
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
@@ -253,6 +261,7 @@ export function observedProviderCatalog(
 			!body ||
 			body.type !== "provider_evidence" ||
 			body.kind !== "provider_catalog" ||
+			(namespace !== undefined && body.namespace !== namespace) ||
 			typeof body.value !== "object" ||
 			body.value === null
 		) {

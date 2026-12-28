@@ -244,10 +244,47 @@ export interface RecoveryLimitReached {
 }
 
 /** Why recovery keeps an Agent on its own account: a person pinned it
- * there, its registered account is not on the recovery list, or every other
- * allowed account belongs to another organization. */
-const RECOVERY_HOLDS = ["pinned", "unlisted", "other_organization"] as const;
+ * there, its registered account is not on the recovery list, a recovery group
+ * bounds it or every other allowed account, or every other allowed account
+ * belongs to another organization. */
+const RECOVERY_HOLDS = [
+	"pinned",
+	"unlisted",
+	"outside_group",
+	"other_organization",
+] as const;
 export type RecoveryHold = (typeof RECOVERY_HOLDS)[number];
+
+/** What another account in an Agent's recovery group needs before automatic
+ * recovery can move the Agent to it. */
+const GROUP_ACCOUNT_NEEDS = [
+	"not_listed",
+	"signed_out",
+	"full",
+	"same_login",
+	"available",
+] as const;
+export type RecoveryGroupAccountNeed = (typeof GROUP_ACCOUNT_NEEDS)[number];
+
+interface RecoveryRefusedTarget {
+	readonly account: string;
+	readonly reason: string;
+}
+
+interface RecoveryGroupAccountStatus {
+	readonly accountId: string;
+	readonly account: string;
+	readonly needs: RecoveryGroupAccountNeed;
+}
+
+/** Read-only group boundary explanation returned beside `held` on
+ * `agent_recovery.read`: refused targets (`"{C} isn't in a group with {A}."`)
+ * and what each account in the Agent's own group needs. */
+export interface RecoveryHeldDetail {
+	readonly account: string;
+	readonly refused: readonly RecoveryRefusedTarget[];
+	readonly groupAccounts: readonly RecoveryGroupAccountStatus[];
+}
 
 /** A waiting Agent that recovery keeps on its own account, and why. */
 export interface RecoveryHeld {
@@ -272,6 +309,15 @@ export interface RecoveryWaits {
 	 * continues by itself, until the group runs again. Absent or empty from
 	 * a backend that predates the list. */
 	limitsReached?: RecoveryLimitReached[];
+	/** Every Chat Agent whose last turn a usage limit stopped, while that
+	 * limit holds it (#4588): when it resets, for the phone's rows and this
+	 * app's card (#4740). `attentionId` is the failed item. Absent or
+	 * empty from a backend that predates the list, and while it lists none. */
+	chatLimitsReached?: RecoveryLimitReached[];
+	faults?: RecoveryFault[];
+	faultsOver?: RecoveryFaultOver[];
+	/** The providers whose agents it continues after a passing fault. */
+	faultProviders?: string[];
 }
 
 /** The organization a provider reports for a login (Claude's organization,
@@ -299,9 +345,11 @@ export interface RecoveryMove {
 }
 
 /** `agent_recovery.read` beyond its observation: why recovery keeps the Agent
- * on its account, and every move it made, oldest first. */
+ * on its account, optional group boundary details, and every move it made,
+ * oldest first. */
 export interface AgentRecoveryRead {
 	held: RecoveryHold | null;
+	heldDetail?: RecoveryHeldDetail | null;
 	moves: RecoveryMove[];
 }
 
@@ -318,6 +366,133 @@ export interface RecoveryPin {
 
 export function isRecoveryHold(value: unknown): value is RecoveryHold {
 	return RECOVERY_HOLDS.some((hold) => hold === value);
+}
+
+function isGroupAccountNeed(value: unknown): value is RecoveryGroupAccountNeed {
+	return GROUP_ACCOUNT_NEEDS.some((need) => need === value);
+}
+
+/** Parses `heldDetail` from `agent_recovery.read`. Absent or malformed values
+ * return `null` so older/newer backends never cost the rest of the read. */
+export function parseRecoveryHeldDetail(
+	value: unknown,
+): RecoveryHeldDetail | null {
+	const detail = asRecord(value);
+	if (!detail || !nonEmptyString(detail.account)) return null;
+	const refused: RecoveryRefusedTarget[] = [];
+	if (Array.isArray(detail.refused)) {
+		for (const item of detail.refused) {
+			const entry = asRecord(item);
+			if (
+				entry &&
+				nonEmptyString(entry.account) &&
+				nonEmptyString(entry.reason)
+			) {
+				refused.push({ account: entry.account, reason: entry.reason });
+			}
+		}
+	}
+	const groupAccounts: RecoveryGroupAccountStatus[] = [];
+	if (Array.isArray(detail.groupAccounts)) {
+		for (const item of detail.groupAccounts) {
+			const entry = asRecord(item);
+			if (
+				entry &&
+				nonEmptyString(entry.accountId) &&
+				nonEmptyString(entry.account) &&
+				isGroupAccountNeed(entry.needs)
+			) {
+				groupAccounts.push({
+					accountId: entry.accountId,
+					account: entry.account,
+					needs: entry.needs,
+				});
+			}
+		}
+	}
+	if (refused.length === 0 && groupAccounts.length === 0) return null;
+	return { account: detail.account, refused, groupAccounts };
+}
+
+/** Formats `detail` into one concise explanation naming any refused targets
+ * and what each account in the Agent's recovery group needs. */
+export function formatRecoveryHeldDetail(
+	detail: RecoveryHeldDetail | null | undefined,
+	labels: {
+		readonly refusedReason?: (target: string, source: string) => string;
+		readonly groupAccountsPrefix: (accounts: string) => string;
+		readonly needs: Readonly<Record<RecoveryGroupAccountNeed, string>>;
+	},
+): string | undefined {
+	if (!detail) return undefined;
+	const parts: string[] = detail.refused.map((entry) =>
+		labels.refusedReason
+			? labels.refusedReason(entry.account, detail.account)
+			: entry.reason,
+	);
+	if (detail.groupAccounts.length > 0) {
+		const formatted = detail.groupAccounts
+			.map((entry) => `${entry.account} (${labels.needs[entry.needs]})`)
+			.join(", ");
+		parts.push(labels.groupAccountsPrefix(formatted));
+	}
+	return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
+/** All account IDs that name the same login as `accountId` (including aliases
+ * registered for the same credential generation, or `"default"` when absent). */
+function loginGroupIds(
+	profiles: readonly RecoveryProfile[] | undefined,
+	accountId: string | undefined,
+): Set<string> {
+	if (!accountId) return new Set(["default"]);
+	const ids = new Set<string>([accountId]);
+	const matched = profiles?.find((profile) => profile.referenceId === accountId);
+	if (matched) {
+		for (const profile of profiles ?? []) {
+			if (profile.credentialGeneration === matched.credentialGeneration) {
+				ids.add(profile.referenceId);
+			}
+		}
+	}
+	return ids;
+}
+
+function groupNamesAny(group: RecoveryGroup, ids: ReadonlySet<string>): boolean {
+	return group.accounts.some((account) => ids.has(account));
+}
+
+/** Whether `accountId` (or `"default"` when absent) is named in any recovery
+ * group of `groups`. */
+export function inRecoveryGroup(
+	groups: readonly RecoveryGroup[] | undefined,
+	profiles: readonly RecoveryProfile[] | undefined,
+	accountId: string | undefined,
+): boolean {
+	if (!groups || groups.length === 0) return false;
+	const ids = loginGroupIds(profiles, accountId);
+	return groups.some((group) => groupNamesAny(group, ids));
+}
+
+/** Mirrors `ProviderRecoveryPolicyV1::group_allows`: an account named in any
+ * recovery group shares agents only with accounts it stands in a group with;
+ * two accounts in no group are unrestricted by groups. */
+export function recoveryGroupAllows(
+	groups: readonly RecoveryGroup[] | undefined,
+	profiles: readonly RecoveryProfile[] | undefined,
+	sourceId: string | undefined,
+	targetId: string,
+): boolean {
+	if (!groups || groups.length === 0) return true;
+	const sourceIds = loginGroupIds(profiles, sourceId);
+	const targetIds = loginGroupIds(profiles, targetId);
+	const sourceGrouped = groups.some((group) => groupNamesAny(group, sourceIds));
+	const targetGrouped = groups.some((group) => groupNamesAny(group, targetIds));
+	if (!sourceGrouped && !targetGrouped) return true;
+	return groups.some(
+		(group) =>
+			groupNamesAny(group, sourceIds) && groupNamesAny(group, targetIds),
+	);
 }
 
 /** A backend's `held` list beside its waits: empty when a backend that
@@ -486,6 +661,86 @@ export function parseRecoveryLimitsReached(
 					},
 				]
 			: [];
+	});
+}
+
+/** Why a turn was cut off by a fault that passes by itself (#4529). */
+export type RecoveryFaultCause = "connection_lost" | "overloaded" | "server_error";
+
+/** The wait of an Agent that goes on by itself after such a fault. */
+export interface RecoveryFault {
+	readonly agentId: string;
+	readonly attemptId: string;
+	/** Absent when its backend doesn't know it, as after a restart. */
+	readonly cause?: RecoveryFaultCause;
+	/** The provider did not answer when the wait was over, so there is no time
+	 * to name. */
+	readonly unreached?: true;
+}
+
+const FAULT_CAUSES: ReadonlySet<unknown> = new Set<RecoveryFaultCause>([
+	"connection_lost",
+	"overloaded",
+	"server_error",
+]);
+
+/** A backend's `faults`, read as `parseRecoveryLimitsReached` reads its list.
+ * A cause that a newer backend adds reads as not known. */
+export function parseRecoveryFaults(value: unknown): RecoveryFault[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry): RecoveryFault[] => {
+		const fault = asRecord(entry);
+		if (!fault || !isDureDomainIdV1(fault.agentId) || !nonEmptyString(fault.attemptId)) return [];
+		return [
+			{
+				agentId: fault.agentId,
+				attemptId: fault.attemptId,
+				...(FAULT_CAUSES.has(fault.cause) ? { cause: fault.cause as RecoveryFaultCause } : {}),
+				...(fault.unreached === true ? { unreached: true } : {}),
+			},
+		];
+	});
+}
+
+/** How an Agent's error ended for its backend's recovery: the Agent was just
+ * told to go on and its turn has yet to start, nothing goes on after it by
+ * itself, or the person left the Agent stopped there, so it calls nobody. */
+type RecoveryFaultOutcome = "went_on" | "lasts" | "left";
+
+/** An Agent's error its backend's recovery is done with. */
+export interface RecoveryFaultOver {
+	readonly agentId: string;
+	readonly terminalEpoch: string;
+	readonly attentionId: string;
+	readonly outcome: RecoveryFaultOutcome;
+}
+
+const FAULT_OUTCOMES: ReadonlySet<unknown> = new Set<RecoveryFaultOutcome>(["went_on", "lasts", "left"]);
+
+/** A backend's `faultsOver`, read as `parseRecoveryLimitsReached` reads its
+ * list. */
+export function parseRecoveryFaultsOver(value: unknown): RecoveryFaultOver[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry): RecoveryFaultOver[] => {
+		const over = asRecord(entry);
+		if (
+			!over ||
+			!isDureDomainIdV1(over.agentId) ||
+			!nonEmptyString(over.terminalEpoch) ||
+			!nonEmptyString(over.attentionId) ||
+			!FAULT_OUTCOMES.has(over.outcome)
+		)
+			return [];
+		return [
+			{
+				agentId: over.agentId,
+				terminalEpoch: over.terminalEpoch,
+				attentionId: over.attentionId,
+				outcome: over.outcome as RecoveryFaultOutcome,
+			},
+		];
 	});
 }
 

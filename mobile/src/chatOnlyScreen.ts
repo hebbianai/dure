@@ -8,18 +8,24 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
+import { isFailedDisplayState } from "@/lib/agents/agentStateModel";
+import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
+import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import type { hubSessionOrigin } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
+import { goesOn } from "./goesOn";
+import { faultWait } from "./homeProjection";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
-import { CHAT_TRANSCRIPT_LIMIT, restingAgentId } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
-import { createEndedChatView } from "./endedChatView";
-import type { agentWay } from "./homeListing";
+import { closedLine, createEndedChatView } from "./endedChatView";
+import { type agentWay, launchOf } from "./homeListing";
+import { resumeAction, type ResumeNavigation } from "./sessionResume";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
@@ -49,7 +55,8 @@ type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
   /** Follows what home lists: a resting transcript whether its computer is there, a
-   * conversation what its agent asks, whether it works and what its last turn failed on. */
+   * conversation what its agent asks, whether it works and what its last turn failed on,
+   * a Chat agent's chat when the limit that stopped it resets, or when it goes on by itself. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -73,6 +80,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const agentId = talkAgent(row)?.agentId;
   const asks = deps.asks;
   const { hubId } = placeOf(source.id);
+  const listed = () => asks?.listing().hubs.find((each) => each.hubId === hubId);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
   const view = createTalkView({
@@ -90,11 +98,13 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     // says it takes them, and not before it listed.
     unanswered: () => {
       if (isServer(source.id)) return { why: "talk.question.server" };
-      const hub = asks?.listing().hubs.find((listed) => listed.hubId === hubId);
+      const hub = listed();
       if (!hub) return {};
       return hub.personalAnswers ? undefined : { why: "talk.question.update" };
     },
     questionDrafts: drafts,
+    reads: () => messageFeatures(listed()?.messagesReplaceV1 ? [MESSAGES_REPLACE] : []).reads,
+    launch: launchOf(talk.key),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),
@@ -122,10 +132,23 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
  * stopped it until that resets (#2170). */
 export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
   const limit =
-    presentation?.displayState === "error"
+    presentation && isFailedDisplayState(presentedDisplayState(presentation))
       ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
       : undefined;
   return limit ? `${limit} · ${place}` : place;
+}
+
+/** What home lists of a screen's computer. */
+const hubNow = ({ source }: SessionChat, deps: ChatOnlyDeps) =>
+  deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
+
+/** What the agent's computer says of it now; what its screen opened on, until
+ * home lists that computer. */
+function presentationNow(screen: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
+  const { source, session } = screen;
+  const hub = hubNow(screen, deps);
+  if (!hub) return session.presentation;
+  return hub.sessions.find((row) => row.session_id === session.session_id && row.box_id === source.boxId)?.presentation;
 }
 
 /** The same action from the end of the transcript or directly from Work. */
@@ -160,6 +183,8 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
           })
         : undefined;
     return createAgentChatView({
+      agentName: session.session_name?.trim(),
+      works: () => deps.agent(offers.presentation?.agentId ?? target.agentId, source.place).works,
       refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>
@@ -167,12 +192,31 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      limitResetsAtMs: () => {
+        const now = presentationNow(screen, deps);
+        return now && isFailedDisplayState(presentedDisplayState(now)) ? now.limitResetsAtMs : undefined;
+      },
+      repairs: () => {
+        const now = presentationNow(screen, deps);
+        // The listing can be behind the conversation, of the turn that failed.
+        if (now?.displayState !== "waiting" && now?.displayState !== "working") return undefined;
+        const nowMs = Date.now();
+        // A computer that is away vouches for no time and takes no choice.
+        const here = now.displayState === "waiting" && hubNow(screen, deps)?.reachable !== false;
+        const wait = here ? faultWait(now, nowMs) : undefined;
+        return wait ? { goesOn: goesOn(wait, nowMs, source.id, deps.asks?.faultChoices?.()) } : {};
+      },
+      ...(chatForReading(session)
+        ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
+        : {}),
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
   }
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
   const restingSinceMs = sessionRestingSince(session);
+  const agent = resumableAgentId(session);
   return createEndedChatView({
+    resume: agent && deps.resume && deps.asks ? resumeAction(source, session, agent, deps.resume, deps.asks) : undefined,
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
@@ -184,6 +228,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 }
 
 interface ChatOnlyDeps {
+  readonly resume?: ResumeNavigation;
   /** A paired place keeps drafts even while it can't be reached. */
   readonly place?: (id: string) => PlaceReach | undefined;
   readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
@@ -221,7 +266,13 @@ interface ChatOnlyDeps {
  * again when its row is opened meanwhile.
  */
 export function createChatOnlyScreens(deps: ChatOnlyDeps) {
-  let kept: { readonly key: string; readonly hubId: string; readonly chat: ChatOnlyController } | undefined;
+  let kept: {
+    readonly key: string;
+    readonly hubId: string;
+    readonly chat: ChatOnlyController;
+    /** Made for an agent that took no messages then. */
+    readonly forReading: boolean;
+  } | undefined;
   const keyOf = (screen: ChatOnlyScreen) =>
     "talk" in screen
       ? screen.talk.key
@@ -252,21 +303,26 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
     render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
-      if (kept?.key !== key) {
+      const forReading = !("talk" in screen) && chatForReading(screen.session);
+      // One that was started again takes messages. The other way round, the
+      // computer refuses them, and what the person typed stays.
+      if (kept?.key !== key || (kept.forReading && !forReading)) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
-        kept = { key, hubId: source.id, chat: leaving.get(key) ?? chatOf(screen, deps) };
+        kept = { key, hubId: source.id, chat: leaving.get(key) ?? chatOf(screen, deps), forReading };
         leaving.delete(key);
         if ("talk" in screen) deps.talking(source.id);
       }
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
-        const { presentation } = screen.session;
+        const { agent_chat, presentation } = screen.session;
+        const place = screen.source.label;
         return renderAgentChatScreen(
           {
             title: sessionTitle(screen.session),
-            machine: limitedPlace(screen.source.label, presentation, Date.now()),
+            // A Chat agent's own chat says its limit itself.
+            machine: agent_chat === true ? place : limitedPlace(place, presentation, Date.now()),
             waiting,
           },
           { back, chat: mount },

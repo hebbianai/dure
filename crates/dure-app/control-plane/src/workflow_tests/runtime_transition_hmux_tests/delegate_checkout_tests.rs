@@ -75,6 +75,7 @@ impl DelegateCheckout {
                     working_directory: workspace.root.to_str().unwrap().into(),
                     prelaunch_command: None,
                     first_run_prompts: Vec::new(),
+                    unattended: false,
                 },
                 ProviderStateEnvironment::default(),
                 None,
@@ -645,6 +646,7 @@ fn report_worker_state(
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         },
         fence,
     )

@@ -25,6 +25,7 @@ features! {
     CONVERSATIONS_MANAGE = "conversations.manage.v1",
     CONVERSATIONS_MEMBERS = "conversations.members.v1",
     CONVERSATIONS_RECENT = "conversations.recent.v1",
+    CONVERSATIONS_DIRECT_WITH = "conversations.direct_with.v1",
     MESSAGES_POST = "messages.post.v1",
     THREADS = "threads.v1",
     REACTIONS = "reactions.v1",
@@ -45,6 +46,7 @@ features! {
     MESSAGES_READ = "messages.read.v1",
     CONVERSATIONS_ASK = "conversations.ask.v1",
     CONVERSATIONS_DECISIONS = "conversations.decisions.v1",
+    MESSAGES_REPLACE = "messages.replace.v1",
 }
 
 /// What a host of this build offers a team. An app shows no control for what is
@@ -89,9 +91,12 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     MESSAGES_READ,
     AGENTS,
     CONVERSATIONS_RECENT,
+    CONVERSATIONS_DIRECT_WITH,
     FILES,
     CONVERSATIONS_ASK,
     CONVERSATIONS_DECISIONS,
+    SEARCH,
+    MESSAGES_REPLACE,
 ];
 
 fn offered<'r>(
@@ -148,6 +153,7 @@ impl Command {
                 attachments,
                 ask,
                 answers,
+                replaces,
                 signed,
                 ..
             } => {
@@ -156,6 +162,7 @@ impl Command {
                     (!mentions.is_empty(), MENTIONS_PEOPLE),
                     (!attachments.is_empty(), FILES),
                     (ask.is_some() || answers.is_some(), CONVERSATIONS_ASK),
+                    (replaces.is_some(), MESSAGES_REPLACE),
                     (signed.is_some(), SIGNATURES),
                 ];
                 let more = more.into_iter().filter(|(relies, _)| *relies);
@@ -210,6 +217,7 @@ impl Query {
             }
             Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
             Self::Recent { .. } => Some(CONVERSATIONS_RECENT),
+            Self::DirectWith { .. } => Some(CONVERSATIONS_DIRECT_WITH),
             Self::Thread { .. } => Some(THREADS),
             Self::Messages { .. } => Some(MESSAGES_READ),
             Self::Members { .. } => Some(MEMBERS),

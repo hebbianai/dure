@@ -92,13 +92,23 @@ WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
 )
 "#;
 
-/// The message that a failed turn (?4, or its message ?5) answered.
+/// The message that a failed turn (?4, or its message ?5) answered: the
+/// newest under either ID that the turn took. One its provider refused (its
+/// effect failed, and not as unconfirmed, ?6) was never taken. The failure's
+/// own message is kept whatever became of it: a start its provider refused
+/// is what that failure is about.
 pub(crate) const FAILED_INPUT_SQL: &str = r#"
 SELECT json_extract(body_json, '$.markdown')
-FROM agent_timeline_rows INDEXED BY agent_timeline_rows_user_messages
+FROM agent_timeline_rows AS message INDEXED BY agent_timeline_rows_user_messages
 WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
   AND (turn_id = ?4 OR client_message_id = ?5)
   AND body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
+  AND (client_message_id IS ?5 OR NOT EXISTS (
+      SELECT 1 FROM agent_turn_effects AS refused
+      WHERE refused.interaction_session_id = ?1
+        AND refused.client_message_id = message.client_message_id
+        AND refused.state = 'failed'
+        AND json_extract(refused.provider_receipt_json, '$.errorCode') IS NOT ?6))
 ORDER BY sequence DESC LIMIT 1
 "#;
 
@@ -416,6 +426,26 @@ pub(crate) async fn tail_marks(
         .collect()
 }
 
+impl crate::SqliteDomainStore {
+    /// The same lifecycle index as the completed-turn read below. A failed
+    /// or canceled turn still has its start, however old that row is.
+    pub async fn latest_agent_turn_started(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<Option<i64>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT sequence FROM agent_timeline_rows
+            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND body_type = 'lifecycle'
+            AND lifecycle_state = 'turn_started' ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_agent_latest_turn_started", e))
+    }
+}
+
 // Point-seeks the newest finished turn via agent_timeline_rows_lifecycle
 // without walking or parsing intervening timeline rows (#2083).
 pub(crate) const LATEST_TURN_COMPLETED_SQL: &str = r#"
@@ -540,6 +570,100 @@ pub(crate) struct CutTurn {
     pub(crate) stopped: bool,
 }
 
+// While prepared, the otherwise empty receipt slot is private to the store.
+// A process nonce distinguishes a reattach from a new backend, even on the
+// same runtime. A direct CLI send and background input can both lack origin.
+static OWNER: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| {
+    use std::hash::BuildHasher;
+    std::hash::RandomState::new().hash_one(std::process::id()) as i64
+});
+
+pub(crate) async fn recover_turn_effects(
+    pool: &SqlitePool,
+    binding: &AgentInteractionBindingV1,
+    at_ms: i64,
+    queues_steers: bool,
+) -> Result<(), DomainStoreErrorV1> {
+    let error = |e| map_sqlx("recover_agent_turn_effects", e);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(error)?;
+    validate_current_runtime(&mut tx, &binding.interaction_session_id, &binding.runtime).await?;
+    settle_prepared_on(&mut tx, binding, at_ms, Recovery::Attach { queues_steers }).await?;
+    tx.commit().await.map_err(error)
+}
+
+enum Recovery {
+    Attach { queues_steers: bool },
+    Replace { continues: bool },
+}
+
+async fn settle_prepared_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    at_ms: i64,
+    recovery: Recovery,
+) -> Result<(), DomainStoreErrorV1> {
+    let replacing = matches!(recovery, Recovery::Replace { .. });
+    let (queues_steers, continues) = match recovery {
+        Recovery::Attach { queues_steers } => (queues_steers, true),
+        // Replacement can precede attach. The launch journal still tells
+        // where the old provider took its input, even after an update.
+        Recovery::Replace { continues } => {
+            let cloud = crate::agent_spawn::receipt_by_agent_id_on(connection, &binding.agent_id)
+                .await?
+                .is_some_and(|run| {
+                    matches!(
+                        run.plan.request.worktree,
+                        dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+                    )
+                });
+            (cloud, continues)
+        }
+    };
+    let session = &binding.interaction_session_id;
+    let rows = sqlx::query_as::<_, (String, Option<bool>)>(
+        r#"
+        SELECT client_message_id, json_extract(provider_receipt_json, '$.background')
+        FROM agent_turn_effects
+        WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3
+          AND state = 'prepared' AND (?4 OR json_extract(provider_receipt_json, '$.owner') IS NOT ?5)
+        ORDER BY timeline_sequence
+        "#,
+    )
+    .bind(session.as_str())
+    .bind(&binding.runtime.runtime_generation)
+    .bind(&binding.runtime.provider_epoch)
+    .bind(replacing)
+    .bind(*OWNER)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|e| map_sqlx("recover_agent_turn_effects", e))?;
+    for (id, background) in rows {
+        let id = AgentClientMessageIdV1::new(id)
+            .map_err(|e| corrupt_identifier("client_message_id", e))?;
+        let mut effect = turn_effect_on(connection, session, &id)
+            .await?
+            .ok_or_else(|| storage("turn_effect_lost", "prepared turn effect disappeared"))?;
+        // The queue knows who sent a drain, even if an older backend
+        // marked every non-person drain as background. Only a direct
+        // steer needs the private bit to distinguish Dure from a CLI.
+        let sent = crate::agent_queued_steer::drain_sender_on(connection, &effect.intent).await?;
+        let own = sent.map_or(background == Some(true), |sent| !sent);
+        effect.state = if own && continues && !queues_steers {
+            AgentTurnEffectStateV1::Failed
+        } else {
+            if sent == Some(true) || (queues_steers && (sent.is_some() || background.is_some())) {
+                effect.provider_receipt = Some(serde_json::json!({
+                    "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+                }));
+            }
+            AgentTurnEffectStateV1::Uncertain
+        };
+        effect.updated_at_ms = at_ms;
+        write_turn_outcome_on(connection, binding, &effect, false, own).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn replace_runtime(
     pool: &SqlitePool,
     replacement: &AgentRuntimeReplacementV1,
@@ -626,12 +750,21 @@ async fn replace_runtime_on(
     let next_revision = replay_revision;
     // A replacement that resumes another conversation opens a new, empty
     // timeline epoch whose history the target seeds.
-    let target_timeline_epoch = current.replacement_timeline_epoch(
-        replacement.provider_conversation_ref.as_deref(),
-        &replacement.target,
-    )?;
+    let handover = replacement.provider_conversation_ref.is_none()
+        && replacement.target_provider_id.is_none()
+        && current.provider_conversation_ref.is_some()
+        && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
+            .await?;
+    let target_timeline_epoch = if handover {
+        current.new_timeline_epoch(&replacement.target, "")?
+    } else {
+        current.replacement_timeline_epoch(
+            replacement.provider_conversation_ref.as_deref(),
+            &replacement.target,
+        )?
+    };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline {
+    if opens_timeline && !handover {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -699,23 +832,15 @@ async fn replace_runtime_on(
         )
         .await?;
     }
-    sqlx::query(
-        r#"
-        UPDATE agent_turn_effects
-        SET state = 'uncertain', updated_at_ms = MAX(updated_at_ms, ?4)
-        WHERE interaction_session_id = ?1
-          AND runtime_generation = ?2
-          AND provider_epoch = ?3
-          AND state = 'prepared'
-        "#,
+    settle_prepared_on(
+        connection,
+        &current,
+        replacement.replaced_at_ms,
+        Recovery::Replace {
+            continues: !opens_timeline,
+        },
     )
-    .bind(replacement.interaction_session_id.as_str())
-    .bind(&replacement.source.runtime_generation)
-    .bind(&replacement.source.provider_epoch)
-    .bind(replacement.replaced_at_ms)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
+    .await?;
     sqlx::query("DELETE FROM agent_timeline_live_text WHERE interaction_session_id = ?1")
         .bind(replacement.interaction_session_id.as_str())
         .execute(&mut *connection)
@@ -755,7 +880,7 @@ async fn replace_runtime_on(
     .bind(replacement.replaced_at_ms)
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
-    .bind(opens_timeline)
+    .bind(opens_timeline && !handover)
     .bind(
         replacement
             .target_provider_id
@@ -771,7 +896,11 @@ async fn replace_runtime_on(
         &replacement.target,
     )
     .await?;
-    required_binding(connection, &replacement.interaction_session_id).await
+    let target = required_binding(connection, &replacement.interaction_session_id).await?;
+    if handover {
+        crate::agent_goals::continue_handover_on(connection, &current, &target).await?;
+    }
+    Ok(target)
 }
 
 pub(crate) async fn provider_cursor(
@@ -1261,6 +1390,19 @@ async fn apply_provider_event_on(
                 // The binding a view reads changes with it.
                 timeline_changed |= settle_history_on(connection, &binding, *settled_at_ms).await?;
             }
+            AgentTimelineMutationV1::AcceptInput {
+                client_message_id,
+                accepted_at_ms,
+            } => {
+                timeline_changed |= accept_input_on(
+                    connection,
+                    &binding,
+                    event.event.sequence,
+                    client_message_id,
+                    *accepted_at_ms,
+                )
+                .await?;
+            }
         }
     }
 
@@ -1310,6 +1452,109 @@ async fn apply_provider_event_on(
     .await
     .map_err(|error| map_sqlx("write_agent_provider_event_receipt", error))?;
     Ok(receipt)
+}
+
+/// Whether the conversation holds an unconfirmed error row for `?4` written
+/// after its own message row at `?3` (#4301). Bounded by the primary key
+/// `(interaction_session_id, timeline_epoch, sequence)` so it never walks
+/// earlier history of the conversation.
+pub(crate) const HAD_UNCONFIRMED_ROW_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM agent_timeline_rows \
+    WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+      AND sequence > ?3 AND client_message_id = ?4 \
+      AND body_type = 'error' AND json_extract(body_json, '$.code') = ?5)";
+
+/// Settles a non-accepted turn effect on the current runtime when the
+/// provider's own event stream proves it accepted `client_message_id` (#4301):
+/// marks the effect accepted with the host's receipt, drops any leftover
+/// client-sent mark, takes back any still-waiting `<id>-queued` fallback copy,
+/// and appends a `dure.delivery` / `confirmed` evidence row when an
+/// unconfirmed error row or fallback copy existed so live `after` readers drop
+/// the unconfirmed line immediately.
+async fn accept_input_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    provider_sequence: i64,
+    client_message_id: &AgentClientMessageIdV1,
+    accepted_at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let Some(effect) = turn_effect_on(connection, session, client_message_id).await? else {
+        return Ok(false);
+    };
+    if effect.intent.runtime != binding.runtime || effect.state == AgentTurnEffectStateV1::Accepted
+    {
+        return Ok(false);
+    }
+    let receipt = serde_json::json!({
+        "acceptedEventSequence": provider_sequence,
+        "clientMessageId": client_message_id.as_str(),
+    });
+    sqlx::query(
+        r#"
+        UPDATE agent_turn_effects
+        SET state = 'accepted',
+            provider_receipt_json = ?3,
+            updated_at_ms = MAX(updated_at_ms, ?4)
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2
+        "#,
+    )
+    .bind(session.as_str())
+    .bind(client_message_id.as_str())
+    .bind(encode("agent_turn_provider_receipt", &receipt)?)
+    .bind(accepted_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("accept_agent_turn_effect", error))?;
+    crate::agent_sent_inputs::drop_on(connection, &effect.intent).await?;
+    // A `prepared` effect has neither an unconfirmed line nor a `<id>-queued`
+    // fallback copy, so skip both lookups on the live push-before-reply path.
+    if effect.state == AgentTurnEffectStateV1::Prepared {
+        return Ok(true);
+    }
+    let took_back = crate::agent_queued_steer::take_back_fallback_on(
+        connection,
+        session,
+        client_message_id,
+        accepted_at_ms,
+    )
+    .await?;
+    let had_unconfirmed_row: bool = sqlx::query_scalar(HAD_UNCONFIRMED_ROW_SQL)
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(effect.timeline_cursor.sequence)
+        .bind(client_message_id.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unconfirmed_error_row", error))?;
+    if had_unconfirmed_row || took_back {
+        append_item_on(
+            connection,
+            binding,
+            &AgentTimelineItemDraftV1 {
+                item_id: stable_item_id("delivery-confirmed", &(session, client_message_id))?,
+                turn_id: Some(effect.intent.turn_id.clone()),
+                client_message_id: Some(client_message_id.clone()),
+                provider_message_id: None,
+                body: AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "dure.delivery".into(),
+                    kind: "confirmed".into(),
+                    value: serde_json::json!({
+                        "acceptedEventSequence": provider_sequence,
+                        "tookBackFallback": took_back,
+                    }),
+                },
+                created_at_ms: accepted_at_ms,
+            },
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
+fn is_provider_event_acceptance(receipt: Option<&serde_json::Value>) -> bool {
+    receipt.is_some_and(|value| value.get("acceptedEventSequence").is_some())
 }
 
 async fn establish_provider_conversation_on(
@@ -3104,13 +3349,15 @@ pub(crate) async fn prepare_continuation_on(
     connection: &mut SqliteConnection,
     request: &AgentContinueTurnRequestV1,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
-    prepare_continuation_with_goal_on(connection, request, None).await
+    prepare_continuation_with_body_on(connection, request, None).await
 }
 
-pub(crate) async fn prepare_continuation_with_goal_on(
+/// `body` is what the conversation shows for the input, when not the input
+/// itself as the person's message.
+pub(crate) async fn prepare_continuation_with_body_on(
     connection: &mut SqliteConnection,
     request: &AgentContinueTurnRequestV1,
-    goal: Option<&dure_app::AgentGoalRecordV1>,
+    body: Option<AgentTimelineItemBodyV1>,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
     let intent = &request.intent;
     // A replay observes its original effect even if that effect advanced the
@@ -3134,14 +3381,11 @@ pub(crate) async fn prepare_continuation_with_goal_on(
     {
         return Ok(None);
     }
-    match goal {
-        Some(goal) => {
-            record_goal_turn_intent_on(connection, intent, &goal.objective, goal.revision)
-                .await
-                .map(Some)
-        }
-        None => record_turn_intent_on(connection, intent).await.map(Some),
+    match body {
+        Some(body) => record_turn_intent_with_body_on(connection, intent, body).await,
+        None => record_turn_intent_on(connection, intent).await,
     }
+    .map(Some)
 }
 
 pub(crate) async fn automatic_turn_ready_on(
@@ -3149,6 +3393,8 @@ pub(crate) async fn automatic_turn_ready_on(
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     Ok(binding.history_complete
+        && !crate::agent_queue::context::held(connection, &binding.interaction_session_id, true)
+            .await?
         && !crate::agent_queue::has_pending_on(connection, &binding.interaction_session_id).await?
         && active_turn_for_session(connection, binding)
             .await?
@@ -3306,7 +3552,8 @@ async fn record_steer_intent_with_policy_on(
             interaction_session_id, client_message_id, runtime_generation,
             provider_epoch, turn_id, intent_json, state, provider_receipt_json,
             timeline_sequence, updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', NULL, ?7, ?8)
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared',
+            json_object('owner', ?9, 'background', ?10), ?7, ?8)
         "#,
     )
     .bind(intent.interaction_session_id.as_str())
@@ -3317,6 +3564,8 @@ async fn record_steer_intent_with_policy_on(
     .bind(encode("agent_turn_intent", intent)?)
     .bind(timeline_cursor.sequence)
     .bind(intent.requested_at_ms)
+    .bind(*OWNER)
+    .bind(yield_to_person_turn)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
@@ -3437,7 +3686,7 @@ pub(crate) async fn prepare_start_on(
             interaction_session_id, client_message_id, runtime_generation,
             provider_epoch, turn_id, intent_json, state, provider_receipt_json,
             timeline_sequence, updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', NULL, ?7, ?8)
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', json_object('owner', ?9), ?7, ?8)
         "#,
     )
     .bind(intent.interaction_session_id.as_str())
@@ -3448,6 +3697,7 @@ pub(crate) async fn prepare_start_on(
     .bind(encode("agent_turn_intent", intent)?)
     .bind(timeline_cursor.sequence)
     .bind(intent.requested_at_ms)
+    .bind(*OWNER)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("record_agent_turn_intent", error))?;
@@ -3518,13 +3768,14 @@ pub(crate) async fn complete_turn_effect(
     pool: &SqlitePool,
     completion: &AgentCompleteTurnEffectV1,
     deferred: Option<dure_app::AgentTurnAdmission>,
+    background: bool,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     completion.validate()?;
     let mut connection = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
-    let result = complete_turn_effect_on(&mut connection, completion, deferred).await?;
+    let result = complete_turn_effect_on(&mut connection, completion, deferred, background).await?;
     connection
         .commit()
         .await
@@ -3536,6 +3787,7 @@ async fn complete_turn_effect_on(
     connection: &mut SqliteConnection,
     completion: &AgentCompleteTurnEffectV1,
     deferred: Option<dure_app::AgentTurnAdmission>,
+    background: bool,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     let binding = validate_current_runtime(
         connection,
@@ -3563,6 +3815,18 @@ async fn complete_turn_effect_on(
     if receipt.state != AgentTurnEffectStateV1::Prepared {
         if receipt.state == completion.state
             && receipt.provider_receipt == completion.provider_receipt
+        {
+            receipt.newly_prepared = false;
+            return Ok(receipt);
+        }
+        // The provider's own event stream can confirm an input before the
+        // live command reply arrives, or after a broken transport drops that
+        // reply. Never overwrite or conflict with an event-confirmed
+        // acceptance on the same runtime.
+        if receipt.state == AgentTurnEffectStateV1::Accepted
+            && is_provider_event_acceptance(receipt.provider_receipt.as_ref())
+            && (completion.state == AgentTurnEffectStateV1::Accepted
+                || dure_app::agent_input_is_unanswered(completion.provider_receipt.as_ref()))
         {
             receipt.newly_prepared = false;
             return Ok(receipt);
@@ -3643,7 +3907,7 @@ async fn complete_turn_effect_on(
                 }
             } else if dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref()) {
                 let lost = dure_app::CodexCloudContactLostV1::new(
-                    "Codex Cloud did not confirm the turn.",
+                    dure_app::CodexCloudContactLostV1::UNCONFIRMED,
                     true,
                 );
                 rows = vec![
@@ -3676,6 +3940,35 @@ async fn complete_turn_effect_on(
     } else {
         receipt.timeline_cursor.sequence
     };
+    receipt.state = completion.state.clone();
+    receipt.provider_receipt = completion.provider_receipt.clone();
+    receipt.timeline_cursor.sequence = timeline_sequence;
+    receipt.updated_at_ms = completion.updated_at_ms;
+    write_turn_outcome_on(connection, &binding, &receipt, reserved, background).await?;
+    turn_effect_on(
+        connection,
+        &completion.interaction_session_id,
+        &completion.client_message_id,
+    )
+    .await?
+    .ok_or_else(|| storage("turn_effect_lost", "completed turn effect disappeared"))
+}
+
+/// A live reply and recovery settle the effect, its queue entry, the
+/// sender's diagnostic and the client mark in the same transaction.
+async fn write_turn_outcome_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    receipt: &AgentTurnEffectReceiptV1,
+    reserved: bool,
+    background: bool,
+) -> Result<(), DomainStoreErrorV1> {
+    // Read the claim before the outcome replaces its private owner.
+    let unconfirmed = dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref());
+    let tell_sender = !reserved
+        && unconfirmed
+        && crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
+            == Some(true);
     sqlx::query(
         r#"
         UPDATE agent_turn_effects
@@ -3684,37 +3977,47 @@ async fn complete_turn_effect_on(
         WHERE interaction_session_id = ?1 AND client_message_id = ?2
         "#,
     )
-    .bind(completion.interaction_session_id.as_str())
-    .bind(completion.client_message_id.as_str())
-    .bind(turn_state(&completion.state))
+    .bind(receipt.intent.interaction_session_id.as_str())
+    .bind(receipt.intent.client_message_id.as_str())
+    .bind(turn_state(&receipt.state))
     .bind(optional_json(
         "agent_turn_provider_receipt",
-        completion.provider_receipt.as_ref(),
+        receipt.provider_receipt.as_ref(),
     )?)
-    .bind(timeline_sequence)
-    .bind(completion.updated_at_ms)
+    .bind(receipt.timeline_cursor.sequence)
+    .bind(receipt.updated_at_ms)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
-    if completion.state == AgentTurnEffectStateV1::Failed
-        && !reserved
-        && !dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
-    {
-        crate::agent_queued_steer::requeue_refused_on(
-            connection,
-            &binding,
-            &receipt,
-            completion.updated_at_ms,
-        )
-        .await?;
+    if !reserved {
+        if tell_sender {
+            // The effect keeps naming the message's own row (#4301).
+            append_admission_rows_on(
+                connection,
+                binding,
+                &receipt.intent,
+                vec![AgentTimelineItemBodyV1::Error {
+                    code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+                    message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
+                }],
+                receipt.updated_at_ms,
+                false,
+            )
+            .await?;
+        } else if !unconfirmed && receipt.state == AgentTurnEffectStateV1::Failed {
+            crate::agent_queued_steer::requeue_refused_on(
+                connection,
+                background,
+                binding,
+                receipt,
+                receipt.updated_at_ms,
+            )
+            .await?;
+        }
+        // A drain kept the mark of what a client sent for the lines above.
+        crate::agent_sent_inputs::drop_on(connection, &receipt.intent).await?;
     }
-    turn_effect_on(
-        connection,
-        &completion.interaction_session_id,
-        &completion.client_message_id,
-    )
-    .await?
-    .ok_or_else(|| storage("turn_effect_lost", "completed turn effect disappeared"))
+    Ok(())
 }
 
 /// Use the same user or notice row and diagnostic as an unanswered probe.
@@ -4156,8 +4459,13 @@ async fn read_on(
     )
     .await?;
     let active_turn = active_turn_for_session(connection, &binding).await?;
-    let latest_failure = latest_failure_on(connection, &binding).await?;
+    let mut latest_failure = latest_failure_on(connection, &binding).await?;
     let recovery = crate::agent_recovery::latest_on(connection, &binding).await?;
+    if let Some(failure) = &mut latest_failure {
+        failure.held_until_ms =
+            crate::agent_recovery::held_until_on(connection, &binding, failure, recovery.as_ref())
+                .await?;
+    }
     let goal = crate::agent_goals::read_on(connection, &binding.agent_id).await?;
     let queued_inputs =
         crate::agent_queue::pending_on(connection, &binding.interaction_session_id, 0).await?;
@@ -4253,27 +4561,77 @@ pub(crate) async fn latest_failure_on(
     {
         return Ok(None);
     }
-    let user_input = sqlx::query_scalar::<_, String>(FAILED_INPUT_SQL)
-        .bind(binding.interaction_session_id.as_str())
-        .bind(binding.timeline_epoch.as_str())
-        .bind(failure.cursor.sequence)
-        .bind(failure.item.turn_id.as_ref().map(|id| id.as_str()))
-        .bind(
-            failure
-                .item
-                .client_message_id
-                .as_ref()
-                .map(|id| id.as_str()),
-        )
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("read_agent_failed_input", error))?;
+    let user_input = failed_input_on(
+        connection,
+        binding,
+        failure.cursor.sequence,
+        failure.item.turn_id.as_ref().map(|id| id.as_str()),
+        failure
+            .item
+            .client_message_id
+            .as_ref()
+            .map(|id| id.as_str()),
+    )
+    .await?;
     Ok(Some(AgentTimelineFailureV1 {
         item_id: failure.item.item_id,
         created_at_ms: failure.item.created_at_ms,
         reason,
         user_input,
+        held_until_ms: None,
     }))
+}
+
+/// The message the failed turn answered (`FAILED_INPUT_SQL`), for the
+/// failure row at `sequence` that names `turn_id` and `client_message_id`.
+async fn failed_input_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    sequence: i64,
+    turn_id: Option<&str>,
+    client_message_id: Option<&str>,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    sqlx::query_scalar::<_, String>(FAILED_INPUT_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(sequence)
+        .bind(turn_id)
+        .bind(client_message_id)
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_failed_input", error))
+}
+
+/// What `AgentTimelineFailureV1::user_input` reads now for the failure row
+/// `item_id`, which need not be the newest turn boundary any more.
+pub(crate) async fn failed_input_of_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    item_id: &AgentTimelineItemIdV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    let Some((sequence, turn_id, client_message_id)) =
+        sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
+            "SELECT sequence, turn_id, client_message_id FROM agent_timeline_rows \
+             WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND item_id = ?3",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(item_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_failure_row", error))?
+    else {
+        return Ok(None);
+    };
+    failed_input_on(
+        connection,
+        binding,
+        sequence,
+        turn_id.as_deref(),
+        client_message_id.as_deref(),
+    )
+    .await
 }
 
 /// Whether a provider session became ready, or exited cleanly (exit code 0,
@@ -4739,15 +5097,45 @@ pub(crate) async fn turn_effect_on(
     interaction_session_id: &AgentInteractionSessionIdV1,
     client_message_id: &AgentClientMessageIdV1,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+    read_turn_effect_on(connection, interaction_session_id, client_message_id, false).await
+}
+
+impl crate::SqliteDomainStore {
+    /// Work may wait for this backend's replies only. Keep the durable
+    /// claim intact for recovery and read its owner with the effect.
+    pub async fn agent_delivery_effect(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        message: &AgentClientMessageIdV1,
+    ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_delivery_effect", error))?;
+        read_turn_effect_on(&mut connection, session, message, true).await
+    }
+}
+
+async fn read_turn_effect_on(
+    connection: &mut SqliteConnection,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    client_message_id: &AgentClientMessageIdV1,
+    for_delivery: bool,
+) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
     let row = sqlx::query(
         r#"
-        SELECT intent_json, state, provider_receipt_json, timeline_sequence, updated_at_ms
+        SELECT intent_json, state,
+               CASE WHEN state = 'prepared' THEN json_extract(provider_receipt_json, '$.owner') IS ?3 END AS owned,
+               CASE WHEN state != 'prepared' THEN provider_receipt_json END AS provider_receipt_json,
+               timeline_sequence, updated_at_ms
         FROM agent_turn_effects
         WHERE interaction_session_id = ?1 AND client_message_id = ?2
         "#,
     )
     .bind(interaction_session_id.as_str())
     .bind(client_message_id.as_str())
+    .bind(*OWNER)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_agent_turn_effect", error))?;
@@ -4762,12 +5150,23 @@ pub(crate) async fn turn_effect_on(
         .map_err(|error| corrupt_row("agent_turn_effects", error))?
         .map(|source| decode("agent_turn_provider_receipt", &source))
         .transpose()?;
+    let mut state = parse_turn_state(
+        &row.try_get::<String, _>("state")
+            .map_err(|error| corrupt_row("agent_turn_effects", error))?,
+    )?;
+    if for_delivery
+        && state == AgentTurnEffectStateV1::Prepared
+        && (!row
+            .try_get::<bool, _>("owned")
+            .map_err(|error| corrupt_row("agent_turn_effects", error))?
+            || intent.runtime != binding.runtime
+            || provider_process_ended_on(connection, &binding).await?)
+    {
+        state = AgentTurnEffectStateV1::Uncertain;
+    }
     Ok(Some(AgentTurnEffectReceiptV1 {
         intent,
-        state: parse_turn_state(
-            &row.try_get::<String, _>("state")
-                .map_err(|error| corrupt_row("agent_turn_effects", error))?,
-        )?,
+        state,
         provider_receipt,
         timeline_cursor: AgentTimelineCursorV1 {
             epoch: binding.timeline_epoch,

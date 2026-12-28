@@ -26,7 +26,7 @@ async fn site(mode: &str) -> (String, oneshot::Sender<()>, tokio::task::JoinHand
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let (stop, mut stopped) = oneshot::channel();
-    let task = tokio::spawn(async move {
+    let task = crate::spawn(async move {
         loop {
             let accepted = tokio::select! {
                 accepted = listener.accept() => accepted,

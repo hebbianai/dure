@@ -21,6 +21,7 @@ mod ghostty_state_projection;
 mod held_brief;
 mod held_prompts;
 mod history_find;
+mod left_message;
 mod line_reading;
 mod osc_scanner;
 mod person_enter;
@@ -67,8 +68,12 @@ use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
 pub use program_status::ProgramStatusAdapter;
-pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
-use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
+pub use provider_prompt::{
+    ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY, QuestionAnswers, QuestionWait,
+};
+use provider_prompt::{
+    AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt, QuestionAnswering,
+};
 use reported_prompt::PromptRequest;
 use start_hold::StartHold;
 pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
@@ -592,6 +597,8 @@ pub struct TerminalReplay {
     synchronized_update: synchronized_update::SynchronizedUpdate,
     /// When the Host last read output of the program.
     last_output_at: Option<Instant>,
+    // A compaction keeps the underlying turn and prevents idle stops.
+    compaction: Option<agent_runtime::Compaction>,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
@@ -637,6 +644,9 @@ pub struct TerminalReplay {
     // fresh brief's Enter that came before it rested may never have been
     // read. See `turnless_submit` and `brief_submit`.
     submit_note: Option<turnless_submit::SubmitNote>,
+    // The last message a sender submitted, while its Enter may have left it on
+    // the line. See `left_message`.
+    sent_message: Option<left_message::SentMessage>,
     person_enter: Option<person_enter::PersonEnter>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
@@ -683,6 +693,9 @@ pub struct TerminalReplay {
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<held_brief::HeldBrief>,
+    /// What became of the last brief left with the Host in this epoch; see
+    /// `held_brief`.
+    left_brief: Option<held_brief::LeftBrief>,
     /// Writes of a fresh brief that wait for the agent's start or are being
     /// written; see `held_brief`.
     awaited_fresh_prompts: usize,
@@ -724,6 +737,8 @@ pub struct TerminalReplay {
     // could only end once its prompt was answered or dismissed.
     // See `provider_prompt`.
     provider_prompt: ProviderPrompt,
+    // The hook that waits for the answers to that question.
+    question_answering: QuestionAnswering,
     // The provider's last reported turn end left background work, running
     // or scheduled (`work_left_by_turn`). Host-owned and not on the wire.
     // Unlike the projected `background_work` it outlives the turns after
@@ -1026,6 +1041,7 @@ impl TerminalReplay {
             program_status: Default::default(),
             synchronized_update: Default::default(),
             last_output_at: None,
+            compaction: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
@@ -1043,6 +1059,7 @@ impl TerminalReplay {
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
+            sent_message: None,
             person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
@@ -1054,6 +1071,7 @@ impl TerminalReplay {
             past_start_question: false,
             input_before_provider_start: false,
             held_fresh_prompt: None,
+            left_brief: None,
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
             keys_since_raised: KeysSinceRaised::default(),
@@ -1063,6 +1081,7 @@ impl TerminalReplay {
             answerable_since: None,
             always_rule: None,
             provider_prompt: ProviderPrompt::default(),
+            question_answering: QuestionAnswering::default(),
             turn_left_work: false,
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
@@ -1211,6 +1230,7 @@ impl TerminalReplay {
         if presentation_changed {
             self.line_view.program_drew();
         }
+        self.read_sent_message_line(received_at);
         self.follow_startup_editor();
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
@@ -1373,6 +1393,12 @@ impl TerminalReplay {
         self.program_status.direct_launch();
     }
 
+    /// The managed terminal starts this provider through a shell. Its first
+    /// program status can precede the first sighting of that provider.
+    pub(crate) fn observe_managed_shell_launch(&mut self, provider: AgentProvider) {
+        self.program_status.managed_shell(provider);
+    }
+
     #[must_use]
     pub fn current_agent_provider(&self) -> Option<AgentProvider> {
         self.agent_identity
@@ -1458,6 +1484,9 @@ impl TerminalReplay {
             conversation_id: observation.conversation_id,
             source: observation.source,
         };
+        if self.provider_conversation_identity.is_some() {
+            self.finish_compaction();
+        }
         self.provider_conversation_identity = Some(projection.clone());
         Ok(Some(projection))
     }
@@ -1519,6 +1548,15 @@ impl TerminalReplay {
         self.agent_prompt_admission_at(target, Instant::now())
     }
 
+    fn working_prompt(&self) -> bool {
+        self.program_state() == Some(ProgramStatusState::Working)
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                runtime.activity == AgentRuntimeActivity::Working
+                    && runtime.attention == AgentRuntimeAttention::None
+                    && !runtime.background_work
+            })
+    }
+
     fn agent_prompt_admission_at(
         &self,
         target: &AgentPromptTarget,
@@ -1527,7 +1565,17 @@ impl TerminalReplay {
         if self.fresh_prompt_spent(target) {
             return AgentPromptAdmission::Refused;
         }
-        if self.person_input_holds_prompt() {
+        // Only another targeted prompt may join an admitted queue. An
+        // ordinary Enter, a draft (even after a queued prompt), or a
+        // program no longer working retains the ordinary hold. The exact
+        // provider, conversation and dialog checks below always apply.
+        let joins_queue = target.accepts_input_while_working()
+            && self.pending_controller_input
+                == PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
+            && !self.person_enter_holds_keys()
+            && !self.message_left_on_line()
+            && self.working_prompt();
+        if self.person_input_holds_prompt() && !joins_queue {
             // While the program reports a dialog, the person's keys answer it,
             // and its rest settles a bare Enter that did; keys at a startup
             // gate answer the gate, keys at a first-run question answer it,
@@ -1558,10 +1606,11 @@ impl TerminalReplay {
         // A held or in-flight fresh brief owns the terminal reservation before
         // any other agent prompt, so an inbox wake that becomes eligible on
         // the same report waits for the brief instead of spending its one
-        // attempt.
+        // attempt. Nor does a prompt go in before the program has taken the
+        // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
             && !target.is_fresh()
-            && self.fresh_prompt_on_its_way(now)
+            && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))
         {
             return AgentPromptAdmission::Pending;
         }
@@ -1608,7 +1657,7 @@ impl TerminalReplay {
             };
         };
         let reported = identity.source == ProviderConversationIdentitySource::ProviderEvent;
-        if !reported && !self.rests_before_its_first_report(target) {
+        if !reported && !self.takes_a_prompt_before_its_first_report(target) {
             return target.unresolved_authority();
         }
         if target
@@ -1652,9 +1701,14 @@ impl TerminalReplay {
     /// conversation, only the provider's report says which
     /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
     /// report.
-    fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        !target.is_fresh()
-            && !self.launch_conversation_in_doubt
+    fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
+        !target.is_fresh() && self.rests_before_its_first_report()
+    }
+
+    /// Whether the program says that it rests at its prompt while the provider
+    /// has reported nothing since it started, and nothing was submitted there.
+    pub(super) fn rests_before_its_first_report(&self) -> bool {
+        !self.launch_conversation_in_doubt
             && matches!(
                 self.program_state(),
                 Some(ProgramStatusState::Idle | ProgramStatusState::Done)
@@ -1749,6 +1803,13 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::NoOp);
         }
+        self.observe_compaction(&report, now);
+        if report.compaction.is_some() && report.activity == AgentRuntimeActivity::Waiting {
+            // Hook boundaries carry no turn evidence. Retain the original
+            // work id and working lease, even for SessionStart.
+            self.remember_report_causality(&report);
+            return self.publish_compaction(now);
+        }
         // Taken as delivered: the program says the same within milliseconds,
         // long before an identified completion settles.
         let review_ended = if delivered {
@@ -1817,11 +1878,12 @@ impl TerminalReplay {
                 self.provider_prompt = ProviderPrompt::default();
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 // Its approval's dialog takes no answer from outside any more.
-                let input_projection = if released || self.offered_dialog_changes(now) {
-                    self.republish_presentation(now)?.or(input_projection)
-                } else {
-                    input_projection
-                };
+                let input_projection =
+                    if released || self.compaction_changed() || self.offered_dialog_changes(now) {
+                        self.republish_presentation(now)?.or(input_projection)
+                    } else {
+                        input_projection
+                    };
                 return Ok(input_projection
                     .or(review_ended)
                     .map_or(AgentStateReportFold::NoOp, |projection| {
@@ -1931,9 +1993,16 @@ impl TerminalReplay {
         let proves_only_scheduled_work = delivered && self.proves_only_scheduled_work(&report);
         let ends_turn = self.ends_turn(&report);
         let limit_behind_prompt = self.limit_behind(&report);
-        // Background work is no evidence that the provider read submitted input.
+        // An ordered start can settle a startup answer, but only a later
+        // report can show that the provider took up a submitted prompt.
+        let start_over_prompt = report.is_ordered_start()
+            && self
+                .pending_controller_input
+                .unacknowledged_submit()
+                .is_some_and(SubmittedInput::may_be_a_prompt);
         let acknowledges_input = delivered
             && report.expected_observation.is_none()
+            && !start_over_prompt
             && (!report.background_work || report.activity != AgentRuntimeActivity::Working);
         let reports_turn =
             report.activity == AgentRuntimeActivity::Working || report.turn_completed;
@@ -2021,11 +2090,12 @@ impl TerminalReplay {
             && self.acknowledge_provider_report(reports_turn, !report_only_names_a_gate);
         // Only now does the Host follow the prompt the report shows, so only
         // now can it say whether its dialog takes an answer.
-        let projection = if released || self.offered_dialog_changes(now) {
-            self.republish_presentation(now)?.or(projection)
-        } else {
-            projection
-        };
+        let projection =
+            if released || self.compaction_changed() || self.offered_dialog_changes(now) {
+                self.republish_presentation(now)?.or(projection)
+            } else {
+                projection
+            };
         if projection.is_some() {
             if let Some(completion_id) = completion_id {
                 self.accepted_turn_completions.remember(&completion_id);
@@ -2069,6 +2139,8 @@ impl TerminalReplay {
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
+        // Bound a lost end, without expiring the turn or its working lease.
+        self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
         // the Host's time-based steps go on.
         if let Some(pending) = self
@@ -2093,7 +2165,8 @@ impl TerminalReplay {
         // may end a draft whose keys put nothing there, or whose text the
         // program took off the line; the program back at its empty prompt
         // may end a person's hold on the keys after their Enter, and the wait
-        // of an Enter that started no turn. A dialog the program reports open,
+        // of an Enter that started no turn, and shows that it took a sender's
+        // message. A dialog the program reports open,
         // or prompts the person's input holds, is raised once its grace is up. A
         // prompt the provider dropped at its limit leaves the agent there, and
         // a turn whose end it never reports ends as its program rests.
@@ -2101,6 +2174,10 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
+        self.settle_sent_message(now);
+        if let Some(projection) = self.hold_left_message(now)? {
+            return Ok(Some(projection));
+        }
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }
@@ -2110,30 +2187,22 @@ impl TerminalReplay {
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
-        let Some(deadline) = self.working_deadline else {
+        let Some(deadline) = self.working_deadline.filter(|due| now >= due.expires_at) else {
             return Ok(None);
         };
-        if now < deadline.expires_at {
-            return Ok(None);
-        }
         let Some(current) = self.agent_runtime_state.as_ref() else {
             self.working_deadline = None;
             return Ok(None);
         };
+        let source = current.source;
+        // Silence cannot complete a provider task or release its descendants.
+        // Retain the last confirmed state until a typed report or process exit.
         if current.revision != deadline.state_revision
             || current.lifecycle != AgentRuntimeLifecycle::Running
             || current.activity != AgentRuntimeActivity::Working
+            || source == AgentRuntimeStateSource::ProviderEvent
+            || source == AgentRuntimeStateSource::OrchestrationEvent
         {
-            self.working_deadline = None;
-            return Ok(None);
-        }
-        let source = current.source;
-        if matches!(
-            source,
-            AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
-        ) {
-            // Silence cannot complete a provider task or release its descendants.
-            // Retain the last confirmed state until a typed report or process exit.
             self.working_deadline = None;
             return Ok(None);
         }
@@ -2198,7 +2267,7 @@ impl TerminalReplay {
                 && self.causal_identity_matches(&report))
             .then(|| report.causality.as_ref().map(|incoming| incoming.sequence))
             .flatten();
-            let fold = if observation_matches {
+            let mut fold = if observation_matches {
                 self.fold_overtaken_report(report, now)?
             } else {
                 AgentStateReportFold::NoOp
@@ -2210,6 +2279,11 @@ impl TerminalReplay {
                 (identity_sequence, conversation_identity)
             {
                 let changed = self.observe_provider_conversation_identity(identity)?;
+                if changed.is_some()
+                    && let Some(state) = self.republish_presentation(now)?
+                {
+                    fold = AgentStateReportFold::Applied(Box::new(state));
+                }
                 self.conversation_identity_sequence =
                     self.conversation_identity_sequence.max(Some(sequence));
                 (
@@ -2250,6 +2324,7 @@ impl TerminalReplay {
         let previous_controller_input = self.pending_controller_input;
         let previous_person_enter = self.person_enter.clone();
         let previous_interrupt_requested = self.interrupt_requested;
+        let previous_compaction = self.compaction;
         let previous_working_deadline = self.working_deadline;
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
@@ -2297,6 +2372,7 @@ impl TerminalReplay {
             self.pending_controller_input = previous_controller_input;
             self.person_enter = previous_person_enter;
             self.interrupt_requested = previous_interrupt_requested;
+            self.compaction = previous_compaction;
             self.working_deadline = previous_working_deadline;
             self.pending_turn_completion = previous_pending_turn_completion;
             self.accepted_turn_completions = previous_accepted_turn_completions;
@@ -2530,9 +2606,18 @@ impl TerminalReplay {
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
             self.program_status.clear();
             self.line_view.agent_exited();
+            self.sent_message = None;
             self.forget_queued_prompts();
         } else if agent_started {
-            self.program_status.agent_started(now);
+            if self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited)
+            {
+                self.forget_exited_agents_brief();
+            }
+            self.program_status
+                .agent_started(now, self.current_agent_provider());
             self.forget_queued_prompts();
             self.start_hold_agent_started(now);
         }
@@ -2545,6 +2630,7 @@ impl TerminalReplay {
             activity: observation.activity,
             attention: observation.attention,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id,
             source: observation.source,
             turn_completed_count,
@@ -2558,6 +2644,7 @@ impl TerminalReplay {
             startup_gate,
             // Providers never give one; see `terminal_dialog`.
             input_reason: None,
+            fresh_prompt: self.fresh_prompt_projection(observation.lifecycle),
         };
         self.follow_provider_attention(&projection, now);
         self.agent_runtime_state = Some(projection);

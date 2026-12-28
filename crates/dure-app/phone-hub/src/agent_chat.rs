@@ -207,6 +207,7 @@ pub enum ChatAction<'a> {
     Answer {
         request_id: &'a str,
         answer: &'a AgentChatAnswer,
+        shows_chat_diffs: bool,
     },
 }
 
@@ -217,6 +218,7 @@ pub trait AgentChatSink: Send + Sync {
         agent_id: &str,
         before: Option<u64>,
         limit: Option<u32>,
+        shows_chat_diffs: bool,
     ) -> HubAgentChatTimelineResult;
     fn act(
         &self,
@@ -262,6 +264,7 @@ pub fn answer_request(
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
     permission: &PhonePermission,
+    shows_chat_diffs: bool,
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
@@ -283,7 +286,7 @@ pub fn answer_request(
             limit,
         } => {
             let result = match admit(box_id) {
-                Ok(sink) => sink.timeline(agent_id, *before, *limit),
+                Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
             encode_timeline(&result)
@@ -328,7 +331,11 @@ pub fn answer_request(
             box_id,
             agent_id,
             action_id,
-            ChatAction::Answer { request_id, answer },
+            ChatAction::Answer {
+                request_id,
+                answer,
+                shows_chat_diffs,
+            },
         ),
         _ => return None,
     })
@@ -402,6 +409,8 @@ struct Asked<'a> {
 struct Bound {
     profile_id: String,
     binding: AgentInteractionBindingV1,
+    /// The agent [ended](crate::layout::ChatAgent::ended).
+    ended: bool,
 }
 
 /// The only operations a chat can ask for without write permission.
@@ -462,10 +471,7 @@ impl Asked<'_> {
             .find(agent_id, within)
             .map_err(|detail| (AgentChatRefusal::Unavailable, detail))?;
         let Some(agent) = listed else {
-            return Err((
-                AgentChatRefusal::AgentNotFound,
-                "This desktop lists no such chat agent".to_string(),
-            ));
+            return Err(not_listed());
         };
         let result = self
             .call(
@@ -483,9 +489,21 @@ impl Asked<'_> {
                 .map(|binding| Bound {
                     profile_id: agent.backend_profile_id,
                     binding,
+                    ended: agent.ended,
                 })
                 .map_err(|_| unreadable()),
         }
+    }
+
+    /// [`Self::bound`], for what the phone sends the agent. One that ended is
+    /// refused as one this desktop doesn't list, before anything of it is
+    /// kept: a message would wait in its conversation for nobody.
+    fn takes_input(&self, agent_id: &str) -> Result<Bound, Refusal> {
+        let bound = self.bound(agent_id)?;
+        if bound.ended {
+            return Err(not_listed());
+        }
+        Ok(bound)
     }
 
     /// One timeline page: the newest, or the one before `before`.
@@ -495,6 +513,18 @@ impl Asked<'_> {
         before: Option<u64>,
         limit: usize,
     ) -> Result<AgentTimelinePageV1, Refusal> {
+        self.page_and_stop(bound, before, limit)
+            .map(|(page, _)| page)
+    }
+
+    /// [`Self::page`], and whether the agent's provider has no Stop. An older
+    /// backend doesn't say.
+    fn page_and_stop(
+        &self,
+        bound: &Bound,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<(AgentTimelinePageV1, bool), Refusal> {
         let (direction, cursor) = match before {
             None => ("tail", Value::Null),
             Some(sequence) => (
@@ -516,7 +546,10 @@ impl Asked<'_> {
             )
             .map_err(read_refusal)?;
         match field::<AgentTimelineReadV1>(&result, "read").ok_or_else(unreadable)? {
-            AgentTimelineReadV1::Page { page } => Ok(*page),
+            AgentTimelineReadV1::Page { page } => {
+                let cannot_stop = field(&result, "stops") == Some(false);
+                Ok((*page, cannot_stop))
+            }
             AgentTimelineReadV1::Reset { .. } => Err((
                 AgentChatRefusal::Unavailable,
                 "The conversation was reset. Read it again".to_string(),
@@ -527,7 +560,7 @@ impl Asked<'_> {
     /// What an interrupt or an answer is decided on: the agent's binding and
     /// its current page, with the running turn and the pending requests.
     fn current(&self, agent_id: &str) -> Result<(Bound, AgentTimelinePageV1), Refusal> {
-        let bound = self.bound(agent_id)?;
+        let bound = self.takes_input(agent_id)?;
         let page = self.page(&bound, None, 1)?;
         Ok((bound, page))
     }
@@ -709,6 +742,7 @@ impl Asked<'_> {
         action_id: &str,
         request_id: &str,
         answer: &AgentChatAnswer,
+        shows_chat_diffs: bool,
     ) -> HubAgentChatActionResult {
         let Some(pending) = page
             .pending_requests
@@ -720,7 +754,12 @@ impl Asked<'_> {
                 "The request is no longer waiting for an answer",
             );
         };
-        let answer = match provider_answer(bound.binding.provider_id.as_str(), pending, answer) {
+        let answer = match provider_answer(
+            bound.binding.provider_id.as_str(),
+            pending,
+            answer,
+            shows_chat_diffs,
+        ) {
             Ok(answer) => answer,
             Err(refused) => return refused,
         };
@@ -769,6 +808,7 @@ impl AgentChatSink for BackendAgentChats {
         agent_id: &str,
         before: Option<u64>,
         limit: Option<u32>,
+        shows_chat_diffs: bool,
     ) -> HubAgentChatTimelineResult {
         let limit = limit
             .and_then(|limit| usize::try_from(limit).ok())
@@ -776,11 +816,13 @@ impl AgentChatSink for BackendAgentChats {
                 limit.clamp(1, MAX_AGENT_CHAT_ITEMS)
             });
         let asked = self.asked();
-        let read = asked
-            .bound(agent_id)
-            .and_then(|bound| asked.page(&bound, before, limit).map(|page| (bound, page)));
+        let read = asked.bound(agent_id).and_then(|bound| {
+            asked
+                .page_and_stop(&bound, before, limit)
+                .map(|read| (bound, read))
+        });
         match read {
-            Ok((bound, page)) => {
+            Ok((bound, (page, cannot_stop))) => {
                 // Only the newest page holds the row that ends a prompt's
                 // wait; an older one could show a message as held after its
                 // agent took it up.
@@ -788,7 +830,14 @@ impl AgentChatSink for BackendAgentChats {
                     None => waiting_prompts(&page.rows, page.active_turn.as_ref()),
                     Some(_) => BTreeSet::new(),
                 };
-                HubAgentChatTimelineResult::timeline(project(&bound.binding, page, &held))
+                let mut timeline = project(&bound.binding, page, &held, shows_chat_diffs);
+                if let Some(turn) = &mut timeline.turn {
+                    turn.cannot_stop = cannot_stop;
+                }
+                if bound.ended {
+                    timeline = for_reading(timeline);
+                }
+                HubAgentChatTimelineResult::timeline(timeline)
             }
             Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
         }
@@ -807,17 +856,28 @@ impl AgentChatSink for BackendAgentChats {
         match action {
             // A message needs no page: the backend decides where it goes.
             ChatAction::Send { text } => asked
-                .bound(agent_id)
+                .takes_input(agent_id)
                 .map_or_else(refused, |bound| asked.send_message(&bound, action_id, text)),
             ChatAction::Interrupt { turn_id } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {
                     asked.interrupt_turn(&bound, &page, action_id, turn_id)
                 }),
-            ChatAction::Answer { request_id, answer } => asked
+            ChatAction::Answer {
+                request_id,
+                answer,
+                shows_chat_diffs,
+            } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {
-                    asked.answer_pending(&bound, &page, action_id, request_id, answer)
+                    asked.answer_pending(
+                        &bound,
+                        &page,
+                        action_id,
+                        request_id,
+                        answer,
+                        shows_chat_diffs,
+                    )
                 }),
         }
     }
@@ -847,11 +907,37 @@ impl AgentChatSink for BackendAgentChats {
 /// says it in its own words.
 const ANSWER_ON_COMPUTER: &str = "Answer this on the computer.";
 
+fn not_listed() -> Refusal {
+    (
+        AgentChatRefusal::AgentNotFound,
+        "This desktop lists no such chat agent".to_string(),
+    )
+}
+
+/// The conversation of an agent that ended: without the turn, the requests
+/// and the message to send again that its records may still hold, which no
+/// agent is there to go on with. A phone offers a button for each.
+fn for_reading(timeline: AgentChatTimeline) -> AgentChatTimeline {
+    AgentChatTimeline {
+        turn: None,
+        live_text: None,
+        pending: Vec::new(),
+        latest_failure: timeline
+            .latest_failure
+            .map(|failure| AgentChatLatestFailure {
+                user_input: None,
+                ..failure
+            }),
+        ..timeline
+    }
+}
+
 /// The answer in the shape the desktop's pending card sends.
 fn provider_answer(
     provider_id: &str,
     pending: &AgentPendingRequestV1,
     answer: &AgentChatAnswer,
+    shows_chat_diffs: bool,
 ) -> Result<Value, HubAgentChatActionResult> {
     let invalid = |detail: &str| {
         Err(HubAgentChatActionResult::refused(
@@ -862,7 +948,8 @@ fn provider_answer(
     match (&pending.request.kind, answer) {
         (AgentPendingRequestKindV1::Permission, AgentChatAnswer::Permission { allow, shown }) => {
             let payload = &pending.request.payload;
-            if *allow && !takes_phone_allow(provider_id, payload, shown.as_ref()) {
+            if *allow && !takes_phone_allow(shows_chat_diffs, provider_id, payload, shown.as_ref())
+            {
                 return Err(HubAgentChatActionResult::refused(
                     AgentChatRefusal::Rejected,
                     ANSWER_ON_COMPUTER,
@@ -902,6 +989,7 @@ fn project(
     binding: &AgentInteractionBindingV1,
     page: AgentTimelinePageV1,
     held: &BTreeSet<AgentClientMessageIdV1>,
+    shows_chat_diffs: bool,
 ) -> AgentChatTimeline {
     let sequence = |value: i64| u64::try_from(value).unwrap_or(0);
     let older = page
@@ -942,8 +1030,8 @@ fn project(
             .filter(|row| !once.queued_again.contains(&row.item.item_id))
             .map(|row| {
                 // The store says whether a message of the person's began the
-                // turn, and names the newest under the turn's ID, which can
-                // be a follow-up the turn never took. The page names the one
+                // turn, and names the newest that the turn took, which can
+                // be a follow-up steered into it. The page names the one
                 // that opened it.
                 let user_input = failure
                     .user_input
@@ -991,11 +1079,7 @@ fn project(
         if let Some(lost) = row.item.codex_cloud_client_exit(&binding.provider_id) {
             items.push(AgentChatItem::Error {
                 sequence: at,
-                message: format!(
-                    "{} {}",
-                    dure_app::CODEX_CLOUD_CONTACT_LOST,
-                    lost.next_step()
-                ),
+                message: lost.line(),
                 code: None,
                 client_message_id: prompt,
             });
@@ -1156,6 +1240,7 @@ fn project(
     let turn = page.active_turn.as_ref().map(|turn| AgentChatTurn {
         turn_id: turn.turn_id.to_string(),
         held: held.contains(&turn.client_message_id),
+        cannot_stop: false,
     });
     let live_text = page.active_turn.as_ref().and_then(|_| {
         page.live_text
@@ -1178,7 +1263,9 @@ fn project(
         pending: page
             .pending_requests
             .iter()
-            .map(|pending| pending_for_phone(binding.provider_id.as_str(), pending))
+            .map(|pending| {
+                pending_for_phone(binding.provider_id.as_str(), pending, shows_chat_diffs)
+            })
             .collect(),
         queued: page
             .queued_inputs
@@ -1210,10 +1297,16 @@ pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
 
 /// A pending request with what the person is asked: a permission and what it
 /// asks to run, or a question and its choices.
-fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
+fn pending_for_phone(
+    provider_id: &str,
+    pending: &AgentPendingRequestV1,
+    shows_chat_diffs: bool,
+) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => permission_for_phone(provider_id, payload),
+        AgentPendingRequestKindV1::Permission => {
+            permission_for_phone(shows_chat_diffs, provider_id, payload)
+        }
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
             None => reconnect_for_phone(payload).unwrap_or(AgentChatPendingKind::Unknown),
@@ -1462,8 +1555,10 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
             stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
             summary: notice.summary.clone()?,
         },
-        AgentNoticeKindV1::Unknown => AgentChatItemNotice::Other {
-            summary: notice.summary.clone()?,
-        },
+        AgentNoticeKindV1::LostAnswer | AgentNoticeKindV1::CutTurn | AgentNoticeKindV1::Unknown => {
+            AgentChatItemNotice::Other {
+                summary: notice.summary.clone()?,
+            }
+        }
     })
 }

@@ -724,6 +724,7 @@ fn sending_a_message_twice_posts_it_once() {
         client_id: ClientId::new(client).expect("valid"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
 
@@ -1127,6 +1128,7 @@ fn behind(count: usize) -> World {
 fn a_search_goes_on_where_a_list_has_to_end() {
     let search = Query::Search {
         text: "plan".to_string(),
+        kinds: Vec::new(),
         conversation: None,
         before: None,
         limit: 10,

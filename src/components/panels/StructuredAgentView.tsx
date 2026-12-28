@@ -12,6 +12,7 @@ import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntime
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
 import type { ChatPaneComposerLaunch } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
+import { useChatRepairs } from "@/components/agents/chat/useChatRepairs";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
@@ -141,6 +142,7 @@ function StructuredAgentViewContent({
 		readonly message: string;
 	}>();
 	const { presentation, run } = runtime.pane;
+	const repairs = useChatRepairs(agent.id, session.page);
 	const { sourceUnavailableTitle } = runtime;
 	const locked = runtime.transitioning || sourceUnavailableTitle !== undefined;
 	const send = (
@@ -255,6 +257,10 @@ function StructuredAgentViewContent({
 					: {}),
 				manageAccounts: () => setAccountsOpen(true),
 				...(presentation.recovery.answered ? { answered: true } : {}),
+				...(presentation.recovery.limit
+					? { limit: presentation.recovery.limit }
+					: {}),
+				...repairs,
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }
 					: {}),
@@ -287,6 +293,15 @@ function StructuredAgentViewContent({
 							},
 						}
 					: {}),
+				...(presentation.recovery.goOnWithModel
+					? {
+							goOnWithModel: {
+								...presentation.recovery.goOnWithModel,
+								run: () =>
+									send({ kind: "recovery_go_on_with_model" }, "conversation"),
+							},
+						}
+					: {}),
 				...(presentation.recovery.moveFailure
 					? { moveFailure: presentation.recovery.moveFailure }
 					: {}),
@@ -307,6 +322,7 @@ function StructuredAgentViewContent({
 					toolbarControls.slot(
 						"account",
 						<AgentCredentialSwitcher
+							model={runtime.launchSelection?.presentation.loaded ? runtime.launchSelection.presentation.model : null}
 							agentId={agent.id}
 							provider={agent.provider}
 							open={accountMenuOpen}

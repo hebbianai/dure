@@ -3,11 +3,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import { PROVIDERS } from "@/types";
 
@@ -134,6 +135,25 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.row.markUnread") }));
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("puts the pending pull request choice next to Keep awake only while the menu is open", () => {
+		const language = currentLang();
+		setLang("en");
+		const agent = managedAgentFixture({ id: "maple" });
+		useStore.setState({ agents: [agent] });
+		try {
+			mocks.rows = [row("maple", true, agent)];
+			render(<WorkConversationList />);
+			expect(entries()).toEqual([]);
+			fireEvent.contextMenu(named("maple"));
+			const awake = screen.getByRole("menuitem", { name: t("agents.keepAwake.on") });
+			expect(awake.nextElementSibling?.textContent?.trim()).toBe("Follow its pull request");
+		} finally {
+			cleanup();
+			setLang(language);
+			useStore.setState({ agents: [] });
+		}
 	});
 
 	it("pins from the row and unpins from the title through the same action", () => {
@@ -294,6 +314,40 @@ describe("the menu of a Work row (#2965)", () => {
 		mocks.rows = [row("mine", true)];
 		render(<WorkConversationList />);
 		fireEvent.keyDown(named("mine"), { key: "F10" });
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("opens the same row actions menu from the discoverable ⋯ button without selecting the row", () => {
+		mocks.rows = [row("mine", true), row("elsewhere", false)];
+		render(<WorkConversationList />);
+		const actionsButtons = screen.getAllByRole("button", { name: t("work.row.actions") });
+		expect(actionsButtons).toHaveLength(2);
+
+		// Agent row ⋯ button opens the full right-click menu without selecting the row.
+		fireEvent.click(actionsButtons[0]);
+		expect(entries()).toEqual([
+			t("common.agentRename.menu"),
+			t("work.row.section"),
+			t("agents.manager.moveUnder"),
+			t("workspace.pane.pin"),
+			t("work.row.markUnread"),
+			t("work.conversations.openBeside"),
+			t("agents.notifications.mute"),
+			t("sessions.actions.copyConversationId"),
+			t("common.hideFromList"),
+			t("common.deleteAgent"),
+			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
+		]);
+		expect(useWorkConversationStore.getState().selected).toBeNull();
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		expect(mocks.pin).toHaveBeenCalledExactlyOnceWith(mocks.rows[0], true);
+		expect(screen.queryByRole("menu")).toBeNull();
+
+		// Non-agent row ⋯ button opens its row menu too.
+		fireEvent.click(actionsButtons[1]);
+		expect(entries()).toContain(t("common.hideFromList"));
+		expect(entries()).not.toContain(t("common.deleteAgent"));
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
 });

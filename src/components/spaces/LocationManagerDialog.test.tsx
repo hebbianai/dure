@@ -48,7 +48,10 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
 }));
 
 import { LocationManagerDialog } from "@/components/spaces/LocationManagerDialog";
+import { BriefToasts } from "@/components/Toaster";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const projects: Project[] = [
 	{
@@ -95,10 +98,30 @@ describe("LocationManagerDialog", () => {
 		await waitFor(() => expect(mocks.addLocalProject).toHaveBeenCalledWith("/work/unseen"));
 	});
 
+	it("names the computer it connects to on Windows, whole, and does so on Enter", async () => {
+		setDesktopPlatform("windows");
+		mocks.invoke.mockImplementation(async (command: string) =>
+			command === "search_local_directories" ? [] : undefined);
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const field = screen.getByPlaceholderText(t("spaces.locations.searchPlaceholder"));
+		fireEvent.change(field, { target: { value: "\\\\files.example.com\\team" } });
+		const name = screen.getByText(/^\W?files\.example\.com\W?$/);
+		expect(name.parentElement?.textContent).toBe(
+			t("spaces.locations.searchServerHint", { server: "files.example.com" }),
+		);
+		fireEvent.keyDown(field, { key: "Enter" });
+		await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
+			"search_local_directories", expect.anything(),
+		));
+		expect(name.isConnected).toBe(false);
+	});
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.invoke.mockReset();
+		mocks.invoke.mockImplementation(async (command: string) => (command === "kept_values" ? { removed: 0, left: 0 } : undefined));
 		mocks.confirm.mockResolvedValue(false);
+		mocks.executeRemoval.mockResolvedValue(undefined);
 		mocks.listProviderConversations.mockResolvedValue([]);
 		useStore.setState({
 			projects,
@@ -140,6 +163,44 @@ describe("LocationManagerDialog", () => {
 		await waitFor(() => expect(mocks.executeRemoval).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({projectId: "project-remote", agents: []}),
 		));
+	});
+
+	it("says before an immediate confirm that kept passwords and keys may go, for a local project alone", () => {
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const remove = (id: string) => {
+			const location = within(document.querySelector<HTMLElement>(`[data-location-id="${id}"]`)!);
+			fireEvent.click(location.getByRole("button", { name: t("spaces.locations.remove") }));
+			return within(location.getByRole("alertdialog"));
+		};
+		// Nothing is awaited: the words are there as soon as the button is.
+		const local = remove("project-local");
+		expect(local.getByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeTruthy();
+		fireEvent.click(local.getByRole("button", { name: t("spaces.locations.remove") }));
+		expect(mocks.executeRemoval).toHaveBeenCalledOnce();
+		expect(mocks.invoke).not.toHaveBeenCalledWith("kept_values", expect.anything());
+		cleanup();
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		expect(remove("project-remote").queryByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeNull();
+	});
+
+	it("says what may be left once the project is removed, with a way to it, and no failed removal", async () => {
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "kept_values") throw { code: "team_hosting_failed", because: "kept_store" };
+		});
+		const asked = vi.fn();
+		const stop = onOpenSettings(asked);
+		const close = vi.fn();
+		render(<><LocationManagerDialog open onOpenChange={close} /><BriefToasts className="" /></>);
+		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-local"]')!);
+		fireEvent.click(location.getByRole("button", { name: t("spaces.locations.remove") }));
+		fireEvent.click(within(location.getByRole("alertdialog")).getByRole("button", { name: t("spaces.locations.remove") }));
+		expect(await screen.findByText(t("spaces.locations.removeKeptLeft"))).toBeTruthy();
+		expect(mocks.message).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByText(t("common.openSettings")));
+		expect(close).toHaveBeenCalledWith(false);
+		expect(asked.mock.calls[0][0]).toBe("privacy");
+		expect(mocks.executeRemoval).toHaveBeenCalledOnce();
+		stop();
 	});
 
 	it("never offers a local launch for a folder on a missing server", () => {

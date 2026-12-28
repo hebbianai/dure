@@ -1,7 +1,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
-use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
+use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
 use crate::terminal_replay::{
     AttentionResponse, ControllerDraftEdit, DraftGuardScope, HeldAgentPrompt, ProgramStatusRead,
     SubmitWrite,
@@ -249,9 +249,9 @@ impl SessionHost {
         Ok(())
     }
 
-    /// Claims the Host's own Enter for a fresh brief whose Enter the program
-    /// never read, once it is due; see `TerminalReplay::claim_brief_resubmit`.
-    pub fn claim_brief_resubmit(
+    /// Claims the Host's own Enter for a sender whose Enter the program never
+    /// read, once it is due; see `TerminalReplay::claim_resubmit`.
+    pub fn claim_resubmit(
         &mut self,
         expected_fence: &SessionFence,
         now: Instant,
@@ -262,12 +262,11 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.claim_brief_resubmit(now))
+        Ok(replay.claim_resubmit(now))
     }
 
-    /// Rechecks the claimed Enter for a brief under the caller's serialized
-    /// PTY writer; see `TerminalReplay::brief_resubmit_admitted`.
-    pub fn brief_resubmit_admitted(
+    /// Rechecks the claimed Enter under the caller's serialized PTY writer; see `TerminalReplay::resubmit_admitted`.
+    pub fn resubmit_admitted(
         &self,
         expected_fence: &SessionFence,
     ) -> Result<bool, SessionHostError> {
@@ -277,7 +276,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.brief_resubmit_admitted())
+        Ok(replay.resubmit_admitted())
     }
 
     /// Rechecks one attention response under the caller's serialized PTY
@@ -297,6 +296,22 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         Ok(replay.attention_response_admitted(response, read, Instant::now()))
+    }
+
+    /// How a Host that can not settle the provider's output read it before a
+    /// write at `now`; see `TerminalReplay::read_without_settling`.
+    pub fn read_without_settling(
+        &self,
+        expected_fence: &SessionFence,
+        now: Instant,
+    ) -> Result<ProgramStatusRead, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.read_without_settling(now))
     }
 
     /// Whether one attention response waits at `now` before its key is
@@ -382,11 +397,45 @@ impl SessionHost {
         Ok(replay.hold_fresh_prompt(key))
     }
 
-    /// Lets the held fresh brief go. A Host whose provider epoch ended holds
-    /// nothing any more.
-    pub fn release_fresh_prompt(&mut self) {
+    /// Lets the fresh brief held in the epoch `expected_fence` names go, for
+    /// `unwritten` when nothing of it was written. A Host whose provider epoch
+    /// ended holds nothing any more, and another epoch's brief is its own.
+    pub fn release_fresh_prompt(
+        &mut self,
+        expected_fence: &SessionFence,
+        unwritten: FreshPromptLetGoReason,
+    ) {
         if let ProviderEpoch::Running { replay, .. } = &mut self.current {
-            replay.release_fresh_prompt();
+            if expected_fence.ensure_matches(replay.fence()).is_ok() {
+                replay.release_fresh_prompt(unwritten);
+            }
+        }
+    }
+
+    /// The first bytes of a fresh brief reached the terminal; see
+    /// `TerminalReplay::fresh_prompt_reached_terminal`.
+    pub fn fresh_prompt_reached_terminal(
+        &mut self,
+        expected_fence: &SessionFence,
+        key: crate::terminal_replay::AgentPromptKey,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.fresh_prompt_reached_terminal(key);
+        Ok(())
+    }
+
+    /// The agent projection to publish when what became of the brief left
+    /// with the Host changed. The change itself stands even when it cannot be
+    /// published now.
+    pub fn fresh_prompt_publication(&mut self) -> Option<AgentRuntimeStateProjection> {
+        match &mut self.current {
+            ProviderEpoch::Running { replay, .. } => replay.fresh_prompt_publication(),
+            _ => None,
         }
     }
 
@@ -414,6 +463,19 @@ impl SessionHost {
                 replay.fresh_prompt_write_ended();
             }
         }
+    }
+
+    /// Whether a fresh brief's one attempt was used up by something else that
+    /// was typed; see `TerminalReplay::fresh_prompt_spent`.
+    #[must_use]
+    pub fn fresh_prompt_spent(
+        &self,
+        expected_fence: &SessionFence,
+        target: &crate::terminal_replay::AgentPromptTarget,
+    ) -> bool {
+        matches!(&self.current, ProviderEpoch::Running { replay, .. }
+            if expected_fence.ensure_matches(replay.fence()).is_ok()
+                && replay.fresh_prompt_spent(target))
     }
 
     /// Whether a fresh brief can no longer be admitted in this epoch; see
