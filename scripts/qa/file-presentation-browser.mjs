@@ -156,11 +156,13 @@ try {
         if (command === "plugin:window|current_monitor") return monitor;
         if (command === "plugin:window|get_all_windows") return [...window.__OPEN_WINDOWS__];
         if (command === "open_secondary_window") {
-          window.__WINDOW_CALLS__.push({ command: "create", args });
           const label = args.role?.kind === "presentation" ? "win-presentation" : "";
           const created = Boolean(label) && !window.__OPEN_WINDOWS__.includes(label);
-          if (created) window.__OPEN_WINDOWS__.push(label);
-          setTimeout(() => window.__FILE_PRESENTATION_FIXTURE__.mountWindow());
+          window.__WINDOW_CALLS__.push({ command: created ? "create" : "reuse", args });
+          if (created) {
+            window.__OPEN_WINDOWS__.push(label);
+            setTimeout(() => window.__FILE_PRESENTATION_FIXTURE__.mountWindow());
+          }
           return { label, created };
         }
         if (["plugin:window|show", "plugin:window|unminimize", "plugin:window|set_focus"].includes(command)
@@ -210,33 +212,48 @@ try {
   await writeFile(join(process.env.DURE_HOME, "server.json"), JSON.stringify({ schemaVersion: 1, apiVersion: 1,
     port: client.address().port, token: "fixture-only", capabilities: ["file_pane.open_v1", "file_window.present_v1"] }));
 
-  // First presentation creates one large, focused window over most of the display.
+  // First presentation creates and focuses one large window (Rust sizes it to the display).
   const image = await cli("shot.png");
   assert.deepEqual(image.window, { label: "win-presentation", file: { source: "local", path: join(isolated, "shot.png") },
     reused: false, presenter: { agentId: "agent-qa", name: "QA reviewer" } });
   assert.deepEqual(requests[0], { tool: "file", path: join(isolated, "shot.png"), placement: "window", presenterSessionId: "qa-session" });
   const created = await windowCalls();
-  assert.equal(created[0].command, "create");
-  assert.deepEqual(created[0].args, {
-    role: { kind: "presentation" },
-    title: "shot.png",
-    options: {
-      focus: true,
-      alwaysOnTop: false,
-      frame: { width: 1361, height: 850, x: 76, y: 85 },
+  assert.deepEqual(created, [
+    {
+      command: "create",
+      args: {
+        role: { kind: "presentation" },
+        title: "shot.png",
+        options: {
+          focus: true,
+          alwaysOnTop: false,
+        },
+      },
     },
-  });
-  assert.deepEqual(created.slice(1).map(({ command }) => command), ["show", "unminimize", "set_focus"]);
+  ]);
   await page.getByText("Presented by QA reviewer", { exact: true }).waitFor();
   await page.getByText("shot.png", { exact: true }).waitFor();
   await page.locator('img[src^="data:image/png;base64,"]').waitFor();
   await page.screenshot({ path: join(output, "image.png") });
 
   // A second presentation replaces the file in the same window and raises it
-  // again. The long recording streams by range instead of being read inline.
+  // atomically through open_secondary_window. The long recording streams by
+  // range instead of being read inline.
   const recording = await cli("long screen recording.mp4");
   assert.equal(recording.window.reused, true);
-  assert.deepEqual((await windowCalls()).map(({ command }) => command), ["show", "unminimize", "set_focus"]);
+  assert.deepEqual(await windowCalls(), [
+    {
+      command: "reuse",
+      args: {
+        role: { kind: "presentation" },
+        title: "long screen recording.mp4",
+        options: {
+          focus: true,
+          alwaysOnTop: false,
+        },
+      },
+    },
+  ]);
   const video = page.locator("video");
   await video.waitFor();
   assert.equal(await video.getAttribute("controls"), "");
@@ -300,7 +317,7 @@ try {
   assert.equal(mcp.isError, false, JSON.stringify(mcp.structuredContent));
   assert.deepEqual(mcp.structuredContent.window, { label: "win-presentation", file: { source: "local", path: join(isolated, "shot.png") },
     reused: false, presenter: { agentId: "agent-qa", name: "QA reviewer" } });
-  assert.deepEqual((await windowCalls()).map(({ command }) => command), ["create", "show", "unminimize", "set_focus"]);
+  assert.deepEqual((await windowCalls()).map(({ command }) => command), ["create"]);
   await page.locator('img[src^="data:image/png;base64,"]').waitFor();
   await page.getByText("Presented by QA reviewer", { exact: true }).waitFor();
   await page.screenshot({ path: join(output, "reopened.png") });
