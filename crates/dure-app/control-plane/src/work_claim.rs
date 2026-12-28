@@ -1,12 +1,14 @@
 //! Advisory work claims: declare, list and release what a holder works on.
 
 use dure_app::{
-    DomainStoreErrorV1, WORK_CLAIM_SCHEMA_VERSION_V1, WorkClaimAgentV1, WorkClaimPutRequestV1,
+    DomainStoreErrorV1, WORK_CLAIM_SCHEMA_VERSION_V1, WorkClaimPutRequestV1, WorkClaimV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, agent_process, now_ms};
+use crate::{
+    BackendDispatchError, BackendFailureDispositionV1, ServiceState, agent_process, now_ms,
+};
 
 pub(crate) const PUT: &str = "work_claim.put";
 
@@ -46,6 +48,18 @@ fn put_request(mut body: Value) -> Result<WorkClaimPutRequestV1, BackendDispatch
     parse(body)
 }
 
+// `dure run --issue` records its worker's session from the launcher's
+// process. Leave that issue-only claim to the session lookup.
+fn is_worker_issue_claim(claim: &WorkClaimV1) -> bool {
+    claim.branch.is_none()
+        && claim.issue.is_some()
+        && claim.worktree.is_none()
+        && claim.paths.is_empty()
+        && claim.note.is_none()
+        && claim.session_id.as_ref() == Some(&claim.holder)
+        && claim.workspace_id.is_some()
+}
+
 fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
     match error {
         DomainStoreErrorV1::InvalidRecord { field, reason } => {
@@ -64,23 +78,11 @@ pub(crate) async fn invoke(
     match operation {
         PUT => {
             let request = put_request(body.clone())?;
-            let claim = &request.claim;
-            // `dure run --issue` records the new worker's session from the
-            // launcher's process. That issue-only row belongs to the worker.
-            let agent = if claim.branch.is_none()
-                && claim.issue.is_some()
-                && claim.worktree.is_none()
-                && claim.paths.is_empty()
-                && claim.session_id.as_ref() == Some(&claim.holder)
-                && claim.workspace_id.is_some()
-            {
-                WorkClaimAgentV1::Session
-            } else if let Some(peer) = peer
-                && let Some(agent) = agent_process::calling_agent(state, peer).await
-            {
-                WorkClaimAgentV1::Verified(agent)
-            } else {
-                WorkClaimAgentV1::Unattributed
+            let agent = match peer {
+                Some(peer) if !is_worker_issue_claim(&request.claim) => {
+                    agent_process::calling_agent(state, peer).await
+                }
+                _ => None,
             };
             let receipt = state
                 .store

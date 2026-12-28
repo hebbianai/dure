@@ -79,32 +79,14 @@ impl WorkClaimV1 {
     }
 }
 
-/// Only an absent field uses historical terminal bindings. An explicit
-/// null means the backend could not place the process, even if the claim
-/// supplied another agent's exact session and workspace.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum WorkClaimAgentV1 {
-    Verified(AgentIdV1),
-    Unattributed,
-    #[default]
-    #[serde(skip)]
-    Session,
-}
-
-impl WorkClaimAgentV1 {
-    fn by_session(&self) -> bool {
-        matches!(self, Self::Session)
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkClaimRecordV1 {
     pub schema_version: u16,
     pub claim: WorkClaimV1,
-    #[serde(default, skip_serializing_if = "WorkClaimAgentV1::by_session")]
-    pub agent_id: WorkClaimAgentV1,
+    /// Present in answers only when the backend verified the caller's process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentIdV1>,
     pub claimed_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -361,14 +343,14 @@ mod tests {
         WorkClaimRecordV1 {
             schema_version: WORK_CLAIM_SCHEMA_VERSION_V1,
             claim,
-            agent_id: WorkClaimAgentV1::Session,
+            agent_id: None,
             claimed_at_ms: 1,
             updated_at_ms: 1,
         }
     }
 
     #[test]
-    fn work_claim_records_distinguish_a_proven_agent_from_no_proof_and_old_rows() {
+    fn work_claim_answers_only_name_a_proven_agent() {
         let old = serde_json::to_value(held(claim("holder"))).unwrap();
         assert!(old.get("agentId").is_none());
         for agent in [
@@ -381,7 +363,8 @@ mod tests {
                 row["agentId"] = agent;
             }
             let record: WorkClaimRecordV1 = serde_json::from_value(row.clone()).unwrap();
-            assert_eq!(serde_json::to_value(record).unwrap(), row);
+            let expected = if row["agentId"].is_null() { &old } else { &row };
+            assert_eq!(&serde_json::to_value(record).unwrap(), expected);
         }
     }
 

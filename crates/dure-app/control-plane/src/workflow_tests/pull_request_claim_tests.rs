@@ -134,7 +134,7 @@ impl Fixture {
             serde_json::from_value(json!({"schemaVersion":1, "claim":claim})).unwrap();
         self.state
             .store
-            .put_work_claim(&request, at, dure_app::WorkClaimAgentV1::Session)
+            .put_work_claim(&request, at, None)
             .await
             .unwrap();
     }
@@ -223,6 +223,16 @@ impl Fixture {
             .await
             .unwrap()
     }
+
+    // Reopening rebuilds Run receipts from the journal. The fixture's
+    // synthetic receipt has no journal, so read by the surviving agent.
+    async fn agent_history(&self, agent: &str) -> Vec<PullRequestEventRecordV1> {
+        self.state
+            .store
+            .pull_request_events_of_agent(&AgentIdV1::new(agent).unwrap())
+            .await
+            .unwrap()
+    }
 }
 
 #[tokio::test]
@@ -247,8 +257,9 @@ async fn agent_process_must_still_match_the_live_generation_when_making_a_claim(
     stale["sessionId"] = json!("after");
     let unplaced = f.wire_put(json!({"schemaVersion":1, "claim":stale})).await;
     assert_eq!(unplaced["recorded"], true);
-    assert_eq!(unplaced["claim"].get("agentId"), Some(&Value::Null));
-    assert_eq!(f.wake(crate::now_ms().unwrap()).await, ["before"]);
+    // The host proof is stale, but the new session still identifies the agent.
+    assert_eq!(f.wake(crate::now_ms().unwrap()).await, ["stale"]);
+    assert!(unplaced["claim"].get("agentId").is_none());
 }
 
 #[tokio::test]
@@ -264,9 +275,8 @@ async fn a_chat_claim_gets_its_pull_request_across_restart_and_end_until_removal
     let now = crate::now_ms().unwrap();
     f.forge.show("topic", pull_request(12, None));
     assert_eq!(f.wake(now).await, ["topic"]);
-    f.state = Arc::new(
-        super::reopen_goal_runtime_fixture(&f.state, f.state.store.database_path()).await,
-    );
+    f.state =
+        Arc::new(super::reopen_goal_runtime_fixture(&f.state, f.state.store.database_path()).await);
     f.observer = PullRequestObserver::default();
     sqlx::query(
         r#"INSERT INTO agent_runtime_closes(operation_id,idempotency_key,agent_id,state,
@@ -277,12 +287,7 @@ async fn a_chat_claim_gets_its_pull_request_across_restart_and_end_until_removal
     .await
     .unwrap();
     assert_eq!(f.wake(now + MINUTE).await, ["topic"]);
-    let events = f
-        .state
-        .store
-        .pull_request_events_of_agent(&AgentIdV1::new("chat").unwrap())
-        .await
-        .unwrap();
+    let events = f.agent_history("chat").await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].event.subject.agent_id.as_str(), "chat");
     assert_eq!(events[0].event.pull_request.number, 12);
@@ -306,7 +311,12 @@ async fn a_claim_cannot_impersonate_another_agent_even_with_its_exact_terminal_i
         .wire_put(json!({"schemaVersion":1, "claim":claim, "agentId":"coordinator-1"}))
         .await;
     assert_eq!(result["claim"]["agentId"], "chat");
-    let rows = f.state.store.branch_claim_candidates(0, None).await.unwrap();
+    let rows = f
+        .state
+        .store
+        .branch_claim_candidates(0, None)
+        .await
+        .unwrap();
     assert_eq!(
         rows.iter()
             .map(|(run, _)| (run.agent_id.as_str(), run.branch.as_str()))
@@ -316,12 +326,16 @@ async fn a_claim_cannot_impersonate_another_agent_even_with_its_exact_terminal_i
 }
 
 #[tokio::test]
-async fn an_unplaced_process_can_record_a_claim_but_cannot_borrow_a_terminal() {
+async fn an_unplaced_process_needs_a_matching_session_and_workspace() {
     let mut f = Fixture::new().await;
+    let mut claim = f.claim("topic");
+    claim["workspaceId"] = json!("elsewhere");
+    claim["agentId"] = json!("coordinator-1");
     let result = f
-        .wire_put(json!({"schemaVersion":1, "claim":f.claim("topic")}))
+        .wire_put(json!({"schemaVersion":1, "claim":claim,"agentId":"coordinator-1"}))
         .await;
     assert_eq!(result["recorded"], true);
+    assert!(result["claim"].get("agentId").is_none());
     let rows = f.state.store.work_claims(Some(&f.dir)).await.unwrap().0;
     assert_eq!(rows.len(), 1);
     assert_eq!(
@@ -329,6 +343,50 @@ async fn an_unplaced_process_can_record_a_claim_but_cannot_borrow_a_terminal() {
         Some("coordinator-session")
     );
     assert!(f.wake(crate::now_ms().unwrap()).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_terminal_without_a_host_proof_still_gets_its_branch_pull_request() {
+    let mut f = Fixture::new().await;
+    f.state =
+        Arc::new(super::reopen_goal_runtime_fixture(&f.state, f.state.store.database_path()).await);
+    let result = f
+        .wire_put(json!({"schemaVersion":1, "claim":f.claim("topic")}))
+        .await;
+    assert_eq!(result["recorded"], true);
+    f.forge.show("topic", pull_request(12, None));
+    assert_eq!(f.wake(crate::now_ms().unwrap()).await, ["topic"]);
+    assert!(result["claim"].get("agentId").is_none());
+    let events = f.agent_history("coordinator-1").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event.subject.agent_id.as_str(), "coordinator-1");
+    assert_eq!(events[0].event.pull_request.number, 12);
+    assert_eq!(events[0].event.pull_request.head_branch, "topic");
+    assert_eq!(events[0].event.source, dure_app::PullRequestSourceV1::Claim);
+}
+
+#[tokio::test]
+async fn run_issue_records_the_workers_session_without_replacing_the_launchers_branch() {
+    let mut f = Fixture::new().await;
+    f.host_chat().await;
+    let mut claim = f.claim("topic");
+    claim["issue"] = json!("1290");
+    claim["holder"] = json!("launcher");
+    let own = f.wire_put(json!({"schemaVersion":1, "claim":claim})).await;
+    assert_eq!(own["claim"]["agentId"], "chat");
+    claim["holder"] = claim["sessionId"].clone();
+    claim.as_object_mut().unwrap().remove("branch");
+    let worker = f.wire_put(json!({"schemaVersion":1, "claim":claim})).await;
+    assert_eq!(worker["recorded"], true);
+    assert!(worker["claim"].get("agentId").is_none());
+    assert_eq!(f.state.store.work_claims(None).await.unwrap().0.len(), 2);
+    assert_eq!(f.wake(crate::now_ms().unwrap()).await, ["topic"]);
+    // An agent's own note is never part of the launcher's automatic claim.
+    claim["note"] = json!("my work");
+    let custom = f
+        .wire_put(json!({"schemaVersion":1, "claim":claim, "dryRun":true}))
+        .await;
+    assert_eq!(custom["claim"]["agentId"], "chat");
 }
 
 #[tokio::test]

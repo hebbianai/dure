@@ -66,7 +66,7 @@ export async function issueOwners(scope, claims, issue) {
   const owners = new Map();
   for (const { claim, agentId } of matching) {
     const matches = result.agents.filter((a) => {
-      if (agentId !== undefined) return a.id === agentId;
+      if (agentId != null) return a.id === agentId;
       if (claim.sessionId) {
         return a.sessionId === claim.sessionId && (!claim.workspaceId || a.workspaceId === claim.workspaceId);
       }

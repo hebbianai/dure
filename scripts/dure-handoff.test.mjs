@@ -74,14 +74,16 @@ describe("dure run --issue", () => {
     ], "91")).toEqual([{ agentId: "agent-kept", name: "kept", idle: true }]);
   });
 
-  it("uses the backend's agent across moves and never guesses after a failed process check", async () => {
+  it("uses a proven agent across moves and otherwise keeps the session lookup", async () => {
     const list = scope([row("chat"), row("other")]);
     const reported = held("other", { sessionId: "session-other", workspaceId: "workspace-other" });
     expect(await issueOwners(list, [{ ...reported, agentId: "agent-chat" }], "91"))
       .toEqual([{ agentId: "agent-chat", name: "chat", idle: true }]);
-    expect(await issueOwners(list, [
-      { ...reported, agentId: "agent-gone" }, { ...reported, agentId: null },
-    ], "91")).toEqual([]);
+    expect(await issueOwners(list, [{ ...reported, agentId: "agent-gone" }], "91")).toEqual([]);
+    for (const record of [reported, { ...reported, agentId: null }]) {
+      expect(await issueOwners(list, [record], "91"))
+        .toEqual([{ agentId: "agent-other", name: "other", idle: true }]);
+    }
   });
 
   it("omits the caller by agent or session identity, keeping the other owner", async () => {

@@ -165,6 +165,16 @@ describe("repository identity and patterns", () => {
 });
 
 describe("dure claim", () => {
+  it("accepts a backend agent ID beside the claim in put and list answers", async () => {
+    const claim = { ...record({ holder: "1290", branch: "topic" }), agentId: "agent-chat" };
+    const put = harness({ schemaVersion: 1, claim, recorded: true, overlaps: [] });
+    expect(await put.run("claim", ["1290", "--branch", "topic"])).toBe(0);
+    expect(put.text()).toContain("Claimed for 1290");
+    const list = harness({ schemaVersion: 1, claims: [claim], complete: true });
+    expect(await list.run("claims", [])).toBe(0);
+    expect(list.text()).toContain("1290 (branch topic)");
+  });
+
   it("uses a Chat's agent ID only as a default holder without inventing a terminal session", async () => {
     const environment = { DURE_AGENT_ID: "agent-chat" };
     const run = harness({ claim: record({ holder: "agent-chat" }), recorded: true, overlaps: [] }, { environment });
