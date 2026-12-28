@@ -284,6 +284,20 @@ impl AdmittedGitCheckoutRemoval {
         self.remove_using(remove_git_checkout_instance_at_classified)
     }
 
+    pub(crate) fn remove_with_ignored_digest(
+        self,
+        expected_digest: &str,
+    ) -> Result<GitCheckoutRemovalReceiptV1, GitCheckoutInstanceError> {
+        self.remove_using(|repository, instance, policy| {
+            remove_git_checkout_instance_with_ignored_classified(
+                repository,
+                instance,
+                policy,
+                Some(expected_digest),
+            )
+        })
+    }
+
     fn remove_using(
         self,
         physical_remove: impl FnOnce(
