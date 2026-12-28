@@ -1105,7 +1105,7 @@ const SESSION_TITLE: &[u8] = "\x1b]2;✓ gpt-4o · ~/room\x07".as_bytes();
 
 #[test]
 fn hermes_recording_and_transcription_own_the_composer() {
-    for capture in ["● REC", "◉ STT", "● تسجيل", "◉ 轉寫"] {
+    for capture in ["● REC", "◉ STT"] {
         for bottom in [false, true] {
             let mut replay = ready("hermes", 100, false);
             let status = format!(" ─ ready │ gpt 4o │ {capture} │ 1 session");
@@ -1126,43 +1126,7 @@ fn hermes_recording_and_transcription_own_the_composer() {
             }
         }
     }
-    let mut narrow = ready("hermes", 40, false);
-    draws(
-        &mut narrow,
-        &composer(
-            "❯",
-            &ghost("still speaking"),
-            " ─ ready │ gpt 4o",
-            "",
-            PARKED,
-        ),
-    );
-    assert!(!narrow.at_empty_paste_editor());
-
     let mut replay = ready("hermes", 100, false);
-    draws(&mut replay, SESSION_TITLE);
-    let idle = " ─ ready │ gpt 4o │ ◉ focus │ ● live 1m │ voice off";
-    draws(
-        &mut replay,
-        &composer("❯", &ghost("new placeholder"), idle, "", PARKED),
-    );
-    assert!(replay.at_empty_paste_editor());
-    draws(
-        &mut replay,
-        &composer("❯", &ghost("중단하려면 Ctrl+C…"), "", "", PARKED),
-    );
-    assert!(replay.at_empty_paste_editor());
-    draws(
-        &mut replay,
-        &composer("❯", &ghost("a thought in progress"), "", "", PARKED),
-    );
-    assert!(!replay.at_empty_paste_editor());
-    draws(
-        &mut replay,
-        &composer("❯", &ghost("run checks  ⇥ Tab"), "", "", PARKED),
-    );
-    assert!(replay.at_empty_paste_editor());
-
     draws(&mut replay, &hermes_frame(READY, "", false));
     let id = replay
         .record_deferred_paste(replay.deferred_paste(SHORT).unwrap())
@@ -1175,6 +1139,31 @@ fn hermes_recording_and_transcription_own_the_composer() {
         replay.deferred_enter(id, Instant::now() + LATER),
         Some(false)
     );
+}
+
+#[test]
+fn hermes_uses_hint_style_unless_the_status_shows_active_dictation() {
+    for (width, bar) in [
+        (40, " ─ ready │ gpt 4o"),
+        (100, " ─ ready │ gpt 4o │ voice on"),
+        (100, " ─ ready │ gpt 4o │ ◉ focus │ ● live 1m │ voice off"),
+        (100, " ─ ready │ gpt 4o │ ● RECENT │ ◉ STT idle"),
+        (100, " ─ ready │ gpt 4o │ unknown ─ Title │ ● REC"),
+        (100, ""),
+    ] {
+        let mut replay = ready("hermes", width, false);
+        draws(&mut replay, SESSION_TITLE);
+        for hint in [
+            ghost("a thought in progress"),
+            ghost("run checks  ⇥ Tab"),
+            "\x1b[2ma new hint\x1b[22m".to_owned(),
+        ] {
+            draws(&mut replay, &composer("❯", &hint, bar, "", PARKED));
+            assert!(replay.at_empty_paste_editor(), "{bar} {hint}");
+        }
+        draws(&mut replay, &composer("❯", "my draft", bar, "", PARKED));
+        assert!(!replay.at_empty_paste_editor(), "{bar}");
+    }
 }
 
 #[test]
@@ -1207,10 +1196,9 @@ fn hermes_without_a_status_bar_waits_for_session_info_or_a_settled_start() {
 }
 
 #[test]
-fn hermes_without_colour_accepts_only_known_hints_at_the_parked_cursor() {
+fn hermes_without_colour_accepts_only_english_hints_at_the_parked_cursor() {
     for (width, hint) in [
         (100, "Ask me anything…"),
-        (100, "何でも聞いてください…"),
         (100, "Try \"explain this codebase\""),
         (100, "Try \"write a test for…\""),
         (100, "Try \"refactor the auth module\""),
@@ -1230,6 +1218,11 @@ fn hermes_without_colour_accepts_only_known_hints_at_the_parked_cursor() {
         assert!(!replay.at_empty_paste_editor());
         draws(&mut replay, screen("Try \"my draft\"", PARKED).as_bytes());
         assert!(!replay.at_empty_paste_editor());
+    }
+    let mut replay = ready("hermes", 100, false);
+    for hint in ["何でも聞いてください…", "run checks  ⇥ Tab"] {
+        draws(&mut replay, &composer("❯", hint, READY, "", PARKED));
+        assert!(!replay.at_empty_paste_editor(), "{hint}");
     }
 }
 
