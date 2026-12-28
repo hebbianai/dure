@@ -11,6 +11,7 @@ import {
   buildUnifiedListing,
   heldAgentKey,
   hubKnowing,
+  hubsForRow,
   type HubSessions,
   pasteRoutes,
 } from "./allSessions";
@@ -81,14 +82,15 @@ describe("a full Host's own hub's rows", () => {
   /** A Host's hub that names a session id a computer lists is no computer:
    *  the two are two rows, and the Host's word touches only its own. */
   it("never merge with another machine's rows of the same session id", () => {
-    const listing = buildUnifiedListing({
+    const input = {
       census: [],
       hubs: [
         laptop([session("s-1", { session_name: "Laptop's agent" })]),
         host(true, [session("s-1", { session_name: "Host's agent" })]),
       ],
       layout: { placements: { "s-1": { desktop: "Work", project: "", order: 0 } }, desktop_order: ["Work"] },
-    });
+    };
+    const listing = buildUnifiedListing(input);
     const rows = listing.groups.flatMap((group) => group.rows);
     const listed = rows.map((row) => [row.title, row.source.kind === "hub" && row.source.hubId]);
     expect(listed).toHaveLength(2);
@@ -99,6 +101,9 @@ describe("a full Host's own hub's rows", () => {
       ]),
     );
     expect(new Set(rows.map((row) => row.key)).size).toBe(2);
+    for (const row of rows) {
+      expect(hubsForRow(input, row).map((hub) => hub.hubId)).toEqual([row.source.kind === "hub" && row.source.hubId]);
+    }
   });
 
   /** While the Host's hub answers, its rows are that account's: the phone's
