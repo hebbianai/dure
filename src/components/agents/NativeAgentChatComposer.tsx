@@ -1,7 +1,7 @@
 import { NativeAgentLoad } from "@/components/agents/chat/AgentLoadLine";
 import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { SquareTerminal } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useRef } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
@@ -95,6 +95,7 @@ export function NativeAgentChatComposer({
 	 * answerable card at the top of the panel. */
 	hideRequestCards?: boolean;
 }) {
+	const field = useRef<HTMLTextAreaElement>(null);
 	const reasonId = useId();
 	const hintId = useId();
 	// The approval or question the agent waits on, shown until this chat's
@@ -200,7 +201,7 @@ export function NativeAgentChatComposer({
 										size="xs"
 										variant="outline"
 										disabled={!canSend || empty}
-										onClick={() => void submit()}
+										onClick={() => field.current?.form?.requestSubmit()}
 									>
 										{t("common.retry")}
 									</Button>
@@ -241,6 +242,7 @@ export function NativeAgentChatComposer({
 				</>
 			}
 			input={{
+				ref: field,
 				...attachments.inputProps,
 				value: draft,
 				...(placeholder ? { placeholder } : {}),

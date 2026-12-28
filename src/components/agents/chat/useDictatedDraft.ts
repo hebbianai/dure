@@ -8,7 +8,6 @@ import {
 	editDictation,
 	followDictation,
 	typedDraft,
-	typedText,
 } from "@/lib/dictation/dictationDraft";
 import type { DictationWords } from "@/lib/ipc/dictation";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
@@ -30,6 +29,7 @@ export function useDictatedDraft({
 	useImperativeHandle(inputRef, () => field.current!, []);
 	const [speech, setSpeech] = useState<ReturnType<typeof speechRanges>>();
 	const draft = speech && typedDraft(value, speech);
+	if (speech && draft && speech.against !== value) setSpeech(speechRanges(draft));
 	const [announcement, setAnnouncement] = useState<{ id: number; text: string }>();
 	const [composing, setComposing] = useState(false);
 	const [send, setSend] = useState<"requested" | { after: string }>();
@@ -127,8 +127,9 @@ export function useDictatedDraft({
 			replaced.current = undefined;
 			if (!draft) return onValueChange(text);
 			const next = editDictation(draft, text, caret, before);
-			setSpeech(speechRanges(next));
-			onValueChange(typedText(next.parts));
+			const ranges = speechRanges(next);
+			setSpeech(ranges);
+			onValueChange(ranges.against);
 		},
 		submit() {
 			if (send) return;

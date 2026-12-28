@@ -307,11 +307,7 @@ function NewComposer({
 				files: typeof next === "function" ? next([...files]) : next,
 			})),
 		scope: NEW_AGENT_DRAFT,
-		submitTarget: JSON.stringify([
-			state.choices.projectId, state.choices.folderPath, state.choices.hostId,
-			state.choices.cloud, state.choices.cloudIfPossible, state.choices.provider,
-			state.choices.accountId, state.choices.reportsTo,
-		]),
+		submitTarget: state.attempt?.requestId ?? JSON.stringify(state.choices),
 		onError: (message) => {
 			setCause(undefined);
 			setError(message);

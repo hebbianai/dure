@@ -112,7 +112,7 @@ describe("Work direct conversation @ project file picker (#3326)", () => {
 		source: "local",
 	};
 
-	it("uses the typed cursor for a file after spoken words and keeps the pick on Escape", async () => {
+	it.each(["before", "after"])("picks a file %s speech at the typed cursor and keeps it on Escape", async (side) => {
 		let recording: number | null = null;
 		vi.spyOn(nativeDictation, "available").mockReturnValue(true);
 		vi.spyOn(nativeDictation, "start").mockImplementation(async (turn) => { recording = turn; });
@@ -128,15 +128,20 @@ describe("Work direct conversation @ project file picker (#3326)", () => {
 			</TeamChannelsProvider>,
 		);
 		const box = screen.getByLabelText("Message Worker") as HTMLTextAreaElement;
+		const before = side === "before";
+		if (before) typeIn(box, "@index ");
 		fireEvent.click(screen.getByRole("button", { name: t("agents.chat.dictation.start") }));
 		await act(async () => vi.advanceTimersByTimeAsync(0));
-		expect(box.value).toBe("Check");
-		typeIn(box, "Check @index");
+		expect(box.value).toBe(before ? "@index Check" : "Check");
+		if (before) {
+			box.setSelectionRange(6, 6);
+			fireEvent.select(box);
+		} else typeIn(box, "Check @index");
 		await act(async () => vi.advanceTimersByTimeAsync(150));
 		expect(screen.getByRole("listbox").textContent).toContain("src/index.ts");
 		fireEvent.keyDown(box, { key: "Enter" });
-		expect(box.value.trim()).toBe("Check src/index.ts");
-		expect(box.selectionStart).toBe(box.value.length);
+		expect(box.value.trim()).toBe(before ? "src/index.ts Check" : "Check src/index.ts");
+		expect(box.selectionStart).toBe(before ? "src/index.ts".length : box.value.length);
 		fireEvent.keyDown(box, { key: "Escape" });
 		expect(box.value.trim()).toBe("src/index.ts");
 	});

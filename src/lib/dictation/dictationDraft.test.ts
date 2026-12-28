@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discardDictation, draftText, editDictation, followDictation, typedDraft, typedText } from "./dictationDraft";
+import { discardDictation, draftText, editDictation, followDictation, speechRanges, typedDraft, typedText } from "./dictationDraft";
 
 const caret = (at: number) => ({ start: at, end: at });
 
@@ -52,5 +52,22 @@ describe("speech in a draft", () => {
 		expect(typedText(next.draft.parts)).toBe("right");
 		const last = followDictation(next.draft, { settled: "go right now.", provisional: "" }, caret(12));
 		expect(draftText(last.draft.parts)).toBe("go right now.");
+	});
+
+	it.each([["some thing", "something"], ["something", "some thing"]])(
+		"keeps the continuation after correcting %s to %s", (heard, written) => {
+			const first = followDictation(typedDraft(""), { settled: "", provisional: heard }, caret(0));
+			const edit = editDictation(first.draft, written, written.length, { start: 0, end: heard.length });
+			const settled = `${written} else`;
+			const last = followDictation(edit, { settled, provisional: "" }, caret(written.length));
+			expect(draftText(last.draft.parts)).toBe(settled);
+			expect(typedText(last.draft.parts)).toBe(written);
+		},
+	);
+
+	it("moves the speech along when a picker replaces an earlier query", () => {
+		const first = followDictation(typedDraft("@idx "), { settled: "Check", provisional: "" }, caret(5));
+		const change = typedDraft("src/index.ts ", speechRanges(first.draft));
+		expect(draftText(change.parts)).toBe("src/index.ts Check");
 	});
 });

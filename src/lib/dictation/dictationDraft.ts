@@ -7,11 +7,11 @@ type Selection = { start: number; end: number };
 export interface DictationDraft extends DictationWords {
 	parts: Part[];
 	/** Words of this unfinished phrase the person already corrected. */
-	corrected?: number;
+	corrected?: Selection & { heard: string };
 }
 
-/** Keep only speech between renders. A queued message restored to the
- * underlying draft, for example, must survive both Stop and Escape. */
+/** Speech is anchored to typed offsets. Keep the last typed string only
+ * as the baseline for detecting an outside edit, never as the draft. */
 export function speechRanges({ parts, settled, provisional, corrected }: DictationDraft) {
 	let at = 0;
 	const ranges = [];
@@ -19,13 +19,16 @@ export function speechRanges({ parts, settled, provisional, corrected }: Dictati
 		if (part.kind === "typed") at += part.text.length;
 		else ranges.push({ at, part });
 	}
-	return { ranges, settled, provisional, corrected };
+	return { ranges, settled, provisional, corrected, against: typedText(parts) };
 }
 
 export function typedDraft(text: string, speech?: ReturnType<typeof speechRanges>): DictationDraft {
 	const parts: Part[] = [];
 	let start = 0;
-	for (const { at, part } of speech?.ranges ?? []) {
+	const edit = speech && speech.against !== text ? changedRange(speech.against, text) : undefined;
+	for (const range of speech?.ranges ?? []) {
+		const { part } = range;
+		const at = edit ? moved(range.at, edit) : range.at;
 		if (at > start) parts.push({ kind: "typed", text: text.slice(start, at) });
 		parts.push(part);
 		start = at;
@@ -54,19 +57,28 @@ function split(parts: Part[], offset: number): [Part[], Part[]] {
 	return [left, right];
 }
 
-/** Only the replacement belongs to the person. The caret disambiguates
- * identical runs of text, including a typed copy of a dictated word. */
-export function editDictation(draft: DictationDraft, next: string, caret: number, replaced?: Selection): DictationDraft {
-	const before = draftText(draft.parts);
+// Selection before input and caret after it disambiguate a replacement
+// sharing letters with the guess, or an identical typed copy of a word.
+function changedRange(before: string, next: string, caret?: number, replaced?: Selection) {
 	let end = before.length;
 	let tail = next.length;
-	while (tail > caret && end > (replaced?.end ?? 0) && before[end - 1] === next[tail - 1]) {
+	while (tail > (caret ?? 0) && end > (replaced?.end ?? 0) && before[end - 1] === next[tail - 1]) {
 		end--;
 		tail--;
 	}
 	let start = 0;
-	const limit = Math.min(end, caret, replaced?.start ?? caret);
+	const limit = Math.min(end, tail, caret ?? tail, replaced?.start ?? tail);
 	while (start < limit && before[start] === next[start]) start++;
+	return { start, end, tail };
+}
+
+function moved(at: number, { start, end, tail }: ReturnType<typeof changedRange>) {
+	return at <= start ? at : Math.max(tail, at + tail - end);
+}
+
+export function editDictation(draft: DictationDraft, next: string, caret: number, replaced?: Selection): DictationDraft {
+	const edit = changedRange(draftText(draft.parts), next, caret, replaced);
+	const { start, end, tail } = edit;
 	const [left] = split(draft.parts, start);
 	const [, right] = split(draft.parts, end);
 	const text = next.slice(start, tail);
@@ -86,10 +98,17 @@ export function editDictation(draft: DictationDraft, next: string, caret: number
 			for (const part of parts) {
 				if (part.kind === "provisional") part.kind = "settled";
 			}
-			return { ...draft, parts, corrected: draft.provisional.split(/\s+/u).length };
+			const corrected = {
+				heard: draft.provisional,
+				start: Math.min(draft.corrected?.start ?? at, start),
+				end: moved(at + draft.parts[guess]!.text.length, edit),
+			};
+			return { ...draft, parts, corrected };
 		}
 	}
-	return { ...draft, parts };
+	const old = draft.corrected;
+	const corrected = old && { heard: old.heard, start: moved(old.start, edit), end: moved(old.end, edit) };
+	return { ...draft, parts, corrected };
 }
 
 function without(parts: Part[], selection: Selection, remove: (part: Part) => boolean) {
@@ -105,14 +124,27 @@ export function discardDictation(draft: DictationDraft, selection: Selection) {
 	return without(draft.parts, selection, (part) => part.kind !== "typed").selection;
 }
 
+// The reader can repeat either the guess or the correction, including
+// changes to word breaks. Consume the matching prefix before extending it.
+function afterCorrection(text: string, draft: DictationDraft): string {
+	if (!draft.corrected || !text) return text;
+	const { start, end, heard } = draft.corrected;
+	const written = draftText(draft.parts).slice(start, end).trim();
+	const prefix = [heard, written]
+		.filter((part) => part && text.startsWith(part))
+		.sort((a, b) => b.length - a.length)[0];
+	if (prefix) return text.slice(prefix.length).trimStart();
+	// If both changed again the reader has no word timings. Respect the
+	// corrected span and take only the continuation of the old phrase.
+	return text.split(/\s+/u).slice(heard.split(/\s+/u).length).join(" ");
+}
+
 /** A newer reading replaces the last guess where it appeared. When there
  * is no guess in flight, the next phrase follows the person's cursor. */
 export function followDictation(draft: DictationDraft, words: DictationWords, selection: Selection) {
 	const phrase = words.settled.slice(draft.settled.length).trim();
 	const corrected = phrase ? undefined : draft.corrected;
-	const remaining = (text: string, count?: number) =>
-		count ? text.split(/\s+/u).slice(count).join(" ") : text;
-	const added = remaining(phrase, draft.corrected);
+	const added = afterCorrection(phrase, draft);
 	const guess = draft.parts.findIndex((p) => p.kind === "provisional");
 	const kept = without(draft.parts, selection, (p) => p.kind === "provisional");
 	const at = guess < 0 ? kept.selection.end : draftText(draft.parts.slice(0, guess)).length;
@@ -125,7 +157,7 @@ export function followDictation(draft: DictationDraft, words: DictationWords, se
 		parts.push({ kind, text: suffix });
 	};
 	insert(added, "settled");
-	insert(remaining(words.provisional, corrected), "provisional");
+	insert(corrected ? afterCorrection(words.provisional, draft) : words.provisional, "provisional");
 	const inserted = draftText(parts).length - at;
 	const space = inserted && /^[^\s\p{P}]/u.test(draftText(right)) ? " " : "";
 	const last = parts[parts.length - 1];

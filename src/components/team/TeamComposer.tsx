@@ -119,7 +119,10 @@ export function MessageComposer({
 	};
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
-	const pendingCaret = useRef<number | null>(null);
+	const pendingCaret = useRef<{ at: number; visible: number } | null>(null);
+	const placeCaret = (at: number) => {
+		pendingCaret.current = { at, visible: at + speechBefore.current };
+	};
 	useLayoutEffect(() => {
 		if (!focusRequested || !inputRef.current) return;
 		inputRef.current.focus();
@@ -127,10 +130,9 @@ export function MessageComposer({
 	}, [focusRequested, onFocusRequestHandled, place, controls]);
 
 	useLayoutEffect(() => {
-		const at = pendingCaret.current;
-		if (at === null || !inputRef.current) return;
+		if (!pendingCaret.current || !inputRef.current) return;
+		const { at, visible } = pendingCaret.current;
 		pendingCaret.current = null;
-		const visible = at + speechBefore.current;
 		inputRef.current.setSelectionRange(visible, visible);
 		setCaret(at);
 	});
@@ -171,14 +173,14 @@ export function MessageComposer({
 		if (!query) return;
 		const next = insertMention(draft, query, principal.handle);
 		setDraft(next.text);
-		pendingCaret.current = next.caret;
+		placeCaret(next.caret);
 		change(here, ({ chosen }) => (chosen.includes(principal) ? {} : { chosen: [...chosen, principal] }));
 	};
 	const chooseFile = (file: WorkFileMentionCandidate) => {
 		if (!fileMentions.query) return;
 		const next = insertFileMention(draft, fileMentions.query, file.relativePath);
 		setDraft(next.text);
-		pendingCaret.current = next.caret;
+		placeCaret(next.caret);
 	};
 	const mentionPalette = useComposerPalette({
 		items: matches,
@@ -507,7 +509,7 @@ export function MessageComposer({
 								const before = draft.slice(0, at);
 								const insert = before && !/\s$/.test(before) ? " @" : "@";
 								setDraft(before + insert + draft.slice(at));
-								pendingCaret.current = at + insert.length;
+								placeCaret(at + insert.length);
 							}}
 						>
 							<AtSign aria-hidden="true" />
