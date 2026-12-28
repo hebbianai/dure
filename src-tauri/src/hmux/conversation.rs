@@ -570,7 +570,9 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            ManagedRehostSourceRecipe::from_create_request(&create).unwrap()
+            ManagedRehostSourceRecipe::from_create_request(&create)
+                .unwrap()
+                .unwrap()
         };
         let request = ExistingManagedWriterRequest {
             session_id: "session-1".into(),
