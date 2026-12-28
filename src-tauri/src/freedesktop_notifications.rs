@@ -10,7 +10,7 @@
 //! withdrawal reaches no other one, which may have given the same id to
 //! another app's notification.
 
-use crate::desktop_notification::{NativeNotificationSound, native_notification_sound};
+use crate::desktop_notification::{native_notification_sound, NativeNotificationSound};
 use crate::notification_withdrawal::{may_deliver, remember_delivered};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};

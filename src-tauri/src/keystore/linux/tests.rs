@@ -118,12 +118,10 @@ fn worker_input_is_close_on_exec_and_only_the_request_times_out() {
             libc::FD_CLOEXEC
         );
     }
-    assert!(
-        worker
-            .read_timeout()
-            .unwrap()
-            .is_some_and(|timeout| timeout <= std::time::Duration::from_secs(10))
-    );
+    assert!(worker
+        .read_timeout()
+        .unwrap()
+        .is_some_and(|timeout| timeout <= std::time::Duration::from_secs(10)));
     assert_eq!(client.read_timeout().unwrap(), None);
 }
 

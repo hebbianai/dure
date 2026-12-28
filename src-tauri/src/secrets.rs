@@ -4,8 +4,8 @@ use sysinfo::{Pid, ProcessesToUpdate, System};
 
 #[cfg(windows)]
 use hmux_client::{
-    LocalProcessGenerationStatus, ProcessDescriptor, exact_local_process_generation,
-    probe_local_process_generation,
+    exact_local_process_generation, probe_local_process_generation, LocalProcessGenerationStatus,
+    ProcessDescriptor,
 };
 
 const SSH_SECRET_SERVICE: &str = "ai.hebbian.HebbianIDE.ssh";
@@ -171,8 +171,8 @@ pub fn delete_ssh_secret(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        SSH_SECRET_SOURCE_MISSING, SecretId, copy_source_value, copy_ssh_secret,
-        ssh_credential_process_generation, ssh_credential_process_generation_definitely_dead,
+        copy_source_value, copy_ssh_secret, ssh_credential_process_generation,
+        ssh_credential_process_generation_definitely_dead, SecretId, SSH_SECRET_SOURCE_MISSING,
     };
 
     #[test]
