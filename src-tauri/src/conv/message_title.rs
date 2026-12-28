@@ -23,13 +23,19 @@ pub(super) fn spoken_turns(
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(move |value| parse(&value))
-        .filter_map(|(role, text)| match role {
-            ConversationTurnRole::Agent => Some((role, text)),
-            ConversationTurnRole::User => {
-                let message = ProviderTranscriptEntry::recorded_prompt(text);
-                message.origin.is_none().then_some((role, message.text))
-            }
-        })
+        .filter_map(spoken)
+}
+
+pub(super) fn spoken(
+    (role, text): (ConversationTurnRole, String),
+) -> Option<(ConversationTurnRole, String)> {
+    match role {
+        ConversationTurnRole::Agent => Some((role, text)),
+        ConversationTurnRole::User => {
+            let message = ProviderTranscriptEntry::recorded_prompt(text);
+            message.origin.is_none().then_some((role, message.text))
+        }
+    }
 }
 
 /// A Claude turn a title can come from. A command the person ran (`/exit`)

@@ -153,14 +153,15 @@ try {
         if (command === "plugin:event|listen") { const id = nextId++; listeners.set(id, { event: args.event, handler: args.handler }); return id; }
         if (command === "plugin:event|unlisten") { listeners.delete(args.eventId); return null; }
         if (command === "plugin:event|emit" || command === "plugin:event|emit_to") { setTimeout(() => deliver(args.event, args.payload)); return null; }
-        if (command === "webview_storage_options") return {};
         if (command === "plugin:window|current_monitor") return monitor;
         if (command === "plugin:window|get_all_windows") return [...window.__OPEN_WINDOWS__];
-        if (command === "plugin:webview|create_webview_window") {
-          window.__WINDOW_CALLS__.push({ command: "create", options: args.options });
-          window.__OPEN_WINDOWS__.push(args.options.label);
+        if (command === "open_secondary_window") {
+          window.__WINDOW_CALLS__.push({ command: "create", args });
+          const label = args.role?.kind === "presentation" ? "win-presentation" : "";
+          const created = Boolean(label) && !window.__OPEN_WINDOWS__.includes(label);
+          if (created) window.__OPEN_WINDOWS__.push(label);
           setTimeout(() => window.__FILE_PRESENTATION_FIXTURE__.mountWindow());
-          return null;
+          return { label, created };
         }
         if (["plugin:window|show", "plugin:window|unminimize", "plugin:window|set_focus"].includes(command)
           && args.label === "win-presentation") {
@@ -216,10 +217,15 @@ try {
   assert.deepEqual(requests[0], { tool: "file", path: join(isolated, "shot.png"), placement: "window", presenterSessionId: "qa-session" });
   const created = await windowCalls();
   assert.equal(created[0].command, "create");
-  assert.deepEqual(
-    (({ url, width, height, x, y, focus, minWidth, minHeight }) => ({ url, width, height, x, y, focus, minWidth, minHeight }))(created[0].options),
-    { url: "index.html?panel=presentation", width: 1361, height: 850, x: 76, y: 85, focus: true, minWidth: 480, minHeight: 360 },
-  );
+  assert.deepEqual(created[0].args, {
+    role: { kind: "presentation" },
+    title: "shot.png",
+    options: {
+      focus: true,
+      alwaysOnTop: false,
+      frame: { width: 1361, height: 850, x: 76, y: 85 },
+    },
+  });
   assert.deepEqual(created.slice(1).map(({ command }) => command), ["show", "unminimize", "set_focus"]);
   await page.getByText("Presented by QA reviewer", { exact: true }).waitFor();
   await page.getByText("shot.png", { exact: true }).waitFor();
