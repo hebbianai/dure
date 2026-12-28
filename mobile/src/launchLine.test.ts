@@ -18,7 +18,7 @@ describe("where Dure sent a task from the phone", () => {
 	it("names the cloud, its account and whose choice it was", () => {
 		const cloud = { kind: "cloud", account: "Work", leftPercent: 62, setFor: "owner/name" };
 		expect(say(cloud)).toBe("Dure chose Codex Cloud, account “Work”: 62% left this week. Set for owner/name.");
-		expect(say({ ...cloud, resetsAtMs: 9 * HOUR })).toContain("62% left this week, resets in 9h. Set for");
+		expect(say({ ...cloud, resetsAtMs: 9 * HOUR })).toContain("62% left this week, resets in 9 hr. Set for");
 		// Once the week has ended its numbers say nothing.
 		expect(say({ ...cloud, resetsAtMs: 0 })).toBe("Dure chose Codex Cloud, account “Work”. Set for owner/name.");
 		expect(say({ kind: "cloud" }, undefined, "claude")).toBe("Dure chose Claude Cloud.");
