@@ -2212,7 +2212,8 @@ fn a_cloud_agents_changes_cross_as_their_row() {
 /// A message its sender deleted (#5097) crosses to every phone as the
 /// person's message without its words, where it stood: the turn it opened
 /// still begins there. That it was deleted crosses as rows of their own, by
-/// the message's ID, only to a phone that says so in the message's place.
+/// the message's ID, only to a phone that says so in the message's place:
+/// one for each row that says it, the one in the message's place too.
 #[test]
 fn a_deleted_message_crosses_without_its_words() {
     let deleted = |sequence: i64, was: Option<&str>| {
@@ -2257,7 +2258,12 @@ fn a_deleted_message_crosses_without_its_words() {
     };
     assert_eq!(
         timeline.items[1..],
-        [message.clone(), says(3, true), says(4, false)]
+        [
+            message.clone(),
+            says(2, false),
+            says(3, true),
+            says(4, false)
+        ]
     );
 
     // A phone from before the row gets the message alone, and draws nothing

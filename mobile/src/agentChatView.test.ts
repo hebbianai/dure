@@ -2536,6 +2536,8 @@ describe("a message its sender deleted (#5097)", () => {
   const gone: Items[number] = { ...said, text: "" };
   /** The row that says so, where the delete happened. */
   const deleted: Items[number] = { kind: "message_deleted", sequence: 8, client_message_id: "steered" };
+  /** The same right after the message, as its computer sends it with one without words. */
+  const inPlace: Items[number] = { ...deleted, sequence: 3 };
   const fixed: Items[number] = { kind: "message", sequence: 7, role: "agent", text: "Fixed." };
   const conversation = (message: Items[number], ...more: Items): Items => [
     { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "first" },
@@ -2574,8 +2576,18 @@ describe("a message its sender deleted (#5097)", () => {
     expect(read(container)).toEqual(["Fix the build", "Bash", words, "Read", "Fixed."]);
     const [, row] = container.querySelectorAll(".chat__row--user");
     expect(row.textContent).toBe(words);
-    expect(row.querySelector(".chat__meta")).toBeNull();
-    expect(row.classList.contains("chat__row--queued")).toBe(false);
+  });
+
+  it("reads as deleted by the row right after it, where the delete stands on an earlier page", async () => {
+    // A cloud's agent was handed the message before its row was written, so
+    // the delete's own row stands before the message.
+    const container = await openOn(timeline({ items: [gone, inPlace, fixed], latest: 7, older: 3, history_complete: false }));
+    expect(read(container)).toEqual([t("talk.deleted"), "Fixed."]);
+  });
+
+  it("is not a conversation by the row alone", async () => {
+    const { container } = open({ fetch: vi.fn(async () => answer(timeline({ items: [deleted], latest: 8 }))) });
+    await vi.waitFor(() => expect(container.textContent).toContain(t("chat.empty")));
   });
 
   it("is no row where the delete happened, also between two tool calls", async () => {
@@ -2612,11 +2624,16 @@ describe("a message its sender deleted (#5097)", () => {
 
   it("no longer says that its delivery could not be confirmed, under it or as a row", async () => {
     const line = t("ipc.agentConversation.deliveryUnconfirmed");
-    // Rows the chat read before the delete: the message with its words, and
-    // what the computer had written about it.
-    const container = await openOn(timeline({ items: conversation(said, unconfirmed, deleted).sort((a, b) => sequenceOf(a) - sequenceOf(b)), latest: 8 }));
+    // Rows the chat read before the delete: the message with its words, which
+    // the agent had not taken up, and what the computer had written about it.
+    const before = conversation({ ...said, held: true }, unconfirmed, deleted).sort((a, b) => sequenceOf(a) - sequenceOf(b));
+    const container = await openOn(timeline({ items: before, latest: 8 }));
     expect(read(container)).toEqual(["Fix the build", "Bash", t("talk.deleted"), "Read", "Fixed."]);
     expect(container.textContent).not.toContain(line);
+    const [, row] = container.querySelectorAll(".chat__row--user");
+    expect(row.querySelector(".chat__meta")).toBeNull();
+    expect(row.classList.contains("chat__row--queued")).toBe(false);
+    expect(container.querySelector(".chat__row--queued")).toBeNull();
     controller?.dispose();
     // The same where the message is on an earlier page.
     const alone = await openOn(timeline({ items: [unconfirmed, fixed, deleted], latest: 8, older: 6, history_complete: false }));

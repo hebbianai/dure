@@ -442,8 +442,9 @@ pub enum AgentChatItem {
     /// (`dure_app::AgentDeletedMessageV1`). The row draws nothing of its own:
     /// the phone says in that message's place that it was deleted, also
     /// where it read the message's words before. The message itself crosses
-    /// to every phone as the person's, with an empty `text`. Sent only to a
-    /// phone that says it draws it
+    /// to every phone as the person's, with an empty `text`, and this row
+    /// right after it with the same `sequence`. Sent only to a phone that
+    /// says it draws it
     /// ([`crate::hello::HubHello::shows_deleted_messages`]).
     MessageDeleted {
         sequence: u64,

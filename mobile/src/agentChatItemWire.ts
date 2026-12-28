@@ -92,7 +92,8 @@ export type AgentChatItem =
   /**
    * The person deleted the message `client_message_id`. It draws nothing of
    * its own: that message reads as deleted among the rows the chat holds
-   * (`agentChat.deletedMessages`), and comes without its words from then on.
+   * (`agentChat.deletedMessages`), and comes without its words from then on,
+   * with such a row right after it under the same `sequence`.
    * `unconfirmed`: it stands where the computer had said that the message's
    * delivery could not be confirmed.
    */

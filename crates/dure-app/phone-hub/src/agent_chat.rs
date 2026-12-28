@@ -1208,7 +1208,7 @@ fn project(
             continue;
         }
         if let Some(deleted) = AgentDeletedMessageV1::read(&row.item.body) {
-            items.push(deleted_message(at, deleted));
+            items.extend(deleted_message(at, deleted));
             continue;
         }
         // What the provider reported about a failed turn crosses as its
@@ -1374,36 +1374,42 @@ fn project(
     }
 }
 
-/// Where a cloud agent's turn left its changes, from what the backend kept in
-/// that turn. `None` for any other body, and for a branch name too long to
-/// cross whole: a cut one would name another branch.
-/// A row that says the person deleted a message (#5097). In the message's
-/// place it crosses as that message without its words, to every phone: the
-/// turn the message opened still begins there, so neither the chat nor an
-/// alert takes the answer before it for that turn's, and a phone from before
-/// the fact draws no message without words. Any other such row names the
-/// message for a phone that says so in its place.
-fn deleted_message(sequence: u64, deleted: AgentDeletedMessageV1) -> AgentChatItem {
+/// A row that says the person deleted a message (#5097), as it crosses. It
+/// names the message for a phone that says so in its place. The row in the
+/// message's place crosses first as that message without its words, to every
+/// phone: the turn the message opened still begins there, so neither the
+/// chat nor an alert takes the answer before it for that turn's, and a phone
+/// from before the fact draws no message without words. That row names the
+/// message too: the row where the delete happened can stand before it, on an
+/// earlier page, when a cloud's agent was handed the message before its row
+/// was written.
+fn deleted_message(
+    sequence: u64,
+    deleted: AgentDeletedMessageV1,
+) -> impl Iterator<Item = AgentChatItem> {
     let client_message_id = deleted.client_message_id.to_string();
-    match deleted.was {
-        Some(AgentDeletedMessageWasV1::Message) => AgentChatItem::Message {
+    let message = (deleted.was == Some(AgentDeletedMessageWasV1::Message)).then(|| {
+        AgentChatItem::Message {
             sequence,
             role: AgentChatRole::User,
             text: String::new(),
             truncated: false,
             // Nothing stands under a deleted message.
             held: false,
-            client_message_id: Some(client_message_id),
+            client_message_id: Some(client_message_id.clone()),
             notice: None,
-        },
-        was => AgentChatItem::MessageDeleted {
-            sequence,
-            client_message_id,
-            unconfirmed: was == Some(AgentDeletedMessageWasV1::Unconfirmed),
-        },
-    }
+        }
+    });
+    message.into_iter().chain([AgentChatItem::MessageDeleted {
+        sequence,
+        client_message_id,
+        unconfirmed: deleted.was == Some(AgentDeletedMessageWasV1::Unconfirmed),
+    }])
 }
 
+/// Where a cloud agent's turn left its changes, from what the backend kept in
+/// that turn. `None` for any other body, and for a branch name too long to
+/// cross whole: a cut one would name another branch.
 fn cloud_changes(sequence: u64, body: &AgentTimelineItemBodyV1) -> Option<AgentChatItem> {
     let (place, branch, seen_by) = if let Some(waiting) = AgentCloudChangesWaitingV1::read(body) {
         let seen_by = match waiting.repository {

@@ -156,8 +156,10 @@ function timelineRow(item: AgentChatItem): TurnFailureCauseRow | undefined {
 }
 
 /** The messages whose sender deleted them (#5097), by client message ID: a row
- * says so where the delete happened. It reads every page the chat holds, so a
- * message that was read with its words before reads as deleted too. */
+ * says so where the delete happened, and one right after the message itself
+ * where the computer sends that without its words. It reads every page the
+ * chat holds, so a message that was read with its words before reads as
+ * deleted too. */
 export function deletedMessages(items: readonly AgentChatItem[]): ReadonlySet<string> {
   return new Set(items.flatMap((item) => (item.kind === "message_deleted" ? [item.client_message_id] : [])));
 }

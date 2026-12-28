@@ -354,8 +354,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
-    } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
-      // Hooks that don't run are no conversation yet.
+    } else if (
+      timeline.items.every((item) => item.kind === "skipped_hooks" || item.kind === "message_deleted") &&
+      sending === undefined
+    ) {
+      // Hooks that don't run are no conversation yet, and neither is a row
+      // that says a message was deleted without that message.
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);
