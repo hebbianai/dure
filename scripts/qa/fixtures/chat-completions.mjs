@@ -122,8 +122,8 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     assert(session);
     const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
       "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
-    const target = ["command-input", "--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
-    const send = (text, wait = "15000") => command([...target, "--text", text, "--submit", "--draft-guard-wait-ms", wait]);
+    const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
+    const send = (text, wait = "15000") => command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", wait]);
     const screen = async () => (await command(["read", sessionId, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
     await waitFor(async () => (await screen()).includes(waitsForEditor ? "> Enter to send" : "❯"), "first editor");
     const first = "DURE_FIRST\n2\n3\n4\n5\n6\n7";
