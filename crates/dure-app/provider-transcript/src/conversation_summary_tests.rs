@@ -80,7 +80,7 @@ fn claude_compaction(trigger: &str, command_args: Option<&str>) -> Vec<Value> {
 fn a_command_after_a_typed_compaction_still_asks() {
     let mut records = claude_compaction("manual", Some(""));
     records.push(json!({"type": "user", "message": {"content": "/review 123"}}));
-    let entries = read("claude", &records).entries;
+    let entries = read("claude", &records).transcript.entries;
     let asked = entries.last().unwrap();
     assert_eq!(asked.text, "/review 123");
     assert!(!asked.asks_nothing);
