@@ -312,7 +312,7 @@ describe("durable Run commands", () => {
     expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
     expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
     expect(RUNS_HELP).toContain("pullRequests[].source");
-    expect(RUNS_HELP).toContain("an agent in a terminal");
+    expect(RUNS_HELP).toContain("one the agent claimed");
     expect(formatRunsCommand(show, 3_601_000).includes("claimed branch")).toBe(source === "claim");
   });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
