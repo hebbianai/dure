@@ -292,7 +292,10 @@ async fn a_timed_out_broker_report_kills_the_runtime_child() {
         deadline,
     )
     .await;
-    assert_eq!(result, Err(HookFailure::Timeout));
+    assert!(
+        matches!(result, Err(HookFailure::Timeout)),
+        "expected HookFailure::Timeout, got {result:?}"
+    );
     let wait_until = Instant::now() + Duration::from_secs(2);
     while !pid_file.exists() && Instant::now() < wait_until {
         tokio::time::sleep(Duration::from_millis(20)).await;

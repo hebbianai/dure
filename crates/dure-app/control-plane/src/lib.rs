@@ -2068,11 +2068,12 @@ impl BoundedHmuxProcess {
             return;
         };
         // On Unix, the PID of a child that was already reaped may be reused.
-        if cfg!(windows) || self.child.id().is_some() {
-            drop(group);
-        } else {
+        #[cfg(unix)]
+        if self.child.id().is_none() {
             std::mem::forget(group);
+            return;
         }
+        drop(group);
     }
 
     async fn terminate_and_reap(&mut self) {
