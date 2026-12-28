@@ -130,6 +130,7 @@ export function readInfoContext(
     context: same ? open.context : undefined,
   };
   void read(source.hubId, { boxId, agentId }).then((answer) => {
+    if ("code" in answer && answer.code === "unavailable") return show({ ...pending, retry: "next" });
     const context = "provider_id" in answer && answer.provider_id === provider_id && answer.context_usage
       ? answer : undefined;
     show({ ...pending, context });

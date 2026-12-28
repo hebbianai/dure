@@ -8145,6 +8145,20 @@ describe("세션 화면의 데스크탑 묶음", () => {
       expect(requests()).toEqual([request, request]);
     });
 
+    it("keeps the line while its computer is briefly unavailable and asks at the next listing", async () => {
+      const { ipc } = await import("./ipc");
+      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62))
+        .mockResolvedValueOnce({ code: "unavailable" }).mockResolvedValue(reading(85));
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      await pullDown(root);
+      expect(line(root)).toBe("85% used · 85 of 100 tokens");
+      expect(read).toHaveBeenCalledTimes(3);
+    });
+
     it("accepts a slow answer while activity keeps changing on the same route", async () => {
       const { ipc } = await import("./ipc");
       let finish!: () => void;
