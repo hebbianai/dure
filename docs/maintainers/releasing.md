@@ -602,7 +602,7 @@ feed that already holds the version is left as it is.
 The Release workflow adds Linux x86_64 and arm64 AppImage and Debian packages
 to the same draft as the macOS app while the repository variable
 `DURE_RELEASE_LINUX` is `true`, as it has been since v0.2.63. They are a public
-beta. With the variable off, the `linux-packages` and `linux-sign` jobs are
+beta. With the variable off, the Linux build and signing jobs are
 skipped and the draft holds the four macOS files only, and the macOS build
 builds its Linux SSH host programs itself. With it on, the macOS build takes
 them from this run's Linux supply (step 1), so both apps ship one build of
@@ -627,8 +627,14 @@ How the packages are made:
    runners stage that supply, build the packages with the beta updater
    configuration and start each AppImage under a virtual display. The build
    also stages the Dure CLI payload (CLI, its Node runtime, the control-plane
-   backend, the Claude process relay and Hmux), and
-   `linux-release-packages.mjs finish` adds it to both packages at
+   backend, the Claude process relay and Hmux).
+
+   For a source whose launcher accepts `install.json.sig`, the builders send
+   the staged `install.json` and backend program to `linux-manifests` before
+   compiling the desktop. Each architecture has an independent protected job
+   that checks the version, architecture and program digest and signs the
+   manifest once. Only the signature goes back. Each builder places its signature beside the manifest
+   in the staged CLI before `linux-release-packages.mjs finish` adds it to both packages at
    `usr/lib/Dure/resources/dure-cli`. It also writes that payload alone as
    the backend payload `Dure_backend_X.Y.Z_linux_<arch>.tar.gz`, which
    `dure backend install` and `dure backend update` install on a Linux host in
@@ -648,17 +654,17 @@ How the packages are made:
    action checks each archive's digest, and signing refuses anything but this
    version's four packages and two backend payloads as regular nonempty files
    (a source from before the payloads builds the four packages alone).
-   When the tag’s CLI launcher recognizes `install.json.sig`, the signer
-   checks each standalone backend against the SHA-256 digest in its
-   `versions/<build>/install.json` before signing that manifest. It adds
-   `install.json.sig` beside the manifest with the same owner and timestamp,
-   then signs the completed archive. The installer keeps the signature and
-   restores it on a reinstall of the same build. Older tags keep the original
-   archive. This step leaves the desktop packages and backend handover unchanged.
-   The manifest and packages use the existing
-   `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
-   through the pinned Tauri CLI, checks every signature against the tag's
-   updater public key and keeps the twelve files as `release-linux-assets-vX.Y.Z`
+   Before the key is available, a separate step reads the selected backend
+   program, manifest and signature from each finished package. It verifies
+   the program digest, the manifest signature against the tag’s updater public
+   key and the same signature across all three formats per architecture.
+   Sources predating launcher support through v0.3.88 keep unsigned manifests.
+   Backend handover is unchanged.
+
+   The two Linux signing steps use the existing `TAURI_SIGNING_PRIVATE_KEY`
+   and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` through the pinned Tauri CLI.
+   The package signer checks each outer signature and keeps the twelve files
+   as `release-linux-assets-vX.Y.Z`
    for 90 days. No new secret is needed.
 3. `draft` waits for both platforms and stages sixteen files: the four macOS
    files with a `latest.json` that gains `linux-x86_64-appimage`,
@@ -678,8 +684,10 @@ Linux needs two repository variables, both set since v0.2.63:
    refuses an empty value as the macOS build does.
 2. Set the repository variable `DURE_RELEASE_LINUX` to `true`.
 
-A run with Linux on asks for `macos-release` approval once more, for
-`linux-sign`. If a Linux job fails after the tag exists, the draft does not
+Approve `linux-manifests` in `macos-release` alongside the macOS build so
+signatures are ready when the desktop builds finish. The builders wait up to
+20 minutes for their own signature, independently of the other builder. The final `linux-sign` job still needs its own approval.
+If a Linux job fails after the tag exists, the draft does not
 run; fix the cause and use **Re-run failed jobs**, which repeats only the failed
 Linux jobs and the draft. The four macOS files stay in their own
 `release-assets-vX.Y.Z` artifact meanwhile; nothing is rebuilt or re-signed for

@@ -834,7 +834,7 @@ export const settingsEnglishTranslations = {
 	"settings.providers.wiring.deployed": "Deployed",
 	"settings.notifications.event.terminalBell.desc": "A background terminal emitted a bell character.",
 	"settings.notifications.event.agentMessage.title": "Messages from agents",
-	"settings.notifications.event.agentMessage.desc": "An agent or a command sends you a message with dure notify. It appears even while you are viewing that agent's pane, and reaches your phone too.",
+	"settings.notifications.event.agentMessage.desc": "An agent answers what you typed, or an agent or a command sends you a message with dure notify. Both reach your phone too. An answer stays quiet while you're viewing that agent's pane.",
 	"settings.notifications.event.teamMessages.title": "Direct messages and mentions",
 	"settings.notifications.event.teamMessages.desc": "A teammate sends you a direct message or mentions you in a channel.",
 	"notifications.agentMessage.personTitle": "Message from a command",
