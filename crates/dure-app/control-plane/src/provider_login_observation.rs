@@ -441,6 +441,9 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// Whether a launch with this login finds it signed in, as recovery
     /// would find it; `None` when unknown.
     pub(crate) signed_in: Option<bool>,
+    /// Whether the person still needs to answer agy's first terminal questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_setup_open: Option<bool>,
     /// When and how this host last saw the login signed out. Omitted unless
     /// signed out with a known timestamp or observation.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -447,6 +447,9 @@ INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state, attempt,
 VALUES ('https://github.com/example/app/pull/12', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'agents.agent_id', 'told', 1, 'pr-checks-235a003d50260fb65ac10a6f371948ab');
 
 -- step 108 -> 109
+UPDATE agent_runtime_at_rest_changes SET goes_on_from = 'terminal-1:attention-1';
+
+-- step 109 -> 110
 INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)
 VALUES ('agent-1', 'chat-1', NULL, 'handover-1', 1, 100, '{"asked_at_ms":100,"progress_at_ms":100,"attempts":0,"waiting":false,"agent":"agent-1","revision":1,"conversation":"old-1","chat":"chat-1","terminal":null,"key":"handover-1","compact":false,"earlier":[],"step":"Waiting"}');
 INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)

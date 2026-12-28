@@ -279,34 +279,16 @@ pub fn load_or_create_certificate(root: &Path) -> Result<HubCertificate, Identit
 }
 
 /// Writes a file only its owner can read, for the hub's private key: who has it
-/// can pose as this hub.
+/// can pose as this hub. What an ended start left there, perhaps readable by
+/// others, is replaced and not written into.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityError> {
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        // `create_new` 이 아니라 `create(true).truncate(true)`: 여기 오는 경로는
-        // 파일이 없을 때뿐이지만, 반쯤 쓰다 만 파일이 남아 있었다면 덮어써야
-        // 한다 — 그 상태로 두면 매번 "비어 있습니다" 로 실패한다.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        Ok(())
+    use std::io::Write as _;
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
     }
-    #[cfg(windows)]
-    {
-        use std::io::Write as _;
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
-        dure_private_files::create_private_file(path)?.write_all(bytes)?;
-        Ok(())
-    }
+    dure_private_files::create_private_file(path)?.write_all(bytes)?;
+    Ok(())
 }
 
 /// 페어링된 기기 하나가 이 허브에 자신을 증명하는 값.
@@ -573,7 +555,7 @@ pub fn authenticate<'a>(presented: &str, devices: &'a [DeviceToken]) -> Option<&
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The team organizations have a name at the relay of their own: made
@@ -670,21 +652,43 @@ mod tests {
         assert_ne!(first.fingerprint(), second.fingerprint());
     }
 
-    #[cfg(unix)]
+    /// Who has the key can pose as this hub, and a phone trusts its
+    /// fingerprint alone.
     #[test]
-    fn the_private_key_is_not_readable_by_others() {
-        use std::os::unix::fs::PermissionsExt as _;
+    fn the_private_key_opens_for_this_account_only_also_where_a_wider_one_lay() {
         let root = tempfile::tempdir().unwrap();
+        let key = key_path(root.path());
         load_or_create_certificate(root.path()).unwrap();
+        assert!(opens_for_this_account_only(&key));
 
-        let mode = std::fs::metadata(key_path(root.path()))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
+        // A start that ended between its two files.
+        let_others_read(&key);
+        assert!(!opens_for_this_account_only(&key));
+        std::fs::remove_file(certificate_path(root.path())).unwrap();
+        load_or_create_certificate(root.path()).unwrap();
+        assert!(opens_for_this_account_only(&key));
+    }
 
-        // 이 키를 가진 쪽은 이 기계인 척할 수 있고, 폰은 지문만 보고 믿는다.
-        assert_eq!(mode, 0o600, "{mode:o}");
+    pub(crate) fn opens_for_this_account_only(path: &Path) -> bool {
+        dure_private_files::Entry::at(path).unwrap().owner_only()
+    }
+
+    pub(crate) fn let_others_read(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            // Everyone, by the number that is the same in every language.
+            let granted = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/grant", "*S-1-1-0:R"])
+                .output()
+                .unwrap();
+            assert!(granted.status.success());
+        }
     }
 
     /// Reject incomplete stored identity files as corrupt.

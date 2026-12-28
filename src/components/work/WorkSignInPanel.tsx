@@ -26,6 +26,7 @@ export function WorkSignInPanel({ signIn: { panel, dialog, signedIn, exited, ret
 			</div>
 			<SignInTerminal attemptId={panel.attemptId} shell={panel.shell} exited={exited} />
 			<SignInTerminalFooter
+				setup={panel.setup}
 				failed={panel.failed}
 				onRetry={() => void retry()}
 				onClose={close}
@@ -65,15 +66,16 @@ export function SignInTerminal({
 	);
 }
 
-/** Compact status footer beneath a sign-in or installer terminal. Explains
- * auto-close while running, and surfaces non-zero exit with retry and close
- * actions so a failed command never leaves a silent dead terminal. */
+/** Setup leaves the terminal at a prompt. Sign-ins and installers close on
+ * success. A failed command stays available to retry or close. */
 export function SignInTerminalFooter({
+	setup,
 	failed,
 	onRetry,
 	onClose,
 	variant,
 }: {
+	setup?: boolean;
 	failed: NonNullable<WorkSignIn["panel"]>["failed"];
 	onRetry: () => void;
 	onClose: () => void;
@@ -96,7 +98,9 @@ export function SignInTerminalFooter({
 				</ErrorText>
 			) : (
 				<p className="min-w-0 flex-1 text-xs text-muted-foreground">
-					{t("agents.signIn.terminal.closesWhenFinished")}
+					{setup
+						? t("agents.signIn.terminal.closeAfterSetup", { button: t("common.done") })
+						: t("agents.signIn.terminal.closesWhenFinished")}
 				</p>
 			)}
 			<div className="flex shrink-0 items-center gap-2">
@@ -111,7 +115,7 @@ export function SignInTerminalFooter({
 					</>
 				) : (
 					<Button type="button" variant={secondaryVariant} size="sm" onClick={onClose}>
-						{t("common.cancel")}
+						{t(setup ? "common.done" : "common.cancel")}
 					</Button>
 				)}
 			</div>
