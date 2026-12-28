@@ -501,3 +501,20 @@ fn a_wrapped_localised_qwen_hint_is_empty_but_a_menu_is_not() {
         assert!(replay.record_deferred_paste(paste).is_none());
     }
 }
+
+#[test]
+fn a_qwen_hint_cannot_hide_text_at_the_cursor_or_a_draft_after_it() {
+    let frame = String::from_utf8(qwen(100, true, "", false, false)).unwrap();
+    for (body, empty) in [
+        (" \x1b[2mNachricht eingeben\x1b[22m", true),
+        ("x\x1b[2mNachricht eingeben\x1b[22m", false),
+        ("  \x1b[2mNachricht eingeben\x1b[22m mine", false),
+    ] {
+        let mut replay = ready("qwen-code", 100, false);
+        let screen = frame.replace("  Type your message or @path/to/file", body);
+        draws(&mut replay, screen.as_bytes());
+        assert_eq!(replay.startup_editor_pending(), !empty, "{body:?}");
+        let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
+        assert_eq!(replay.record_deferred_paste(paste).is_some(), empty);
+    }
+}

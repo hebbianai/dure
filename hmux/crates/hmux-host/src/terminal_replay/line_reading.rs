@@ -1425,6 +1425,13 @@ mod tests {
     }
 
     #[test]
+    fn qwens_draft_cursor_space_is_not_part_of_a_hint() {
+        // A terminal can drop U+200B or attach it to the cursor cell.
+        // Check the projected cells directly when the mark survives.
+        assert!(!qwen_hint(&cells("  mine \u{200b}", 40).0));
+    }
+
+    #[test]
     fn faint_text_alone_reads_as_an_empty_line() {
         let shown = row("> |~run the release checks", 40);
         assert!(shown.suggestion_follows_cursor());
