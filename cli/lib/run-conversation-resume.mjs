@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { initialAgentName, requestAgentRename } from "./agent-name.mjs";
 import { collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { defaultAgentRunName, resolveAgentRunAccount } from "./agent-run.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
+import { DURE_SLUG_RULE, isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { AGENT_NAME_CAPABILITY } from "./listed-agent-names.mjs";
 import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummary } from "./run-presentation.mjs";
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
 import { shortId, shortIds } from "./short-id.mjs";
@@ -24,6 +26,7 @@ was removed, or with --new-agent. If an Agent in the same folder ended without a
 recording its conversation, as in a reboot, it may be that one, so it is named and
 nothing starts without --new-agent; --agent says that it is that one. A backend that
 can't say which Agent has it starts a new one, and the preview and stderr say so.
+--name accepts plain words in any language, as rename does.
 --name, or a --project, --path or --worktree that isn't the Agent's own, needs
 --new-agent while an Agent has the conversation. The new Agent's receipt then names the
 dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).
@@ -75,15 +78,27 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey, previewWait,
   agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, runsItNow, earlierAgents, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
-  resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
+  resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground, environment, loadRegistry, callerBackend,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  // The plan takes a handle. Bind a plain-text name to it too, so changing
+  // --name under the same retry key still conflicts with the first plan.
   const name = agentName ?? defaultAgentRunName(`${providerId}-resume`, requestId);
-  const base = { providerId, conversationId, agentName: name, agentLookup, execution: "not_requested",
+  const needsDisplayName = !isDureSlugV1(name);
+  const handle = needsDisplayName ? defaultAgentRunName(`${providerId}-resume`, JSON.stringify([requestId, name])) : name;
+  const base = { providerId, conversationId, agentName: needsDisplayName ? initialAgentName(name) : name,
+    agentLookup, execution: "not_requested",
     ...(notice ? { notice } : {}), ...(backendProfileId ? { backendProfileId } : {}) };
   const failure = (error, details = {}) => ({ ...base, ok: false, state: "unavailable", ...details, error });
   if (!isDureProviderConversationRefV1(conversationId) || !isDureDomainIdV1(requestId)) {
     return failure({ code: "runs_request_invalid", message: "The conversation ID or retry key is not a valid identifier." });
+  }
+  if (!base.agentName || /[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(name)) {
+    return failure({ code: "runs_request_invalid", message: "Use --name with a nonempty line of text without control characters." });
+  }
+  if (needsDisplayName && !backend.profile.expected?.capabilities?.includes(AGENT_NAME_CAPABILITY)) {
+    return failure({ code: "agent_spawn_request_invalid",
+      message: `This backend needs an ASCII handle for --name with ${DURE_SLUG_RULE}. Omit --name or update the backend.` });
   }
   let executionProfile;
   try {
@@ -94,7 +109,7 @@ export async function collectRunConversationResume({
   }
   const spawn = (action, extra) => collectAgentSpawnQuery({ action, backend, requestBackend, ...extra });
   const preview = await spawn("preview", {
-    previewWait, projectId, projectPath, providerId, agentName: name,
+    previewWait, projectId, projectPath, providerId, agentName: handle,
     agentNameSupplied: agentName !== undefined,
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
@@ -149,15 +164,23 @@ export async function collectRunConversationResume({
         "--project", resolvedProject, ...(resolvedWorktree === null ? [] : ["--worktree", resolvedWorktree]),
         // A made-up name is derived from the retry key again, so only a
         // given one is passed on, and the retry records the same fact.
-        ...(agentName === undefined ? [] : ["--name", name]), "--account", resolvedAccount,
+        ...(agentName === undefined ? [] : name.startsWith("-") ? [`--name=${name}`] : ["--name", name]), "--account", resolvedAccount,
         "--idempotency-key", requestId, "--confirm-restart", "--backend", backendId, "--json"],
       status: ["spawn", "status", "--operation-id", planned.operationId, "--backend", backendId, "--json"],
     },
   };
   if (!confirmRestart) return prepared;
+  const finished = planned.recovery.kind === "none";
+  if (needsDisplayName && !finished) {
+    const kept = await requestAgentRename({ backend, requestBackend, agentId: planned.plan.agentId,
+      name, called: handle, initial: true, environment, loadRegistry, callerBackend });
+    if (kept.error) return failure({ ...kept.error,
+      message: "The backend could not keep --name before launch. Update the backend or preview again without --name and its retry key." });
+    prepared.agentName = kept.name ?? base.agentName;
+  }
   // A replayed key returns its durable plan; a lost successful response is
   // reported from that receipt instead of launching again.
-  const report = planned.state === "succeeded" ? preview : await spawn("apply", {
+  const report = finished ? preview : await spawn("apply", {
     operationId: planned.operationId, planToken: planned.plan.planToken,
     expectedLastSequence: planned.lastSequence,
   });

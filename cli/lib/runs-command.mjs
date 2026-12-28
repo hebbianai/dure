@@ -38,7 +38,7 @@ import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
 import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-messages.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
-import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
+import { formatAgentRename, MAX_AGENT_NAME_CHARS, requestAgentRename } from "./agent-name.mjs";
 import { exactRunRetry, namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
@@ -84,7 +84,7 @@ Runs of the same name. Text names the Agent and gives its ID once; --json keeps 
 IDs and commands.
 
 Rename gives the Agent a name in plain words, such as "Phone messages": any language,
-one line of up to 60 characters, cut there. Its backend keeps it, and list and show print it
+one line of up to ${MAX_AGENT_NAME_CHARS} characters, cut there. Its backend keeps it, and list and show print it
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
 (name) stay as they were and still select it. Only a person changes a name a person
 gave; from an agent's own shell, here or for a server's agent, the rename is that
@@ -406,7 +406,7 @@ export async function collectRunsCommand({
   };
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
-      requestBackend, register, currentDirectory, loadRegistry, environment, native: { command, run, settle }, wait: { now, pause, signal } });
+      requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native: { command, run, settle }, wait: { now, pause, signal } });
   }
   if (action === "parent") {
     const selectors = opts.rest.slice(1);
@@ -625,7 +625,7 @@ export async function collectRunsCommand({
 const NO_AGENT = "none";
 
 async function collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
-  requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
+  requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
@@ -738,7 +738,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
         agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
       earlierAgents: opts.newAgent ? (except) => earlierHolders({ ...asked, backend, requestBackend, native, except }) : undefined,
       projectId: project.projectId, projectPath, worktreePath,
-      agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
+      agentName: opts.name, environment, loadRegistry, callerBackend, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
     }));

@@ -277,7 +277,7 @@ fn apply_serialized_input(
         '_,
     >,
 ) -> Result<Option<InputApplication>> {
-    let _input = state.pty_input_serial.lock("input frame");
+    let mut input_frame = state.pty_input_serial.lock("input frame");
     let mut prepared: Option<PreparedInput<'_>> = None;
     let mut mutation_generation = requested_controller_generation;
     loop {
@@ -288,14 +288,18 @@ fn apply_serialized_input(
         // Read under the PTY I/O lock, which keeps output from being applied
         // between this read and the decision. The Host lock follows it here
         // as everywhere on the input path.
-        let settled = admission.settles_before_write(before_first_byte, || {
-            state
-                .host
-                .lock()
-                .ok()
-                .and_then(|host| host.terminal_dialog_open(&state.fence).ok())
-                .unwrap_or(false)
-        });
+        let awaiting_editor = prepared
+            .as_ref()
+            .is_some_and(PreparedInput::awaiting_editor);
+        let settled = awaiting_editor
+            || admission.settles_before_write(before_first_byte, || {
+                state
+                    .host
+                    .lock()
+                    .ok()
+                    .and_then(|host| host.terminal_dialog_open(&state.fence).ok())
+                    .unwrap_or(false)
+            });
         // Only a settled read lets keys keep a fresh brief's authority as a
         // dialog's answer, and an approval's answer go out while the provider
         // writes.
@@ -321,7 +325,8 @@ fn apply_serialized_input(
                 detail,
             )));
         }
-        if settled
+        if before_first_byte
+            && settled
             && matches!(
                 admission.host_readiness(&host, &state.fence),
                 Ok(hmux_host::terminal_replay::AgentPromptAdmission::Pending)
@@ -435,6 +440,14 @@ fn apply_serialized_input(
         }
         if application.is_some() {
             return Ok(application);
+        }
+        if prepared.awaiting_editor() {
+            // Between the complete paste and its Enter the Host reserves
+            // the line. Let output, a dialog answer or a person's key in.
+            drop(input_frame);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            input_frame = state.pty_input_serial.lock("input frame");
+            continue;
         }
         // Only whole-frame ordering is retained while waiting: output, resize,
         // exact observation and termination are free to acquire their locks.

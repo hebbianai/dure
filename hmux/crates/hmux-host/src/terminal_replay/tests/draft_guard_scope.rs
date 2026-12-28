@@ -95,3 +95,37 @@ fn a_write_over_the_draft_waits_for_what_holds_the_keys() {
     replay.release_fresh_prompt(FreshPromptLetGoReason::WriteFailed);
     assert_eq!(waits(&replay), (false, false));
 }
+
+#[test]
+fn an_override_can_join_a_draft_only_when_the_paste_takes_its_own_enter() {
+    use super::line_steps::draws;
+    use super::paste_submit::{openclaude, qwen, ready};
+
+    for (provider, over_waits) in [("gemini", true), ("openclaude", true), ("qwen-code", false)] {
+        let mut replay = ready(provider, 100, false);
+        types_a_draft(&mut replay);
+        assert_eq!(waits(&replay), (true, over_waits), "{provider} before echo");
+    }
+
+    for (provider, frame, over_waits) in [
+        ("openclaude", openclaude(100, &["mine"], false, false), true),
+        ("qwen-code", qwen(100, true, "mine", false, false), false),
+    ] {
+        let mut replay = ready(provider, 100, false);
+        draws(&mut replay, &frame);
+        assert_eq!(
+            waits(&replay),
+            (true, over_waits),
+            "{provider} visible draft"
+        );
+        if provider == "qwen-code" {
+            assert!(replay.deferred_paste("short").is_none());
+            for text in ["x".repeat(1001), "x\n".repeat(10)] {
+                let paste = replay.deferred_paste(&text).unwrap();
+                assert!(replay.record_deferred_paste(paste).is_none());
+            }
+        }
+        replay.ingest_output(PERMISSION).unwrap();
+        assert_eq!(waits(&replay), (true, true), "{provider} dialog");
+    }
+}

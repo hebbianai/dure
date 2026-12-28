@@ -10,7 +10,25 @@ struct ConversationAccountInspectBodyV1 {
     conversation_id: String,
 }
 
+/// Asked for by a caller that reads `turnNotice` in a receipt: the word to
+/// continue a stopped turn that reached nobody (#4621).
+const TURN_NOTICE_CAPABILITY: &str = "agent_runtime.turn_notice.v1";
+
 pub(super) async fn dispatch(
+    state: &ServiceState,
+    request: &BackendRequest,
+) -> Result<serde_json::Value, BackendDispatchError> {
+    let mut answer = boxed_operation(|| answer(state, request)).await?;
+    let asks = &request.expected.required_capabilities;
+    if !asks.iter().any(|name| name == TURN_NOTICE_CAPABILITY)
+        && let Some(receipt) = answer.get_mut("receipt").and_then(Value::as_object_mut)
+    {
+        receipt.remove("turnNotice");
+    }
+    Ok(answer)
+}
+
+async fn answer(
     state: &ServiceState,
     request: &BackendRequest,
 ) -> Result<serde_json::Value, BackendDispatchError> {
