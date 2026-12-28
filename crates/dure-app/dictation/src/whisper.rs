@@ -55,9 +55,12 @@ impl Engine for WhisperEngine {
         }
         // whisper.cpp otherwise writes its loading report to the app's stderr.
         whisper_rs::install_logging_hooks();
-        let context =
-            WhisperContext::new_from_buffer_with_params(model, WhisperContextParameters::default())
-                .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
+        // Use the fused attention kernel on Apple silicon. It still reads
+        // the full window, including when it detects the language.
+        let mut params = WhisperContextParameters::default();
+        params.flash_attn(cfg!(all(target_os = "macos", target_arch = "aarch64")));
+        let context = WhisperContext::new_from_buffer_with_params(model, params)
+            .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
         Ok(Box::new(WhisperTranscriber { context }))
     }
 }
@@ -122,8 +125,15 @@ impl Transcriber for WhisperTranscriber {
         params.set_n_threads(threads as i32);
         // SAFETY: `stop` outlives `state`, the only one that asks it.
         unsafe {
+            let data = std::ptr::from_ref(stop).cast_mut().cast();
             params.set_abort_callback(Some(stopped));
-            params.set_abort_callback_user_data(std::ptr::from_ref(stop).cast_mut().cast());
+            params.set_abort_callback_user_data(data);
+            // Language detection runs a full encoder pass without checking
+            // for cancellation. Skip the second pass on an obsolete guess.
+            if reading == Reading::Preview {
+                params.set_start_encoder_callback(Some(continue_preview));
+                params.set_start_encoder_callback_user_data(data);
+            }
         }
         state.full(params, speech.samples()).map_err(failed)?;
         let mut text = String::new();
@@ -140,4 +150,13 @@ impl Transcriber for WhisperTranscriber {
 unsafe extern "C" fn stopped(stop: *mut c_void) -> bool {
     // SAFETY: `transcribe` hands over a live `Stop`.
     unsafe { &*stop.cast::<Stop>() }.stopped()
+}
+
+unsafe extern "C" fn continue_preview(
+    _: *mut whisper_rs::WhisperSysContext,
+    _: *mut whisper_rs::WhisperSysState,
+    stop: *mut c_void,
+) -> bool {
+    // SAFETY: Both callbacks share the same live Stop.
+    !unsafe { stopped(stop) }
 }

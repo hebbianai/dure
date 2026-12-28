@@ -372,6 +372,60 @@ mod tests {
     }
 
     #[test]
+    fn a_brief_gap_in_long_speech_leaves_the_resumed_word_for_the_next_phrase() {
+        let mut live = Live::default();
+        let preview = live.poll(|| Some(audio(20_000, 40))).unwrap();
+        assert_eq!(preview.reading, Reading::Preview);
+        answer(preview, "one", 200);
+        let phrase = live.poll(|| Some(audio(400, 0))).unwrap();
+        assert!(matches!(phrase.reading, Reading::Phrase { .. }));
+        assert_eq!(phrase.speech.samples().len(), 20_040 * 16);
+        answer(phrase, "one", 500);
+        let rest = live.end(audio(200, 0), &Stop::default());
+        assert_eq!(rest.samples(), &audio(600, 0).samples);
+        assert_eq!(live.finish(Some(words("two"))), words("one two"));
+    }
+
+    #[test]
+    fn padding_quiet_and_a_louder_word_never_erase_the_word_after_a_gap() {
+        for (quiet, louder, volume) in
+            [(0, 0, 0.0), (100, 0, 0.0), (400, 300, 0.05), (400, 20, 0.2)]
+        {
+            let mut live = Live::default();
+            let mut input = audio(20_000, 40);
+            input.samples.extend([0.00225; 40 * 16]);
+            let phrase = live.poll(|| Some(input)).unwrap();
+            assert!(matches!(phrase.reading, Reading::Phrase { .. }));
+            answer(phrase, "one", 500);
+            let mut tail = audio(160, quiet);
+            tail.samples[..160 * 16].fill(0.00225);
+            tail.samples
+                .extend(std::iter::repeat_n(volume, louder * 16));
+            let rest = live.end(tail, &Stop::default());
+            assert!(rest.has_voice());
+            assert_eq!(rest.samples().len(), (200 + quiet + louder).max(300) * 16);
+            assert_eq!(rest.samples()[..200 * 16], [0.00225; 200 * 16]);
+        }
+    }
+
+    #[test]
+    fn an_incomplete_frame_after_quiet_is_not_speech() {
+        let mut input = audio(0, 320);
+        input.samples.push(0.00225);
+        assert!(!Speech::from_captured(&input).has_voice());
+    }
+
+    #[test]
+    fn a_brief_peak_does_not_raise_the_room_noise_above_a_quiet_word() {
+        let mut input = audio(300, 300);
+        input.samples[..300 * 16].fill(0.003);
+        input.samples.extend([0.05; 280 * 16]);
+        input.samples.extend([0.2; 20 * 16]);
+        let speech = Live::default().end(input, &Stop::default());
+        assert_eq!(speech.samples().len(), 900 * 16);
+    }
+
+    #[test]
     fn long_continuous_voice_is_never_cut_between_samples() {
         let mut live = Live::default();
         assert!(live.poll(|| Some(audio(30_000, 0))).is_none());
