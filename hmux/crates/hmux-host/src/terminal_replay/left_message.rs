@@ -491,14 +491,18 @@ impl TerminalReplay {
         // A paste written while no editor was seen may have joined text
         // that the visible part of a tall draft would not show either.
         let requires_full_match = self.unseen_paste.is_some() || awaiting_editor;
-        if matches!(
-            provider,
-            Some(PasteEditor::Hermes | PasteEditor::OpenClaude | PasteEditor::Gemini)
-        ) && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief)
+        // A deferred writer has not sent Enter. A report for a previous
+        // turn cannot account for its paste, even after the writer expires.
+        let submitted = match provider {
+            Some(PasteEditor::Hermes | PasteEditor::Cli(_)) => Some(false),
+            Some(PasteEditor::OpenClaude | PasteEditor::Gemini) => Some(true),
+            _ => None,
+        };
+        if let Some(submitted) = submitted
+            && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief)
         {
             self.unseen_paste = Some(UnseenPaste {
-                // Hermes cannot have sent Enter until the paste matched.
-                submitted: provider != Some(PasteEditor::Hermes),
+                submitted,
                 occupied: false,
             });
         }

@@ -920,7 +920,8 @@ impl Editor {
                 Some(ExpectedPaste::CliText { text, close_picker }),
             ) => {
                 super::cli_editors::matches_text(lines, text, *close_picker)
-                    || (!close_picker
+                    || (allow_partial
+                        && !close_picker
                         && matches!(layout, DraftLayout::FullViewport | DraftLayout::ClineAtEdge)
                         && (scrolled_rows_match(text, *width, lines)
                             || (matches!(layout, DraftLayout::ClineAtEdge)
