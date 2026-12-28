@@ -1,6 +1,6 @@
 use dure_app::{
-    DomainStore, DomainStoreErrorV1, ProviderCredentialProfileV1, ProviderIdV1,
-    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    AgentInteractionProfileV1, DomainStore, DomainStoreErrorV1, ProviderCredentialProfileV1,
+    ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
 use sqlx::{Connection, SqliteConnection};
 use tempfile::TempDir;
@@ -31,6 +31,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
         continue_after_reset: false,
         groups: Vec::new(),
         go_on_with: None,
+        terminals_go_on_with: None,
     }
 }
 
@@ -348,7 +349,7 @@ async fn a_policy_saved_without_going_on_keeps_it() {
         saved
     };
     let allowed = put(Some(vec![elsewhere.clone()]), false).await;
-    assert!(allowed.goes_on_at(100) && !allowed.goes_on_at(99));
+    assert!(allowed.goes_on_at(CHATS, 100) && !allowed.goes_on_at(CHATS, 99));
     // Allowing it alone turns on nothing else.
     assert!(!allowed.active_at(100));
     let kept = put(None, true).await;
@@ -366,4 +367,90 @@ async fn a_policy_saved_without_going_on_keeps_it() {
         refused.validate().is_err(),
         "its own accounts are switched to"
     );
+}
+
+const CHATS: AgentInteractionProfileV1 = AgentInteractionProfileV1::StructuredProtocol;
+const TERMINALS: AgentInteractionProfileV1 = AgentInteractionProfileV1::NativeCli;
+
+/// Terminals are allowed apart from Chats (#2857), and a client that knows only
+/// the Chats' list never leaves on what it takes away there.
+#[tokio::test]
+async fn terminals_go_on_by_their_own_list_which_an_older_client_can_only_shorten() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(&root.path().join("owner.sqlite"))
+        .await
+        .unwrap();
+    let elsewhere = |id: &str| ProviderRecoveryAccountV1 {
+        profile: ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            reference_id: id.into(),
+            credential_generation: format!("generation-{id}"),
+        },
+        name: id.into(),
+    };
+    let (home, work) = (elsewhere("home"), elsewhere("work"));
+    let both = || Some(vec![home.clone(), work.clone()]);
+    let mut revision = 0;
+    let mut put = async |chats, terminals, at_ms| {
+        let request = ProviderRecoveryPolicyPutV1 {
+            enabled: false,
+            expected_revision: revision,
+            idempotency_key: format!("save-{revision}"),
+            go_on_with: chats,
+            terminals_go_on_with: terminals,
+            ..policy()
+        };
+        let saved = store
+            .put_provider_recovery_policy(&request, at_ms)
+            .await
+            .unwrap();
+        revision = saved.revision;
+        saved
+    };
+    let chats = put(both(), None, 100).await;
+    assert!(chats.goes_on_at(CHATS, 100) && !chats.goes_on_at(TERMINALS, 1_000));
+
+    let allowed = put(None, both(), 200).await;
+    assert!(allowed.goes_on_at(TERMINALS, 200) && !allowed.goes_on_at(TERMINALS, 199));
+    assert_eq!(allowed.activated_at_ms, Some(100));
+    // Naming an account more keeps the start; so does a save of something else.
+    assert_eq!(
+        put(None, None, 300).await.terminals_go_on_since_ms,
+        Some(200)
+    );
+
+    // An account taken from the Chats' list alone leaves both.
+    let shorter = put(Some(vec![home.clone()]), None, 400).await;
+    assert_eq!(shorter.go_on_with, vec![home.clone()]);
+    assert_eq!(shorter.terminals_go_on_with, vec![home.clone()]);
+    assert_eq!(shorter.terminals_go_on_since_ms, Some(200));
+    // A client that knows both lists changes one alone.
+    let terminals = put(Some(Vec::new()), Some(vec![home.clone()]), 500).await;
+    assert!(terminals.go_on_with.is_empty());
+    assert!(terminals.goes_on_at(TERMINALS, 200) && !terminals.goes_on_at(CHATS, 1_000));
+    // Taking back the Chats' list alone takes back everything.
+    let off = put(Some(Vec::new()), None, 600).await;
+    assert!(off.terminals_go_on_with.is_empty());
+    assert_eq!(off.terminals_go_on_since_ms, None);
+    // Allowed again, it starts anew.
+    let again = put(None, both(), 700).await;
+    assert_eq!(again.terminals_go_on_since_ms, Some(700));
+    assert_eq!(again.activated_at_ms, None);
+
+    // An account that goes on under another name stays allowed.
+    let mut connection = store.pool.acquire().await.unwrap();
+    let claude = ProviderIdV1::new("claude").unwrap();
+    crate::provider_recovery::re_point_account_on(&mut connection, &claude, "work", "office")
+        .await
+        .unwrap();
+    drop(connection);
+    let renamed = store
+        .provider_recovery_policy(&again.provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let named = |account: &ProviderRecoveryAccountV1| account.profile.reference_id.clone();
+    let names: Vec<_> = renamed.terminals_go_on_with.iter().map(named).collect();
+    assert_eq!(names, ["home", "office"]);
 }
