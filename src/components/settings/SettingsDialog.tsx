@@ -8,6 +8,7 @@ import { AgentSettings, InterfaceSettings } from "./GeneralPage";
 import { EnvironmentsPage } from "./EnvironmentsPage";
 import { SshHostsSection } from "./SshHostsSection";
 import { BackendsPage } from "@/components/settings/BackendsPage";
+import { AppsPage } from "@/components/settings/AppsPage";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { AgentToolingPage } from "@/components/settings/AgentToolingPage";
 import { PluginsSettingsSection } from "@/components/settings/PluginsSettingsSection";
@@ -34,6 +35,7 @@ import { SearchField } from "@/components/ui/search-field";
 import { StoragePage } from "@/components/settings/StoragePage";
 import { SidebarGroupLabel, sidebarLabelTone } from "@/components/sidebar/SidebarItems";
 import { cn } from "@/lib/utils";
+import { mailSupported } from "@/lib/ipc/mailConnections";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { t } from "@/lib/i18n";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
@@ -74,6 +76,10 @@ export function SettingsDialog({
   initialProvider?: Provider;
 }) {
   const mac = isMacPlatform();
+  const [apps, setApps] = useState(false);
+  useEffect(() => {
+    if (mac) void mailSupported().then(setApps);
+  }, [mac]);
   const { team, personal, personalPage } = useWorkspaceSettings();
   const backends = useBackendsPageShown();
   useEffect(() => {
@@ -113,8 +119,8 @@ export function SettingsDialog({
   const usage = useAccountUsageReport("grok", query !== "");
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage),
-    [mac, team, backends, personal?.offered, providers, accounts, usage],
+    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage, apps),
+    [mac, apps, team, backends, personal?.offered, providers, accounts, usage],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");
@@ -383,6 +389,7 @@ export function SettingsDialog({
               {page === "terminal" && <TerminalPage />}
               {page === "shortcuts" && <ShortcutsPage />}
               {page === "notifications" && <NotificationsPage />}
+              {page === "apps" && <AppsPage />}
               {page === "mobile" && (
                 <MobileConnectivityPage
                   onShowBackend={id => {
