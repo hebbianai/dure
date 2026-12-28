@@ -22,6 +22,22 @@ fn dispatch_on_heap<'a>(
     Box::pin(super::dispatch(state, request))
 }
 
+// The same for a change: six of them in one scenario held 700 KB of its 2 MiB stack.
+fn apply_on_heap<'a>(
+    state: &'a ServiceState,
+    attempt_id: &'a str,
+    body: agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1,
+) -> impl std::future::Future<
+    Output = Result<
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+        BackendDispatchError,
+    >,
+> + 'a {
+    Box::pin(agent_runtime_transition_apply::apply(
+        state, attempt_id, body,
+    ))
+}
+
 fn runtime_transition_target_authority(
     agent_id: &AgentIdV1,
     session: &WorkflowSessionGenerationV1,
@@ -955,7 +971,7 @@ async fn credential_transition_restarts_a_stopped_native_source_and_outlives_its
         "conversation-transition-closed",
     );
 
-    agent_runtime_transition_apply::apply(
+    apply_on_heap(
         &state,
         "native-transition-after-close",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -4151,7 +4167,7 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
 
     // Asking to stay on account-a (or switching accounts) converges the control
     // plane onto live_session and supersedes the stuck writer-conflict journal.
-    let converged = agent_runtime_transition_apply::apply(
+    let converged = apply_on_heap(
         &state,
         "self-heal-converge-1",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -4300,7 +4316,7 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
 
     // Applying a conflicting target fails cleanly with conflict and leaves the
     // Admitted transition intact at rev 1 (never advancing to RepairRequired).
-    let error = agent_runtime_transition_apply::apply(
+    let error = apply_on_heap(
         &state,
         "old-host-different-target",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -4512,7 +4528,7 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
         .await
         .unwrap();
 
-    let error = agent_runtime_transition_apply::apply(
+    let error = apply_on_heap(
         &state,
         "retry-on-mismatched-payload",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -4697,7 +4713,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
         .await
         .unwrap();
 
-    let error = agent_runtime_transition_apply::apply(
+    let error = apply_on_heap(
         &state,
         "refuse-empty-env-converge",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -5007,10 +5023,9 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
         target_launch_selection: None,
         target_provider_id: None,
     };
-    let first_error =
-        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", body.clone())
-            .await
-            .unwrap_err();
+    let first_error = apply_on_heap(&state, "converged-switch-attempt-1", body.clone())
+        .await
+        .unwrap_err();
     assert_eq!(
         first_error.code, "agent_runtime_stop_outcome_unknown",
         "{first_error:?}"
@@ -5030,10 +5045,9 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     // Replaying the exact same attempt_id + pre-convergence fences must pass
     // validate_replay and re-drive the admitted rev-2 transition (hitting stop
     // again, NOT failing with transition_conflict or idempotency_conflict).
-    let replay_error =
-        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", body.clone())
-            .await
-            .unwrap_err();
+    let replay_error = apply_on_heap(&state, "converged-switch-attempt-1", body.clone())
+        .await
+        .unwrap_err();
     assert_eq!(
         replay_error.code, "agent_runtime_stop_outcome_unknown",
         "exact replay after convergence must re-drive, not conflict: {replay_error:?}"
@@ -5043,10 +5057,9 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     // validates cleanly against the native rehost receipt at rev 2.
     let mut no_op_body = body.clone();
     no_op_body.expected_operation_id = None;
-    let no_op_replay =
-        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", no_op_body)
-            .await
-            .unwrap_err();
+    let no_op_replay = apply_on_heap(&state, "converged-switch-attempt-1", no_op_body)
+        .await
+        .unwrap_err();
     assert_eq!(
         no_op_replay.code, "agent_runtime_stop_outcome_unknown",
         "{no_op_replay:?}"
@@ -5055,10 +5068,9 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     // Wrong source revision or wrong expected_operation_id must still fail.
     let mut wrong_rev = body.clone();
     wrong_rev.expected_source_revision = Some(99);
-    let wrong_rev_error =
-        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", wrong_rev)
-            .await
-            .unwrap_err();
+    let wrong_rev_error = apply_on_heap(&state, "converged-switch-attempt-1", wrong_rev)
+        .await
+        .unwrap_err();
     assert_eq!(
         wrong_rev_error.code, "agent_runtime_transition_conflict",
         "{wrong_rev_error:?}"
@@ -5067,13 +5079,10 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     let mut wrong_op_old_rev = body.clone();
     wrong_op_old_rev.expected_operation_id =
         Some(OperationIdV1::new("unrelated-operation").unwrap());
-    let wrong_op_old_rev_error = agent_runtime_transition_apply::apply(
-        &state,
-        "converged-switch-attempt-1",
-        wrong_op_old_rev,
-    )
-    .await
-    .unwrap_err();
+    let wrong_op_old_rev_error =
+        apply_on_heap(&state, "converged-switch-attempt-1", wrong_op_old_rev)
+            .await
+            .unwrap_err();
     assert_eq!(
         wrong_op_old_rev_error.code, "agent_runtime_transition_conflict",
         "{wrong_op_old_rev_error:?}"
@@ -5083,13 +5092,10 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     wrong_op_new_rev.expected_source_revision = Some(2);
     wrong_op_new_rev.expected_operation_id =
         Some(OperationIdV1::new("unrelated-operation").unwrap());
-    let wrong_op_new_rev_error = agent_runtime_transition_apply::apply(
-        &state,
-        "converged-switch-attempt-1",
-        wrong_op_new_rev,
-    )
-    .await
-    .unwrap_err();
+    let wrong_op_new_rev_error =
+        apply_on_heap(&state, "converged-switch-attempt-1", wrong_op_new_rev)
+            .await
+            .unwrap_err();
     assert_eq!(
         wrong_op_new_rev_error.code, "agent_runtime_transition_idempotency_conflict",
         "{wrong_op_new_rev_error:?}"
@@ -5223,6 +5229,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: Some(agent_runtime_transition_apply::deferred::ObservedIdleV1 {
                 source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
@@ -5262,7 +5269,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
     // Discard with expected_source_revision=1 may heal the stale rev-1 binding
     // onto rev-2, but must then reject with agent_runtime_transition_conflict
     // instead of force-stopping the freshly replaced gen-2 session.
-    let discard_error = agent_runtime_transition_apply::apply(
+    let discard_error = apply_on_heap(
         &state,
         "discard-after-replacement",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -5435,7 +5442,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
     );
     write_ready_hmux_session(&state, &live_session, "conversation-1");
 
-    let error = agent_runtime_transition_apply::apply(
+    let error = apply_on_heap(
         &state,
         "reopen-replacement-attempt-1",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -5682,7 +5689,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
     .unwrap();
 
     state.stop_patience = UNKNOWN_STOP_PATIENCE;
-    let result = agent_runtime_transition_apply::apply(
+    let result = apply_on_heap(
         &state,
         "apply-rotated-account-a",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {

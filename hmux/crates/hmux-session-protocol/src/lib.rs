@@ -120,6 +120,9 @@ pub const AGENT_IDENTITY_PROJECTION_CAPABILITY: &str = "agent_identity_projectio
 /// owns the current state while clients independently decide notification and
 /// presentation policy.
 pub const AGENT_RUNTIME_STATE_CAPABILITY: &str = "agent_runtime_state_v1";
+/// An observer asking for this delivery receives semantic frames after
+/// HelloAck, without a terminal seed, output cursor or presentation stream.
+pub const AGENT_RUNTIME_STATE_ONLY_CAPABILITY: &str = "agent_runtime_state_only_v1";
 /// Rolling-compatibility lane for the original fresh-only prompt record. New
 /// peers keep requesting it so they can reattach to a live older Host; an
 /// existing-conversation target never uses this capability.
@@ -342,7 +345,7 @@ pub const FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY: &str =
 /// carry the complete provider-inherited fence.
 pub const PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY: &str =
     "provider_conversation_identity_only_report_v1";
-/// Allows a causally ordered report to advance a conversation from an exact
+/// Allows a report to advance a conversation from an exact
 /// predecessor verified by the provider adapter, within the same Host fence.
 pub const PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY: &str =
     "provider_conversation_continuation_v1";

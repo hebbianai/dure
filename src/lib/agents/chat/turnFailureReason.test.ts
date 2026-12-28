@@ -68,7 +68,7 @@ describe("presentTurnFailure", () => {
 		const missingModel =
 			"There's an issue with the selected model (claude-qa).";
 		const refused = "API Error: 400 messages: text content blocks must be non-empty";
-		for (const [given, copy, detail, recoveries] of [
+		for (const [given, copy, detail, recoveries, passing] of [
 			// The runtime is Dure's: Dure's sentence names it, Claude's words stay.
 			[
 				cause("unknown", 400, tooNew, "2.1.290"),
@@ -97,18 +97,28 @@ describe("presentTurnFailure", () => {
 				"agents.chat.turnFailure.connectionLost",
 				"API Error: Connection dropped (ECONNRESET)",
 				["retry"],
+				"agents.recovery.fault.connectionLost",
+			],
+			[
+				cause(null, 408, null),
+				"agents.chat.turnFailure.connectionLost",
+				"HTTP 408",
+				["retry"],
+				"agents.recovery.fault.connectionLost",
 			],
 			[
 				cause("server_error", 529, "API Error: 529 Overloaded."),
 				"agents.chat.turnFailure.providerUnavailable",
 				"API Error: 529 Overloaded.",
 				["retry"],
+				"agents.recovery.fault.overloaded",
 			],
 			[
 				cause(null, 502, null),
 				"agents.chat.turnFailure.providerUnavailable",
 				"HTTP 502",
 				["retry"],
+				"agents.recovery.fault.serverError",
 			],
 			// Claude's class alone says nothing more: Dure's generic sentence
 			// leads and the raw words stay.
@@ -123,6 +133,8 @@ describe("presentTurnFailure", () => {
 				copy,
 				detail,
 				recoveries,
+				// What it says while Dure goes on by itself (#4529).
+				passing,
 			});
 		}
 	});

@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use super::{HibernateBodyV1, ObservedIdleV1, hibernate_locked, idle_policy, session_has_inbox};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_transition_apply::left_work::{descendants, table_with};
 use crate::agent_runtime_transition_apply::source_background_work::work_records_readable;
 use crate::agent_runtime_transition_apply::{
     AgentRuntimeProjectionInspectObservationV1, RuntimeWorkspaceError,
@@ -784,13 +785,12 @@ const HELPERS_START_WITHIN_MS: u64 = 2 * 60 * 1_000;
 /// A process table that can't be read, or is incomplete, holds the Agent.
 async fn command_runs_under(process: u32) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
-        let table = hebbian_process_sampler::SharedProcessSampler::host_default()?
-            .complete_process_snapshot_containing(process, Duration::from_millis(500))?;
+        let table = table_with(process, Duration::from_millis(500))?;
         let started = |pid| {
             hebbian_process_sampler::process_start_time(pid)
                 .and_then(hebbian_process_sampler::process_start_unix_ms)
         };
-        Ok::<_, std::io::Error>(command_under(&table.processes, process, started))
+        Ok::<_, std::io::Error>(command_under(&table, process, started))
     })
     .await
     .ok()
@@ -815,26 +815,13 @@ fn command_under(
             "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh"
         )
     };
-    let mut under = vec![root];
-    let mut at = 0;
-    while let Some(&parent) = under.get(at) {
-        at += 1;
-        for one in table {
-            if one.parent_pid != parent || under.contains(&one.pid) {
-                continue;
-            }
-            // One that ended since runs nothing any more.
-            if started(one.pid).is_some_and(|at| {
-                one.session_id != session
-                    || (is_shell(&one.command)
-                        && at > since.saturating_add(HELPERS_START_WITHIN_MS))
-            }) {
-                return Some(true);
-            }
-            under.push(one.pid);
-        }
-    }
-    Some(false)
+    Some(descendants(table, root).into_iter().any(|one| {
+        // One that ended since runs nothing any more.
+        started(one.pid).is_some_and(|at| {
+            one.session_id != session
+                || (is_shell(&one.command) && at > since.saturating_add(HELPERS_START_WITHIN_MS))
+        })
+    }))
 }
 
 /// [`look_at_terminal`] for an Agent that a schedule started, with what held
@@ -863,7 +850,7 @@ pub(crate) async fn refuse_what_recovery_continues(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<(), String> {
-    match crate::agent_recovery::owns_unfinished_attempt(state, agent_id).await {
+    match crate::agent_recovery::holds_turn(state, agent_id).await {
         Ok(false) => Ok(()),
         Ok(true) => Err(RECOVERY_CONTINUES.into()),
         Err(_) => Err("runtime_idle_source_unavailable".into()),
@@ -1006,7 +993,11 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
     // Healthy sessions retain the existing hot path. A retired or missing
     // descriptor needs durable successor publication before idle observation.
     let needs_publication = match &inspected {
-        None | Some(Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable)) => true,
+        None
+        | Some(Err(
+            crate::HmuxSessionInspectionFailure::DescriptorUnavailable
+            | crate::HmuxSessionInspectionFailure::DescriptorUnprobed,
+        )) => true,
         Some(Ok(inspection)) => inspection.is_exited_exact(),
         Some(Err(_)) => false,
     };
@@ -1092,6 +1083,7 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: *authority,
@@ -1285,6 +1277,7 @@ mod tests {
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: source.1.clone(),

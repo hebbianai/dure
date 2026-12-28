@@ -17,6 +17,7 @@ import {
 	testDureBackendProfile,
 	testDureBackendRouteAuthority,
 } from "@/test/dureBackendRouteFixtures";
+import { useStore } from "@/store";
 import type { Provider } from "@/types";
 import "@/index.css";
 
@@ -25,16 +26,46 @@ const lang = asked.endsWith("-ko") ? "ko" : "en";
 const scene = asked.replace(/-ko$/, "");
 const SERVER = "build-box";
 const NAMES = ["work", "personal", "research", "design", "nightly", "backup", "team", "spare"];
-const signedOut = { signedIn: false, usage: null };
+const now = new Date();
+const todayAt = (hour: number, minute: number) =>
+	new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0).getTime();
+const inDays = (days: number) => now.getTime() + days * 24 * 60 * 60 * 1000;
+const signedOutDetails = [
+	{ sinceMs: todayAt(22, 41), lastSeen: "login_refused" as const },
+	{ sinceMs: todayAt(19, 15), lastSeen: "login_expired" as const },
+	{ sinceMs: todayAt(8, 5), lastSeen: "no_stored_login" as const },
+];
+const signedOut = (slot: number) => ({
+	signedIn: false,
+	signedOut: signedOutDetails[slot % signedOutDetails.length],
+	usage: null,
+});
 const signedIn = { signedIn: true, usage: null };
-const accounts = (count: number): AccountChoice[] =>
+const expiringIn = (days: number) => ({
+	signedIn: true,
+	loginExpiresAtMs: inDays(days),
+	usage: null,
+});
+const accounts = (count: number, providerPrefix = "claude"): AccountChoice[] =>
 	NAMES.slice(0, count).map((name, index) => ({
-		id: `codex-${name}`,
+		id: `${providerPrefix}-${name}`,
 		name,
-		reading: index % 3 === 1 ? signedOut : signedIn,
+		reading:
+			index % 3 === 1
+				? signedOut(Math.floor(index / 3))
+				: index === 0
+					? expiringIn(1)
+					: index === 2
+						? expiringIn(6)
+						: index === 3
+							? expiringIn(14)
+							: signedIn,
 	}));
 
-const authority = testDureBackendRouteAuthority(SERVER, "g1", SERVER);
+const authority =
+	scene === "settings-local"
+		? testDureBackendRouteAuthority("local", "g1", "local")
+		: testDureBackendRouteAuthority(SERVER, "g1", SERVER);
 const signIn = (providerId: string, directory: string) => ({
 	signInId: "0123456789abcdef0123456789abcdef",
 	providerId,
@@ -67,10 +98,22 @@ const internals = (
 ).__TAURI_INTERNALS__;
 const canned = internals.invoke.bind(internals);
 internals.invoke = async (command, args) => {
+	if (command === "account_login_identity") {
+		const { dir } = (args ?? {}) as { dir?: string };
+		if (dir?.endsWith("-personal")) return { status: "unauthenticated", email: "personal@example.com", plan: "Pro" };
+		return {
+			status: "authenticated",
+			email: dir ? `${dir.split("/").pop()}@example.com` : "default@example.com",
+			plan: "Max",
+		};
+	}
 	if (command === "dure_backend_profiles")
 		return {
 			schemaVersion: 1,
-			profiles: [testDureBackendProfile(SERVER, "ssh", { default: true })],
+			profiles: [
+				testDureBackendProfile("local", "local", { default: scene === "settings-local" }),
+				testDureBackendProfile(SERVER, "ssh", { default: scene !== "settings-local" }),
+			],
 		};
 	if (command !== "dure_backend_request") return canned(command, args);
 	const { operation, body } = args as unknown as {
@@ -82,7 +125,7 @@ internals.invoke = async (command, args) => {
 		(scene === "finishing" && operation.endsWith(".register"))
 	)
 		return new Promise(() => {});
-	const listed = accounts(4);
+	const listed = accounts(4, body.providerId);
 	const result = operation.includes(".sign_in.")
 		? { signIn: signIn(body.providerId, body.profileDirectoryName ?? "codex-1") }
 		: operation === "provider_credential_profile.register"
@@ -118,7 +161,7 @@ internals.invoke = async (command, args) => {
 
 function Menu({ choices }: { choices: readonly AccountChoice[] }) {
 	const signIn = useBackendSignIn({
-		provider: "codex",
+		provider: "claude",
 		backend: { profileId: SERVER, loginDirectory: (id) => id },
 		server: SERVER,
 		accounts: choices,
@@ -126,7 +169,7 @@ function Menu({ choices }: { choices: readonly AccountChoice[] }) {
 	return (
 		<div style={{ display: "flex", justifyContent: "center", paddingTop: 32 }}>
 			<AgentCredentialSwitcher
-				provider="codex"
+				provider="claude"
 				accounts={choices}
 				currentAccount={choices[0]}
 				signIn={signIn.actions}
@@ -170,12 +213,26 @@ async function render() {
 	setLang(lang);
 	document.documentElement.lang = lang;
 	const counts: Record<string, number> = { "menu-empty": 0, "menu-few": 3, "menu-many": 8 };
+	if (scene === "settings-local") {
+		useStore.setState({
+			accounts: [
+				{ id: "claude-work", provider: "claude", name: "work", dir: "/home/user/.dure/accounts/claude-work" },
+				{ id: "claude-personal", provider: "claude", name: "personal", dir: "/home/user/.dure/accounts/claude-personal" },
+				{ id: "claude-research", provider: "claude", name: "research", dir: "/home/user/.dure/accounts/claude-research" },
+				{ id: "claude-design", provider: "claude", name: "design", dir: "/home/user/.dure/accounts/claude-design" },
+			],
+		});
+	}
 	createRoot(document.getElementById("root") as HTMLElement).render(
 		scene in counts ? (
 			<Menu choices={accounts(counts[scene])} />
 		) : scene === "settings" ? (
 			<main className="text-foreground" style={{ width: 680, margin: "24px auto" }}>
-				<AccountsPage embedded target={{ route: "accounts", server: SERVER, provider: "codex" }} />
+				<AccountsPage embedded target={{ route: "accounts", server: SERVER, provider: "claude" }} />
+			</main>
+		) : scene === "settings-local" ? (
+			<main className="text-foreground" style={{ width: 680, margin: "24px auto" }}>
+				<AccountsPage embedded target={{ route: "accounts", server: "local", provider: "claude" }} />
 			</main>
 		) : (
 			// The dialog draws outside the root, where the capture waits for a child.

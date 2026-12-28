@@ -178,11 +178,56 @@ describe("createHubSessionAccountAnswerer", () => {
 		const registry = vi.fn(async () => registryOf([ranOn("acct-work")]));
 		const { answer, replies } = harness({ registry });
 		await answer(read);
-		expect(registry).toHaveBeenCalledWith("local", "claude", false);
+		expect(registry).toHaveBeenCalledWith("local", "claude", true);
 		const [fallback, work, spare] = replies[0].accounts;
 		expect(fallback).not.toHaveProperty("agentRan");
 		expect(work).toMatchObject({ accountId: "acct-work", agentRan: true });
 		expect(spare).toMatchObject({ accountId: "acct-spare", agentRan: false });
+	});
+
+	it("carries signed-out timestamp and last observed fact for local logins", async () => {
+		const expiresAtMs = 1_800_000_000_000;
+		const registry = vi.fn(async () => ({
+			profiles: [ranOn("acct-work"), ranOn("acct-spare")],
+			policy: null,
+			agentRan: [ranOn("acct-work")],
+			logins: new Map([
+				[
+					"generation-acct-work",
+					{
+						signedIn: true,
+						loginExpiresAtMs: expiresAtMs,
+						usage: null,
+					},
+				],
+				[
+					"generation-acct-spare",
+					{
+						signedIn: false,
+						signedOut: {
+							sinceMs: 1_700_000_000_000,
+							lastSeen: "login_refused" as const,
+						},
+						loginExpiresAtMs: expiresAtMs,
+						usage: null,
+					},
+				],
+			]),
+		}));
+		const { answer, replies } = harness({ registry });
+		await answer(read);
+		const work = replies[0].accounts.find(
+			(choice) => choice.accountId === "acct-work",
+		);
+		const spare = replies[0].accounts.find(
+			(choice) => choice.accountId === "acct-spare",
+		);
+		expect(work?.loginExpiresAtMs).toBe(expiresAtMs);
+		expect(spare?.signedOut).toEqual({
+			sinceMs: 1_700_000_000_000,
+			lastSeen: "login_refused",
+		});
+		expect(spare?.loginExpiresAtMs).toBeUndefined();
 	});
 
 	/** A switch registers the account on the backend that hosts the session,

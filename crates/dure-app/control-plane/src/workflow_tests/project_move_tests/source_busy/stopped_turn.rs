@@ -4,6 +4,7 @@
 //! automatic recovery makes is continued by recovery's own prompt, and a
 //! person who replaces such a move that could not start tells its session.
 use super::*;
+use crate::agent_runtime_transition_apply::left_work::NOT_KNOWN;
 use dure_app::{
     AgentNativeTurnFailureV1, AgentRecoveryStore as _, AgentTurnFailureReasonV1,
     ProviderCredentialProfileV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
@@ -100,9 +101,9 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
             told[0].handoff
         );
         assert!(
-            told[0]
-                .handoff
-                .ends_with(" later: a cron job due in between may not have fired."),
+            told[0].handoff.ends_with(&format!(
+                " later: a cron job due in between may not have fired.{NOT_KNOWN}"
+            )),
             "{}",
             told[0].handoff
         );
@@ -161,9 +162,47 @@ async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() 
             );
             assert_eq!(handoff.matches("did not carry over").count(), 1);
         } else {
-            assert!(after_gap.is_empty(), "{handoff}");
+            assert_eq!(after_gap, NOT_KNOWN, "{handoff}");
         }
     }
+}
+
+/// The new session is told by name which process of the old one still runs
+/// (#4681): one in a process session of its own that outlived the provider,
+/// neither one that ended nor a helper that shares the provider's session.
+/// Its arguments are told nowhere.
+#[tokio::test]
+async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    let mut old = LeavingProvider::start(root.path()).await;
+    write_restart_inspection_of(
+        &mut state,
+        "claude",
+        settled_on("usage_limit"),
+        false,
+        None,
+        CONVERSATION,
+        Some(old.provider.id()),
+    );
+    let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+    let _ = agent_runtime_transition_apply::apply(&state, "left-work", switch.clone()).await;
+    assert!(active_switch(&state).await.is_some());
+    // What the Host's stop does: the provider ends, and what runs in a
+    // session of its own goes on. One of them then ends by itself.
+    old.end_provider();
+    old.end_second().await;
+
+    let (told, _) = commit(&state, &deliverer, "left-work", switch).await;
+    assert_eq!(told.len(), 1);
+    let handoff = &told[0].handoff;
+    assert!(
+        handoff.contains(&format!("stopped none of them: sleep ({}). ", old.survives)),
+        "{handoff}"
+    );
+    assert!(!handoff.contains("621"), "{handoff}");
+    assert!(!stored(root.path(), "sleep 621"));
 }
 
 /// Restarting a signed-out session on the same account after a renewed sign-in
@@ -288,10 +327,10 @@ async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
         "{handoff}"
     );
     assert!(
-        handoff.ends_with(
+        handoff.ends_with(&format!(
             " These workflows were cut off: wf_cut-1 (review-batch). Their journals are kept; \
-             check what is done before you run them again."
-        ),
+             check what is done before you run them again.{NOT_KNOWN}"
+        )),
         "{handoff}"
     );
 }

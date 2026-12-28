@@ -173,7 +173,7 @@ pub(crate) fn exec_bounded(repo: &str, args: &[String], timeout_ms: u64) -> Exec
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     match crate::provider_preflight::run_command(
-        &mut command,
+        unseen(&mut command),
         std::time::Duration::from_millis(timeout_ms),
         BOUNDED_EXEC_OUTPUT_LIMIT,
     ) {

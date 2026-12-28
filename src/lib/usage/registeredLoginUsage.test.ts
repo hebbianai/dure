@@ -96,17 +96,32 @@ describe("registeredLoginReadings", () => {
 		).toEqual({ checkedAtMs: inHours(-1), error: null });
 	});
 
-	it("reads a login an agent found signed out since as signed out", () => {
+	it("reads a login an agent found signed out since as signed out with timestamp and refusal", () => {
 		const readings = registeredLoginReadings({
-			logins: [{ credentialGeneration: "generation-work", signedIn: true }],
+			logins: [
+				{
+					credentialGeneration: "generation-work",
+					signedIn: true,
+					usage: {
+						lastCheck: {
+							checkedAtMs: 5_000,
+							error: "claude_usage_not_signed_in",
+						},
+					},
+				},
+			],
 			signedOut: [
 				{
 					profile: { credentialGeneration: "generation-work" },
-					signedOutAtMs: 1,
+					signedOutAtMs: 1_000,
 				},
 			],
 		});
 		expect(readings?.get("generation-work")?.signedIn).toBe(false);
+		expect(readings?.get("generation-work")?.signedOut).toEqual({
+			sinceMs: 1_000,
+			lastSeen: "login_refused",
+		});
 	});
 });
 
@@ -205,5 +220,44 @@ describe("registeredLoginMeter", () => {
 
 	it("has no meter for a login nothing describes", () => {
 		expect(registeredLoginMeter(null, NOW_SEC)).toBe(null);
+	});
+
+	it("keeps loginExpiresAtMs when signed in and drops it when signed out or invalid", () => {
+		const expiresAtMs = (NOW_SEC + 3 * 86_400) * 1000;
+		const readings = registeredLoginReadings({
+			logins: [
+				{
+					credentialGeneration: "credential-v2-expiring",
+					signedIn: true,
+					loginExpiresAtMs: expiresAtMs,
+					usage: null,
+				},
+				{
+					credentialGeneration: "credential-v2-out",
+					signedIn: false,
+					loginExpiresAtMs: expiresAtMs,
+					usage: null,
+				},
+				{
+					credentialGeneration: "credential-v2-odd",
+					signedIn: true,
+					loginExpiresAtMs: "not-a-timestamp",
+					usage: null,
+				},
+			],
+		});
+		expect(readings?.get("credential-v2-expiring")).toEqual({
+			signedIn: true,
+			loginExpiresAtMs: expiresAtMs,
+			usage: null,
+		});
+		expect(readings?.get("credential-v2-out")).toEqual({
+			signedIn: false,
+			usage: null,
+		});
+		expect(readings?.get("credential-v2-odd")).toEqual({
+			signedIn: true,
+			usage: null,
+		});
 	});
 });

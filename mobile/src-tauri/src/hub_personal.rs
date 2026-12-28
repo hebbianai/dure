@@ -53,7 +53,7 @@ fn command_on_stream<S: Read + Write>(
 
 /// The computer's own box, whose agents' messages it keeps (`OWN_BOX` on the
 /// screen).
-const OWN_BOX: &str = "this-laptop";
+pub(crate) const OWN_BOX: &str = "this-laptop";
 
 /// How long an answer typed on an alert may take. The system ends the app about
 /// half a minute after the press, and by then the phone has to have said what

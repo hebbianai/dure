@@ -10,9 +10,15 @@ import {
 } from "@/lib/usage/accountUsageSnapshots";
 import type { LoginCredits } from "@/lib/usage/registeredLoginUsage";
 import {
+	type SignedOutDetail,
+	formatLoginExpiry,
+	formatSignedOutDetail,
+} from "@/lib/usage/signedOutDetail";
+import {
 	type NamedLimitMeter,
 	separateLimitReading,
 } from "@/lib/usage/usageMeter";
+import type { Provider } from "@/types";
 
 /** The usage resets the account's check last read (`available`). */
 export function codexResetCreditsLabel(
@@ -270,4 +276,32 @@ export function uncheckedUsageNote(
 		label: time ? t("usage.account.notCheckedSince", { time }) : t("usage.account.notCheckedYet"),
 		hint: t("usage.account.notCheckedHint"),
 	};
+}
+
+/** One signed-out account's status line in the current desktop locale, e.g.
+ * "Signed out since 10:41 PM. Claude refused the sign-in." */
+export function accountSignedOutText(
+	detail: SignedOutDetail | null | undefined,
+	provider: Provider,
+	nowMs?: number,
+): string {
+	return formatSignedOutDetail(detail, {
+		provider,
+		locale: currentLang(),
+		nowMs,
+		translate: t,
+	});
+}
+
+/** One expiring account's status line in the current desktop locale once within
+ * a week, e.g. "Sign-in ends January 3", else null. */
+export function accountSignInExpiryText(
+	expiresAtMs: number | null | undefined,
+	nowMs?: number,
+): string | null {
+	return formatLoginExpiry(expiresAtMs, {
+		locale: currentLang(),
+		nowMs,
+		translate: t,
+	});
 }

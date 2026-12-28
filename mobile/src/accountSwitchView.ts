@@ -17,14 +17,24 @@
 
 import iconCheck from "./assets/icon-check.svg";
 import iconHistory from "./assets/icon-history.svg";
-import { type AccountNotice, accountName, limitReached, separateLimitText, stayedAccount, usageText } from "./accountSwitch";
+import {
+  type AccountNotice,
+  accountName,
+  limitReached,
+  loginExpiryText,
+  separateLimitText,
+  signedOutSwitchText,
+  signedOutText,
+  stayedAccount,
+  usageText,
+} from "./accountSwitch";
 import { renderConfirmDialog } from "./confirmDialog";
 import { element, glyph, loader, sheetShell } from "./dom";
 import { t } from "./i18n";
 import type { SessionAccountChoice } from "./sessionAccountWire";
 import "./accountSwitchView.css";
 
-export type AccountSheetStage =
+type AccountSheetStage =
   | { readonly kind: "loading" }
   | { readonly kind: "failed"; readonly message: string }
   | {
@@ -37,10 +47,29 @@ export type AccountSheetStage =
       readonly confirm?: SessionAccountChoice;
     };
 
+/** The account sheet a row menu opened (#287). */
+export interface AccountSheet {
+  readonly sessionId: string;
+  /** The paired computer whose catalog offered the switch. */
+  readonly hubId: string;
+  /** The row's title when the sheet opened: a switch may replace the session, and the sheet must still say what it was about. */
+  readonly title: string;
+  readonly provider?: string | null;
+  readonly stage: AccountSheetStage;
+  /**
+   * The last switch sent. A retry after an answer that did not say what
+   * happened sends the same name, so the computer reaches the switch already
+   * running rather than restarting the session a second time.
+   */
+  readonly press?: { readonly key: string; readonly actionId: string; readonly keep: boolean };
+}
+
 export interface AccountSheetModel {
   /** The session's title, as the row shows it. */
   readonly session: string;
   readonly computer: string;
+  /** The session's provider ID or display name, for signed-out copy. */
+  readonly provider?: string | null;
   readonly stage: AccountSheetStage;
 }
 
@@ -83,7 +112,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
     } else if (stage.notice) {
       panel.append(notice(stage.notice));
     }
-    panel.append(accountList(stage.accounts, stage.switching !== undefined, actions));
+    panel.append(accountList(stage.accounts, model.provider, stage.switching !== undefined, actions));
   }
 
   const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
@@ -121,6 +150,7 @@ function notice(value: AccountNotice): HTMLElement {
  */
 function accountList(
   accounts: readonly SessionAccountChoice[],
+  provider: string | null | undefined,
   locked: boolean,
   actions: Pick<AccountSheetActions, "choose" | "cancelSwitch">,
 ): HTMLElement {
@@ -129,13 +159,20 @@ function accountList(
   const others = accounts.filter((choice) => !choice.current);
   if (current.length > 0) {
     list.append(element("h3", "account-sheet__heading", t("account.current")));
-    for (const choice of current) list.append(accountRow(choice));
+    for (const choice of current) list.append(accountRow(choice, provider));
   }
   if (others.length > 0) {
     list.append(element("h3", "account-sheet__heading", t("account.switchTo")));
     for (const choice of others) {
       const cancels = stayedAccount(accounts, choice) !== undefined;
-      const row = accountRow(choice, () => (cancels ? actions.cancelSwitch : actions.choose)(choice), cancels);
+      const blockedSwitch = Boolean(choice.signed_out) && !cancels;
+      const row = accountRow(
+        choice,
+        provider,
+        blockedSwitch ? undefined : () => (cancels ? actions.cancelSwitch : actions.choose)(choice),
+        cancels,
+        blockedSwitch,
+      );
       if (row instanceof HTMLButtonElement) row.disabled = locked;
       list.append(row);
     }
@@ -143,8 +180,14 @@ function accountList(
   return list;
 }
 
-function accountRow(choice: SessionAccountChoice, press?: () => void, cancels = false): HTMLElement {
-  const row = element(press ? "button" : "div", "account-sheet__row");
+function accountRow(
+  choice: SessionAccountChoice,
+  provider?: string | null,
+  press?: () => void,
+  cancels = false,
+  dimmed = false,
+): HTMLElement {
+  const row = element(press ? "button" : "div", dimmed ? "account-sheet__row account-sheet__row--disabled" : "account-sheet__row");
   row.dataset.account = choice.account_id ?? "default";
   if (row instanceof HTMLButtonElement && press) {
     row.type = "button";
@@ -153,19 +196,33 @@ function accountRow(choice: SessionAccountChoice, press?: () => void, cancels = 
 
   const copy = element("span", "account-sheet__copy");
   copy.append(element("span", "account-sheet__name", accountName(choice)));
-  const separate = choice.separate_limits ?? [];
-  const general = usageText(choice.usage);
-  const usage = general ?? t("account.usage.unknown");
-  // An account with no limit over every model (Antigravity's) is described
-  // by its separate limit alone, not by an "unknown" general line.
-  if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage)));
-  else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage)));
-  for (const limit of separate) {
-    copy.append(detailLine(separateLimitText(limit), limitReached(limit)));
+  if (choice.signed_out) {
+    if (choice.pending) {
+      copy.append(detailLine(t("account.pendingWhenIdle"), "muted"));
+    }
+    const text = choice.current
+      ? signedOutText(choice.signed_out, provider)
+      : signedOutSwitchText(choice.signed_out, provider);
+    copy.append(detailLine(text, choice.current ? "blocked" : "muted"));
+  } else {
+    const separate = choice.separate_limits ?? [];
+    const general = usageText(choice.usage);
+    const usage = general ?? t("account.usage.unknown");
+    // An account with no limit over every model (Antigravity's) is described
+    // by its separate limit alone, not by an "unknown" general line.
+    if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage) ? "limited" : "muted"));
+    else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage) ? "limited" : "muted"));
+    for (const limit of separate) {
+      copy.append(detailLine(separateLimitText(limit), limitReached(limit) ? "limited" : "muted"));
+    }
+    const expiry = loginExpiryText(choice.login_expires_at_ms);
+    if (expiry) {
+      copy.append(detailLine(expiry, choice.current ? "blocked" : "muted"));
+    }
   }
   // A new session there may open on the provider's one-time notice, which
   // waits for a person. Only the computer's "no" says so.
-  if (choice.agent_ran === false) copy.append(detailLine(t("account.noAgentRanYet"), false));
+  if (choice.agent_ran === false) copy.append(detailLine(t("account.noAgentRanYet"), "muted"));
   row.append(copy);
   if (choice.current) row.append(glyph(iconCheck, 14, "account-sheet__mark"));
   // The row says what its press does, where the others say nothing: they switch.
@@ -178,10 +235,11 @@ function accountRow(choice: SessionAccountChoice, press?: () => void, cancels = 
  * One muted line under the account's name: the general limit, then each
  * separate limit (a model's own weekly window), then whether no agent has run
  * on it yet. A full model limit marks its line only, since the account still
- * runs other models.
+ * runs other models; a signed-out account in use takes the blocked tone.
  */
-function detailLine(text: string, reached: boolean): HTMLElement {
+function detailLine(text: string, tone: "muted" | "limited" | "blocked"): HTMLElement {
   const line = element("span", "account-sheet__detail", text);
-  if (reached) line.classList.add("account-sheet__detail--limited");
+  if (tone === "limited") line.classList.add("account-sheet__detail--limited");
+  else if (tone === "blocked") line.classList.add("account-sheet__detail--blocked");
   return line;
 }

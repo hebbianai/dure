@@ -30,6 +30,7 @@ pub mod hub;
 mod image_size;
 mod images;
 pub mod inbox_wake;
+pub mod person_home;
 mod pi;
 pub mod prompt_attachments;
 mod tools;
@@ -1801,11 +1802,8 @@ pub struct LimitMessage {
 /// usage limit among them, stopped a turn, as Claude does, which
 /// [`read_limit_message_roots`] and [`read_api_error_roots`] read.
 pub fn writes_api_errors(provider: &str) -> bool {
-    API_ERROR_WRITERS.contains(&provider)
+    provider == "claude"
 }
-
-/// The providers [`writes_api_errors`] says it of.
-pub const API_ERROR_WRITERS: &[&str] = &["claude"];
 
 /// Claude's message that an API error ended the conversation's turn: its own
 /// class for the error and the HTTP status of the request that failed, each
@@ -2137,11 +2135,7 @@ pub fn preflight_project_move_history(
         _ => return Err("agent_project_move_provider_history_unsupported"),
     };
     let home = profile_directory
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(directory))
-        })
+        .or_else(|| person_home::folder().map(|home| home.join(directory)))
         .ok_or("agent_project_move_history_unavailable")?;
     if provider_id == "claude" {
         return preflight_claude_project_move_history(&home.join("projects"), conversation);

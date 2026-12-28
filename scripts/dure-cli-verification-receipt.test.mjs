@@ -207,7 +207,7 @@ describe("installed CLI verification receipts", () => {
     const home = path.resolve("/home/fixture");
     const expected = {
       darwin: path.join(home, "Library", "Caches", "Dure", "cli-verification"),
-      win32: path.join(home, "AppData", "Local", "Dure", "cli-verification"),
+      win32: path.join(home, "AppData", "Local", "hebbian-ide-cli", "cli-verification"),
     }[process.platform] ?? path.join(home, ".cache", "dure", "cli-verification");
     expect(verificationCacheDirectory({
       HOME: home,

@@ -43,6 +43,7 @@ pub mod identity_store;
 pub mod install_source;
 mod key_slot;
 pub mod layout_store;
+mod limit_alert;
 mod networks;
 mod offline_pairing;
 pub mod pairing;
@@ -377,10 +378,24 @@ fn list_servers(app: AppHandle) -> Result<ServerListing, CommandError> {
 }
 
 #[tauri::command]
-fn save_server(app: AppHandle, entry: ServerEntry) -> Result<ServerListing, CommandError> {
+fn save_server(
+    app: AppHandle,
+    entry: ServerEntry,
+    label_edit: Option<server_store::LabelEdit>,
+) -> Result<ServerListing, CommandError> {
     let generation = device_reset::current_generation();
     let _guard = device_reset::mutation_guard(generation)?;
-    server_store::upsert(&store_path(&app)?, entry)?;
+    let edit = label_edit.unwrap_or(server_store::LabelEdit::Keep);
+    let fallback_boxes = if matches!(edit, server_store::LabelEdit::Clear) && entry.paired {
+        hub_store_path(&app)
+            .ok()
+            .and_then(|path| hub_store::load(&path).ok())
+            .map(|document| hub_store::named_box_labels(&document))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    server_store::save_edit(&store_path(&app)?, entry, edit, &fallback_boxes)?;
     listing(&app)
 }
 
@@ -547,6 +562,7 @@ async fn add_ssh_host(app: AppHandle, draft: SshHostDraft) -> Result<SshHostAdde
         // reads as "the laptop did not say", and no laptop was here.
         attach_key_confinement: server_store::KeyConfinement(String::new()),
         granted_by: Vec::new(),
+        label_given: false,
     };
     let guard = device_reset::mutation_guard(generation)?;
     let keys = key_root(&app)?;
@@ -1206,6 +1222,12 @@ async fn hub_probe(
             Err(error) => probe.direct_pairing_error = Some(error),
         }
     }
+    if let Ok(path) = hub_store_path(&app) {
+        if let Ok(document) = hub_store::load(&path) {
+            let named_boxes = hub_store::named_box_labels(&document);
+            rename_servers_from_boxes(&app, &mut probe, &named_boxes, generation);
+        }
+    }
     Ok(probe)
 }
 
@@ -1295,10 +1317,48 @@ pub(crate) fn remember_catalog(
     probe: &mut HubProbe,
     generation: device_reset::ConfigGeneration,
 ) {
+    let mut named_boxes = Vec::new();
     if let Ok(path) = hub_store_path(app) {
         let guard = || device_reset::mutation_guard(generation);
-        hub_store::change(&path, guard, |document| probe.teach(document));
+        hub_store::change(&path, guard, |document| {
+            let changed = probe.teach(document);
+            named_boxes = hub_store::named_box_labels(document);
+            changed
+        });
     }
+    rename_servers_from_boxes(app, probe, &named_boxes, generation);
+}
+
+static HOST_LABELS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn host_labels_revision() -> u64 {
+    HOST_LABELS_REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn bump_host_labels_revision() -> u64 {
+    HOST_LABELS_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+fn rename_servers_from_boxes(
+    app: &AppHandle,
+    probe: &mut HubProbe,
+    named_boxes: &[dure_hub_protocol::catalog::HubBox],
+    generation: device_reset::ConfigGeneration,
+) {
+    if !named_boxes.is_empty() {
+        if let Ok(path) = store_path(app) {
+            if let Ok(_guard) = device_reset::mutation_guard(generation) {
+                if server_store::rename_from_boxes(&path, named_boxes).unwrap_or(false) {
+                    bump_host_labels_revision();
+                }
+            }
+        }
+    }
+    probe.host_labels_revision = host_labels_revision();
 }
 
 /// 세션 하나의 변경 목록. 화면이 그대로 그린다.
@@ -2812,15 +2872,29 @@ fn connect_to(entry: &hub_store::HubEntry) -> Result<HubProbe, CommandError> {
         _ => None,
     };
     hub_client::fetch_catalog(relay, &entry.fingerprint, &entry.token)
-        .map(|(ack, catalog)| HubProbe {
-            account: entry.account.clone(),
-            ..describe(
-                &entry.id,
-                &entry.box_label,
-                entry.relay_endpoint.is_some(),
-                ack,
-                &catalog,
-            )
+        .map(|(ack, catalog)| {
+            let mut probe = HubProbe {
+                account: entry.account.clone(),
+                ..describe(
+                    &entry.id,
+                    &entry.box_label,
+                    entry.relay_endpoint.is_some(),
+                    ack,
+                    &catalog,
+                )
+            };
+            // On a directly-paired full Host, its own sessions ("this-laptop")
+            // take the Host's stored display name (#2690) instead of its own
+            // hostname so Session Info and screen headers never show stale
+            // pairing labels or "<old> via <new>".
+            if entry.account.is_some() && !entry.box_label.trim().is_empty() {
+                for session in &mut probe.sessions {
+                    if session.box_id == hub_personal::OWN_BOX {
+                        session.box_label = entry.box_label.clone();
+                    }
+                }
+            }
+            probe
         })
         .map_err(|error| CommandError {
             code: error.code().to_string(),
@@ -2977,6 +3051,7 @@ fn describe(
             .is_some_and(|served| served.readable() && served.messages_replace_v1),
         boxes: catalog.boxes.clone(),
         held_hosts: catalog.held_hosts,
+        host_labels_revision: host_labels_revision(),
     }
 }
 
@@ -3149,6 +3224,12 @@ pub struct HubProbe {
     /// no use for it.
     #[serde(skip)]
     pub held_hosts: bool,
+    /// Monotonic revision bumped whenever a desktop catalog renames a stored
+    /// directly-paired full Host or SSH server (#2690), so the screen reconciles
+    /// level-triggered even when another path (`push`, reconnect, pairing) saved
+    /// the rename first.
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub host_labels_revision: u64,
 }
 
 /// 세션 하나가 사이드바에서 앉아 있는 자리.
@@ -3179,6 +3260,21 @@ impl HubProbe {
     /// takes from there what the computer last said of a box it could not read
     /// now. `true` when it said something new.
     pub(crate) fn teach(&mut self, document: &mut hub_store::HubDocument) -> bool {
+        // Older desktops omit HubBox.box_label; backfill from any session row
+        // on the same box through the protocol sanitizer (#2690).
+        for boxed in &mut self.boxes {
+            if boxed.box_label.is_none() {
+                if let Some(label) = self.sessions.iter().find_map(|row| {
+                    (row.box_id == boxed.box_id)
+                        .then(|| {
+                            dure_hub_protocol::catalog::clean_box_label(Some(row.box_label.clone()))
+                        })
+                        .flatten()
+                }) {
+                    boxed.box_label = Some(label);
+                }
+            }
+        }
         let used_boxes: Vec<&str> = self
             .sessions
             .iter()
@@ -3192,11 +3288,25 @@ impl HubProbe {
             boxes: &self.boxes,
             used_boxes: &used_boxes,
         };
-        let changed = hub_store::learn(document, &self.id, learned);
+        let learned_changed = hub_store::learn(document, &self.id, learned);
+        let hosts_renamed = hub_store::apply_box_labels(document);
+        self.host_labels_revision = if hosts_renamed {
+            bump_host_labels_revision()
+        } else {
+            host_labels_revision()
+        };
         if let Some(row) = document.hubs.iter().find(|row| row.id == self.id) {
             self.boxes.clone_from(&row.boxes);
+            if row.account.is_some() && self.box_label != row.box_label {
+                self.box_label.clone_from(&row.box_label);
+                for session in &mut self.sessions {
+                    if session.box_id == hub_personal::OWN_BOX {
+                        session.box_label.clone_from(&row.box_label);
+                    }
+                }
+            }
         }
-        changed
+        learned_changed || hosts_renamed
     }
 }
 
@@ -4227,6 +4337,8 @@ mod tests {
                     separate_limits: Vec::new(),
                     agent_ran: None,
                     unnamed: false,
+                    signed_out: None,
+                    login_expires_at_ms: None,
                 },
                 SessionAccountChoice {
                     account_id: Some("account-work".into()),
@@ -4246,6 +4358,8 @@ mod tests {
                     }],
                     agent_ran: Some(false),
                     unnamed: false,
+                    signed_out: None,
+                    login_expires_at_ms: None,
                 },
             ],
         )
@@ -4318,5 +4432,88 @@ mod tests {
             pairing_flow_for("hmux-pair:1?a=192.168.0.12&p=47821".into()),
             "online"
         );
+    }
+
+    #[test]
+    fn hub_probe_teach_sanitizes_older_desktop_backfill_and_rewrites_own_box_label() {
+        let account = dure_hub_protocol::offer::HostMachine {
+            user: "dev".into(),
+            host_key_fingerprints: vec!["SHA256:host-key".into()],
+        };
+        let mut document = hub_store::HubDocument::default();
+        hub_store::upsert(
+            &mut document,
+            hub_store::HubEntry {
+                id: "SHA256:laptop".into(),
+                box_label: "MacBook".into(),
+                endpoint: "10.0.0.1:4000".into(),
+                fingerprint: "SHA256:laptop".into(),
+                token: "tok-laptop".into(),
+                relay_endpoint: None,
+                server_id: None,
+                push_registration: None,
+                device_id: None,
+                account: None,
+                held_hosts: false,
+                boxes: Vec::new(),
+                told_hosts: Vec::new(),
+                offline_since_unix_ms: None,
+            },
+        )
+        .expect("laptop");
+        hub_store::upsert(
+            &mut document,
+            hub_store::HubEntry {
+                id: "SHA256:host".into(),
+                box_label: "Old Host".into(),
+                endpoint: "10.0.0.2:4000".into(),
+                fingerprint: "SHA256:host".into(),
+                token: "tok-host".into(),
+                relay_endpoint: None,
+                server_id: None,
+                push_registration: None,
+                device_id: None,
+                account: Some(account.clone()),
+                held_hosts: false,
+                boxes: Vec::new(),
+                told_hosts: Vec::new(),
+                offline_since_unix_ms: None,
+            },
+        )
+        .expect("host");
+
+        let before_revision = host_labels_revision();
+        let mut laptop_catalog = catalog_with_a_chat_agent();
+        laptop_catalog.chat_sessions[0].box_id = "box-1".into();
+        laptop_catalog.chat_sessions[0].box_label = "  Prod\u{202E}\u{0007} Box  ".into();
+        laptop_catalog.boxes = vec![dure_hub_protocol::catalog::HubBox {
+            box_id: "box-1".into(),
+            box_label: None,
+            account,
+        }];
+        let mut laptop_probe = probe_of(&laptop_catalog);
+        laptop_probe.id = "SHA256:laptop".into();
+
+        assert!(laptop_probe.teach(&mut document));
+        assert!(laptop_probe.host_labels_revision > before_revision);
+        assert_eq!(
+            document
+                .hubs
+                .iter()
+                .find(|row| row.id == "SHA256:host")
+                .map(|row| row.box_label.as_str()),
+            Some("Prod Box")
+        );
+
+        let mut host_catalog = catalog_with_a_chat_agent();
+        host_catalog.chat_sessions[0].box_id = hub_personal::OWN_BOX.into();
+        host_catalog.chat_sessions[0].box_label = "Old Host".into();
+        let mut host_probe = probe_of(&host_catalog);
+        host_probe.id = "SHA256:host".into();
+        host_probe.box_label = "Old Host".into();
+
+        host_probe.teach(&mut document);
+        assert_eq!(host_probe.box_label, "Prod Box");
+        assert_eq!(host_probe.sessions[0].box_label, "Prod Box");
     }
 }

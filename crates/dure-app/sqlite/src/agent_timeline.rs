@@ -750,12 +750,21 @@ async fn replace_runtime_on(
     let next_revision = replay_revision;
     // A replacement that resumes another conversation opens a new, empty
     // timeline epoch whose history the target seeds.
-    let target_timeline_epoch = current.replacement_timeline_epoch(
-        replacement.provider_conversation_ref.as_deref(),
-        &replacement.target,
-    )?;
+    let handover = replacement.provider_conversation_ref.is_none()
+        && replacement.target_provider_id.is_none()
+        && current.provider_conversation_ref.is_some()
+        && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
+            .await?;
+    let target_timeline_epoch = if handover {
+        current.new_timeline_epoch(&replacement.target, "")?
+    } else {
+        current.replacement_timeline_epoch(
+            replacement.provider_conversation_ref.as_deref(),
+            &replacement.target,
+        )?
+    };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline {
+    if opens_timeline && !handover {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -871,7 +880,7 @@ async fn replace_runtime_on(
     .bind(replacement.replaced_at_ms)
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
-    .bind(opens_timeline)
+    .bind(opens_timeline && !handover)
     .bind(
         replacement
             .target_provider_id
@@ -887,7 +896,11 @@ async fn replace_runtime_on(
         &replacement.target,
     )
     .await?;
-    required_binding(connection, &replacement.interaction_session_id).await
+    let target = required_binding(connection, &replacement.interaction_session_id).await?;
+    if handover {
+        crate::agent_goals::continue_handover_on(connection, &current, &target).await?;
+    }
+    Ok(target)
 }
 
 pub(crate) async fn provider_cursor(
@@ -1377,6 +1390,19 @@ async fn apply_provider_event_on(
                 // The binding a view reads changes with it.
                 timeline_changed |= settle_history_on(connection, &binding, *settled_at_ms).await?;
             }
+            AgentTimelineMutationV1::AcceptInput {
+                client_message_id,
+                accepted_at_ms,
+            } => {
+                timeline_changed |= accept_input_on(
+                    connection,
+                    &binding,
+                    event.event.sequence,
+                    client_message_id,
+                    *accepted_at_ms,
+                )
+                .await?;
+            }
         }
     }
 
@@ -1426,6 +1452,109 @@ async fn apply_provider_event_on(
     .await
     .map_err(|error| map_sqlx("write_agent_provider_event_receipt", error))?;
     Ok(receipt)
+}
+
+/// Whether the conversation holds an unconfirmed error row for `?4` written
+/// after its own message row at `?3` (#4301). Bounded by the primary key
+/// `(interaction_session_id, timeline_epoch, sequence)` so it never walks
+/// earlier history of the conversation.
+pub(crate) const HAD_UNCONFIRMED_ROW_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM agent_timeline_rows \
+    WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+      AND sequence > ?3 AND client_message_id = ?4 \
+      AND body_type = 'error' AND json_extract(body_json, '$.code') = ?5)";
+
+/// Settles a non-accepted turn effect on the current runtime when the
+/// provider's own event stream proves it accepted `client_message_id` (#4301):
+/// marks the effect accepted with the host's receipt, drops any leftover
+/// client-sent mark, takes back any still-waiting `<id>-queued` fallback copy,
+/// and appends a `dure.delivery` / `confirmed` evidence row when an
+/// unconfirmed error row or fallback copy existed so live `after` readers drop
+/// the unconfirmed line immediately.
+async fn accept_input_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    provider_sequence: i64,
+    client_message_id: &AgentClientMessageIdV1,
+    accepted_at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let Some(effect) = turn_effect_on(connection, session, client_message_id).await? else {
+        return Ok(false);
+    };
+    if effect.intent.runtime != binding.runtime || effect.state == AgentTurnEffectStateV1::Accepted
+    {
+        return Ok(false);
+    }
+    let receipt = serde_json::json!({
+        "acceptedEventSequence": provider_sequence,
+        "clientMessageId": client_message_id.as_str(),
+    });
+    sqlx::query(
+        r#"
+        UPDATE agent_turn_effects
+        SET state = 'accepted',
+            provider_receipt_json = ?3,
+            updated_at_ms = MAX(updated_at_ms, ?4)
+        WHERE interaction_session_id = ?1 AND client_message_id = ?2
+        "#,
+    )
+    .bind(session.as_str())
+    .bind(client_message_id.as_str())
+    .bind(encode("agent_turn_provider_receipt", &receipt)?)
+    .bind(accepted_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("accept_agent_turn_effect", error))?;
+    crate::agent_sent_inputs::drop_on(connection, &effect.intent).await?;
+    // A `prepared` effect has neither an unconfirmed line nor a `<id>-queued`
+    // fallback copy, so skip both lookups on the live push-before-reply path.
+    if effect.state == AgentTurnEffectStateV1::Prepared {
+        return Ok(true);
+    }
+    let took_back = crate::agent_queued_steer::take_back_fallback_on(
+        connection,
+        session,
+        client_message_id,
+        accepted_at_ms,
+    )
+    .await?;
+    let had_unconfirmed_row: bool = sqlx::query_scalar(HAD_UNCONFIRMED_ROW_SQL)
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(effect.timeline_cursor.sequence)
+        .bind(client_message_id.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_unconfirmed_error_row", error))?;
+    if had_unconfirmed_row || took_back {
+        append_item_on(
+            connection,
+            binding,
+            &AgentTimelineItemDraftV1 {
+                item_id: stable_item_id("delivery-confirmed", &(session, client_message_id))?,
+                turn_id: Some(effect.intent.turn_id.clone()),
+                client_message_id: Some(client_message_id.clone()),
+                provider_message_id: None,
+                body: AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "dure.delivery".into(),
+                    kind: "confirmed".into(),
+                    value: serde_json::json!({
+                        "acceptedEventSequence": provider_sequence,
+                        "tookBackFallback": took_back,
+                    }),
+                },
+                created_at_ms: accepted_at_ms,
+            },
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
+fn is_provider_event_acceptance(receipt: Option<&serde_json::Value>) -> bool {
+    receipt.is_some_and(|value| value.get("acceptedEventSequence").is_some())
 }
 
 async fn establish_provider_conversation_on(
@@ -3220,13 +3349,15 @@ pub(crate) async fn prepare_continuation_on(
     connection: &mut SqliteConnection,
     request: &AgentContinueTurnRequestV1,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
-    prepare_continuation_with_goal_on(connection, request, None).await
+    prepare_continuation_with_body_on(connection, request, None).await
 }
 
-pub(crate) async fn prepare_continuation_with_goal_on(
+/// `body` is what the conversation shows for the input, when not the input
+/// itself as the person's message.
+pub(crate) async fn prepare_continuation_with_body_on(
     connection: &mut SqliteConnection,
     request: &AgentContinueTurnRequestV1,
-    goal: Option<&dure_app::AgentGoalRecordV1>,
+    body: Option<AgentTimelineItemBodyV1>,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
     let intent = &request.intent;
     // A replay observes its original effect even if that effect advanced the
@@ -3250,14 +3381,11 @@ pub(crate) async fn prepare_continuation_with_goal_on(
     {
         return Ok(None);
     }
-    match goal {
-        Some(goal) => {
-            record_goal_turn_intent_on(connection, intent, &goal.objective, goal.revision)
-                .await
-                .map(Some)
-        }
-        None => record_turn_intent_on(connection, intent).await.map(Some),
+    match body {
+        Some(body) => record_turn_intent_with_body_on(connection, intent, body).await,
+        None => record_turn_intent_on(connection, intent).await,
     }
+    .map(Some)
 }
 
 pub(crate) async fn automatic_turn_ready_on(
@@ -3265,6 +3393,8 @@ pub(crate) async fn automatic_turn_ready_on(
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     Ok(binding.history_complete
+        && !crate::agent_queue::context::held(connection, &binding.interaction_session_id, true)
+            .await?
         && !crate::agent_queue::has_pending_on(connection, &binding.interaction_session_id).await?
         && active_turn_for_session(connection, binding)
             .await?
@@ -3685,6 +3815,18 @@ async fn complete_turn_effect_on(
     if receipt.state != AgentTurnEffectStateV1::Prepared {
         if receipt.state == completion.state
             && receipt.provider_receipt == completion.provider_receipt
+        {
+            receipt.newly_prepared = false;
+            return Ok(receipt);
+        }
+        // The provider's own event stream can confirm an input before the
+        // live command reply arrives, or after a broken transport drops that
+        // reply. Never overwrite or conflict with an event-confirmed
+        // acceptance on the same runtime.
+        if receipt.state == AgentTurnEffectStateV1::Accepted
+            && is_provider_event_acceptance(receipt.provider_receipt.as_ref())
+            && (completion.state == AgentTurnEffectStateV1::Accepted
+                || dure_app::agent_input_is_unanswered(completion.provider_receipt.as_ref()))
         {
             receipt.newly_prepared = false;
             return Ok(receipt);
@@ -4317,8 +4459,13 @@ async fn read_on(
     )
     .await?;
     let active_turn = active_turn_for_session(connection, &binding).await?;
-    let latest_failure = latest_failure_on(connection, &binding).await?;
+    let mut latest_failure = latest_failure_on(connection, &binding).await?;
     let recovery = crate::agent_recovery::latest_on(connection, &binding).await?;
+    if let Some(failure) = &mut latest_failure {
+        failure.held_until_ms =
+            crate::agent_recovery::held_until_on(connection, &binding, failure, recovery.as_ref())
+                .await?;
+    }
     let goal = crate::agent_goals::read_on(connection, &binding.agent_id).await?;
     let queued_inputs =
         crate::agent_queue::pending_on(connection, &binding.interaction_session_id, 0).await?;
@@ -4431,6 +4578,7 @@ pub(crate) async fn latest_failure_on(
         created_at_ms: failure.item.created_at_ms,
         reason,
         user_input,
+        held_until_ms: None,
     }))
 }
 

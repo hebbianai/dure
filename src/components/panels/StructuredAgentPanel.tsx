@@ -62,6 +62,10 @@ import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRu
 import { useBackendStarting } from "@/lib/platform/previousBackend";
 import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import {
+	formatRecoveryHeldDetail,
+	type RecoveryGroupAccountNeed,
+} from "@/lib/agents/accountRecoveryContract";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { localAgentProjectMovePort } from "@/lib/agents/agentProjectMovePort";
@@ -440,23 +444,53 @@ export function StructuredAgentPanel({
 		recoveryReadRevision(pageRecovery),
 	);
 	const accountName = useAgentAccountName(agent);
+	const heldDetailText = formatRecoveryHeldDetail(recoveryRead?.heldDetail, {
+		refusedReason: (target, source) =>
+			t("agents.recovery.notInGroupWith", { target, source }),
+		groupAccountsPrefix: (list) =>
+			t("agents.recovery.groupAccounts", { accounts: list }),
+		needs: {
+			not_listed: t("agents.recovery.groupNeedNotListed"),
+			signed_out: t("agents.recovery.groupNeedSignedOut"),
+			full: t("agents.recovery.groupNeedFull"),
+			same_login: t("agents.recovery.groupNeedSameLogin"),
+			available: t("agents.recovery.groupNeedAvailable"),
+		} satisfies Record<RecoveryGroupAccountNeed, string>,
+	});
+	const boundedHeldDetail = boundedPaneText(heldDetailText) ?? undefined;
 	const held = recoveryRead?.held
 		? {
 				reason: recoveryRead.held,
 				account: accountName ?? t("common.default"),
+				...(boundedHeldDetail ? { detail: boundedHeldDetail } : {}),
 			}
 		: undefined;
 	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
 	const failedTurn = withChosenLogin(turnFailure, agent.provider, accountChoices.choiceOf);
 	const limit = useFailureLimit({
+		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel,
 		pool: accountPool,
 		failure: failedTurn,
 	});
+	// Automatic account suggestions stay inside the recovery group boundary:
+	// an account named in a group shares agents only with its group mates,
+	// and never across providers (#4643).
+	const handoffPool = accountPool.filter(
+		(account) =>
+			account.id === currentAccount?.id ||
+			accountChoices.recoveryGroupAllows(currentAccount?.id, account.id),
+	);
+	const moveTargetPool =
+		moveTarget && !accountChoices.inRecoveryGroup(currentAccount?.id)
+			? moveChoices.choices.filter(
+					(account) => !moveChoices.inRecoveryGroup(account.id),
+				)
+			: [];
 	const goOnWithModel = useGoOnWithModel({
-		provider: agent.provider,
+		agent,
 		limit,
 		launch: launchSelection,
 		catalogSource,
@@ -475,20 +509,22 @@ export function StructuredAgentPanel({
 		provider: agent.provider,
 		recovery: pageRecovery,
 		held,
+		heldDetailText,
 		accountMovesLocked,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel ?? limit?.model,
-		pool: accountPool,
+		pool: handoffPool,
 		failure: failedTurn,
 		performAccountSwitch,
-		...(moveTarget && {
-			moveTo: {
-				provider: moveTarget,
-				pool: moveChoices.choices,
-				perform: (credentialId: string) =>
-					performAccountSwitch(credentialId, moveTarget),
-			},
-		}),
+		...(moveTarget &&
+			moveTargetPool.length > 0 && {
+				moveTo: {
+					provider: moveTarget,
+					pool: moveTargetPool,
+					perform: (credentialId: string) =>
+						performAccountSwitch(credentialId, moveTarget),
+				},
+			}),
 	});
 	const handoffDecision =
 		handoffView.kind === "decided" ||
@@ -616,6 +652,9 @@ export function StructuredAgentPanel({
 							goOnWithModel: {
 								name: goOnWithModel.name,
 								moving: goOnWithModel.moving,
+								...(goOnWithModel.waits !== undefined && {
+									waits: goOnWithModel.waits,
+								}),
 								...(goOnWithModel.failed !== undefined && {
 									failed: goOnWithModel.failed,
 								}),

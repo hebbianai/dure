@@ -282,6 +282,15 @@ dure wait --children any --json                 # first child settled
 dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
+The launch receipt stays as it was at send time. For a held first prompt,
+`dure runs list` and `dure wait --children` add `firstPrompt` to the child.
+A child that needs a person, even for sign-in at startup, asks for attention.
+A lost prompt counts as `launch_failed` while the agent is waiting for work.
+The parent hears about the loss once. After a second send the wait follows
+the work until a turn finishes, a question opens or the agent ends.
+The answer still names the lost prompt. If someone typed first, the turn
+may belong to what they typed.
+
 Do independent work first unless it would slow the work in progress.
 Set a time to expect news. If it passes, check the cause once and clear it
 or name the decision needed and who can make it.
@@ -337,11 +346,12 @@ also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
 into a new Session is not covered yet.
 
-Stopping a child at rest after a turn the parent already heard sends no
-second notice. The stop still appears in `dure runs show` and counts as a
-new outcome for `dure wait --children next`. A stop during work, with an
-open question or approval, or without a confirmed report of that turn
-still reaches the parent under the Run's notification policy.
+Stopping a child at rest after a turn the parent already heard, or when the
+parent itself ordered the stop, sends no second notice. The stop still appears
+in `dure runs show` and counts as a new outcome for `dure wait --children next`.
+A stop during work, with an open question or approval, or by someone else
+before the parent heard that turn still reaches the parent under the Run's
+notification policy.
 
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
@@ -635,6 +645,25 @@ work can go to another agent:
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
+If the conversation itself takes too long to compact, use one of these
+commands with a local Claude agent's ID or name, in Chat or a terminal.
+
+- `dure runs handover AGENT --json` asks it for a handover and starts a fresh
+  conversation from its answer. The same agent continues in the same folder
+  with the same account and model. The old conversation stays in History.
+- `dure runs compact AGENT --json` keeps the goal, decisions, open tasks and
+  changed files. The agent loses the other details.
+
+The command is consent. Both wait for the current turn to end. If you ask
+for yourself, finish your turn so the request can start.
+Input sent straight to the terminal by a person, `dure send` or a phone goes
+to the old conversation, and if it mixes with the handover turn, Dure stops
+the handover and leaves that conversation unchanged.
+
+If the command reports `uncertain`, the new conversation started but the
+handover may not have arrived. Check the conversation before choosing
+**Send it again** in Dure. The × discards the saved copy.
+
 ### How to hand work over
 
 Hand over one part at a time, and see whether it helped before you hand over
@@ -694,8 +723,10 @@ The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account an agent runs on (`provider_default` for the provider's default
 login), or `unknown`.
-Automatic account recovery moves an agent only within its account's organization,
-between personal plans, or within a recovery group (`dure recovery --help`). Add
+Automatic account recovery treats a recovery group as a closed boundary first:
+an account named in any group shares agents only with accounts it stands in a
+group with (`dure recovery --help`). Accounts in no group move only within
+their own organization or between personal plans. Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
 stays there. `dure runs recovery NAME on|off` changes either later. While
@@ -798,8 +829,10 @@ ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch bac
 so nothing switches later; only a command killed outright leaves it waiting until
 its timeout. Background work that still holds it after ten minutes comes with the
 command that goes on without it (`--without-background-work` and its IDs). The session
-loses that work, though a script it started may run on by itself, so run it only when
-the person, or the agent whose work it is, agrees.
+loses that work, so run it only when the person, or the agent whose work it is, agrees.
+The notice names the processes the session started, and the command lists them
+(`--stop-processes` with their IDs and start times): Dure stops those once the old
+session has ended, and nothing else. Any other script may run on by itself.
 It waits only for work the session reports; run inside the Agent's own session,
 `--when-idle` schedules the switch for when the current turn ends and returns at
 once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account
@@ -878,8 +911,9 @@ After a reboot, `dure resume --all --json` restores every agent whose Host is
 proven gone and lists the rest with reasons; add `--dry-run` to preview. It never
 replaces a running or unresponsive Host. A restored Claude terminal agent whose
 own records name a cron job or a pending wakeup gets one first prompt: when its
-last record is from, the cron jobs to check and the wakeup to set again. Any
-other restored agent gets no prompt.
+last record is from, the cron jobs to check, the wakeup to set again, and that a
+script it started in the background may still run. Any other restored agent gets
+no prompt.
 
 A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
@@ -1750,6 +1784,13 @@ they trust the folder, and the task ends as `start_failed` if they don't;
 `dure wait --task …` covers both. There is no need to send the task again. If you
 do, use the printed `--idempotency-key`, or a second worker starts.
 
+For a held first prompt, check the printed `dure workflow show` or
+`dure wait --task` command. The worker keeps its session. A confirmed loss
+can appear under `promptDelivery.errorCode` while the task is active.
+A second send lets that worker finish the task with `dure workflow done`.
+If a turn ends without `dure workflow done`, `dure wait --task` reports
+`wait_task_incomplete` and the task stays active.
+
 After a timeout or a `workflow_delegate_start_uncertain` failure, run the same
 command again with the printed `--idempotency-key`. With that key, the backend
 returns the original task instead of starting another worker. Without it, a
@@ -1802,7 +1843,17 @@ dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, 
 dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
 
-A plain send's receipt proves only the write to the terminal. An agent stopped
+A waking agent without an inbox can have its first message held. Follow the
+printed `dure wait SESSION --workspace ID --first-prompt EPOCH` command
+(`diagnostic.follow`) or use `--track` to wait in the send itself. There is
+no inbox tracking file in this case. In JSON, `firstPrompt.state` is `held`
+while the Host waits, `written` once it types the message, or `let_go` with
+a reason if it was lost. Unknown means nobody can say whether it arrived.
+An older Host or backend may give no answer. If a wait times out, check
+again with the same command. Dure keeps no copy. If the prompt was lost,
+the answer says how to send it again.
+
+An ordinary terminal write proves only that the text reached the terminal. An agent stopped
 at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.

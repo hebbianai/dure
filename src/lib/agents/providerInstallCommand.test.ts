@@ -3,6 +3,7 @@ import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
 	INSTALLABLE_PROVIDER_IDS,
 	missingProviderInstallCommands,
+	offeredProviderInstallCommand,
 	providerInstallCommand,
 	providerInstallExecutionCommand,
 	providerInstallGuidanceForRun,
@@ -256,6 +257,33 @@ describe("providerInstallCommand", () => {
 			expect(providerInstallCommand(provider, "macos")).toBeDefined();
 			expect(providerInstallCommand(provider, "linux")).toBeDefined();
 		}
+	});
+
+	it("offers no installer on Windows for a program Dure couldn't start afterwards", () => {
+		const offered = missingProviderInstallCommands(
+			[...INSTALLABLE_PROVIDER_IDS],
+			[],
+			"windows",
+		).map(({ provider }) => provider);
+		expect(offered).toEqual(["claude", "kimi", "hermes", "antigravity"]);
+		expect(offeredProviderInstallCommand("codex", "windows")).toBeUndefined();
+		expect(offeredProviderInstallCommand("codex", "macos")).toBe(
+			providerInstallCommand("codex", "macos"),
+		);
+	});
+
+	it("offers Codex's installer on Windows when a start in its cloud misses the program", () => {
+		const missed = (provider: "codex" | "gemini") =>
+			providerInstallGuidanceForRun(
+				{
+					code: "agent_spawn_provider_unavailable",
+					details: { reasonCode: "provider_executable_not_found" },
+				},
+				{ provider, source: "local" },
+				"windows",
+			)?.command;
+		expect(missed("codex")).toBe(providerInstallCommand("codex", "windows"));
+		expect(missed("gemini")).toBeUndefined();
 	});
 
 	it("offers Cursor's official POSIX installer and verifies its installed command", () => {

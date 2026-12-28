@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::time::Instant;
 
-use crate::provider_login_observation::StoredLoginV1;
+use crate::provider_login_observation::{LoginSignedOutV1, StoredLoginV1};
 
 /// How long a confirmed login is listed as signed in without another look.
 /// Any other answer is asked for each time: somebody may be signing in.
@@ -27,6 +27,9 @@ const CONFIRMED_FOR_MS: i64 = 60_000;
 /// How long a confirmation stands while the login's stored credential is
 /// unchanged, before its provider is asked again.
 const UNCHANGED_FOR_MS: i64 = 10 * 60_000;
+/// Within this window before a sign-in ends, check the stored credential's
+/// write time on each read so re-signing in refreshes the expiry immediately.
+const EXPIRING_SOON_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// What the account listing learned about one login.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -37,14 +40,31 @@ pub(crate) struct ListedSignIn {
     pub(crate) confirmed: bool,
     /// When its stored credential was last written.
     pub(crate) written_at_ms: Option<i64>,
+    /// When and how the login was seen signed out, if known.
+    pub(crate) signed_out: Option<LoginSignedOutV1>,
+    /// When the provider says this sign-in ends (epoch ms), if known.
+    pub(crate) login_expires_at_ms: Option<i64>,
 }
 
 impl ListedSignIn {
+    #[cfg(test)]
     pub(crate) const SIGNED_OUT: Self = Self {
         signed_in: Some(false),
         confirmed: false,
         written_at_ms: None,
+        signed_out: None,
+        login_expires_at_ms: None,
     };
+
+    pub(crate) fn signed_out(detail: Option<LoginSignedOutV1>) -> Self {
+        Self {
+            signed_in: Some(false),
+            confirmed: false,
+            written_at_ms: None,
+            signed_out: detail,
+            login_expires_at_ms: None,
+        }
+    }
 }
 
 /// What the listing last learned about each login, by credential generation.
@@ -81,6 +101,12 @@ fn unchanged(sign_in: &ListedSignIn, stored: &StoredLoginV1) -> bool {
         && stored.written_at_ms == sign_in.written_at_ms
 }
 
+/// Whether `stored` is still present but has no complete write time to tell if
+/// it changed since confirmation.
+fn uncomparable(stored: &StoredLoginV1) -> bool {
+    stored.present == Some(true) && (!stored.covers_every_store || stored.written_at_ms.is_none())
+}
+
 impl ListedSignIns {
     /// The login's sign-in at `observed_at_ms`: what `ask` says of the
     /// `stored` credential, or the answer that was already under way. If
@@ -113,25 +139,45 @@ impl ListedSignIns {
         }
         let confirmed = last
             .as_ref()
-            .filter(|answer| answer.sign_in.confirmed && earlier_counts(&answer.sign_in))
+            .filter(|answer| {
+                answer.sign_in.confirmed
+                    && answer
+                        .sign_in
+                        .login_expires_at_ms
+                        .is_none_or(|expires_at_ms| expires_at_ms > observed_at_ms)
+                    && earlier_counts(&answer.sign_in)
+            })
             .map(|answer| (answer.sign_in, answer.asked_at_ms, answer.looked_at_ms));
         // A confirmation stands at most UNCHANGED_FOR_MS after its provider
         // gave it.
         let confirmed = confirmed
             .filter(|(_, asked_at_ms, _)| within(observed_at_ms, *asked_at_ms, UNCHANGED_FOR_MS));
+        let expiring_soon = confirmed.is_some_and(|(sign_in, _, _)| {
+            sign_in
+                .login_expires_at_ms
+                .is_some_and(|expires_at_ms| expires_at_ms - observed_at_ms <= EXPIRING_SOON_MS)
+        });
         if let Some((sign_in, _, looked_at_ms)) = confirmed
+            && !(expiring_soon && sign_in.written_at_ms.is_some())
             && within(observed_at_ms, looked_at_ms, CONFIRMED_FOR_MS)
         {
             return sign_in;
         }
         let stored = stored.await;
-        if let Some((sign_in, _, _)) = confirmed
-            && unchanged(&sign_in, &stored)
+        if let Some((sign_in, _, looked_at_ms)) = confirmed
             && let Some(answer) = last.as_mut()
         {
-            // Not a new answer: those who wait still weigh it themselves.
-            answer.looked_at_ms = observed_at_ms;
-            return sign_in;
+            if unchanged(&sign_in, &stored) {
+                // Not a new answer: those who wait still weigh it themselves.
+                answer.looked_at_ms = observed_at_ms;
+                return sign_in;
+            }
+            if expiring_soon
+                && uncomparable(&stored)
+                && within(observed_at_ms, looked_at_ms, CONFIRMED_FOR_MS)
+            {
+                return sign_in;
+            }
         }
         let sign_in = ask(stored).await;
         *last = Some(Answer {
@@ -156,6 +202,8 @@ mod tests {
         signed_in: Some(true),
         confirmed: true,
         written_at_ms: Some(0),
+        signed_out: None,
+        login_expires_at_ms: None,
     };
 
     /// A stored credential whose write time is unknown, so nothing can tell
@@ -411,5 +459,58 @@ mod tests {
         let (reused, _) = tokio::join!(reuses, refuses);
         assert_eq!(reused, CONFIRMED);
         assert_eq!(provider.asked(), 2, "the one who refuses asks");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_confirmation_expires_once_its_login_end_passes() {
+        let expiring = ListedSignIn {
+            login_expires_at_ms: Some(15_000),
+            ..CONFIRMED
+        };
+        let (listed, provider) = (ListedSignIns::default(), Provider::new(expiring));
+        let ask = |_| provider.ask();
+        assert_eq!(
+            listed.sign_in("a", 0, |_| true, uncompared(), ask).await,
+            expiring
+        );
+        assert_eq!(
+            listed
+                .sign_in("a", 14_999, |_| true, uncompared(), ask)
+                .await,
+            expiring
+        );
+        assert_eq!(provider.asked(), 1);
+        // Once the sign-in's end arrives, ask the provider again even within the minute.
+        listed
+            .sign_in("a", 15_000, |_| true, uncompared(), ask)
+            .await;
+        assert_eq!(provider.asked(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expiring_confirmation_rechecks_the_store_so_re_sign_in_refreshes_at_once() {
+        let expiring = ListedSignIn {
+            login_expires_at_ms: Some(3 * 24 * 60 * 60 * 1000),
+            ..CONFIRMED
+        };
+        let (listed, provider, store) = (
+            ListedSignIns::default(),
+            Provider::new(expiring),
+            Store::confirmed(),
+        );
+        let at = |at_ms| listed.sign_in("a", at_ms, |_| true, store.read(), |_| provider.ask());
+        assert_eq!(at(0).await, expiring);
+        assert_eq!((provider.asked(), store.reads()), (1, 1));
+        // Still unchanged within the minute: checks the store, does not re-ask the provider.
+        assert_eq!(at(10_000).await, expiring);
+        assert_eq!((provider.asked(), store.reads()), (1, 2));
+        // User signs in again within the minute: new write time triggers an immediate re-ask.
+        store.becomes(StoredLoginV1 {
+            present: Some(true),
+            written_at_ms: Some(15_000),
+            covers_every_store: true,
+        });
+        at(20_000).await;
+        assert_eq!((provider.asked(), store.reads()), (2, 3));
     }
 }

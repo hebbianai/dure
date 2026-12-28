@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answered, newFailed, newOffer, newResult, newUncertain } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
 import { keepNew, NEW_DRAFT_KEY, type NewResult, readNew } from "./newAgent";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 
 const settle = async () => {
 	for (let i = 0; i < 40; i++) await Promise.resolve();
@@ -814,5 +814,77 @@ describe("phone New", () => {
 			{ name: "website-lead", label: "Laptop" },
 		);
 		expect(ports.start).not.toHaveBeenCalled();
+	});
+
+	it("orders At limit before sign-in expiry in the New Agent account picker and omits dates beyond a week or when signed out", async () => {
+		const now = Date.now();
+		const dayMs = 24 * 60 * 60 * 1000;
+		const inOneDay = now + dayMs;
+		const inThreeDays = now + 3 * dayMs;
+		const inTenDays = now + 10 * dayMs;
+		const threeDayDate = new Intl.DateTimeFormat(currentLanguage(), {
+			month: "long",
+			day: "numeric",
+		}).format(new Date(inThreeDays));
+		const offerWithExpiry = {
+			...newOffer,
+			accounts: [
+				{
+					label: "Work",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-work",
+					},
+					availability: "limit_reached",
+					usage: "100%",
+					loginExpiresAtMs: inOneDay,
+				},
+				{
+					label: "Research",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-research",
+					},
+					availability: "unknown",
+					usage: "40%",
+					loginExpiresAtMs: inThreeDays,
+				},
+				{
+					label: "Fresh",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-fresh",
+					},
+					availability: "unknown",
+					usage: "12%",
+					loginExpiresAtMs: inTenDays,
+				},
+				{
+					label: "Spare",
+					executionProfile: {
+						kind: "credential_reference" as const,
+						reference_id: "demo-spare",
+					},
+					availability: "signed_out",
+					usage: "0%",
+					loginExpiresAtMs: inOneDay,
+				},
+			],
+		};
+		const { root } = setup({ offer: async () => answered(offerWithExpiry) });
+		await settle();
+		runLine(root).click();
+		choose(root, t("new.account"));
+		const labels = [
+			...root.querySelectorAll<HTMLButtonElement>(".new-agent__choice"),
+		].map((node) => node.textContent);
+		expect(labels).toContain(
+			`Work · 100% · ${t("new.account.limit_reached")} · ${t("agents.status.signInEndsTomorrow")}`,
+		);
+		expect(labels).toContain(
+			`Research · 40% · ${t("agents.status.signInEnds", { date: threeDayDate })}`,
+		);
+		expect(labels).toContain("Fresh · 12%");
+		expect(labels).toContain(`Spare · ${t("new.account.signed_out")}`);
 	});
 });

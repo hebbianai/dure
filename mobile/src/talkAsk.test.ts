@@ -244,6 +244,26 @@ describe("the conversation an alert opens on (#3113)", () => {
 		expect(askingTalk(list, rowKey(list, "asks"))?.key).toBe(talkKey("asks"));
 	});
 
+	it("is the conversation of a terminal agent at its limit, whose card offers the switch (#4708)", () => {
+		const errs = (limitResetsAtMs: number, patch: Partial<HubProbeSession> = {}) =>
+			listOf([agent("errs", "error", { ...patch, presentation: { limitResetsAtMs } })], ["errs"]);
+		const ahead = Date.now() + 3_600_000;
+		const limited = errs(ahead);
+		// One whose computer says the limit, but knows no reset, too (#4724).
+		const noReset = listOf([agent("errs", "error", { presentation: { atLimit: true } })], ["errs"]);
+		for (const list of [limited, noReset]) {
+			expect(askingTalk(list, rowKey(list, "errs"))?.key).toBe(talkKey("errs"));
+		}
+		// It exited since, while its row still says the limit: its own screen says that.
+		const failure = { code: "provider_exited", terminal_epoch: "epoch-errs", occurred_unix_ms: String(now) };
+		const exited = listOf([agent("errs", "error", { ready: false, failure, presentation: { atLimit: true } })], ["errs"]);
+		expect(askingTalk(exited, rowKey(exited, "errs"))).toBeUndefined();
+		// The limit is over, or the agent's screen is its chat already.
+		for (const list of [errs(Date.now() - 1), errs(ahead, { agent_chat: true, session_class: "chat_owned" })]) {
+			expect(askingTalk(list, rowKey(list, "errs"))).toBeUndefined();
+		}
+	});
+
 	it("is none for an agent with no conversation, or one that asks nothing there", () => {
 		const list = everyWait();
 		expect(askingTalk(list, rowKey(list, "alone"))).toBeUndefined();
@@ -566,6 +586,27 @@ describe("a failed turn in the conversation (#4290)", () => {
 		vi.useRealTimers();
 	});
 
+	it.each([
+		["work", true, "AfterWork", "ThenTold"],
+		["input", true, "AfterInput", "ThenToldIfCleared"],
+		["input", false, "AfterInput", "ThenTell"],
+		["a_later_word", false, "AfterRest", "ThenTell"],
+	])("says what a change of model waits for, %s, and who tells the agent then, told %s (#4621)", (after, told, until, then) => {
+		const waits = { group: "Claude and GPT models", name: "Gemini 4 Neon", after, ...(told && { told }) };
+		const { card } = draw(agent("errs", "error", { presentation: { limitResetsAtMs: Date.now() + 3_600_000, modelChangeWaits: waits } as never }));
+		if (!card) throw new Error("no card");
+		const switchAccount = vi.fn();
+		const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount: () => switchAccount, modelOffer: () => undefined });
+		const says = [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent);
+		expect(says[0]).toBe(t("agents.chat.turnFailure.groupLimit", { model: waits.group }));
+		expect(says[1]).toContain("Resets ");
+		expect(says[2]).toBe(`${t(`agents.chat.recovery.goOnWithModel${until}`, { model: waits.name })} ${t(`agents.chat.recovery.goOnWithModel${then}`)}`);
+		const buttons = [...(node?.querySelectorAll("button") ?? [])];
+		expect(buttons.map((each) => each.textContent)).toEqual([t("account.action"), t("chat.openTerminal")]);
+		// Nothing is asked of the person, so neither stands out.
+		expect(node?.querySelector(".needs-you__action--primary")).toBeNull();
+	});
+
 	it("adds Dure's own words on a cloud's failure", () => {
 		const detail = { key: "work.cloud.signIn", vars: { name: "Codex Cloud", provider: "Codex", version: "1" } };
 		const { says } = draw(chatAgent(), { ...lost, copy: "agents.chat.turnFailure.providerError", detail, recoveries: [] });
@@ -592,9 +633,89 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(draw(chatAgent({ restingSinceMs: now - 1000 } as never), lost).says).toBe(t(lost.copy));
 	});
 
+	it("says the limit a terminal agent stands at, and offers the switch before its terminal (#4708)", () => {
+		const resetsAtMs = Date.now() + 26 * 3_600_000;
+		const at = (limitResetsAtMs?: number) =>
+			talkAsk(
+				listOf([agent("errs", "error", { presentation: { ...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }) } })], ["errs"]),
+				talkKey("errs"),
+			)!;
+		const run = vi.fn();
+		const drawn = (card: ReturnType<typeof at>, switchAccount?: WaitActions["switchAccount"]) => {
+			const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount })!;
+			return {
+				limit: node.classList.contains("talk-ask--limit"),
+				lines: [...node.querySelectorAll("[role=status] p")].map((line) => line.textContent),
+				buttons: [...node.querySelectorAll("button")],
+			};
+		};
+		const words = ({ buttons }: ReturnType<typeof drawn>) => buttons.map((button) => button.textContent);
+		const limited = at(resetsAtMs);
+		const card = drawn(limited, () => run);
+		expect(card.limit).toBe(true);
+		expect(card.lines).toEqual([
+			t("agents.chat.turnFailure.usageLimit"),
+			t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", resetsAtMs, Date.now()) }),
+		]);
+		expect(words(card)).toEqual([t("account.action"), t("chat.openTerminal")]);
+		openTerminal.mockClear();
+		card.buttons[0].click();
+		expect(run).toHaveBeenCalledOnce();
+		expect(openTerminal).not.toHaveBeenCalled();
+		card.buttons[1].click();
+		expect(openTerminal).toHaveBeenCalledWith(limited.view.row.source);
+		// A computer that can't switch this agent now: no button that is refused.
+		expect(words(drawn(limited, () => undefined))).toEqual([t("chat.openTerminal")]);
+		// No reset, or one that passed: the failed turn's card, as before.
+		for (const plain of [at(), at(Date.now() - 1)]) {
+			const failed = drawn(plain, () => run);
+			expect(failed.limit).toBe(false);
+			expect(failed.lines).toEqual([t("agents.chat.turnFailure.providerError")]);
+			expect(words(failed)).toEqual([t("chat.openTerminal")]);
+		}
+	});
+
+	it("keeps the dialog of a terminal agent as an older computer sends it (#4708)", () => {
+		const list = listOf([agent("asks", "input", { presentation: { terminalDialog: true } })], ["asks"]);
+		const node = renderTalkAsk(talkAsk(list, talkKey("asks"))!, {}, { open, openTerminal, switchAccount: () => () => {} });
+		expect(node?.classList).not.toContain("talk-ask--limit");
+		expect(node?.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.dialog"));
+		expect([...(node?.querySelectorAll("button") ?? [])].map((each) => each.textContent)).toEqual([t("chat.openTerminal")]);
+	});
+
 	it("leads to a terminal agent's terminal, whose computer sends no reason", () => {
-		const { says, button } = draw(agent("errs", "error"));
+		const { node, says, button } = draw(agent("errs", "error"));
+		expect(node?.classList).toContain("talk-ask--failed");
 		expect(says).toBe(t("agents.chat.turnFailure.providerError"));
 		expect(button?.textContent).toBe(t("chat.openTerminal"));
+	});
+
+	it("shows a terminal agent stopped at a usage limit in the person-wait accent (#4724)", () => {
+		const future = Date.now() + 2 * 3_600_000;
+		const withTime = agent("errs", "error", { presentation: { atLimit: true, limitResetsAtMs: future } as never });
+		const withoutTime = agent("errs", "error", { presentation: { atLimit: true } as never });
+		const drawWithSwitch = (session: HubProbeSession) => {
+			const list = listOf([session], ["errs"]);
+			const card = talkAsk(list, talkKey("errs"));
+			const run = vi.fn();
+			const node = card && renderTalkAsk(card, {}, { open, openTerminal, retryTurn, switchAccount: () => run });
+			return {
+				node,
+				lines: [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent),
+				buttons: [...(node?.querySelectorAll("button") ?? [])].map((button) => button.textContent),
+			};
+		};
+		const plain = drawWithSwitch(withoutTime);
+		expect(plain.node?.classList).toContain("talk-ask--limit");
+		expect(plain.lines).toEqual([t("agents.status.limitReached")]);
+		expect(plain.buttons).toEqual([t("account.action"), t("chat.openTerminal")]);
+
+		const timed = drawWithSwitch(withTime);
+		expect(timed.node?.classList).toContain("talk-ask--limit");
+		expect(timed.lines).toEqual([
+			t("agents.chat.turnFailure.usageLimit"),
+			t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", future, Date.now()) }),
+		]);
+		expect(timed.buttons).toEqual([t("account.action"), t("chat.openTerminal")]);
 	});
 });

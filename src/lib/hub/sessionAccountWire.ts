@@ -6,6 +6,7 @@
  */
 
 import type { HubRoundTripDispatch } from "@/lib/hub/roundTripDispatch";
+import type { SignedOutObservation } from "@/lib/usage/signedOutDetail";
 
 /** What the hub emits. Matches `SessionAccountRequest` in `hub/session_account.rs`. */
 export interface HubSessionAccountDispatch extends HubRoundTripDispatch {
@@ -32,6 +33,13 @@ export interface SessionAccountSeparateLimitReply {
 	readonly resetsIn?: string;
 }
 
+/** When and how this account was observed signed out. Matches
+ * `HubAccountSignedOutReply` in `hub/commands.rs`. */
+export interface SessionAccountSignedOutReply {
+	readonly sinceMs?: number;
+	readonly lastSeen?: SignedOutObservation;
+}
+
 /** One account the phone may pick. Matches `HubSessionAccountChoiceReply` in `hub/commands.rs`. */
 export interface SessionAccountChoiceReply {
 	readonly accountId: string | null;
@@ -53,6 +61,11 @@ export interface SessionAccountChoiceReply {
 	/** Nothing names this login: the phone names it in its own language
 	 * with its ID. `label` says the same for a phone that predates this. */
 	readonly unnamed?: true;
+	/** Present when the hosting backend observed this account signed out. */
+	readonly signedOut?: SessionAccountSignedOutReply;
+	/** Epoch milliseconds when the provider says this sign-in ends, when known
+	 * and still signed in. */
+	readonly loginExpiresAtMs?: number;
 }
 
 type HubSessionAccountOutcome =

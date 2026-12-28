@@ -25,7 +25,6 @@ mod join;
 mod join_record;
 mod kept_log;
 mod keys;
-mod keystore;
 #[cfg(test)]
 mod log_host;
 mod management;
@@ -55,8 +54,11 @@ pub use join_record::AnsweredJoin;
 #[cfg(test)]
 pub(crate) use keys::verify;
 pub(crate) use keys::AppKey;
+#[cfg(test)]
+pub(crate) use keys::test_key;
 pub use keys::{KeysError, OrganizationKeys};
-pub use keystore::{Class, Keystore, KeystoreError};
+pub(crate) use crate::keystore;
+pub use crate::keystore::{Class, Keystore, KeystoreError};
 pub use management::{Management, ModeratedMessage, NotManaged, SealedState};
 pub use membership::{Person, Reading, Why};
 pub use messages::{Checked, Shown, Target};

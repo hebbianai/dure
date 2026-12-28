@@ -100,6 +100,73 @@ pub struct SeparateLimitUsage {
     pub resets_in: Option<String>,
 }
 
+/// The last signed-out fact the paired computer observed for this account.
+/// Facts only — never a guess about why the sign-in ended.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountSignedOutObservation {
+    LoginRefused,
+    LoginExpired,
+    NotSignedIn,
+    NoStoredLogin,
+    /// An observation a newer desktop recorded.
+    #[serde(other)]
+    Other,
+}
+
+/// Maximum epoch milliseconds accepted for a timestamp (matches `catalog.rs::known_unix_ms`).
+const MAX_KNOWN_UNIX_MS: i64 = 8_640_000_000_000_000;
+
+/// Reads `signed_out` leniently so an unfamiliar or malformed value on one
+/// account counts as absent instead of failing the entire account list.
+fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AccountSignedOut>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    let since_ms = object
+        .get("since_ms")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|ms| (1..=MAX_KNOWN_UNIX_MS).contains(ms));
+    let last_seen = object.get("last_seen").and_then(|raw| {
+        if raw.is_string() {
+            serde_json::from_value::<AccountSignedOutObservation>(raw.clone()).ok()
+        } else {
+            None
+        }
+    });
+    Ok(Some(AccountSignedOut {
+        since_ms,
+        last_seen,
+    }))
+}
+
+/// Reads an optional epoch millisecond timestamp leniently so an unfamiliar or
+/// malformed value on one account counts as absent instead of failing the list.
+fn lenient_unix_ms<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_i64()
+        .filter(|ms| (1..=MAX_KNOWN_UNIX_MS).contains(ms)))
+}
+
+/// Present when the paired computer observed this account signed out.
+/// Absent when signed in or unknown, and from an older desktop.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountSignedOut {
+    /// Epoch milliseconds when this signed-out stretch was first observed.
+    /// Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// The last signed-out fact observed. Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<AccountSignedOutObservation>,
+}
+
 /// One account the desktop's selector offers for this session's provider.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionAccountChoice {
@@ -138,6 +205,23 @@ pub struct SessionAccountChoice {
     /// Absent is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unnamed: bool,
+    /// Present when the paired computer observed this account signed out.
+    /// Absent when signed in or unknown, and from an older desktop.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_signed_out"
+    )]
+    pub signed_out: Option<AccountSignedOut>,
+    /// Epoch milliseconds when the provider says this sign-in ends (for
+    /// example, Claude's `loginExpiresAt`), when known and still signed in.
+    /// Absent when signed out, unknown, or from an older desktop.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_unix_ms"
+    )]
+    pub login_expires_at_ms: Option<i64>,
 }
 
 /// What the desktop did with the question.
@@ -234,6 +318,8 @@ mod tests {
                 separate_limits: Vec::new(),
                 agent_ran: None,
                 unnamed: false,
+                signed_out: None,
+                login_expires_at_ms: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-work".to_string()),
@@ -261,6 +347,8 @@ mod tests {
                 ],
                 agent_ran: Some(true),
                 unnamed: false,
+                signed_out: None,
+                login_expires_at_ms: Some(1_800_000_000_000),
             },
             SessionAccountChoice {
                 account_id: Some("account-spare".to_string()),
@@ -275,6 +363,11 @@ mod tests {
                 separate_limits: Vec::new(),
                 agent_ran: Some(false),
                 unnamed: true,
+                signed_out: Some(AccountSignedOut {
+                    since_ms: Some(1_700_000_000_000),
+                    last_seen: Some(AccountSignedOutObservation::LoginRefused),
+                }),
+                login_expires_at_ms: None,
             },
         ]
     }
@@ -298,6 +391,8 @@ mod tests {
         assert!(value.get("separate_limits").is_none());
         assert!(value.get("agent_ran").is_none());
         assert!(value.get("unnamed").is_none());
+        assert!(value.get("signed_out").is_none());
+        assert!(value.get("login_expires_at_ms").is_none());
     }
 
     /// An unnamed login says so; a named one leaves the field out, which an
@@ -389,6 +484,105 @@ mod tests {
     }
 
     #[test]
+    fn an_odd_signed_out_value_is_ignored_without_failing_the_list() {
+        let answer = serde_json::json!({
+            "hub_session_account_version": HUB_SESSION_ACCOUNT_VERSION,
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "account_id": "account-odd-type",
+                    "label": "Odd",
+                    "signed_out": "yes"
+                },
+                {
+                    "account_id": "account-odd-fields",
+                    "label": "Odd fields",
+                    "signed_out": { "since_ms": "not-a-number", "last_seen": 42 }
+                },
+                {
+                    "account_id": "account-zero-ts",
+                    "label": "Zero",
+                    "signed_out": { "since_ms": 0, "last_seen": "future_reason" }
+                },
+                {
+                    "account_id": "account-good",
+                    "label": "Good",
+                    "current": true,
+                    "signed_out": { "since_ms": 1_700_000_000_000_i64, "last_seen": "login_refused" }
+                }
+            ],
+        });
+        let framed = frame::encode(&answer, MAX_SESSION_ACCOUNT_BYTES).expect("encode");
+        let read_back =
+            read(&mut framed.as_slice()).expect("odd signed_out values never fail the list");
+        assert_eq!(read_back.accounts.len(), 4);
+        assert_eq!(read_back.accounts[0].signed_out, None);
+        assert_eq!(
+            read_back.accounts[1].signed_out,
+            Some(AccountSignedOut {
+                since_ms: None,
+                last_seen: None,
+            })
+        );
+        assert_eq!(
+            read_back.accounts[2].signed_out,
+            Some(AccountSignedOut {
+                since_ms: None,
+                last_seen: Some(AccountSignedOutObservation::Other),
+            })
+        );
+        assert_eq!(
+            read_back.accounts[3].signed_out,
+            Some(AccountSignedOut {
+                since_ms: Some(1_700_000_000_000),
+                last_seen: Some(AccountSignedOutObservation::LoginRefused),
+            })
+        );
+    }
+
+    #[test]
+    fn an_odd_login_expires_at_ms_value_is_ignored_without_failing_the_list() {
+        let answer = serde_json::json!({
+            "hub_session_account_version": HUB_SESSION_ACCOUNT_VERSION,
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "account_id": "account-str",
+                    "label": "Str",
+                    "login_expires_at_ms": "2027-01-03"
+                },
+                {
+                    "account_id": "account-zero",
+                    "label": "Zero",
+                    "login_expires_at_ms": 0
+                },
+                {
+                    "account_id": "account-negative",
+                    "label": "Neg",
+                    "login_expires_at_ms": -5
+                },
+                {
+                    "account_id": "account-good",
+                    "label": "Good",
+                    "current": true,
+                    "login_expires_at_ms": 1_800_000_000_000_i64
+                }
+            ],
+        });
+        let framed = frame::encode(&answer, MAX_SESSION_ACCOUNT_BYTES).expect("encode");
+        let read_back = read(&mut framed.as_slice())
+            .expect("odd login_expires_at_ms values never fail the list");
+        assert_eq!(read_back.accounts.len(), 4);
+        assert_eq!(read_back.accounts[0].login_expires_at_ms, None);
+        assert_eq!(read_back.accounts[1].login_expires_at_ms, None);
+        assert_eq!(read_back.accounts[2].login_expires_at_ms, None);
+        assert_eq!(
+            read_back.accounts[3].login_expires_at_ms,
+            Some(1_800_000_000_000)
+        );
+    }
+
+    #[test]
     fn a_refusal_carries_a_code_the_screen_can_branch_on() {
         let framed = encode(&HubSessionAccountResult::refused(
             "Confirm the restart",
@@ -434,6 +628,7 @@ mod tests {
                 "agent_ran",
                 "current",
                 "label",
+                "login_expires_at_ms",
                 "pending",
                 "separate_limits",
                 "usage"
@@ -478,6 +673,11 @@ mod tests {
                 agent_ran: Some(index % 2 == 0),
                 // The mark costs bytes on every row at worst.
                 unnamed: true,
+                signed_out: (index % 4 == 0).then_some(AccountSignedOut {
+                    since_ms: Some(1_700_000_000_000),
+                    last_seen: Some(AccountSignedOutObservation::LoginRefused),
+                }),
+                login_expires_at_ms: (index % 4 != 0).then_some(1_800_000_000_000),
             })
             .collect();
         let framed = encode(&HubSessionAccountResult::answered(

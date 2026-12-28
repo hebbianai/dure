@@ -40,7 +40,6 @@ use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::owner_write_access::SystemAccounts;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
-use crate::run_links::{ChildRuntime, child_runtime};
 use crate::workflow_launch::{
     CredentialAwareWorkflowSessionLauncher, LaunchPromptObservation, LaunchPromptWatch,
     WORKFLOW_PROMPT_HELD_FOR_START,
@@ -555,6 +554,8 @@ pub(crate) struct StructuredAgentLaunchFailure {
     /// sees the cause, not only the code (2026-08-31: a day was spent
     /// rediscovering a cause the backend already knew).
     pub(crate) detail: Option<String>,
+    /// The provider surely has nothing of the prompt.
+    pub(crate) never_sent: bool,
 }
 
 pub(crate) type StructuredLaunchFuture<'a> = Pin<
@@ -1506,6 +1507,7 @@ async fn execute_prepared_stage(
                     .await
                 }
                 result => {
+                    let never_sent = result.as_ref().is_err_and(|failure| failure.never_sent);
                     let (code, detail) = match result {
                         Ok(effect)
                             if matches!(
@@ -1527,9 +1529,11 @@ async fn execute_prepared_stage(
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::StructuredPromptDelivery,
                             attempt,
-                            may_have_written: (code
-                                == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                                .then_some(true),
+                            may_have_written: match never_sent {
+                                true => Some(false),
+                                false => (code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                                    .then_some(true),
+                            },
                             error_code: code,
                             error_detail: detail,
                         },
@@ -1849,32 +1853,23 @@ pub(crate) fn session_holding_prompt(
     held.then(|| runtime_session(receipt).ok()).flatten()
 }
 
-/// What became of the prompt this start's Host held, whatever the receipt
-/// says for good.
-pub(crate) async fn first_prompt(
-    state: &ServiceState,
-    receipt: &AgentSpawnJournalReceiptV1,
-) -> FirstPrompt {
-    if session_holding_prompt(receipt).is_none() {
-        return FirstPrompt::NotSaid;
-    }
-    match child_runtime(state, &receipt.plan.agent_id).await {
-        Ok(ChildRuntime::Terminal(selection, authority)) => {
-            let host = inspect_terminal(state, &selection, &authority).await;
-            let host = host.ok().flatten();
-            first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await
-        }
-        Ok(ChildRuntime::Stopped { .. }) => first_prompt_of_stopped(state, receipt).await,
-        _ => FirstPrompt::NotSaid,
-    }
+/// Whom a reading of a first prompt asks. A page asks the start's Host, which
+/// starts a process each time, and reads the agent's conversation in its
+/// provider's folder. A list of many rows asks nobody: it goes by what this
+/// backend heard of that Host while it ran. The reply route settles a prompt
+/// that the conversation shows.
+#[derive(Clone, Copy)]
+pub(crate) enum Ask {
+    Host,
+    Nobody,
 }
 
-/// [`first_prompt`] of an agent that was stopped, and its Host with it: what
-/// the terminal it was stopped in left behind. Nobody can say more of it than
-/// that the agent may not have received it.
+/// What the terminal of a stopped agent left behind. Nobody can say more of
+/// its prompt than that the agent may not have received it.
 pub(crate) async fn first_prompt_of_stopped(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
+    ask: Ask,
 ) -> FirstPrompt {
     let Some(session) = session_holding_prompt(receipt) else {
         return FirstPrompt::NotSaid;
@@ -1888,11 +1883,14 @@ pub(crate) async fn first_prompt_of_stopped(
             source,
             source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
             ..
-        }) => {
-            let host = inspect_terminal(state, &source, &authority).await;
-            let host = host.ok().flatten();
-            first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
-        }
+        }) => match ask {
+            Ask::Host => {
+                let host = inspect_terminal(state, &source, &authority).await;
+                let host = host.ok().flatten();
+                first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
+            }
+            Ask::Nobody => first_prompt_left(state, receipt, &authority),
+        },
         _ => state.first_prompts.standing(&session.terminal_epoch, None),
     };
     match known {
@@ -1901,7 +1899,39 @@ pub(crate) async fn first_prompt_of_stopped(
     }
 }
 
-/// [`first_prompt`] of an agent whose terminal is `authority`'s now, by what
+/// The first prompt of an agent whose terminal is `authority`'s, once the
+/// start's Host is gone, for a reader that asks nobody: what that Host said
+/// to this backend before it stopped, or that nobody knows.
+pub(crate) fn first_prompt_left(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> FirstPrompt {
+    match first_prompt_said(state, receipt, authority, None) {
+        FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
+        known => known,
+    }
+}
+
+/// What the start's Host says of its prompt, or said to this backend before
+/// it stopped, of an agent whose terminal is `authority`'s now.
+fn first_prompt_said(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    host: Option<&HmuxSessionInspection>,
+) -> FirstPrompt {
+    match session_holding_prompt(receipt) {
+        // The start's own Host stopped as the agent moved to another.
+        Some(session) if session.terminal_epoch != authority.terminal_epoch => state
+            .first_prompts
+            .standing_of_replaced(&session.terminal_epoch),
+        Some(session) => state.first_prompts.standing(&session.terminal_epoch, host),
+        None => FirstPrompt::NotSaid,
+    }
+}
+
+/// The first prompt of an agent whose terminal is `authority`'s now, by what
 /// that terminal's `host` says. The agent's own conversation proves that it
 /// got the prompt where no Host can say, as an older one never does.
 pub(crate) async fn first_prompt_on(
@@ -1911,14 +1941,7 @@ pub(crate) async fn first_prompt_on(
     authority: &AgentCheckpointBindingAuthorityV1,
     host: Option<&HmuxSessionInspection>,
 ) -> FirstPrompt {
-    let known = match session_holding_prompt(receipt) {
-        // The start's own Host stopped as the agent moved to another.
-        Some(session) if session.terminal_epoch != authority.terminal_epoch => state
-            .first_prompts
-            .standing_of_replaced(&session.terminal_epoch),
-        Some(session) => state.first_prompts.standing(&session.terminal_epoch, host),
-        None => FirstPrompt::NotSaid,
-    };
+    let known = first_prompt_said(state, receipt, authority, host);
     if matches!(known, FirstPrompt::Written | FirstPrompt::LetGo(_)) {
         return known;
     }

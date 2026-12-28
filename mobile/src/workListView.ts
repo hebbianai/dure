@@ -138,7 +138,8 @@ function time(item: WorkItem, now: number): HTMLElement | undefined {
 }
 
 /** Nobody knows whether the row's agent has a message of the person's
- * (#4301): the row waits for them and says why, as the desktop's does. */
+ * (#4301): the row says so, as the desktop's does, and waits for them
+ * unless its agent is stopped (`unconfirmedWaits`). */
 function deliveryUnconfirmed(item: WorkItem): boolean {
 	const row = item.talk?.row;
 	return row !== undefined && readerMessageUnconfirmed(row);
@@ -211,6 +212,7 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	if (deliveryUnconfirmed(item)) return { text: t("work.conversations.deliveryUnconfirmed") };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	const stop = workItemStop(item, now);
+	if (stop === "limit" && !limitSaid(item, now)) return { text: t(AGENT_STATUS_MARK.limit.labelKey), namesState: true };
 	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
 	if (stop) return undefined;
 	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
@@ -295,7 +297,12 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
 	item$.dataset.work = item.key;
-	if (workItemStop(item, model.now) || (!item.talk && limitSaid(item, model.now))) item$.classList.add("work-row--stopped");
+	if (
+		workItemStop(item, model.now) ||
+		(!item.talk && (limitSaid(item, model.now) || item.view?.displayState === "limit"))
+	) {
+		item$.classList.add("work-row--stopped");
+	}
 	const current = holdsConversation(item, model.current);
 	if (current) item$.classList.add("work-row--current");
 	// It stands under its lead, the row before it.
@@ -312,6 +319,9 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// reader hears its state beside its name, as the desktop's row says it.
 	const away = workItemAway(item);
 	const lost = !item.failedStart && deliveryUnconfirmed(item);
+	// Its words are read whole also where the row calls nobody, as a stopped
+	// agent's does.
+	if (lost) item$.classList.add("work-row--unconfirmed");
 	if (away && (!away.inPlace || lost)) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
 	// Nor do such words say that its turn failed.
 	else if (lost && workItemStop(item, model.now) === "stopped" && !limitSaid(item, model.now))

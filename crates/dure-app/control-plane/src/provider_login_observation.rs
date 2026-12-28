@@ -19,7 +19,9 @@ use dure_provider_profile::login_usage::{
     ANTIGRAVITY_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, LoginUsageLocation,
     ResetWindowKindV1, UsageWindowV1, read_json, read_login_usage, shown_identifier,
 };
-pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
+pub(crate) use dure_provider_profile::login_usage::{
+    LoginSignedOutV1, LoginUsageV1, SignedOutObservation, UsageCheckV1,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -42,6 +44,8 @@ pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) organization: Option<ProviderOrganizationV1>,
     /// False when the app's latest check found the login signed out.
     pub(crate) signed_in: Option<bool>,
+    /// When and how a check found this login signed out, if any.
+    pub(crate) signed_out: Option<LoginSignedOutV1>,
 }
 
 pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
@@ -359,6 +363,21 @@ impl ProviderLoginObservationV1 {
         })
     }
 
+    /// Whether the latest reading shows room for `model` in its quota group:
+    /// it names the group's windows, and none of them is full.
+    pub(crate) fn group_has_room(&self, model: Option<&str>) -> bool {
+        let Some(group) = self.quota_group(model) else {
+            return false;
+        };
+        let mut windows = self
+            .usage
+            .group_windows
+            .iter()
+            .filter(|window| window.group == group)
+            .peekable();
+        windows.peek().is_some() && windows.all(|window| window.usage.used_percent < 100.0)
+    }
+
     /// The one group of the latest reading that limits `model`, by
     /// `dure_app::quota_group_for_model` over every group the reading names.
     pub(crate) fn quota_group(&self, model: Option<&str>) -> Option<&str> {
@@ -422,6 +441,17 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// Whether a launch with this login finds it signed in, as recovery
     /// would find it; `None` when unknown.
     pub(crate) signed_in: Option<bool>,
+    /// Whether the person still needs to answer agy's first terminal questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_setup_open: Option<bool>,
+    /// When and how this host last saw the login signed out. Omitted unless
+    /// signed out with a known timestamp or observation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) signed_out: Option<LoginSignedOutV1>,
+    /// When the provider says this sign-in ends (epoch milliseconds), when
+    /// known and still signed in (for example, Claude's `loginExpiresAt`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) login_expires_at_ms: Option<i64>,
     /// The provider confirmed the login, beyond a stored credential.
     #[serde(skip)]
     pub(crate) confirmed: bool,
@@ -443,6 +473,24 @@ impl RegisteredLoginObservationV1 {
     pub(crate) fn supersedes(&self, report: &ProviderRecoverySignedOutV1) -> bool {
         self.credential_generation == report.profile.credential_generation
             && self.renewed_at_ms > Some(report.signed_out_at_ms)
+    }
+
+    /// Folds a standing Agent sign-out report into this login's observation.
+    pub(crate) fn apply_signed_out_report(&mut self, report: &ProviderRecoverySignedOutV1) {
+        if self.credential_generation != report.profile.credential_generation
+            || self.supersedes(report)
+        {
+            return;
+        }
+        self.signed_in = Some(false);
+        self.login_expires_at_ms = None;
+        self.signed_out = LoginSignedOutV1::merge(
+            self.signed_out,
+            Some(LoginSignedOutV1 {
+                since_ms: Some(report.signed_out_at_ms),
+                last_seen: Some(SignedOutObservation::LoginRefused),
+            }),
+        );
     }
 }
 
@@ -514,6 +562,7 @@ pub(crate) fn observe(
                     .as_ref()
                     .and_then(|record| record.get("oauthAccount")?.get(field))
             };
+            let signed_out_detail = reading.usage.signed_out;
             ProviderLoginObservationV1 {
                 usage: reading.usage,
                 account: text(account("accountUuid")),
@@ -524,6 +573,7 @@ pub(crate) fn observe(
                     account("organizationType"),
                 ),
                 signed_in: None,
+                signed_out: signed_out_detail,
                 pay_by_use: false,
             }
         }
@@ -548,6 +598,7 @@ pub(crate) fn observe(
                 let system = dure_provider_profile::sign_in::codex_system_directory();
                 if !dure_provider_profile::sign_in::codex_uses_file_store(home, &system) {
                     usage.last_check = None;
+                    usage.signed_out = None;
                 }
             }
             let signed_in = signed_out.filter(|_| {
@@ -556,6 +607,7 @@ pub(crate) fn observe(
                     .as_ref()
                     .is_some_and(|check| !codex_login_stored_since(check, &auth))
             });
+            let signed_out_detail = signed_in.and(usage.signed_out);
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
             let workspace = tokens.and_then(|tokens| tokens.get("account_id"));
@@ -579,41 +631,101 @@ pub(crate) fn observe(
                         .and_then(|claims| claims.pointer(CODEX_PLAN_CLAIM)),
                 ),
                 signed_in,
+                signed_out: signed_out_detail,
             }
         }
         // Only Dure accounts are checked: the person's own agy login is in
         // their keychain, which the app never has agy use.
         "antigravity" => location
             .profile_directory
-            .map(|directory| ProviderLoginObservationV1 {
-                usage: reading.usage,
-                // The check finds the account signed out when it holds no
-                // login, so a login here now is a sign-in since.
-                signed_in: signed_out.filter(|_| {
+            .map(|directory| {
+                let signed_in = signed_out.filter(|_| {
                     !dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1
                         .holds_login(directory)
                         .unwrap_or(false)
-                }),
-                ..ProviderLoginObservationV1::default()
+                });
+                let signed_out_detail = signed_in.and(reading.usage.signed_out);
+                ProviderLoginObservationV1 {
+                    usage: reading.usage,
+                    // The check finds the account signed out when it holds no
+                    // login, so a login here now is a sign-in since.
+                    signed_in,
+                    signed_out: signed_out_detail,
+                    ..ProviderLoginObservationV1::default()
+                }
             })
             .unwrap_or_default(),
         _ => ProviderLoginObservationV1::default(),
     }
 }
 
+/// What Claude Code's `auth status --json` reported about the login.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ClaudeAuthStatus {
+    SignedIn { login_expires_at_ms: Option<i64> },
+    NotSignedIn,
+    Expired { expired_at_ms: i64 },
+}
+
+impl ClaudeAuthStatus {
+    pub(crate) fn is_signed_in(self) -> bool {
+        matches!(self, Self::SignedIn { .. })
+    }
+
+    pub(crate) fn login_expires_at_ms(self) -> Option<i64> {
+        match self {
+            Self::SignedIn {
+                login_expires_at_ms,
+            } => login_expires_at_ms,
+            Self::NotSignedIn | Self::Expired { .. } => None,
+        }
+    }
+
+    pub(crate) fn signed_out_detail(self) -> Option<LoginSignedOutV1> {
+        match self {
+            Self::SignedIn { .. } => None,
+            Self::NotSignedIn => Some(LoginSignedOutV1 {
+                since_ms: None,
+                last_seen: Some(SignedOutObservation::NotSignedIn),
+            }),
+            Self::Expired { expired_at_ms } => Some(LoginSignedOutV1 {
+                since_ms: Some(expired_at_ms),
+                last_seen: Some(SignedOutObservation::LoginExpired),
+            }),
+        }
+    }
+}
+
 /// Claude Code's own `auth status --json` answer: not logged in, or a login
-/// past `loginExpiresAt` (its refresh token's end), is signed out.
-pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<bool> {
+/// past `loginExpiresAt` (its refresh token's end), is signed out. A future
+/// `loginExpiresAt` is kept alongside `SignedIn`.
+pub(crate) fn claude_auth_status_detail(
+    output: &[u8],
+    observed_at_ms: i64,
+) -> Option<ClaudeAuthStatus> {
     let status: Value = serde_json::from_slice(output).ok()?;
     if !status.get("loggedIn")?.as_bool()? {
-        return Some(false);
+        return Some(ClaudeAuthStatus::NotSignedIn);
     }
-    let expired = status
+    let expires_at = status
         .get("loginExpiresAt")
         .and_then(Value::as_str)
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .is_some_and(|at| at.timestamp_millis() <= observed_at_ms);
-    Some(!expired)
+        .map(|at| at.timestamp_millis());
+    Some(match expires_at {
+        Some(expired_at_ms) if expired_at_ms <= observed_at_ms => {
+            ClaudeAuthStatus::Expired { expired_at_ms }
+        }
+        login_expires_at_ms => ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms,
+        },
+    })
+}
+
+/// Claude Code's own `auth status --json` answer as a boolean.
+#[cfg(test)]
+pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<bool> {
+    claude_auth_status_detail(output, observed_at_ms).map(ClaudeAuthStatus::is_signed_in)
 }
 
 /// When a credential file was last written.

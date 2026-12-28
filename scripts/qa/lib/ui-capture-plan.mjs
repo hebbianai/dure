@@ -7,6 +7,17 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const schedulePauses = {
+  page: "scripts/qa/schedule-workspace.fixture.html",
+  scenes: ["schedules", "schedules-ko", "runs", "runs-ko"],
+  about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
+};
+
+const accountsSetup = {
+  page: "scripts/qa/accounts-setup.fixture.html",
+  about: "Antigravity accounts with setup pending, complete and signed out",
+};
+
 const chatContext = {
   page: "scripts/qa/chat-next-turn-settings.fixture.html",
   scenes: ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"],
@@ -70,6 +81,22 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "accounts-setup": {
+    ...accountsSetup,
+    scenes: ["en", "ko", "dialog"],
+    viewport: { width: 720, height: 540 },
+  },
+  "accounts-setup-narrow": {
+    ...accountsSetup,
+    scenes: ["en", "ko", "fr"],
+    viewport: { width: 320, height: 680 },
+  },
+  "kept-values": {
+    page: "scripts/qa/kept-values.fixture.html",
+    viewport: { width: 760, height: 760 },
+    scenes: ["list", "list-ko", "left", "left-ko", "forgotten", "forgotten-ko"],
+    about: "Settings › Kept passwords and keys: two values, one that couldn't be removed, and after Forget",
   },
   "markdown-svg": {
     ...markdownSvg,
@@ -171,6 +198,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow"],
     about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane",
+  },
+  "chat-goes-on": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["goes_on", "goes_on-narrow", "goes_on-ko", "goes_on-narrow-ko", "goes_on_unreached", "goes_on_soon", "goes_on_went", "failed_again"],
+    about: "A Chat whose turn a passing fault cut off: the wait with its two choices, in Korean and in a narrow pane, while the provider can't be reached, before the wait is set, after it went on, and once Dure gave up",
   },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -279,10 +312,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "remote-account-sign-in": {
     page: "scripts/qa/remote-account-sign-in.fixture.html",
     viewport: { width: 760, height: 620 },
-    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "finishing", "done",
-      "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
+    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "settings-local", "name", "code", "paste", "failed", "finishing", "done",
+      "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },
+  "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
+  "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
@@ -363,8 +398,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined"],
-    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
+    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
+  },
+  "work-pull-requests": {
+    page: "scripts/qa/work-pull-requests.fixture.html",
+    viewport: { width: 832, height: 440 },
+    scenes: ["en", "ko"].flatMap((language) =>
+      ["wide", "narrow"].flatMap((width) => ["off", "on"].map((choice) => `${language}-${width}-${choice}`)),
+    ),
+    about: "An agent's menu with Follow its pull request off and on, beside its lead's Team tab, where an open pull request says that its checks failed",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

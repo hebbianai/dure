@@ -4,6 +4,7 @@ import {
 	type AccountMenuLimit,
 	menuPercent,
 } from "@/lib/usage/accountMenuLimit";
+import { cn } from "@/lib/utils";
 
 /** Keep account identity separate from secondary usage or login information.
  * `secondary` follows the name, quieter: what tells apart logins that share
@@ -13,11 +14,15 @@ export function AccountMenuLabel({
 	secondary,
 	limit,
 	detail,
+	detailTone = "muted",
+	expiry,
 }: {
 	label: string;
 	secondary?: string;
 	limit?: AccountMenuLimit | null;
 	detail?: string;
+	detailTone?: "muted" | "warn";
+	expiry?: string;
 }) {
 	const lines: AccountMenuLimit["lines"] = detail
 		? [{ id: "general", label: detail, pct: null, whole: [] }]
@@ -50,7 +55,12 @@ export function AccountMenuLabel({
 							? "account-menu-detail"
 							: "account-menu-separate-limit"
 					}
-					className="flex min-w-0 items-baseline justify-between gap-3 text-meta leading-snug text-muted-foreground"
+					className={cn(
+						"flex min-w-0 items-baseline justify-between gap-3 text-meta leading-snug",
+						detail && detailTone === "warn"
+							? "text-status-warn"
+							: "text-muted-foreground",
+					)}
 				>
 					<span className="min-w-0 whitespace-normal break-words">
 						<KeepWhole text={line.label} name={line.whole} />
@@ -78,6 +88,14 @@ export function AccountMenuLabel({
 					{limit.credits.map((credit) => (
 						<span key={credit}>{credit}</span>
 					))}
+				</span>
+			)}
+			{expiry && (
+				<span
+					data-slot="account-menu-expiry"
+					className="whitespace-normal text-meta leading-snug text-status-warn"
+				>
+					{expiry}
 				</span>
 			)}
 			{!detail && limit?.note && (

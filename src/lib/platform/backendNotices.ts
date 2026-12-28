@@ -32,14 +32,6 @@ function appBackendNotice(
 	compatibility: AppCompatibility | null,
 ): BackendNotice | null {
 	if (!compatibility || compatibility.mode === "current") return null;
-	if (compatibility.backend?.features.includes("windows.desktop-preview-v1")) {
-		return {
-			id: "windows-preview",
-			label: t("workspace.windowsPreview.label"),
-			detail: [t("workspace.windowsPreview.detail")],
-			tone: "warning",
-		};
-	}
 	const skewOnly = compatibility.mode === "version-skew";
 	return {
 		id: "app-backend",

@@ -16,6 +16,7 @@ use super::*;
 /// SIDs, since the names differ by the language of Windows.
 const EVERYONE: &str = "*S-1-1-0";
 const ADMINISTRATORS: &str = "*S-1-5-32-544";
+const SYSTEM: &str = "*S-1-5-18";
 
 fn run(program: &str, arguments: &[&str]) -> String {
     let output = Command::new(program)
@@ -196,6 +197,22 @@ fn a_file_of_the_administrators_group_in_a_private_folder_becomes_ours() {
         assert!(Entry::at(made).unwrap().owner_only());
     }
     assert_eq!(fs::read(&path).unwrap(), b"{}");
+}
+
+/// As Dure's home in a person's profile, which Windows lets others pass
+/// through, when a program that ran as administrator on Windows Server made it.
+#[test]
+fn a_folder_of_the_administrators_group_in_one_of_the_systems_becomes_ours() {
+    let base = tempfile::tempdir().unwrap();
+    let profile = private_folder(base.path());
+    let home = profile.join(".dure");
+    fs::create_dir(&home).unwrap();
+    icacls(&home, &["/setowner", ADMINISTRATORS]);
+    icacls(&profile, &["/grant", &format!("{EVERYONE}:(X)")]);
+    icacls(&profile, &["/setowner", SYSTEM]);
+    assert_owner_directory(&home).unwrap();
+    assert_eq!(owner(&home), PathOwner::CurrentUser);
+    assert_eq!(owner(&profile), PathOwner::LocalSystem);
 }
 
 #[test]
@@ -641,4 +658,36 @@ fn a_drive_without_access_lists_is_refused_with_the_way_out() {
     let read = read.unwrap_err().to_string();
     assert!(read.contains("NTFS"), "{read}");
     assert_eq!(left, ["copied.json"]);
+}
+
+#[test]
+fn a_file_another_program_holds_for_a_moment_is_replaced() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    let root = tempfile::tempdir().unwrap();
+    let [target, first, second] = ["target", "first", "second"].map(|name| {
+        let path = root.path().join(name);
+        fs::write(&path, name).unwrap();
+        path
+    });
+    // As a virus scanner does: others may read the file, not remove it.
+    let hold = || {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).share_mode(FILE_SHARE_READ);
+        options.open(&target).unwrap()
+    };
+    let held = hold();
+    let lets_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(held);
+    });
+    replace_file(&first, &target).unwrap();
+    lets_go.join().unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "first");
+
+    let held = hold();
+    replace_file(&second, &target).unwrap_err();
+    drop(held);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "first");
+    assert_eq!(fs::read_to_string(&second).unwrap(), "second");
 }

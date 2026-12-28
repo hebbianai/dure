@@ -25,10 +25,6 @@ fn parse_identifier(value: &str) -> Result<[u8; 16], String> {
     Ok(identifier)
 }
 
-#[cfg_attr(
-    windows,
-    allow(dead_code, reason = "the Windows shell sets no development storage")
-)]
 pub fn apply_dev(context: &mut tauri::Context<tauri::Wry>) -> Result<(), String> {
     if !cfg!(debug_assertions) {
         return Ok(());

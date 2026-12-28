@@ -385,6 +385,152 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
     }
 }
 
+/// A recovery group is a boundary for cross-provider moves too: when either
+/// the source login or the target login is named in a recovery group of its
+/// own provider, the move is refused with `"{C} isn't in a group with {A}."`
+/// even when both accounts are personal plans (#4643).
+#[tokio::test]
+async fn a_move_to_another_providers_login_respects_recovery_groups() {
+    use dure_app::{
+        ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    };
+
+    for (case, group_source) in [("source grouped", true), ("target grouped", false)] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        let source_ref = state
+            .store
+            .agent_runtime_selection(&agent())
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile
+            .reference_id()
+            .unwrap_or("default")
+            .to_owned();
+        if group_source {
+            state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("claude").unwrap(),
+                        expected_revision: 0,
+                        idempotency_key: "group-claude-source".into(),
+                        enabled: true,
+                        accounts: Vec::new(),
+                        continue_after_reset: false,
+                        groups: vec![ProviderRecoveryGroupV1 {
+                            name: "Client X".into(),
+                            accounts: vec![source_ref.clone(), "claude-backup".into()],
+                        }],
+                    },
+                    10,
+                )
+                .await
+                .unwrap();
+        } else {
+            let codex_ref = fixture
+                .codex_login
+                .reference_id()
+                .expect("codex reference")
+                .to_owned();
+            state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("codex").unwrap(),
+                        expected_revision: 0,
+                        idempotency_key: "group-codex-target".into(),
+                        enabled: true,
+                        accounts: Vec::new(),
+                        continue_after_reset: false,
+                        groups: vec![ProviderRecoveryGroupV1 {
+                            name: "Codex isolated".into(),
+                            accounts: vec![codex_ref, "codex-backup".into()],
+                        }],
+                    },
+                    10,
+                )
+                .await
+                .unwrap();
+        }
+        let error = agent_runtime_transition_apply::apply(
+            state,
+            "move-refused-group",
+            go_on_with_codex(&fixture.codex_login),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.code, "agent_runtime_transition_request_invalid",
+            "{case}"
+        );
+        let target_name = fixture.codex_login.reference_id().unwrap();
+        assert_eq!(
+            error.message,
+            format!("{target_name} isn't in a group with {source_ref}."),
+            "{case}"
+        );
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
+        assert_eq!(selected_provider(state).await, "claude", "{case}");
+    }
+}
+
+/// If the recovery policy or registered accounts cannot be read, a move to
+/// another provider must refuse with a retryable error rather than assuming
+/// no groups exist and letting two personal logins cross a group boundary
+/// (#4643).
+#[tokio::test]
+async fn a_move_to_another_provider_refuses_when_policy_or_accounts_cannot_be_read() {
+    for (case, drop_sql) in [
+        ("unreadable policy", "DROP TABLE provider_recovery_policies"),
+        (
+            "unreadable accounts",
+            "DROP TABLE provider_credential_profiles",
+        ),
+    ] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        let options =
+            sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+        let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+            .await
+            .unwrap();
+        // Disable foreign-key checks so dropping provider_credential_profiles
+        // succeeds even when child tables reference it.
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query(drop_sql).execute(&mut conn).await.unwrap();
+        sqlx::Connection::close(conn).await.unwrap();
+
+        let error = agent_runtime_transition_apply::apply(
+            state,
+            "move-refused-unreadable",
+            go_on_with_codex(&fixture.codex_login),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.disposition,
+            BackendFailureDispositionV1::RetrySame,
+            "{case}"
+        );
+        assert!(
+            error.message.contains("Nothing was stopped or changed."),
+            "{case}: unexpected message: {}",
+            error.message
+        );
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
+        assert_eq!(selected_provider(state).await, "claude", "{case}");
+    }
+}
+
 /// The agent stays the same agent: the same conversation, now on Codex in a
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.
@@ -460,6 +606,23 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     assert!(
         handover.contains("Export as CSV with semicolons and a decimal comma."),
         "{handover}"
+    );
+    // Its end, past what a preview shows, says what may still run (#4681).
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(fixture.root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    let whole: String = sqlx::query_scalar(
+        "SELECT json_extract(record_json, '$.intent.input') FROM agent_queued_turns",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(
+        whole.ends_with(agent_runtime_transition_apply::left_work::NOT_KNOWN),
+        "{whole}"
     );
 
     // The same request again is answered as the move was, and moves nothing.

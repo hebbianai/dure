@@ -207,9 +207,14 @@ impl HmuxManager {
             return Err(error.into());
         }
         let fence = authority.fence.clone();
-        self.attach_remote_structured_terminal(reservation, fence, ssh, access, || {
-            self.record_remote_pane_host_attach(&authority)
-        })
+        self.attach_remote_structured_terminal(
+            reservation,
+            fence,
+            &session.capabilities,
+            ssh,
+            access,
+            || self.record_remote_pane_host_attach(&authority),
+        )
     }
 
     pub fn depart_remote_pane_gracefully(

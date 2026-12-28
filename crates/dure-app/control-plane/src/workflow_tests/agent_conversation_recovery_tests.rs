@@ -1444,6 +1444,7 @@ async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
             wake_after_stop: true,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: None,
         },
@@ -1724,7 +1725,7 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
         inputs,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-          runtime, and commands that turn started have ended. Check what already happened \
+          runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
           before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -1961,7 +1962,7 @@ async fn a_message_its_provider_was_killed_before_reading_is_given_again_once() 
         [
             "what is left to do?",
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -2548,7 +2549,7 @@ async fn a_resume_whose_launch_fails_does_not_use_up_the_message_given_again() {
 #[tokio::test]
 async fn a_cut_notice_its_provider_was_killed_before_reading_is_given_again_once() {
     const NOTICE: &str = "Your last turn was cut off before it finished: Dure restarted this \
-        conversation's runtime, and commands that turn started have ended. Check what already \
+        conversation's runtime, which lost the commands that turn started; a script may still run on by itself. Check what already \
         happened before you repeat a step that changes something. Continue where you left off.";
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let heard = || runtime.commands.inputs.lock().unwrap().clone();
@@ -2750,7 +2751,7 @@ async fn a_cut_message_is_not_given_again(cut: NotUnread) {
         heard,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -2922,7 +2923,7 @@ async fn a_turn_with_a_message_its_provider_never_acknowledged_is_told_of_in_the
         told.heard,
         [
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         ]
     );
@@ -3275,6 +3276,7 @@ pub(super) async fn hibernate_and_stay_asleep(
                 wake_after_stop: false,
                 scheduled_work_holds: false,
                 stop_background_work: false,
+                stop_processes: Vec::new(),
                 ended_conversation: None,
                 expected_idle: None,
             },

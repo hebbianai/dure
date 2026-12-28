@@ -48,6 +48,7 @@ export function useWorkFailureLimit(
 	const { accounts, project } = useNativeAgentToolbarState(agent);
 	const choices = useAgentAccountChoices(agent, { accounts, project }, false);
 	return useFailureLimit({
+		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: choices.current(agentCredentialReferenceId(agent) ?? null)?.id,
 		model,

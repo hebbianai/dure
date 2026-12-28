@@ -14,17 +14,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::login_shell::resolve_login_shell;
+use dure_provider_adapter::program_files::{folders_in, programs_in};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const ENVIRONMENT_TIMEOUT: Duration = Duration::from_secs(3);
 // Interactive startup files (nvm, oh-my-zsh) commonly take a second or more.
 const INTERACTIVE_ENVIRONMENT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
 const INTERACTIVE_ENVIRONMENT_BEGIN: &[u8] = b"__DURE_INTERACTIVE_ENVIRONMENT_BEGIN__";
+#[cfg(unix)]
 const INTERACTIVE_ENVIRONMENT_END: &[u8] = b"__DURE_INTERACTIVE_ENVIRONMENT_END__";
 // The supplement is embedded in the managed launch argv, whose arguments are bounded.
 const MAX_PATH_SUPPLEMENT_BYTES: usize = 8 * 1024;
 const PATH_SUPPLEMENT_REUSE: Duration = Duration::from_secs(30);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
+#[cfg(unix)]
 const MAX_ENVIRONMENT_OUTPUT: usize = 256 * 1024;
 const MAX_VERSION_OUTPUT: usize = 8 * 1024;
 const MAX_MESSAGE_BYTES: usize = 512;
@@ -412,6 +416,7 @@ fn validate_command_name(command_name: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn apply_terminal_environment(command: &mut Command, environment: &TerminalEnvironment) {
     let policy = interactive_terminal_environment_policy(environment);
     for key in policy.remove() {
@@ -422,6 +427,36 @@ fn apply_terminal_environment(command: &mut Command, environment: &TerminalEnvir
     }
 }
 
+/// Windows has no login shell: a program gets its environment from the account.
+#[cfg(windows)]
+fn capture_login_environment(
+    _shell: &Path,
+    _cwd: &Path,
+    terminal_environment: &TerminalEnvironment,
+    _timeout: Duration,
+) -> Result<BTreeMap<String, String>, CommandFailure> {
+    // Windows names no variable twice, however it is written.
+    let mut environment: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .map(|(key, value)| (key.to_ascii_uppercase(), value))
+        .collect();
+    let policy = interactive_terminal_environment_policy(terminal_environment);
+    for key in policy.remove() {
+        environment.remove(&key.to_ascii_uppercase());
+    }
+    for (key, value) in policy.set() {
+        environment.insert(key.to_ascii_uppercase(), value.to_string());
+    }
+    if let Some(path) = crate::login_shell::login_command_path(
+        dirs::home_dir(),
+        environment.get("PATH").map(std::ffi::OsString::from),
+    ) {
+        environment.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+    }
+    Ok(environment)
+}
+
+#[cfg(unix)]
 fn capture_login_environment(
     shell: &Path,
     cwd: &Path,
@@ -670,6 +705,18 @@ fn path_supplement(login_path: &str, interactive_path: &str) -> Option<String> {
     (supplement.len() <= MAX_PATH_SUPPLEMENT_BYTES).then_some(supplement)
 }
 
+/// No shell of Windows adds folders that its programs don't get.
+#[cfg(windows)]
+fn capture_interactive_path(
+    _shell: &Path,
+    _cwd: &Path,
+    _terminal_environment: &TerminalEnvironment,
+    _timeout: Duration,
+) -> Result<String, CommandFailure> {
+    Ok(String::new())
+}
+
+#[cfg(unix)]
 fn capture_interactive_path(
     shell: &Path,
     cwd: &Path,
@@ -699,6 +746,7 @@ fn capture_interactive_path(
     })
 }
 
+#[cfg(unix)]
 fn interactive_path_from_output(stdout: &[u8]) -> Option<String> {
     let begin = stdout
         .windows(INTERACTIVE_ENVIRONMENT_BEGIN.len())
@@ -793,6 +841,23 @@ fn launch_path_supplement_with_shell(
     }
 }
 
+/// Where a launch finds `command_name`, as its preflight does.
+#[cfg(windows)]
+pub(crate) fn launch_program(command_name: &str, cwd: &Path) -> Option<PathBuf> {
+    validate_command_name(command_name).ok()?;
+    let environment = capture_login_environment(
+        Path::new(""),
+        cwd,
+        &TerminalEnvironment::default(),
+        ENVIRONMENT_TIMEOUT,
+    )
+    .ok()?;
+    match resolve_from_path(command_name, environment.get("PATH")?, cwd) {
+        PathResolution::Ready { command_path, .. } => Some(command_path),
+        _ => None,
+    }
+}
+
 fn run_version(
     executable: &Path,
     cwd: &Path,
@@ -847,7 +912,7 @@ enum PathResolution {
 fn resolve_from_path(command_name: &str, path: &str, cwd: &Path) -> PathResolution {
     let mut broken = None;
     let mut not_executable = None;
-    for directory in std::env::split_paths(path) {
+    let candidates = folders_in(path.as_ref()).flat_map(|directory| {
         let directory = if directory.as_os_str().is_empty() {
             cwd.to_path_buf()
         } else if directory.is_relative() {
@@ -855,7 +920,9 @@ fn resolve_from_path(command_name: &str, path: &str, cwd: &Path) -> PathResoluti
         } else {
             directory
         };
-        let candidate = directory.join(command_name);
+        programs_in(&directory, command_name)
+    });
+    for candidate in candidates {
         if fs::symlink_metadata(&candidate).is_err() {
             continue;
         }
@@ -982,12 +1049,12 @@ pub(crate) fn run_command(
 /// terminal, such as the one a development build was started from. A new
 /// session has none; its leader still owns the process group timeout cleanup
 /// signals.
+#[cfg(unix)]
 fn run_command_in_new_session(
     command: &mut Command,
     timeout: Duration,
     output_limit: usize,
 ) -> Result<CommandOutput, CommandFailure> {
-    #[cfg(unix)]
     // SAFETY: setsid is async-signal-safe and touches only the forked child.
     unsafe {
         command.pre_exec(|| {
@@ -1006,10 +1073,10 @@ fn run_process_group_leader(
     output_limit: usize,
 ) -> Result<CommandOutput, CommandFailure> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command
+    let mut child = hebbian_bounded_process::without_console_window(command)
         .spawn()
         .map_err(|error| CommandFailure::Failed(format!("could not start command: {error}")))?;
-    let process_group = child.id();
+    let tree = ProcessTree::of(&child);
     let stdout = child
         .stdout
         .take()
@@ -1032,11 +1099,11 @@ fn run_process_group_leader(
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(PROCESS_POLL_INTERVAL),
             Ok(None) => {
-                terminate_command(&mut child, process_group);
+                tree.end(&mut child);
                 return Err(CommandFailure::Timeout);
             }
             Err(error) => {
-                terminate_command(&mut child, process_group);
+                tree.end(&mut child);
                 return Err(CommandFailure::Failed(format!(
                     "could not inspect command: {error}"
                 )));
@@ -1046,17 +1113,18 @@ fn run_process_group_leader(
     let stdout = match receive_output(stdout_receiver, deadline, "stdout") {
         Ok(stdout) => stdout,
         Err(error) => {
-            terminate_command(&mut child, process_group);
+            tree.end(&mut child);
             return Err(error);
         }
     };
     let stderr = match receive_output(stderr_receiver, deadline, "stderr") {
         Ok(stderr) => stderr,
         Err(error) => {
-            terminate_command(&mut child, process_group);
+            tree.end(&mut child);
             return Err(error);
         }
     };
+    tree.leave();
     Ok(CommandOutput {
         status,
         stdout,
@@ -1064,19 +1132,57 @@ fn run_process_group_leader(
     })
 }
 
-fn terminate_command(child: &mut Child, process_group: u32) {
+/// A command and what it started, for the end of one that takes too long.
+struct ProcessTree {
     #[cfg(unix)]
-    if let Ok(process_group) = i32::try_from(process_group) {
-        // The diagnostic command owns this fresh process group, so timeout
-        // cleanup cannot signal the app or an existing provider session.
-        unsafe {
-            libc::kill(-process_group, libc::SIGKILL);
+    group: u32,
+    /// None where Windows gives no Job: then only the command itself is ended.
+    #[cfg(windows)]
+    job: Option<hebbian_bounded_process::windows_job::WindowsJob>,
+}
+
+impl ProcessTree {
+    #[cfg(unix)]
+    fn of(child: &Child) -> Self {
+        Self { group: child.id() }
+    }
+
+    #[cfg(windows)]
+    fn of(child: &Child) -> Self {
+        use hebbian_bounded_process::windows_job::WindowsJob;
+        use std::os::windows::io::AsHandle as _;
+
+        let job = WindowsJob::create(None).and_then(|job| {
+            job.assign(child.as_handle())?;
+            Ok(job)
+        });
+        Self { job: job.ok() }
+    }
+
+    fn end(&self, child: &mut Child) {
+        #[cfg(unix)]
+        if let Ok(group) = i32::try_from(self.group) {
+            // The diagnostic command owns this fresh process group, so timeout
+            // cleanup cannot signal the app or an existing provider session.
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            let _ = job.terminate(1);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Lets what the finished command left behind run on, as Git's own upkeep.
+    fn leave(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            let _ = job.release();
         }
     }
-    #[cfg(not(unix))]
-    let _ = process_group;
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 fn receive_output(
@@ -1108,6 +1214,7 @@ fn read_capped(mut reader: impl Read, limit: usize) -> Vec<u8> {
     captured
 }
 
+#[cfg(unix)]
 fn first_line(bytes: &[u8]) -> String {
     first_nonempty_line(bytes).unwrap_or_else(|| "no diagnostic output".to_string())
 }
@@ -1439,6 +1546,40 @@ mod tests {
         ));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_program_in_the_project_is_not_taken_for_one_on_the_path() {
+        let project = tempfile::tempdir().unwrap();
+        let installed = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("tools")).unwrap();
+        for program in ["claude.exe", "tools/claude.exe"] {
+            fs::write(project.path().join(program), "not started").unwrap();
+        }
+        let folder = installed.path().to_str().unwrap();
+        let paths = [
+            ";;",
+            "tools",
+            ".",
+            &format!("{folder};"),
+            &format!(";{folder}"),
+        ];
+        for path in paths {
+            let resolution = resolve_from_path("claude", path, project.path());
+            assert!(
+                matches!(resolution, PathResolution::NotFound),
+                "{path}: {resolution:?}"
+            );
+        }
+
+        let command = installed.path().join("claude.exe");
+        fs::write(&command, "not started").unwrap();
+        let resolution = resolve_from_path("claude", &format!(";tools;{folder};"), project.path());
+        assert!(matches!(
+            resolution,
+            PathResolution::Ready { command_path, .. } if command_path == command
+        ));
+    }
+
     #[test]
     fn login_environment_preserves_explicit_session_override() {
         let environment = TerminalEnvironment::new(BTreeMap::from([
@@ -1486,6 +1627,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn interactive_path_supplement_keeps_only_entries_the_login_path_lacks() {
         assert_eq!(
@@ -1507,6 +1649,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn interactive_path_is_read_between_markers_despite_startup_output() {
         let mut stdout = b"welcome banner __DURE_INTERACTIVE_ENVIRONMENT_END__\n".to_vec();

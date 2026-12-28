@@ -85,6 +85,12 @@ export interface AgentAccountPort {
 export interface AgentAccountSwitch {
 	/** The switcher's props, or none for a provider without accounts. */
 	readonly switcher?: ComponentProps<typeof AgentCredentialSwitcher>;
+	/** Whether the backend's recovery groups permit an automatic move/choice
+	 * from `sourceId` (or default when absent) to `targetId`. */
+	recoveryGroupAllows(
+		sourceId: string | undefined,
+		targetId: string,
+	): boolean;
 	/** A pending switch, a failure or an open menu keeps the control shown. */
 	readonly mustShow: boolean;
 	/** The accounts dialog the switcher opens, while it is open. */
@@ -482,6 +488,7 @@ export function useAgentAccountSwitch({
 							}),
 				}
 			: undefined,
+		recoveryGroupAllows: accountChoices.recoveryGroupAllows,
 		mustShow: !!pendingCredentialSwitch || !!accountFailure || accountMenuOpen,
 		// The sign-in keeps its place beside the others: closing one of them
 		// must not start it again.

@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	formatRecoveryHeldDetail,
+	inRecoveryGroup,
+	isRecoveryHold,
+	parseRecoveryHeldDetail,
 	parseRecoveryObservation,
 	parseRecoveryPolicy,
+	recoveryGroupAllows,
 } from "./accountRecoveryContract";
 
 const account = {
@@ -123,5 +128,108 @@ describe("backend account recovery wire contract", () => {
 				updatedAtMs: 100,
 			}),
 		).toBeUndefined();
+	});
+	it("enforces recovery groups as a closed boundary, including login aliases (#4643)", () => {
+		const groups = [{ name: "Org X", accounts: ["acc-a", "acc-b"] }];
+		const profiles = [
+			{
+				schemaVersion: 1 as const,
+				providerId: "claude",
+				referenceId: "acc-a",
+				credentialGeneration: "gen-a",
+			},
+			{
+				schemaVersion: 1 as const,
+				providerId: "claude",
+				referenceId: "acc-a-alias",
+				credentialGeneration: "gen-a",
+			},
+			{
+				schemaVersion: 1 as const,
+				providerId: "claude",
+				referenceId: "acc-b",
+				credentialGeneration: "gen-b",
+			},
+			{
+				schemaVersion: 1 as const,
+				providerId: "claude",
+				referenceId: "acc-c",
+				credentialGeneration: "gen-c",
+			},
+		];
+		expect(isRecoveryHold("outside_group")).toBe(true);
+		expect(inRecoveryGroup(groups, profiles, "acc-a")).toBe(true);
+		expect(inRecoveryGroup(groups, profiles, "acc-a-alias")).toBe(true);
+		expect(inRecoveryGroup(groups, profiles, "acc-c")).toBe(false);
+		expect(inRecoveryGroup(groups, profiles, undefined)).toBe(false);
+
+		expect(recoveryGroupAllows(groups, profiles, "acc-a", "acc-b")).toBe(true);
+		expect(recoveryGroupAllows(groups, profiles, "acc-a-alias", "acc-b")).toBe(
+			true,
+		);
+		expect(recoveryGroupAllows(groups, profiles, "acc-a", "acc-c")).toBe(false);
+		expect(recoveryGroupAllows(groups, profiles, "acc-a-alias", "acc-c")).toBe(
+			false,
+		);
+		expect(recoveryGroupAllows(groups, profiles, "acc-c", "acc-a")).toBe(false);
+		expect(recoveryGroupAllows(groups, profiles, "acc-c", "acc-b")).toBe(false);
+		expect(recoveryGroupAllows(groups, profiles, "acc-c", "acc-d")).toBe(true);
+		expect(recoveryGroupAllows([], profiles, "acc-a", "acc-c")).toBe(true);
+
+		const withDefault = [{ name: "Home", accounts: ["default", "acc-b"] }];
+		expect(inRecoveryGroup(withDefault, profiles, undefined)).toBe(true);
+		expect(recoveryGroupAllows(withDefault, profiles, undefined, "acc-b")).toBe(
+			true,
+		);
+		expect(recoveryGroupAllows(withDefault, profiles, undefined, "acc-c")).toBe(
+			false,
+		);
+		expect(recoveryGroupAllows(withDefault, profiles, "acc-c", "acc-b")).toBe(
+			false,
+		);
+	});
+	it("parses and formats recovery group held details", () => {
+		const parsed = parseRecoveryHeldDetail({
+			account: "Account A",
+			refused: [
+				{
+					account: "Account C",
+					reason: "Account C isn't in a group with Account A.",
+				},
+			],
+			groupAccounts: [
+				{ accountId: "acc-b", account: "Account B", needs: "not_listed" },
+				{ accountId: "acc-d", account: "Account D", needs: "signed_out" },
+			],
+		});
+		expect(parsed).toEqual({
+			account: "Account A",
+			refused: [
+				{
+					account: "Account C",
+					reason: "Account C isn't in a group with Account A.",
+				},
+			],
+			groupAccounts: [
+				{ accountId: "acc-b", account: "Account B", needs: "not_listed" },
+				{ accountId: "acc-d", account: "Account D", needs: "signed_out" },
+			],
+		});
+		expect(
+			formatRecoveryHeldDetail(parsed, {
+				groupAccountsPrefix: (accounts) => `Accounts in its group: ${accounts}.`,
+				needs: {
+					not_listed: "not on the recovery list",
+					signed_out: "signed out",
+					full: "at its limit",
+					same_login: "same login",
+					available: "available",
+				},
+			}),
+		).toBe(
+			"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list), Account D (signed out).",
+		);
+		expect(parseRecoveryHeldDetail({ account: "Account A" })).toBeNull();
+		expect(parseRecoveryHeldDetail("bad")).toBeNull();
 	});
 });

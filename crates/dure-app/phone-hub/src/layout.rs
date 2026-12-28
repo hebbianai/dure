@@ -165,6 +165,9 @@ pub struct ServerBox {
     pub box_id: String,
     /// The profile that reaches its backend.
     pub backend_profile_id: String,
+    /// The display name the desktop app gives this SSH host (#2690).
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 impl SidebarLayout {
@@ -177,7 +180,11 @@ impl SidebarLayout {
             .iter()
             .filter_map(|server| {
                 let account = proved.get(&server.backend_profile_id)?;
-                HubBox::checked(server.box_id.clone(), account.clone())
+                let mut named = HubBox::checked(server.box_id.clone(), account.clone())?;
+                if let Some(name) = server.name.as_deref() {
+                    named = named.with_label(name);
+                }
+                Some(named)
             })
             .take(MOST_BOXES)
             .collect();
@@ -570,6 +577,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.recovery_fault = None;
     shown.limit_resets_at_ms = None;
     shown.go_on_with_model = None;
+    shown.model_change_waits = None;
     shown.resting_since_ms = None;
     shown.working_since_ms = None;
     shown.compacting_since_ms = None;
@@ -579,6 +587,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.held_reason = None;
     shown.held_account = None;
     shown.signed_out = None;
+    shown.at_limit = None;
     shown.switching_account = None;
     shown.terminal_dialog = None;
     shown.held_prompts = None;
@@ -622,6 +631,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         recovery_fault: _,
         limit_resets_at_ms: _,
         go_on_with_model: _,
+        model_change_waits: _,
         resting_since_ms: _,
         // The turn may finish while the screen is gone. Never keep its clock or report.
         working_since_ms: _,
@@ -634,6 +644,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         held_account: _,
         recovery_pinned: _,
         signed_out: _,
+        at_limit: _,
         switching_account: _,
         terminal_dialog: _,
         held_prompts: _,
@@ -777,9 +788,10 @@ mod tests {
                 "workingSinceMs": 42, "compactingSinceMs": 84, "progressUnconfirmed": true, "programReport": "Running tests",
                 "cloudTurnUnconfirmed": true,
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
-                "signedOut": true, "switchingAccount": true, "terminalDialog": true,
+                "signedOut": true, "atLimit": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
                 "goOnWithModel": { "group": "Claude", "stop": "turn-4", "model": "neon", "name": "Neon" },
+                "modelChangeWaits": { "group": "Claude", "name": "Neon", "after": "work", "told": true },
             }))
             .expect("every field reads");
         let shown = serde_json::to_value(&live).unwrap();
@@ -853,6 +865,7 @@ mod tests {
         ServerBox {
             box_id: box_id.into(),
             backend_profile_id: backend_profile_id.into(),
+            name: None,
         }
     }
 
@@ -892,6 +905,18 @@ mod tests {
         proved.remove("build");
         layout.name_boxes(&proved);
         assert_eq!(layout.box_accounts, []);
+
+        // A server's display name crosses onto its HubBox (#2690).
+        let mut named_server = server("box-1", "build");
+        named_server.name = Some("Build Box".into());
+        layout.servers = vec![named_server];
+        layout.name_boxes(&BTreeMap::from([("build".to_string(), machine("me"))]));
+        assert_eq!(
+            layout.box_accounts,
+            [HubBox::checked("box-1".into(), machine("me"))
+                .unwrap()
+                .with_label("Build Box")]
+        );
     }
 
     /// The hub hears the accounts and not the profiles they came from. A screen
@@ -1026,15 +1051,21 @@ mod tests {
         assert!(listed[0].watch, "this desktop answers the chat's watch");
         // One that rests ended, or failed, for a phone that knows no more
         // (#3928).
-        for (after_failure, state) in [(false, "exited"), (true, "error")] {
+        for (after_failure, at_limit, state) in [
+            (false, false, "exited"),
+            (true, false, "error"),
+            (true, true, "error"),
+        ] {
             let mut resting = chat("agent-1");
             resting.rest = Some(crate::watched_rows::Rest {
                 since_ms: 7,
                 after_failure,
+                at_limit,
             });
             let listed = layout.chat_sessions(vec![resting], "this-laptop", "Laptop");
             let shown = listed[0].presentation.as_ref().unwrap();
             assert_eq!(shown.display_state.as_deref(), Some(state));
+            assert_eq!(shown.at_limit, (after_failure && at_limit).then_some(true));
             assert_eq!(shown.resting_since_ms, Some(7));
             assert_eq!(shown.settled_at_ms, (!after_failure).then_some(5));
             assert_eq!(shown.stopped_at_ms, (!after_failure).then_some(6));

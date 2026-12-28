@@ -28,6 +28,15 @@ export interface SessionAccountSeparateLimit {
   resets_in?: string | null;
 }
 
+/** When and how the paired computer observed an account signed out. */
+export interface SessionAccountSignedOut {
+  /** Epoch milliseconds when this signed-out stretch was first observed. */
+  since_ms?: number | null;
+  /** The last signed-out fact observed (`login_refused`, `login_expired`,
+   * `not_signed_in`, `no_stored_login`, or a newer unknown code). */
+  last_seen?: string | null;
+}
+
 /** One account the computer's selector offers for a session's provider. */
 export interface SessionAccountChoice {
   /** Absent: the provider's default account. */
@@ -48,6 +57,11 @@ export interface SessionAccountChoice {
   /** Nothing names this login: the phone names it with its id. Absent from
    * a computer that predates this, whose `label` names it instead. */
   unnamed?: boolean | null;
+  /** Present when the paired computer observed this account signed out. */
+  signed_out?: SessionAccountSignedOut | null;
+  /** Epoch milliseconds when the provider says this sign-in ends, when known
+   * and still signed in. */
+  login_expires_at_ms?: number | null;
 }
 
 type SessionAccountOutcomeKind =

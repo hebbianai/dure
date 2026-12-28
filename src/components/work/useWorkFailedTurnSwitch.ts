@@ -21,8 +21,8 @@ export function useWorkFailedTurnSwitch(
 	observed: RecoveryObservation | null | undefined,
 	/** The model the agent runs, none while it isn't known. */
 	model: string | null,
-	/** Reset time the backend already reported for this episode (#4592). */
-	fallbackResetAtMs?: number,
+	/** When the backend says a terminal agent's limit resets (#4592). */
+	terminalResetAtMs?: number,
 ): {
 	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limit">;
 	/** Why the last press didn't move it, or that its switch waits. */
@@ -31,27 +31,31 @@ export function useWorkFailedTurnSwitch(
 	readonly confirmation?: ReactNode;
 	readonly dialog: ReactNode;
 } {
-	const { switcher, transitioning, confirmation, dialog, choiceOf } = useWorkAccountSwitch(
-		agent,
-		failure?.createdAtMs,
-	);
+	const { switcher, recoveryGroupAllows, transitioning, confirmation, dialog, choiceOf } =
+		useWorkAccountSwitch(agent, failure?.createdAtMs);
 	const accounts = switcher?.accounts ?? [];
+	const currentId = switcher?.currentAccount?.id;
 	const failedTurn = withChosenLogin(failure, agent.provider, choiceOf);
+	const automaticPool = accounts.filter(
+		(account) =>
+			account.id === currentId || recoveryGroupAllows(currentId, account.id),
+	);
 	const limit = useFailureLimit({
+		agentId: agent.id,
 		provider: agent.provider,
-		currentCredentialId: switcher?.currentAccount?.id,
+		currentCredentialId: currentId,
 		model,
 		pool: accounts,
 		failure: failedTurn,
-		fallbackResetAtMs,
+		terminalResetAtMs,
 	});
 	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,
 		backendProfileId: agentManagerBackendProfileId(agent),
 		provider: agent.provider,
-		currentCredentialId: switcher?.currentAccount?.id,
+		currentCredentialId: currentId,
 		model: model ?? limit?.model,
-		pool: accounts,
+		pool: automaticPool,
 		failure: failedTurn,
 	});
 	const answer = episode?.result;

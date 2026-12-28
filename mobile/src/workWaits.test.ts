@@ -30,6 +30,7 @@ import { renderHomeScreen, type CensusModel } from "./censusView";
 import { recoveryText } from "./agentRowText";
 import { homeRows, openRequests, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import { limitAlertCopy } from "./limitAlert";
 import { projectWork, workItems } from "./workList";
 import { renderWorkList } from "./workListView";
 import { needsYouKey, placeWaits, type WaitActions } from "./workWaits";
@@ -500,6 +501,17 @@ describe("what waits on the Work list", () => {
 		draw([session("limited", "error", { presentation: { limitResetsAtMs: Date.now() - 60_000 } })]);
 		expect(row("limited").querySelector(".work-row__state")).toBeNull();
 		expect(words("limited")).toBe(t("home.needsYou.error"));
+
+		// With `atLimit` and no reset time, the row says Limit reached instead of a generic error (#4724).
+		draw([
+			session("limited-no-time", "error", { presentation: { atLimit: true } }),
+			session("limited-past", "error", { presentation: { atLimit: true, limitResetsAtMs: Date.now() - 60_000 } }),
+			session("limited-with-time", "error", { presentation: { atLimit: true, limitResetsAtMs: future } }),
+		]);
+		expect(words("limited-no-time")).toBe(t("agents.status.limitReached"));
+		expect(row("limited-no-time").classList).toContain("work-row--stopped");
+		expect(words("limited-past")).toBe(t("agents.status.limitReached"));
+		expect(words("limited-with-time")).toBe(recoveryText({ limitResetsAtMs: future }, Date.now()));
 	});
 
 	it("says it on a Chat agent's row as well, resting or not", () => {
@@ -1226,6 +1238,7 @@ describe("answering from home", () => {
 			summaryMany: t("notifications.push.summaryMany"),
 			stoppedAgents: t("notifications.push.stoppedAgents"),
 			serverCommandTitle: t("notifications.push.serverCommandTitle"),
+			limit: limitAlertCopy(),
 		});
 		// The extension puts the server's name in, so each line keeps its slot.
 		expect(t("notifications.push.messageVia")).toContain("{server}");

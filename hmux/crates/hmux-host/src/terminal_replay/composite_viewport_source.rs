@@ -65,11 +65,12 @@ impl CompositeViewportSource {
                 stable_anchor: Some(anchor),
             },
             Err(ViewportAnchorError::Pruned) if include_cold => CompositeAnchorState::Cold {
-                anchor: self
-                    .cold
-                    .as_ref()
-                    .ok_or(ViewportAnchorError::Pruned)?
-                    .resolve_anchor(anchor)?,
+                anchor: Box::new(
+                    self.cold
+                        .as_ref()
+                        .ok_or(ViewportAnchorError::Pruned)?
+                        .resolve_anchor(anchor)?,
+                ),
             },
             Err(error) => return Err(error),
         };
@@ -118,7 +119,7 @@ enum CompositeAnchorState {
         stable_anchor: Option<LogicalCellAnchor>,
     },
     Cold {
-        anchor: ColdHistoryAnchor,
+        anchor: Box<ColdHistoryAnchor>,
     },
 }
 
@@ -213,7 +214,9 @@ impl CompositeViewportAnchor {
                     }
                     let stable = stable_anchor.ok_or(ViewportAnchorError::Pruned)?;
                     let cold = self.cold()?.resolve_anchor(stable)?;
-                    *state = CompositeAnchorState::Cold { anchor: cold };
+                    *state = CompositeAnchorState::Cold {
+                        anchor: Box::new(cold),
+                    };
                     self.project_locked(state, geometry)
                 }
                 Err(error) => Err(error),
@@ -324,7 +327,9 @@ impl TerminalViewportAnchor for CompositeViewportAnchor {
                             };
                             return Ok(moved.saturating_add(hot_moved));
                         }
-                        *state = CompositeAnchorState::Cold { anchor: cold };
+                        *state = CompositeAnchorState::Cold {
+                            anchor: Box::new(cold),
+                        };
                         return Ok(moved);
                     }
                     Err(error) => return Err(error),
@@ -346,7 +351,9 @@ impl TerminalViewportAnchor for CompositeViewportAnchor {
                 let remainder = delta.saturating_sub(moved);
                 let cold_moved = cold.move_rows(remainder, geometry)?;
                 if cold_moved != 0 {
-                    *state = CompositeAnchorState::Cold { anchor: cold };
+                    *state = CompositeAnchorState::Cold {
+                        anchor: Box::new(cold),
+                    };
                 }
                 Ok(moved.saturating_add(cold_moved))
             }

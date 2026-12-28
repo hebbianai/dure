@@ -495,6 +495,7 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     let rest = dure_phone_hub::watched_rows::Rest {
         since_ms: 21,
         after_failure: false,
+        at_limit: false,
     };
     assert_eq!(rows().await, [(session, rest)].into());
     // With no screen, the hub finds whose Session it is.
@@ -581,6 +582,91 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
     let body = json!({"schemaVersion": 1});
     let listed = crate::agent_runtime_resting::list(&rested.state, &body).await;
     assert_eq!(listed.unwrap()["agents"], json!([]));
+}
+
+#[tokio::test]
+async fn a_send_held_at_wake_is_followed_without_typing_it_again() {
+    check_prompt_wake(true, true, false).await;
+}
+
+#[tokio::test]
+async fn a_wake_without_first_prompt_observation_keeps_inbox_recovery() {
+    check_prompt_wake(false, true, false).await;
+}
+
+#[tokio::test]
+async fn a_wake_reports_the_first_prompt_written_at_once() {
+    check_prompt_wake(true, false, false).await;
+}
+
+#[tokio::test]
+async fn a_second_typing_try_at_wake_reports_the_first_prompt_written() {
+    check_prompt_wake(true, false, true).await;
+}
+
+async fn check_prompt_wake(asks: bool, held: bool, retry: bool) {
+    let mut rested = rested_with("claude", false).await;
+    let prompts = FakePromptDeliverer::new(vec![
+        if retry {
+            DeliveryOutcome::Fail("hmux_agent_prompt_runtime_changed", false)
+        } else if held {
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true)
+        } else {
+            DeliveryOutcome::Succeed
+        },
+        DeliveryOutcome::Succeed,
+    ]);
+    rested.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let state = &rested.state;
+    let identity =
+        dure_app::agent_runtime_native_launch_identity_v1(&rested.asleep.intent.operation_id);
+    let mut host = query_hmux_sessions(
+        &state.hmux_identity,
+        &["session".into(), "show".into(), identity.session_id.clone()],
+    )
+    .await
+    .unwrap();
+    host["agentRuntimeState"] = json!({"terminal_epoch":"worker-terminal","revision":"1","observed_through_output_seq":"0",
+        "lifecycle":"running","activity":"waiting","attention":"none","attention_id":null,"source":"provider_event",
+        "turn_completed_count":"0","fresh_prompt":{"state":"held"}});
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", identity.session_id)),
+        host.to_string(),
+    )
+    .unwrap();
+    let body = serde_json::to_value(rested.body("do not keep this")).unwrap();
+    let request = test_request(
+        state,
+        "agent_runtime.wake",
+        if asks {
+            &["agent_runtime.wake", "agent_spawn.first_prompt.v1"]
+        } else {
+            &["agent_runtime.wake"]
+        },
+        body,
+    );
+    let request = serde_json::from_value(request).unwrap();
+    let result = crate::agent_runtime_api::dispatch(state, &request)
+        .await
+        .unwrap();
+    if !held {
+        assert_eq!(prompts.requests().len(), if retry { 2 } else { 1 });
+        assert_eq!(result["firstPrompt"], json!({"state":"written"}));
+        return;
+    }
+    if asks {
+        assert_eq!(result["firstPrompt"], json!({"state":"held"}));
+    } else {
+        assert!(result.get("firstPrompt").is_none());
+    }
+    let loss = crate::first_prompt::FirstPrompt::LetGo(
+        hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt,
+    );
+    assert_eq!(crate::first_prompt::settle_all(state, loss).await, 1);
+    assert_eq!(prompts.requests().len(), if asks { 1 } else { 2 });
 }
 
 #[tokio::test]
