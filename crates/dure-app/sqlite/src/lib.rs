@@ -43,7 +43,7 @@ mod agent_names;
 mod agent_person_inputs;
 pub use agent_person_inputs::DeliveredInput;
 mod agent_queue;
-pub use agent_queue::context::{ContextAction, ContextStep};
+pub use agent_queue::context::{ContextAction, ContextAside, ContextStep, UnconfirmedMessage};
 mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;

@@ -1055,6 +1055,11 @@ pub(super) async fn load_or_admit_with_activation(
         stopped_turn
     })
     .going_on_with_another_model(at_rest.goes_on());
+    // Boxed, as it reads the conversation: every apply holds this frame.
+    let intent = Box::pin(super::session_settings::with_recorded_chat_selection(
+        state, intent,
+    ))
+    .await;
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
@@ -1488,9 +1493,14 @@ pub(super) async fn validate_replay(
         || !execution_matches
         || !names_target_provider(body, &transition.intent)
         // A move stores the launch it picked (#2857), which its request asks
-        // for only in part.
+        // for only in part. One into Chat that names none stores the one the
+        // conversation last ran on (#1925).
         || if transition.intent.moves_provider() {
             !asks_admitted_launch(body, &transition.intent)
+        } else if body.target_launch_selection.is_none()
+            && super::session_settings::enters_chat(&transition.intent)
+        {
+            false
         } else {
             transition.intent.target_launch_selection != body.target_launch_selection
         }

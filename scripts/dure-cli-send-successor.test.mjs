@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runEnterCommand } from "../cli/lib/enter-command.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
@@ -11,7 +13,6 @@ import { runtimeOf } from "./fixtures/send-backend.mjs";
 import {
   hmuxSession,
   installRemoteBackendFixture,
-  runSessionCli,
   writeRegistry,
 } from "./lib/dure-session-test-fixture.mjs";
 
@@ -113,7 +114,11 @@ if (args.includes("capabilities")) {
     : [];
   return {
     plan, sessionId, workspaceId,
-    send: (args, extra = {}) => runSessionCli(root, hmux, ["send", "lead", ...args], { ...environment, ...extra }),
+    // runSessionCli adds a Session lookup deadline. This send addresses the listed agent.
+    send: (args, extra = {}) => spawnSync(process.execPath,
+      [fileURLToPath(new URL("../cli/dure.mjs", import.meta.url)), "send", "lead", ...args], {
+        encoding: "utf8", env: { DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux, ...environment, ...extra },
+      }),
     inputs: () => lines(calls).filter((args) => args.includes("command-input")),
     backendRequests: () => lines(remote.requestLog),
   };

@@ -196,6 +196,15 @@ export async function uninstall(own = []) {
   expect(terminalHosts().length === 0, "Uninstalling left a terminal running");
   expect(runningPrograms().length === 0, `Still running: ${runningPrograms().join(", ")}`);
   expect(!fs.existsSync(startMenuEntry), "The Start menu still has an entry for Dure");
+  // What the app puts elsewhere: the command line with the backend, and the
+  // programs that terminals and Claude's Chat run.
+  const share = path.join(USERPROFILE, ".local", "share");
+  const elsewhere = [path.join(share, "hebbian-ide-cli"), path.join(share, "hmux"), path.join(dureHome, "runtimes"), path.join(LOCALAPPDATA, "hebbian-ide-cli")];
+  expect(elsewhere.every((folder) => !fs.existsSync(folder)), `Uninstalling left ${elsewhere.filter((folder) => fs.existsSync(folder)).join(", ")}`);
+  const running = powershell(
+    `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '${share}\\*' -or $_.ExecutablePath -like '${dureHome}\\*' } | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }`,
+  );
+  expect(running === "", `Uninstalling left running: ${running}`);
   for (const folder of kept) expect(filesIn(folder).length > 0, `Uninstalling removed the person's ${folder}`);
 }
 
