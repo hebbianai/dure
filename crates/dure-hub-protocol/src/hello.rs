@@ -1021,7 +1021,7 @@ pub fn encode_hello(token: &str) -> Result<Vec<u8>, FrameError> {
 }
 
 pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
-    encode_greeting(token, request, false)
+    encode_greeting(token, request, false, false)
 }
 
 /// The phone app's greeting: [`encode_hello_for`] that also asks for the
@@ -1029,24 +1029,39 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 /// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
 /// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
-    encode_greeting(token, request, true)
+    encode_greeting(token, request, true, false)
+}
+
+/// A composer able to tell the person that a terminal prompt waits.
+/// Other writers (including an alert reply) still need a refusal.
+///
+/// # Errors
+/// Returns a framing error for an oversized greeting.
+pub fn encode_phone_hello_with_hold(
+    token: &str,
+    request: HubRequest,
+) -> Result<Vec<u8>, FrameError> {
+    encode_greeting(token, request, true, true)
 }
 
 fn encode_greeting(
     token: &str,
     request: HubRequest,
     from_the_phone_app: bool,
+    keep_during_handover: bool,
 ) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
-            agent_load_v1: from_the_phone_app
-                && matches!(
-                    request,
-                    HubRequest::AgentContextV1 { .. }
-                        | HubRequest::AgentChatWatchV1 { .. }
-                        | HubRequest::ConversationWatchV1 { .. }
-                ),
+            agent_load_v1: (keep_during_handover
+                && matches!(request, HubRequest::AgentPromptV1 { .. }))
+                || from_the_phone_app
+                    && matches!(
+                        request,
+                        HubRequest::AgentContextV1 { .. }
+                            | HubRequest::AgentChatWatchV1 { .. }
+                            | HubRequest::ConversationWatchV1 { .. }
+                    ),
             shows_chat_diffs: from_the_phone_app
                 && matches!(
                     request,
@@ -2319,6 +2334,22 @@ mod attach_tests {
 #[cfg(test)]
 mod agent_load_tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_prompt_explicitly_opts_in_to_waiting() {
+        let request = HubRequest::AgentPromptV1 {
+            box_id: "b".into(),
+            session_id: "s".into(),
+            workspace_id: "w".into(),
+            text: "fixture".into(),
+            expected_terminal_epoch: "t".into(),
+            expected_conversation_id: None,
+        };
+        let old = encode_phone_hello_for("t", request.clone()).unwrap();
+        let opted = encode_phone_hello_with_hold("t", request).unwrap();
+        assert!(!read_hello(&mut old.as_slice()).unwrap().agent_load_v1);
+        assert!(read_hello(&mut opted.as_slice()).unwrap().agent_load_v1);
+    }
 
     #[test]
     fn an_older_phone_never_negotiates_agent_load() {

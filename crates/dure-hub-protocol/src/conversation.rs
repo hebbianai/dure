@@ -814,6 +814,8 @@ pub enum AgentPromptState {
     /// The Host admitted the prompt and wrote it, with its submit, to the
     /// agent's terminal. It shows as the next user turn of the transcript.
     WrittenToPty,
+    /// With agent_load_v1 only. Accepted into the agent's handover queue.
+    Waiting,
     /// Nothing was written. `code` says why.
     Refused,
     /// The answer was lost after writing may have started. Read the
@@ -845,6 +847,19 @@ pub struct HubAgentPromptResult {
 }
 
 impl HubAgentPromptResult {
+    #[must_use]
+    pub fn waiting() -> Self {
+        Self {
+            hub_conversation_version: HUB_CONVERSATION_VERSION,
+            state: AgentPromptState::Waiting,
+            record_id: None,
+            terminal_epoch: None,
+            code: None,
+            detail: None,
+            retry_after_ms: None,
+        }
+    }
+
     #[must_use]
     pub fn written(terminal_epoch: impl Into<String>, record_id: impl Into<String>) -> Self {
         Self {
