@@ -94,7 +94,7 @@ describe("the composer's microphone", () => {
 		fireEvent.click(microphone()!);
 		await settle();
 		expect(draft().value).toBe("먼저 미리 다음");
-		expect(screen.getByText(" 미리", { exact: false }).classList.contains("text-muted-foreground")).toBe(true);
+		expect(screen.getByText("미리", { selector: "span" }).classList.contains("text-muted-foreground")).toBe(true);
 		expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("미리"))).toBe(false);
 		draft().setSelectionRange(0, 0);
 		ipc.words = { settled: "테스트", provisional: "돌려" };
@@ -138,10 +138,10 @@ describe("the composer's microphone", () => {
 		let finish = () => {};
 		ipc.read = new Promise((resolve) => (finish = resolve));
 		const send = screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
-		expect(send.disabled).toBe(true);
+		expect(send.getAttribute("aria-disabled")).toBe("true");
 		fireEvent.click(microphone()!);
 		await settle();
-		expect(send.disabled).toBe(false);
+		expect(send.getAttribute("aria-disabled")).not.toBe("true");
 		fireEvent.click(send);
 		fireEvent.keyDown(draft(), { key: "Enter" });
 		await settle();

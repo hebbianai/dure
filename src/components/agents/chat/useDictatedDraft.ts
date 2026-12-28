@@ -30,17 +30,17 @@ export function useDictatedDraft({
 	const [announcement, setAnnouncement] = useState("");
 	const [composing, setComposing] = useState(false);
 	const [send, setSend] = useState<"requested" | { after: string }>();
-	const restore = useRef<{ start: number; end: number } | null>(null);
+	const restore = useRef<{ start: number; end: number; text: string } | null>(null);
 	const selection = () => ({
 		start: field.current?.selectionStart ?? value.length,
 		end: field.current?.selectionEnd ?? value.length,
 	});
 	const update = (words: DictationWords, final: boolean) => {
 		const next = followDictation(draft ?? typedDraft(value), words, selection());
-		restore.current = next.selection;
+		const text = draftText(next.draft.parts);
+		restore.current = { ...next.selection, text };
 		if (next.added) setAnnouncement(next.added);
 		if (!final) return setDraft(next.draft);
-		const text = draftText(next.draft.parts);
 		setDraft(undefined);
 		noteUserInput();
 		onValueChange(text);
@@ -53,7 +53,7 @@ export function useDictatedDraft({
 	});
 	useLayoutEffect(() => {
 		const range = restore.current;
-		if (range) {
+		if (range && range.text === field.current?.value) {
 			field.current?.setSelectionRange(range.start, range.end);
 			restore.current = null;
 		}
@@ -66,7 +66,7 @@ export function useDictatedDraft({
 		}
 		if (dictation.phase === "idle") {
 			if (draft) {
-				restore.current = discardDictation(draft, selection());
+				restore.current = { ...discardDictation(draft, selection()), text: value };
 				setDraft(undefined);
 			}
 			if (send) setSend(undefined);

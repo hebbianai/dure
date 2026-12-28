@@ -36,14 +36,14 @@ function split(parts: Part[], offset: number): [Part[], Part[]] {
  * identical runs of text, including a typed copy of a dictated word. */
 export function editDictation(draft: DictationDraft, next: string, caret: number): DictationDraft {
 	const before = draftText(draft.parts);
-	let start = 0;
-	while (start < caret && before[start] === next[start]) start++;
 	let end = before.length;
 	let tail = next.length;
-	while (tail > caret && end > start && before[end - 1] === next[tail - 1]) {
+	while (tail > caret && end > 0 && before[end - 1] === next[tail - 1]) {
 		end--;
 		tail--;
 	}
+	let start = 0;
+	while (start < end && start < caret && before[start] === next[start]) start++;
 	const [left] = split(draft.parts, start);
 	const [, right] = split(draft.parts, end);
 	const text = next.slice(start, tail);
@@ -86,7 +86,7 @@ export function followDictation(draft: DictationDraft, words: DictationWords, se
 	insert(added, "settled");
 	insert(words.provisional, "provisional");
 	const inserted = draftText(parts).length - at;
-	const space = inserted && /^[\p{L}\p{N}]/u.test(draftText(right)) ? " " : "";
+	const space = inserted && /^[^\s\p{P}]/u.test(draftText(right)) ? " " : "";
 	const last = parts[parts.length - 1];
 	if (space && last) last.text += space;
 	const move = (n: number) => n < at ? n : n + inserted + (n > at ? space.length : 0);
