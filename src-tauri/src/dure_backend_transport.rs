@@ -668,6 +668,12 @@ impl DureBackendTransportState {
                             .is_some_and(|cached| cached.only_key.is_some());
                     not_proved |= missed;
                     retire_connection(&mut cached).await;
+                    // Never replay an answer whose receipt was lost.
+                    if let Some(unconfirmed) =
+                        error.unconfirmed_ssh_answer(selected, operation.name)
+                    {
+                        return Err(unconfirmed);
+                    }
                     // A replaced backend answers a new connection the same way,
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
@@ -2043,6 +2049,138 @@ mod tests {
         assert_eq!(request_ids.len(), 2);
         assert_eq!(request_ids[0], request_ids[1]);
         state.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_ssh_child_that_ended_before_the_answer_is_replaced_and_the_answer_sent_once() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_ssh_reference_fixture(root);
+        let operation = "agent_runtime.native.answer_questions";
+        let mut profile = remote_profile("remote-a", true);
+        profile["expected"]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(operation_capability(operation).unwrap()));
+        let mut response: Value = serde_json::from_slice(&response_for(
+            &json!({"requestId": "REQUEST_ID"}),
+            "backend-remote-a",
+            "generation-remote-a",
+        ))
+        .unwrap();
+        response["backend"]["capabilities"] = profile["expected"]["capabilities"].clone();
+        write_catalog(root, profile);
+        let ssh = root.join("ssh");
+        let sent = root.join("sent");
+        write_owner_file(
+            &ssh,
+            format!(
+                r#"#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> '{}'
+id=$(printf '%s\n' "$line" | sed -E 's/.*"requestId":"([^"]+)".*/\1/')
+printf '%s\n' '{response}' | sed "s/REQUEST_ID/$id/"
+exit 255
+"#,
+                sent.display()
+            )
+            .as_bytes(),
+            true,
+        );
+        let state = DureBackendTransportState {
+            config: RuntimeConfig {
+                ssh_command: ssh,
+                ..RuntimeConfig::default()
+            },
+            ..DureBackendTransportState::default()
+        };
+        let route = selected_route("remote-a");
+        state
+            .request(
+                root,
+                &route,
+                "client_view.authority.read",
+                json!({"schemaVersion": 1}),
+                None,
+            )
+            .await
+            .unwrap();
+        // Wait for EOF on the kept connection before handing it the answer.
+        let cell = state.connection_cell("remote-a", Line::Requests).unwrap();
+        {
+            let mut cached = cell.lock().await;
+            let connection = &mut cached.as_mut().unwrap().connection;
+            assert_eq!(
+                connection.read_frame().await.unwrap_err().code,
+                "backend_transport_ssh_failed"
+            );
+        }
+        state
+            .request(root, &route, operation, json!({"schemaVersion": 1}), None)
+            .await
+            .unwrap();
+        state.close().await;
+        let log = std::fs::read_to_string(sent).unwrap();
+        let operations: Vec<_> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["operation"].clone())
+            .collect();
+        assert_eq!(
+            operations,
+            [json!("client_view.authority.read"), json!(operation)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_ssh_answer_receipt_is_unconfirmed_and_never_replayed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_ssh_reference_fixture(root);
+        // The remote reads the request and disconnects before its reply.
+        let ssh = root.join("ssh");
+        let sent = root.join("sent");
+        write_owner_file(
+            &ssh,
+            format!(
+                "#!/bin/sh\nIFS= read -r line && echo sent >> '{}'\nexit 255\n",
+                sent.display()
+            )
+            .as_bytes(),
+            true,
+        );
+        for operation in [
+            "agent_runtime.native.answer_questions",
+            "agent_runtime.native.answer",
+            "agent_runtime.native.answer_question",
+        ] {
+            let mut profile = remote_profile("remote-a", true);
+            profile["expected"]["capabilities"][1] =
+                json!(operation_capability(operation).unwrap());
+            replace_catalog(root, profile);
+            let state = DureBackendTransportState {
+                config: RuntimeConfig {
+                    ssh_command: ssh.clone(),
+                    ..RuntimeConfig::default()
+                },
+                ..DureBackendTransportState::default()
+            };
+            let error = state
+                .request(
+                    root,
+                    &selected_route("remote-a"),
+                    operation,
+                    json!({ "schemaVersion": 1 }),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(std::fs::read_to_string(&sent).unwrap(), "sent\n");
+            assert_eq!(error.code, "agent_runtime_native_answer_unconfirmed");
+            std::fs::write(&sent, "").unwrap();
+            state.close().await;
+        }
     }
 
     /// The second try would take the same route, log in to its jump hosts
