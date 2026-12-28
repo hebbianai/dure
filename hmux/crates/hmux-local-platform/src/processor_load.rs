@@ -88,6 +88,7 @@ pub fn physical_memory_bytes() -> Option<u64> {
 pub fn physical_memory_bytes() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+    // SAFETY: `MEMORYSTATUSEX` is a plain C struct where zero-initialization is valid.
     let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     status.dwLength = u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?;
     // SAFETY: `status` is valid for writes and its `dwLength` matches its size.

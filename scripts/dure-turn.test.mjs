@@ -33,10 +33,13 @@ afterEach(() => {
 });
 
 /** Minimal in-process Unix-socket turn server implementing the heavy_turn.v1 wire protocol. */
-async function startFixtureTurnServer({ limit = 1, defaultLimit = 2 } = {}) {
+async function startFixtureTurnServer({
+  limit = 1,
+  defaultLimit = 2,
+  generation = "local-v1-11111111111111111111111111111111",
+} = {}) {
   const dir = tempDir();
   const socketPath = join(dir, "cp.sock");
-  const generation = "local-v1-11111111111111111111111111111111";
   const capabilities = ["backend.connection.persistent", HEAVY_TURN_CAPABILITY];
 
   let seq = 0;
@@ -82,12 +85,13 @@ async function startFixtureTurnServer({ limit = 1, defaultLimit = 2 } = {}) {
     }
   };
 
+  let closing = false;
   const release = (turnId) => {
     const rIdx = running.findIndex((item) => item.turnId === turnId);
     if (rIdx >= 0) running.splice(rIdx, 1);
     const wIdx = waiting.findIndex((item) => item.turnId === turnId);
     if (wIdx >= 0) waiting.splice(wIdx, 1);
-    promote();
+    if (!closing) promote();
   };
 
   const server = createServer((socket) => {
@@ -230,7 +234,9 @@ async function startFixtureTurnServer({ limit = 1, defaultLimit = 2 } = {}) {
       for (const socket of sockets) socket.destroy();
     },
     async close() {
+      closing = true;
       for (const socket of sockets) socket.destroy();
+      if (!server.listening) return;
       await new Promise((resolve) => server.close(resolve));
     },
   };
@@ -735,10 +741,12 @@ describe("dure turn end-to-end", () => {
     const code = await runTurnCommand(["--", "outer"], {
       environment: {},
       loadBackend: async () => staleBackend,
+      pause: async () => {},
       stderr: (t) => notices.push(t),
       runChild: async (_cmd, opts) => runTurnCommand(["--", "inner"], {
         environment: opts.environment,
         loadBackend: async () => staleBackend,
+        pause: async () => {},
         stderr: (t) => notices.push(t),
         runChild: async () => 0,
       }),
@@ -827,6 +835,208 @@ describe("dure turn end-to-end", () => {
       expect(attempts).toBe(1);
     } finally {
       await fixture.close();
+    }
+  });
+
+  it("re-queues waiting commands on the replacement backend after a backend update so they still run one after another", async () => {
+    const firstBackend = await startFixtureTurnServer({
+      limit: 1,
+      generation: "local-v1-11111111111111111111111111111111",
+    });
+    let replacementBackend = null;
+    let currentBackend = firstBackend.backend;
+    try {
+      let releaseHolder;
+      const holderDone = new Promise((resolve) => { releaseHolder = resolve; });
+      let holderReadyResolve;
+      const holderReady = new Promise((resolve) => { holderReadyResolve = resolve; });
+
+      const holderPromise = runTurnCommand(["--", "initial-holder"], {
+        loadBackend: async () => currentBackend,
+        runChild: async () => {
+          holderReadyResolve();
+          await holderDone;
+          return 0;
+        },
+      });
+      await holderReady;
+
+      let activeWaiters = 0;
+      let maxActiveWaiters = 0;
+      const ran = [];
+      const err1 = [];
+      const err2 = [];
+      const pause = () => new Promise((resolve) => setTimeout(resolve, 25));
+
+      const makeWaiter = (name, errs) => runTurnCommand(["--", name], {
+        loadBackend: async () => currentBackend,
+        pause,
+        stderr: (t) => errs.push(t),
+        runChild: async () => {
+          activeWaiters += 1;
+          maxActiveWaiters = Math.max(maxActiveWaiters, activeWaiters);
+          ran.push(`${name}:start`);
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          ran.push(`${name}:end`);
+          activeWaiters -= 1;
+          return 0;
+        },
+      });
+
+      const waiter1 = makeWaiter("waiter-1", err1);
+      const waiter2 = makeWaiter("waiter-2", err2);
+
+      const waitBothQueued = Date.now() + 3_000;
+      while (firstBackend.waiting.length < 2 && Date.now() < waitBothQueued) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(firstBackend.waiting).toHaveLength(2);
+      expect(maxActiveWaiters).toBe(0);
+
+      // Replace the backend: old backend drops its connections and stops; a new
+      // generation comes up shortly afterwards while the two waiters reconnect.
+      await firstBackend.close();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      replacementBackend = await startFixtureTurnServer({
+        limit: 1,
+        generation: "local-v1-22222222222222222222222222222222",
+      });
+      currentBackend = replacementBackend.backend;
+
+      expect(await waiter1).toBe(0);
+      expect(await waiter2).toBe(0);
+      releaseHolder();
+      expect(await holderPromise).toBe(0);
+
+      // The two waiting commands ran strictly one after the other on the new backend.
+      expect(maxActiveWaiters).toBe(1);
+      expect(ran).toHaveLength(4);
+      expect(ran[0].endsWith(":start")).toBe(true);
+      expect(ran[1].endsWith(":end")).toBe(true);
+      expect(ran[2].endsWith(":start")).toBe(true);
+      expect(ran[3].endsWith(":end")).toBe(true);
+
+      // Neither printed the offline notice, and each printed at most one wait line.
+      expect(err1.join("")).not.toContain("Dure isn't running");
+      expect(err2.join("")).not.toContain("Dure isn't running");
+      expect(err1.join("").trim().split("\n")).toHaveLength(1);
+      expect(err2.join("").trim().split("\n")).toHaveLength(1);
+    } finally {
+      await firstBackend.close();
+      if (replacementBackend) await replacementBackend.close();
+    }
+  });
+
+  it("gets in line on the new backend when a command asks during a backend update, and falls back only if none returns", async () => {
+    const deadProfile = {
+      profile: {
+        id: "local",
+        default: true,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: join(tempDir(), "old.sock") } },
+        auth: { kind: "peer" },
+        trust: { kind: "local_peer" },
+        expected: {
+          backendId: "dure-local",
+          generation: "local-v1-11111111111111111111111111111111",
+          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+          capabilities: ["backend.connection.persistent", HEAVY_TURN_CAPABILITY],
+        },
+        deadlineMs: 5_000,
+      },
+      transportOptions: {},
+    };
+    const replacement = await startFixtureTurnServer({
+      limit: 1,
+      generation: "local-v1-33333333333333333333333333333333",
+    });
+    try {
+      // Hold the single turn on the replacement backend so the switching newcomer must wait.
+      let releaseHolder;
+      const holderDone = new Promise((resolve) => { releaseHolder = resolve; });
+      let holderReadyResolve;
+      const holderReady = new Promise((resolve) => { holderReadyResolve = resolve; });
+      const holderPromise = runTurnCommand(["--", "new-holder"], {
+        loadBackend: async () => replacement.backend,
+        runChild: async () => {
+          holderReadyResolve();
+          await holderDone;
+          return 0;
+        },
+      });
+      await holderReady;
+
+      let reads = 0;
+      const err = [];
+      let newcomerRan = false;
+      const newcomer = runTurnCommand(["--", "during-switch"], {
+        loadBackend: async () => {
+          reads += 1;
+          return reads <= 2 ? deadProfile : replacement.backend;
+        },
+        pause: () => new Promise((resolve) => setTimeout(resolve, 20)),
+        stderr: (t) => err.push(t),
+        runChild: async () => {
+          newcomerRan = true;
+          return 0;
+        },
+      });
+
+      const waitQueued = Date.now() + 3_000;
+      while (replacement.waiting.length === 0 && Date.now() < waitQueued) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(replacement.waiting).toHaveLength(1);
+      expect(newcomerRan).toBe(false);
+
+      releaseHolder();
+      expect(await holderPromise).toBe(0);
+      expect(await newcomer).toBe(0);
+      expect(newcomerRan).toBe(true);
+      expect(err.join("")).not.toContain("Dure isn't running");
+      expect(err.join("")).toMatch(/^Waits for 1 other heavy command/u);
+
+      // When a waiting command's backend truly stops and never returns, it falls back once.
+      const stopping = await startFixtureTurnServer({
+        limit: 1,
+        generation: "local-v1-44444444444444444444444444444444",
+      });
+      let stopHolderRelease;
+      const stopHolderDone = new Promise((resolve) => { stopHolderRelease = resolve; });
+      let stopHolderReadyResolve;
+      const stopHolderReady = new Promise((resolve) => { stopHolderReadyResolve = resolve; });
+      const stopHolder = runTurnCommand(["--", "stopping-holder"], {
+        loadBackend: async () => stopping.backend,
+        runChild: async () => {
+          stopHolderReadyResolve();
+          await stopHolderDone;
+          return 0;
+        },
+      });
+      await stopHolderReady;
+
+      const fallbackErr = [];
+      let fallbackRan = false;
+      const waitingFallback = runTurnCommand(["--", "after-permanent-stop"], {
+        loadBackend: async () => stopping.backend,
+        pause: async () => {},
+        stderr: (t) => fallbackErr.push(t),
+        runChild: async () => {
+          fallbackRan = true;
+          return 0;
+        },
+      });
+      const waitStoppedQueued = Date.now() + 3_000;
+      while (stopping.waiting.length === 0 && Date.now() < waitStoppedQueued) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      await stopping.close();
+      expect(await waitingFallback).toBe(0);
+      expect(fallbackRan).toBe(true);
+      expect(fallbackErr.join("")).toContain("Dure isn't running, so this runs now.");
+      stopHolderRelease();
+      expect(await stopHolder).toBe(0);
+    } finally {
+      await replacement.close();
     }
   });
 });

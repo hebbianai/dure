@@ -30,6 +30,8 @@ const TURN_ID_ENV = "DURE_TURN_ID";
 const UNMANAGED_TURN_ID = "unmanaged";
 const HANDSHAKE_TIMEOUT_MS = 5_000;
 const REQUEST_DEADLINE_MS = 10_000;
+const RECONNECT_PAUSES_MS = [250, 500, 1_000, 1_500, 2_000];
+const MAX_IMMEDIATE_SWITCH_HOPS = 2;
 const MAX_LIMIT = 64;
 const GIB = 1024 * 1024 * 1024;
 const NO_BACKEND_LINE = "Dure isn't running, so this runs now.";
@@ -300,7 +302,32 @@ function openLocalTurnStream(profile, input, { connect = createConnection, lstat
   };
 }
 
-async function acquireTurn(backend, { command, cwd, environment, loadRegistry, platform, stderr, now, signals, openStream, pause }) {
+function sameLocalProfile(left, right) {
+  return Boolean(left && right) &&
+    left.expected?.generation === right.expected?.generation &&
+    left.transport?.endpoint?.kind === right.transport?.endpoint?.kind &&
+    left.transport?.endpoint?.path === right.transport?.endpoint?.path &&
+    left.transport?.endpoint?.name === right.transport?.endpoint?.name;
+}
+
+function isUnsupportedTurnError(error) {
+  return ["backend_transport_capability_missing", "backend_transport_profile_capability_missing"].includes(error?.code)
+    || error?.details?.code === "backend_operation_unsupported";
+}
+
+function isSwitchOrBusyError(error) {
+  if (["backend_transport_unavailable", "backend_transport_generation_mismatch", "backend_transport_timeout"].includes(error?.code)) {
+    return true;
+  }
+  const remote = error?.details?.code;
+  return remote === "recovering" || remote === "backend_busy" ||
+    remote === "backend_request_deadline_exceeded" || remote === "backend_subscription_capacity";
+}
+
+async function acquireTurn(loadBackend, {
+  command, cwd, environment, loadRegistry, platform, stderr, now, signals, openStream, pause,
+  reconnectPauses = RECONNECT_PAUSES_MS,
+}) {
   const existing = environment[TURN_ID_ENV];
   const unmanagedNested = existing === UNMANAGED_TURN_ID;
   const fallback = (notice) => ({
@@ -308,14 +335,13 @@ async function acquireTurn(backend, { command, cwd, environment, loadRegistry, p
     turnId: existing || UNMANAGED_TURN_ID,
     fallbackNotice: unmanagedNested ? null : notice,
   });
+  const readBackend = () => Promise.resolve(loadBackend()).catch(() => null);
+  let backend = await readBackend();
   if (!backend?.profile) return fallback(NO_BACKEND_LINE);
-  const caps = backend.profile.expected?.capabilities ?? [];
-  if (!caps.includes(HEAVY_TURN_CAPABILITY) || !caps.includes(PERSISTENT_CAPABILITY)) {
-    return fallback(OLDER_BACKEND_LINE);
-  }
+
   const caller = callerClaim(environment);
   const holder = localHolderHint(loadRegistry, caller, environment);
-  const makeRequest = () => createBackendTransportRequest(backend.profile, {
+  const makeRequest = (profile) => createBackendTransportRequest(profile, {
     operation: "heavy_turn.acquire",
     body: {
       schemaVersion: 1, command: commandLine(command), cwd,
@@ -355,53 +381,100 @@ async function acquireTurn(backend, { command, cwd, environment, loadRegistry, p
       abort.signal.addEventListener("abort", onAbort, { once: true });
     });
   };
+  let waitLinePrinted = false;
+  let retryIndex = 0;
+  let immediateHops = 0;
+  const waitForReplacement = async (previousProfile) => {
+    const refreshed = await readBackend();
+    if (refreshed?.profile && !sameLocalProfile(previousProfile, refreshed.profile) && immediateHops < MAX_IMMEDIATE_SWITCH_HOPS) {
+      immediateHops += 1;
+      backend = refreshed;
+      return true;
+    }
+    if (retryIndex >= reconnectPauses.length) return false;
+    await abortablePause(reconnectPauses[retryIndex]);
+    retryIndex += 1;
+    if (interruptedBy) return false;
+    backend = await readBackend();
+    return true;
+  };
   try {
-    let opened;
-    try {
-      opened = await requestPastAdmission(async () => {
-        if (interruptedBy) return { interrupted: true };
-        const built = makeRequest();
-        const stream = openStream(backend.profile, built.bytes, { platform, environment });
-        if (!stream) return { unavailable: true };
+    for (;;) {
+      if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
+      if (!backend?.profile) {
+        if (!await waitForReplacement(null)) {
+          return interruptedBy ? { mode: "interrupted", signal: interruptedBy } : fallback(NO_BACKEND_LINE);
+        }
+        continue;
+      }
+      const caps = backend.profile.expected?.capabilities ?? [];
+      if (!caps.includes(HEAVY_TURN_CAPABILITY) || !caps.includes(PERSISTENT_CAPABILITY)) {
+        return fallback(OLDER_BACKEND_LINE);
+      }
+
+      const built = makeRequest(backend.profile);
+      const stream = openStream(backend.profile, built.bytes, { platform, environment });
+      let retryableFailure = !stream;
+      let parsed = null;
+      if (stream) {
         activeStream = stream;
         const first = await stream.nextFrame({ timeoutMs: HANDSHAKE_TIMEOUT_MS, signal: abort.signal });
-        if (interruptedBy) { stream.close(); return { interrupted: true }; }
-        if (!first.ok) { stream.close(); return { unavailable: true }; }
-        try {
-          const parsed = parseBackendTransportResponse(first.line, {
-            nowMs: now(), profile: backend.profile, requestId: built.request.requestId, requiredCapabilities: built.requiredCapabilities,
-          });
-          return { stream, built, parsed };
-        } catch (error) {
+        if (interruptedBy) { stream.close(); return { mode: "interrupted", signal: interruptedBy }; }
+        if (!first.ok) {
           stream.close();
-          throw error;
+          retryableFailure = true;
+        } else {
+          try {
+            parsed = parseBackendTransportResponse(first.line, {
+              nowMs: now(), profile: backend.profile, requestId: built.request.requestId, requiredCapabilities: built.requiredCapabilities,
+            });
+          } catch (error) {
+            stream.close();
+            if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
+            if (isUnsupportedTurnError(error)) return fallback(OLDER_BACKEND_LINE);
+            if (isSwitchOrBusyError(error)) retryableFailure = true;
+            else return fallback(NO_BACKEND_LINE);
+          }
         }
-      }, { pause: abortablePause });
-    } catch (error) {
-      if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
-      const unsupported = ["backend_transport_capability_missing", "backend_transport_profile_capability_missing"].includes(error?.code)
-        || error?.details?.code === "backend_operation_unsupported";
-      return fallback(unsupported ? OLDER_BACKEND_LINE : NO_BACKEND_LINE);
-    }
-    if (opened.interrupted || interruptedBy) return { mode: "interrupted", signal: interruptedBy };
-    if (opened.unavailable) return fallback(NO_BACKEND_LINE);
+      }
 
-    const { stream, built, parsed } = opened;
-    const { result } = parsed;
-    if (result?.state === "inherited") { stream.close(); return { mode: "inherited", turnId: result.turnId }; }
-    if (result?.state === "granted") return { mode: "held", turnId: result.turnId, release: () => stream.close() };
-    if (result?.state !== "waiting") { stream.close(); return fallback(NO_BACKEND_LINE); }
+      if (retryableFailure) {
+        if (!await waitForReplacement(backend.profile)) {
+          return interruptedBy ? { mode: "interrupted", signal: interruptedBy } : fallback(NO_BACKEND_LINE);
+        }
+        continue;
+      }
 
-    stderr(`${formatWaitLine(result, now())}\n`);
-    for (;;) {
-      const next = await stream.nextFrame({ signal: abort.signal });
-      if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
-      if (!next.ok) { stream.close(); return fallback(NO_BACKEND_LINE); }
-      let frame;
-      try { frame = JSON.parse(next.line.toString("utf8")); } catch { continue; }
-      if (frame?.kind === "dure.backend.event" && frame.event?.topic === "heavy_turn.granted" &&
-          frame.event?.subscriptionRequestId === built.request.requestId && frame.event?.turnId === result.turnId) {
-        return { mode: "held", turnId: result.turnId, release: () => stream.close() };
+      retryIndex = 0;
+      immediateHops = 0;
+      const { result } = parsed;
+      if (result?.state === "inherited") { stream.close(); return { mode: "inherited", turnId: result.turnId }; }
+      if (result?.state === "granted") return { mode: "held", turnId: result.turnId, release: () => stream.close() };
+      if (result?.state !== "waiting") { stream.close(); return fallback(NO_BACKEND_LINE); }
+
+      if (!waitLinePrinted) {
+        stderr(`${formatWaitLine(result, now())}\n`);
+        waitLinePrinted = true;
+      }
+      for (;;) {
+        const next = await stream.nextFrame({ signal: abort.signal });
+        if (interruptedBy) { stream.close(); return { mode: "interrupted", signal: interruptedBy }; }
+        if (!next.ok) {
+          // Wait connection closed (for example during a backend update): re-read
+          // the local backend and get in line on the replacement rather than
+          // releasing every waiting command at once.
+          stream.close();
+          if (!await waitForReplacement(backend.profile)) {
+            return interruptedBy ? { mode: "interrupted", signal: interruptedBy } : fallback(NO_BACKEND_LINE);
+          }
+          break;
+        }
+        let frame;
+        try { frame = JSON.parse(next.line.toString("utf8")); } catch { continue; }
+        if (frame?.kind === "dure.backend.event" && frame.event?.topic === "heavy_turn.granted" &&
+            frame.event?.subscriptionRequestId === built.request.requestId && frame.event?.turnId === result.turnId) {
+          return { mode: "held", turnId: result.turnId, release: () => stream.close() };
+        }
       }
     }
   } finally {
@@ -424,8 +497,7 @@ export async function runTurnCommand(
   if (parsed.action === "help") { stdout(`${TURN_HELP}\n`); return 0; }
 
   if (parsed.action === "run") {
-    const backend = await loadBackend().catch(() => null);
-    const turn = await acquireTurn(backend, {
+    const turn = await acquireTurn(loadBackend, {
       command: parsed.command, cwd, environment, loadRegistry, platform, stderr, now, signals, openStream, pause,
     });
     if (turn.mode === "interrupted") return signalExitCode(turn.signal);
