@@ -29,7 +29,7 @@
   position: relative;
   display: inline-grid;
   place-items: center;
-  min-width: 24px;
+  width: 16px;
   min-height: 24px;
   padding: 0;
   border: 0;
@@ -41,7 +41,7 @@
 .talk__reply::after {
   content: "";
   position: absolute;
-  inset: -6px -10px -10px;
+  inset: -6px -14px -10px;
 }
 
 /* On a grouped row, stop at the 6 px gap before the next message's text. */
@@ -58,7 +58,8 @@
    `.chat__quote`, with ellipsis on the inner span so the button's `::after`
    can expand the tap target up and to the sides inside the bubble without
    overlapping the message words below it. */
-.talk__quote-link {
+.talk__quote-link,
+.chat__row--user .talk__quote-link {
   position: relative;
   display: block;
   max-width: 100%;
