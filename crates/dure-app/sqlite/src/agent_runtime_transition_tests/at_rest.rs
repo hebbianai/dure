@@ -1088,6 +1088,34 @@ async fn a_replacement_that_still_switches_accounts_inherits_the_restart_once() 
 }
 
 #[tokio::test]
+async fn a_switch_made_after_its_change_ended_still_joins_the_restart_report() {
+    let root = TempDir::new().unwrap();
+    let store = store_keeping(&root, "first").await;
+    let first = change("first");
+    record_drop(&store, &first).await;
+    sqlx::query("UPDATE agent_runtime_at_rest_changes SET cause = 'target_failed'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let ended = first.change_id.as_str();
+    for (operation, switching) in [("later-drop", None), ("switch", Some(ended))] {
+        store
+            .record_restart_outcome(
+                &first.agent_id,
+                &OperationIdV1::new(operation).unwrap(),
+                first.asked_at_ms,
+                switching,
+                Some(Vec::new()),
+            )
+            .await
+            .unwrap();
+    }
+    let outcomes = store.restart_outcomes(ended).await.unwrap().unwrap();
+    let operations: Vec<_> = outcomes.keys().map(OperationIdV1::as_str).collect();
+    assert_eq!(operations, ["drop", "switch"]);
+}
+
+#[tokio::test]
 async fn an_unreadable_restart_request_does_not_hide_another_agents_change() {
     let root = TempDir::new().unwrap();
     let store = store_keeping(&root, "first").await;

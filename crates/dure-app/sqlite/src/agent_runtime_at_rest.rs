@@ -79,7 +79,8 @@ const CONSUME_RESTARTS: &str = "UPDATE agent_runtime_transition_requests SET res
 
 impl SqliteDomainStore {
     /// A discard starts the list. The switch's own stop can only extend
-    /// the same change. Replaying a stop cannot overwrite its observations.
+    /// the same change, also one that had ended and that a person asks for
+    /// again. Replaying a stop cannot overwrite its observations.
     pub async fn record_restart_outcome(
         &self,
         agent: &AgentIdV1,
@@ -94,8 +95,8 @@ impl SqliteDomainStore {
             "UPDATE agent_runtime_transition_requests \
              SET restart_outcomes_json = json_insert(coalesce(restart_outcomes_json, '{}'), ?2, json(?3)) \
              WHERE idempotency_key = (SELECT change_id FROM agent_runtime_at_rest_changes \
-                WHERE agent_id = ?1 AND changes_account = 1 AND cause IS NULL \
-                AND (?4 IS NOT NULL OR deadline_ms > ?5)) \
+                WHERE agent_id = ?1 AND changes_account = 1 \
+                AND (?4 IS NOT NULL OR (cause IS NULL AND deadline_ms > ?5))) \
              AND (?4 IS NULL OR (idempotency_key = ?4 AND restart_outcomes_json <> '{}'))",
         )
         .bind(agent.as_str())
