@@ -1,5 +1,3 @@
-#![cfg(not(windows))]
-
 mod accounts;
 mod resources;
 mod agent_naming;
@@ -21,6 +19,7 @@ mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
 mod cloud_push;
+mod cloud_use;
 mod codex_usage_reader;
 mod codex_trust;
 mod conv;
@@ -55,7 +54,7 @@ mod files;
 #[path = "../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod folder_trust;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop_notifications;
 mod full_window;
 mod presented_media;
@@ -82,12 +81,13 @@ mod launch_features;
 #[cfg(all(test, unix))]
 mod disposable_launch_home;
 mod launch_environment;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 mod appimage_launcher;
 mod login_shell;
 mod login_identity;
 #[cfg(target_os = "macos")]
 mod app_bundle_location;
+mod app_resources;
 #[cfg(target_os = "macos")]
 mod macos_dev_bundle;
 #[cfg(target_os = "macos")]
@@ -167,10 +167,10 @@ mod usage_launch;
 mod usage_recent_runtime;
 mod volume_identity;
 mod working_directory;
-#[cfg(test)]
-mod windows_managed_provider_launch;
-#[cfg(test)]
+#[cfg(any(windows, test))]
 mod windows_notifications;
+#[cfg(any(windows, test))]
+mod windows_reopen;
 
 #[cfg(test)]
 mod capabilities_tests;
@@ -232,6 +232,7 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
     "cloud-push.allowed-v1",
+    "cloud-use.allowed-v1",
     "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -698,7 +699,7 @@ fn prepare_local_managed_create_launch(
     terminal_environment
         .validate()
         .map_err(|error| error.to_string())?;
-    let home = std::env::var("HOME").map_err(|error| error.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     let selected_provider_state_environment = accounts::prepare_managed_provider_profile(
         &provider_id,
         &home,
@@ -1431,7 +1432,7 @@ struct AccountDirectory {
 /// 공유한다. Kimi는 기존 whole-directory alias를 유지한다.
 #[tauri::command(async)]
 fn create_account_dir(provider: String, name: String) -> Result<AccountDirectory, String> {
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     let (app_root, _) = app_home::app_root_resolution()?;
     let (dir, created) = accounts::create_account_profile_directory_with_status(
         &provider,
@@ -1775,7 +1776,7 @@ fn copy_claude_session_command(from_cwd: String, to_cwd: String, conv_id: String
 
 #[tauri::command]
 fn home_dir() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+    app_home::person_home_text().unwrap_or_else(|_| "/".into())
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -2146,6 +2147,30 @@ fn migrate_legacy_app_identity_data() {
     }
 }
 
+#[cfg(windows)]
+fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
+    let mut requests = match windows_reopen::listen(name) {
+        Ok(requests) => requests,
+        Err(error) => {
+            eprintln!("[app-startup] cannot listen for another launch: {error}");
+            return;
+        }
+    };
+    // Leave the Win32 callback before asking Tauri to build a WebView.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while requests.recv().await.is_some() {
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || full_window::reopen_main(&handle))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
 pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
@@ -2192,14 +2217,22 @@ pub fn run() {
     )
     .expect("failed to launch the macOS development app from Dure.app");
     // Claim before any migration, CLI bootstrap, coordinator, descriptor/hook
-    // publication or window construction. A duplicate launch never activates
-    // the incumbent or steals focus.
-    let app_instance = match app_channel::current_for_bundle(&context.config().identifier)
-        .and_then(app_instance::claim_startup)
-    {
+    // publication or window construction. Only the owner starts the app.
+    let channel = app_channel::current_for_bundle(&context.config().identifier);
+    #[cfg(windows)]
+    let reopen = channel.as_ref().ok().and_then(|channel| {
+        windows_reopen::listener_name(&channel.name, &channel.app_root, |key| {
+            std::env::var_os(key).is_some()
+        })
+    });
+    let app_instance = match channel.and_then(app_instance::claim_startup) {
         Ok(Some(instance)) => instance,
         Ok(None) => {
             eprintln!("[app-startup] app_channel_in_use");
+            #[cfg(windows)]
+            if let Some(name) = &reopen {
+                windows_reopen::notify(name);
+            }
             return;
         }
         Err(error) => {
@@ -2285,6 +2318,10 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            #[cfg(windows)]
+            if let Some(name) = &reopen {
+                listen_for_reopen(app.handle(), name);
+            }
             awake::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
@@ -2309,8 +2346,9 @@ pub fn run() {
                 app.state::<account_usage_collector::AccountUsageCollector>()
                     .follow(backend_coordinator.handle()),
             );
+            let resources = app_resources::resource_dir(app)?;
             backend_coordinator
-                .start(app.path().resource_dir()?, app_instance, move || {
+                .start(resources, app_instance, move || {
                     if !notification_click_qa {
                         server::start(app_handle, cli_request_broker, app_instance);
                     }
@@ -2624,6 +2662,9 @@ pub fn run() {
             cloud_push::cloud_push_allow,
             cloud_push::cloud_push_grants,
             cloud_push::cloud_push_take_back,
+            cloud_use::cloud_use_allow,
+            cloud_use::cloud_use_grants,
+            cloud_use::cloud_use_take_back,
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
@@ -2728,7 +2769,9 @@ pub fn run() {
             // The process ends without dropping the backend connections it
             // was still opening.
             dure_backend_transport::remove_held_ssh_folders();
-            // Nor the routes of its connections through jump hosts.
+            // Nor the routes of its connections through jump hosts, which Dure
+            // does not follow on Windows.
+            #[cfg(unix)]
             hmux_ssh_transport::end_routes();
         }
         #[cfg(target_os = "macos")]

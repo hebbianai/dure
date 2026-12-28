@@ -40,6 +40,7 @@ const fixture = vi.hoisted(() => ({
 	installed: [] as Provider[],
 	installedDetected: false,
 	firstLocalChatNoticeKey: undefined as string | undefined,
+	platform: "macos" as "macos" | "windows",
 	runInstall: vi.fn(),
 	opened: vi.fn(async () => ({})),
 	tauri: true,
@@ -84,7 +85,7 @@ vi.mock("./useWorkProviderInstall", () => ({
 }));
 vi.mock("@/lib/workspace/desktop/desktopPlatform", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
-	detectDesktopPlatform: () => "macos",
+	detectDesktopPlatform: () => fixture.platform,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
 	open: (...args: unknown[]) => fixture.openFolderDialog(...args),
@@ -156,6 +157,7 @@ beforeEach(() => {
 	fixture.installed = [];
 	fixture.installedDetected = false;
 	fixture.firstLocalChatNoticeKey = undefined;
+	fixture.platform = "macos";
 	fixture.runInstall.mockReset();
 	fixture.opened.mockClear();
 	fixture.tauri = true;
@@ -672,6 +674,24 @@ describe("N4: pre-send missing-CLI setup banner", () => {
 			}),
 		);
 		expect(useWorkNewStore.getState().choices?.provider).toBe("claude");
+	});
+
+	it("starts no Codex agent on a Windows computer and says why instead of offering to install it (#1954)", () => {
+		fixture.platform = "windows";
+		fixture.installedDetected = true;
+		fixture.installed = ["claude"];
+		useWorkNewStore.getState().change({ provider: "codex", hostId: null });
+		const launch = vi.fn<StartNewAgent>();
+		render(<WorkNewComposer launch={launch} />);
+		expect(
+			screen.getByText(t("agents.startFailure.notOnWindows", { label: "Codex" })).className,
+		).toContain("text-status-warn");
+		expect(
+			document.querySelector('[data-slot="work-new-missing-provider"]'),
+		).toBeNull();
+		write("Review this note");
+		fireEvent.keyDown(box(), { key: "Enter" });
+		expect(launch).not.toHaveBeenCalled();
 	});
 
 	it("never fires for a remote SSH host or cloud destination", () => {

@@ -162,15 +162,7 @@ fn managed_shell_command() -> Vec<String> {
     if !command.is_empty() {
         return command;
     }
-    vec![
-        std::env::var_os("SHELL")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/bin/sh"))
-            .to_string_lossy()
-            .into_owned(),
-        "-l".to_string(),
-    ]
+    crate::remote_hmux::plain_local_shell()
 }
 
 #[allow(clippy::too_many_arguments)]

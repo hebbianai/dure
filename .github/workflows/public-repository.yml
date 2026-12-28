@@ -686,10 +686,9 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: pnpm mobile-rust:ios
 
-  # The desktop app's Windows program, compiled on Windows for every change to
-  # src-tauri or a crate it uses. Desktop checks build that code for macOS
-  # only, and code that compiles there can still fail for Windows: the Windows
-  # program has its own module tree (src-tauri/src/main.rs), as #2163 found.
+  # The desktop app, compiled on Windows for every change to src-tauri or a
+  # crate it uses. Desktop checks build that code for macOS only, and code that
+  # compiles there can still fail for Windows (#2163).
   # Its dependencies need Windows' C and resource compilers, so no Mac or Linux
   # runner can check it. Compile errors fail it; warnings don't, as the Windows
   # program still has unused code. It takes no Mac, so pull requests run it
@@ -738,7 +737,6 @@ jobs:
         if: matrix.part == 'app'
         # tauri-build copies the programs tauri.windows.conf.json names next to
         # the app's own, so they must exist; a compile check runs none of them.
-        # Its checkout-helper resource folder is in the repository.
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           foreach ($program in "hmux", "hmux-runtime") {
@@ -751,7 +749,7 @@ jobs:
         # machine that is thrown away.
         if: matrix.part == 'private' && runner.environment == 'github-hosted'
         run: pnpm private:windows
-      - name: Compile the desktop app's Windows program
+      - name: Compile the desktop app on Windows
         if: matrix.part == 'app'
         run: pnpm app:windows:check
 

@@ -68,7 +68,7 @@ Phone alerts go through the official Dure push service, `https://push.dureai.dev
 
 ## Cloud agents
 
-If you start an agent in **Codex Cloud** or **Claude cloud**, that repository's code runs in that provider's cloud rather than on your computer. This happens only when you choose a cloud run yourself or delegate it to an agent; local and SSH agents never move to a provider's cloud on their own.
+If you start an agent in **Codex Cloud** or **Claude cloud**, that repository's code runs in that provider's cloud rather than on your computer. This happens only when you choose a cloud run yourself, delegate it to an agent, or turn on **Always for** a repository in the desktop app. That last choice sends new tasks of that repository to the clouds it names when they suit them, also ones an agent starts. It is off until you turn it on, and you turn it off under **Settings → Agents**. Local and SSH agents that are already running never move to a provider's cloud on their own.
 
 For Claude cloud sessions, disconnecting GitHub at [claude.ai/customize/connectors](https://claude.ai/customize/connectors) deletes the GitHub credentials those cloud sessions use, so cloud sessions lose GitHub access until you connect again (see [Claude Code cloud setup](https://code.claude.com/docs/en/web-quickstart#remove-the-web-setup-token)).
 

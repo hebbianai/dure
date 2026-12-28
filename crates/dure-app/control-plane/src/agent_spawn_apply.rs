@@ -1847,10 +1847,23 @@ pub(crate) fn session_holding_prompt(
     held.then(|| runtime_session(receipt).ok()).flatten()
 }
 
-/// What the terminal of a stopped agent left behind.
+/// Whom a reading of a first prompt asks. A page asks the start's Host, which
+/// starts a process each time, and reads the agent's conversation in its
+/// provider's folder. A list of many rows asks nobody: it goes by what this
+/// backend heard of that Host while it ran. The reply route settles a prompt
+/// that the conversation shows.
+#[derive(Clone, Copy)]
+pub(crate) enum Ask {
+    Host,
+    Nobody,
+}
+
+/// What the terminal of a stopped agent left behind. Nobody can say more of
+/// its prompt than that the agent may not have received it.
 pub(crate) async fn first_prompt_of_stopped(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
+    ask: Ask,
 ) -> FirstPrompt {
     let Some(session) = session_holding_prompt(receipt) else {
         return FirstPrompt::NotSaid;
@@ -1864,16 +1877,51 @@ pub(crate) async fn first_prompt_of_stopped(
             source,
             source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
             ..
-        }) => {
-            let host = inspect_terminal(state, &source, &authority).await;
-            let host = host.ok().flatten();
-            first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
-        }
+        }) => match ask {
+            Ask::Host => {
+                let host = inspect_terminal(state, &source, &authority).await;
+                let host = host.ok().flatten();
+                first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
+            }
+            Ask::Nobody => first_prompt_left(state, receipt, &authority),
+        },
         _ => state.first_prompts.standing(&session.terminal_epoch, None),
     };
     match known {
         FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
         known => known,
+    }
+}
+
+/// The first prompt of an agent whose terminal is `authority`'s, once the
+/// start's Host is gone, for a reader that asks nobody: what that Host said
+/// to this backend before it stopped, or that nobody knows.
+pub(crate) fn first_prompt_left(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> FirstPrompt {
+    match first_prompt_said(state, receipt, authority, None) {
+        FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
+        known => known,
+    }
+}
+
+/// What the start's Host says of its prompt, or said to this backend before
+/// it stopped, of an agent whose terminal is `authority`'s now.
+fn first_prompt_said(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    host: Option<&HmuxSessionInspection>,
+) -> FirstPrompt {
+    match session_holding_prompt(receipt) {
+        // The start's own Host stopped as the agent moved to another.
+        Some(session) if session.terminal_epoch != authority.terminal_epoch => state
+            .first_prompts
+            .standing_of_replaced(&session.terminal_epoch),
+        Some(session) => state.first_prompts.standing(&session.terminal_epoch, host),
+        None => FirstPrompt::NotSaid,
     }
 }
 
@@ -1887,14 +1935,7 @@ pub(crate) async fn first_prompt_on(
     authority: &AgentCheckpointBindingAuthorityV1,
     host: Option<&HmuxSessionInspection>,
 ) -> FirstPrompt {
-    let known = match session_holding_prompt(receipt) {
-        // The start's own Host stopped as the agent moved to another.
-        Some(session) if session.terminal_epoch != authority.terminal_epoch => state
-            .first_prompts
-            .standing_of_replaced(&session.terminal_epoch),
-        Some(session) => state.first_prompts.standing(&session.terminal_epoch, host),
-        None => FirstPrompt::NotSaid,
-    };
+    let known = first_prompt_said(state, receipt, authority, host);
     if matches!(known, FirstPrompt::Written | FirstPrompt::LetGo(_)) {
         return known;
     }

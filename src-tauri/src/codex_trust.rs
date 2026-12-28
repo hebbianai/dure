@@ -5,9 +5,6 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CodexWorkspaceTrust {
     Added,
@@ -164,7 +161,13 @@ fn replace_config(
         .ok_or_else(|| "Codex config.toml has no parent directory".to_string())?;
     let mut temporary = tempfile::Builder::new()
         .prefix(".config.toml.tmp-")
-        .tempfile_in(parent)
+        .make_in(parent, |temporary| {
+            if cfg!(unix) {
+                dure_private_files::create_private_file(temporary)
+            } else {
+                crate::files::create_replacement(temporary, path)
+            }
+        })
         .map_err(|error| format!("create temporary Codex config failed: {error}"))?;
     temporary
         .write_all(content.as_bytes())
@@ -189,58 +192,13 @@ fn replace_config(
     persist_config(temporary, path)
 }
 
-#[cfg(not(windows))]
 fn persist_config(temporary: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
-    temporary
-        .persist(path)
-        .map(|_| ())
-        .map_err(|error| format!("replace Codex config.toml failed: {}", error.error))
-}
-
-#[cfg(windows)]
-fn persist_config(temporary: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, ReplaceFileW, MOVEFILE_WRITE_THROUGH, REPLACE_FILE_FLAGS,
-    };
-
     let (file, source) = temporary
         .keep()
         .map_err(|error| format!("retain temporary Codex config failed: {}", error.error))?;
     drop(file);
-    let source_wide = source
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let target_wide = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let replacement = unsafe {
-        if path.exists() {
-            ReplaceFileW(
-                PCWSTR(target_wide.as_ptr()),
-                PCWSTR(source_wide.as_ptr()),
-                PCWSTR::null(),
-                REPLACE_FILE_FLAGS(0),
-                None,
-                None,
-            )
-        } else {
-            MoveFileExW(
-                PCWSTR(source_wide.as_ptr()),
-                PCWSTR(target_wide.as_ptr()),
-                MOVEFILE_WRITE_THROUGH,
-            )
-        }
-    };
-    if let Err(error) = replacement {
-        let _ = std::fs::remove_file(&source);
-        return Err(format!("replace Codex config.toml failed: {error}"));
-    }
-    Ok(())
+    crate::files::replace_keeping_access(&source, path)
+        .map_err(|error| format!("replace Codex config.toml failed: {error}"))
 }
 
 fn ensure_workspace_trusted(home: &Path, workspace: &Path) -> Result<CodexWorkspaceTrust, String> {

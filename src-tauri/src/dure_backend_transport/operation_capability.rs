@@ -445,6 +445,16 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
 /// A schedule that sends its prompt to an agent that exists.
 const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 
+/// Progress is independent of the target and runtime forms of these reads.
+pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<&'static str> {
+    const PROGRESS: &str = "schedule.progress_v1";
+    (matches!(
+        operation,
+        "schedule.list" | "schedule.occurrences" | "schedule.inspect"
+    ) && declared.iter().any(|name| name == PROGRESS))
+    .then_some(PROGRESS)
+}
+
 /// Capabilities whose newer forms the app asks for wherever the backend
 /// declares one, the newest first. A backend that predates a newer form
 /// answers an older one, which the app still reads: a conversation read
@@ -730,6 +740,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn follow_checks_has_the_same_window_routes_as_keep_awake() {
+        use super::{window_may_send, window_operation_capability};
+        for verb in ["get", "set"] {
+            let operation = format!("agent_runtime.follow_checks.{verb}");
+            let awake = format!("agent_runtime.keep_awake.{verb}");
+            assert_eq!(
+                window_operation_capability(&operation, false),
+                Some("agent_runtime.follow_checks.v1")
+            );
+            for profile in [None, Some("local"), Some("server")] {
+                for full in [true, false] {
+                    let allowed = window_may_send(&awake, profile, full, false);
+                    assert_eq!(allowed, Ok(()));
+                    assert_eq!(window_may_send(&operation, profile, full, false), allowed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_showing_an_outside_page_cannot_read_or_set_follow_checks() {
+        use crate::dure_backend_transport::DureBackendTransportState;
+        use crate::full_window::test_support::{self, invoke_from, window};
+        use serde_json::json;
+
+        let app = test_support::app(
+            tauri::test::mock_builder()
+                .manage(DureBackendTransportState::default())
+                .invoke_handler(tauri::generate_handler![
+                    crate::dure_backend_transport::dure_backend_request
+                ]),
+        );
+        let popout = window(&app, "win-popout-agent-1");
+        for verb in ["get", "set"] {
+            let mut body = json!({"schemaVersion": 1, "agentId": "agent-1"});
+            if verb == "set" {
+                body["followChecks"] = json!(true);
+            }
+            let refused = invoke_from(
+                &popout,
+                "https://example.com/",
+                "dure_backend_request",
+                json!({
+                    "route": { "kind": "selected", "profileId": "local" },
+                    "operation": format!("agent_runtime.follow_checks.{verb}"),
+                    "body": body,
+                }),
+            )
+            .unwrap_err();
+            assert!(refused.contains("not allowed"), "{verb}: {refused}");
+        }
+    }
+
     /// A QA page's operation is refused in a release, as any other name is.
     #[test]
     fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {
@@ -759,6 +823,7 @@ mod tests {
                 "agent_runtime.reduce_context.v1",
                 "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
+                "agent_spawn.cloud_choice",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
                 "client_link.consent.put",
@@ -811,6 +876,7 @@ mod tests {
             super::FAULT_CHOICE,
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
+            "agent_spawn.cloud_choice.v1",
             "client_link.v1",
             "client_link.relay.v1",
             "provider_credential_profile.clear_name.v1",
@@ -1000,6 +1066,48 @@ mod tests {
             ),
             super::operation_capability(operation)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn schedule_progress_is_optional_and_adds_to_the_read_capabilities() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        let progress = "schedule.progress_v1";
+        assert!(!super::requestable_capabilities().any(|name| name == progress));
+        for (name, body) in [
+            ("schedule.list", json!({})),
+            ("schedule.occurrences", json!({})),
+            ("schedule.inspect", json!({})),
+            ("schedule.occurrences", json!({"includeRuntime": true})),
+            ("schedule.inspect", json!({"includeRuntime": true})),
+            ("schedule.put", json!({})),
+            ("schedule.run_once", json!({})),
+        ] {
+            let operation = SupportedOperation::parse(name, &body).unwrap();
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            for primary in [operation.capability, super::AGENT_TARGETS] {
+                selected.profile.expected.capabilities.push(primary.into());
+                let mut expected = operation.required(&selected, &body).unwrap();
+                assert!(expected.contains(&primary));
+                assert!(!expected.contains(&progress));
+                selected.profile.expected.capabilities.push(progress.into());
+                if !matches!(name, "schedule.put" | "schedule.run_once") {
+                    expected.push(progress);
+                }
+                assert_eq!(
+                    operation.required(&selected, &body).unwrap(),
+                    expected,
+                    "{name} {body}"
+                );
+                selected.profile.expected.capabilities.pop();
+            }
+        }
     }
 
     #[cfg(unix)]
