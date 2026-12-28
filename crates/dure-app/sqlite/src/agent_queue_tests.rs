@@ -529,7 +529,7 @@ async fn an_ended_context_action_leaves_only_its_key() {
     store.finish_context_action(&id).await.unwrap();
     assert!(store.context_action(&id).await.unwrap().is_none());
     assert!(store.context_actions().await.unwrap().is_empty());
-    assert!(!store.context_queues_input("terminal").await.unwrap());
+    assert!(!store.context_queues_input(&id, "terminal").await.unwrap());
     assert_eq!(
         store.latest_context_key(&id).await.unwrap().as_deref(),
         Some("handover-key")
