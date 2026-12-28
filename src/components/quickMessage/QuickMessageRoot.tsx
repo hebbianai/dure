@@ -35,7 +35,7 @@ export function QuickMessageRoot() {
 	// Said by the native side when it builds the window where the desktop
 	// draws no see-through windows (X11 with no compositor).
 	const [opaque] = useState(() => new URLSearchParams(window.location.search).has("opaque"));
-	const { session, shown, opening, taking, microphone, takesIn, held } = useQuickMessageWindow(me);
+	const { session, shown, opening, taking, takesIn, held } = useQuickMessageWindow(me);
 
 	// The window is as tall as the box, or as the display has room for: the
 	// page then scrolls. The node watched is the box at its whole height,
@@ -66,7 +66,6 @@ export function QuickMessageRoot() {
 					opening={opening}
 					picture={quickMessagePicture}
 					onTaking={taking}
-					onMicrophone={microphone}
 					takesIn={takesIn}
 					onSendHeld={held}
 				/>

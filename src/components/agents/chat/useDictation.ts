@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	type DictationProvider,
 	type DictationStatus,
-	type MicrophonePhase,
 	nativeDictation,
 } from "@/lib/dictation/dictationProvider";
 import { dictationFailure, withDictation } from "@/lib/dictation/dictationText";
@@ -14,7 +13,7 @@ import { showErrorToast, showToast } from "@/lib/toast";
 
 /** `asking`: the model is missing and the person is asked before anything
  * is fetched. `reading`: the recording is over and is being turned to text. */
-type DictationPhase = MicrophonePhase | "asking" | "downloading" | "reading";
+type DictationPhase = "idle" | "asking" | "downloading" | "opening" | "listening" | "reading";
 
 /** How often the meter reads the microphone, and the download its progress. */
 const LEVEL_POLL_MS = 120;
@@ -47,15 +46,12 @@ export interface Dictation {
 
 export function useDictation({
 	onText,
-	onMicrophone,
 	onScreen = true,
 	locked = false,
 	provider = nativeDictation,
 }: {
 	/** Receives what was said, once, when there was something. */
 	onText(text: string): void;
-	/** Called synchronously as the microphone opens, starts listening, or stops. */
-	onMicrophone?(phase: MicrophonePhase): void;
 	/** A composer nobody sees listens to nobody. */
 	onScreen?: boolean;
 	/** The draft takes no words now; what was said waits until it does. */
@@ -72,8 +68,6 @@ export function useDictation({
 	waiting.current = held;
 	const deliver = useRef(onText);
 	deliver.current = onText;
-	const microphone = useRef(onMicrophone);
-	microphone.current = onMicrophone;
 	const seen = useRef(onScreen);
 	seen.current = onScreen;
 	/** The recording this composer has to close, or 0. The app is told its
@@ -97,7 +91,6 @@ export function useDictation({
 		if (!open) return;
 		turn.current = 0;
 		setPhase("idle");
-		microphone.current?.("idle");
 		void provider.cancel(open).catch(() => undefined);
 	}, [provider]);
 
@@ -107,9 +100,7 @@ export function useDictation({
 			moving.current = true;
 			step()
 				.catch((code) => {
-					const had = turn.current !== 0;
 					turn.current = 0;
-					if (had) microphone.current?.("idle");
 					// Another composer is dictating, or the app ended this recording
 					// itself: neither is a failure to tell.
 					if (code === "already_recording" || code === "not_recording") setPhase("idle");
@@ -127,7 +118,6 @@ export function useDictation({
 			const said = turn.current;
 			turn.current = 0;
 			setPhase("reading");
-			if (said) microphone.current?.("idle");
 			// The app may need a while to stop; the composer is free at once.
 			const left = new Promise<null>((resolve) => {
 				leave.current = () => {
@@ -168,13 +158,8 @@ export function useDictation({
 			const opening = newTurn();
 			turn.current = opening;
 			setPhase("opening");
-			// The system can take focus before React renders the opening phase.
-			microphone.current?.("opening");
 			await provider.start(opening);
-			if (turn.current === opening) {
-				setPhase("listening");
-				microphone.current?.("listening");
-			}
+			if (turn.current === opening) setPhase("listening");
 			// Released meanwhile, and perhaps before the app had heard of it.
 			else await provider.cancel(opening);
 		});
@@ -221,10 +206,8 @@ export function useDictation({
 			if (phase === "listening") {
 				// Stopped from somewhere else: there is nothing left to hand over.
 				if (next.recording !== turn.current) {
-					const had = turn.current !== 0;
 					turn.current = 0;
 					setPhase("idle");
-					if (had) microphone.current?.("idle");
 				} else if (next.ended) {
 					const why = next.ended;
 					run(() => finish(why));

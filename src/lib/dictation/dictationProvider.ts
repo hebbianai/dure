@@ -9,8 +9,6 @@ import {
 } from "@/lib/ipc/dictation";
 
 export type DictationStatus = DictationStatusWire;
-/** The microphone's lifecycle while a recording starts, listens, or ends. */
-export type MicrophonePhase = "idle" | "opening" | "listening";
 
 /** What turns speech into text for a composer. The composer knows this
  * shape and nothing behind it: the one in use reads speech on this computer,
