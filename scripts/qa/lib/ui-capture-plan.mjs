@@ -103,6 +103,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["en", "ko", "fr"],
     viewport: { width: 320, height: 680 },
   },
+  mail: {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 740, height: 600 },
+    scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
+    about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
+  },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },

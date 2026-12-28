@@ -49,6 +49,7 @@ type AccountSheetStage =
 
 /** The account sheet a row menu opened (#287). */
 export interface AccountSheet {
+  readonly rowKey: string;
   readonly sessionId: string;
   /** The paired computer whose catalog offered the switch. */
   readonly hubId: string;

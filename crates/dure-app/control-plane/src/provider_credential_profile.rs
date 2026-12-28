@@ -345,6 +345,9 @@ pub(crate) struct RecoveryPoolObservationV1 {
     pub(crate) rooms: Vec<ProviderAccountRoomV1>,
     /// Listed accounts the source is signed in to itself, by any login.
     pub(crate) own: Vec<ProviderCredentialProfileV1>,
+    /// Read-only predictions cannot prepare a launch to verify a target.
+    /// Keep the listing's sign-out result alongside the room it reported.
+    pub(crate) listed_signed_out: Vec<ProviderCredentialProfileV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -2274,7 +2277,7 @@ where
             }
             eligible.push((account, target));
         }
-        let claude_expiries: Vec<Option<i64>> = if provider_id.as_str() == "claude" {
+        let claude_sign_ins: Vec<Option<ListedSignIn>> = if provider_id.as_str() == "claude" {
             futures_util::future::join_all(eligible.iter().map(|(account, target)| {
                 let generation = account.profile.credential_generation.as_str();
                 async move {
@@ -2289,17 +2292,21 @@ where
                     let ask = |stored| {
                         self.listed_sign_in(provider_id, &environment, stored, observed_at_ms)
                     };
-                    self.listed_sign_ins
-                        .sign_in(generation, observed_at_ms, |_| true, stored, ask)
-                        .await
-                        .login_expires_at_ms
+                    Some(
+                        self.listed_sign_ins
+                            .sign_in(generation, observed_at_ms, |_| true, stored, ask)
+                            .await,
+                    )
                 }
             }))
             .await
         } else {
             vec![None; eligible.len()]
         };
-        for ((account, target), login_expires_at_ms) in eligible.into_iter().zip(claude_expiries) {
+        for ((account, target), sign_in) in eligible.into_iter().zip(claude_sign_ins) {
+            if sign_in.is_some_and(|status| status.signed_in == Some(false)) {
+                pool.listed_signed_out.push(account.profile.clone());
+            }
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
@@ -2354,7 +2361,7 @@ where
                         observed_at_ms: window.captured_at_ms,
                     },
                     week: login.week(&models, observed_at_ms),
-                    login_expires_at_ms,
+                    login_expires_at_ms: sign_in.and_then(|status| status.login_expires_at_ms),
                 });
             }
             let own =

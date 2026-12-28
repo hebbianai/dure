@@ -329,6 +329,27 @@ describe("talkQuestion", () => {
 		expect(query.mock.calls.length).toBeGreaterThan(reads);
 	});
 
+	it("shows the other device's answer when the question is on an older page", async () => {
+		const updates = Array.from({ length: 50 }, (_, index) => message(index + 3, "Update"));
+		const more = (...messages: object[]) => ({ result: { answer: { answer: "messages", with: { messages, more: true } } } });
+		query.mockResolvedValue(more(...updates));
+		await open();
+		query.mockResolvedValueOnce(page(mine(1, "Fix the login."), asking(choice())));
+		host.querySelector<HTMLButtonElement>(".agent-chat__older")!.click();
+		await settle();
+
+		const answer = mine(53, "Move to the new one", { answers: { seq: 2, value: { kind: "select", optionIds: ["o2"] } } });
+		query.mockImplementation(async (asked) =>
+			asked.read === "timeline" && asked.range !== "latest" && "after" in asked.range && asked.range.after === 1
+				? more(asking(choice(), "answered", { settledBy: 53 }), ...updates.slice(0, 49))
+				: more(...updates.slice(1), answer),
+		);
+		command.mockResolvedValue({ result: { refused: { refused: "invalid_answer", why: "settled" } } });
+		await pick("Keep the old login");
+		expect(card().querySelector("button")).toBeNull();
+		expect(card().querySelector('[aria-current="true"]')?.textContent).toBe("Move to the new one");
+	});
+
 	it("says when the computer can't be reached and keeps the choice to send again", async () => {
 		await open();
 		command.mockRejectedValueOnce(new Error("offline"));
