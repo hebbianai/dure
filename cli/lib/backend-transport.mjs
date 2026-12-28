@@ -20,9 +20,8 @@ import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
-import { ownerOnly } from "./owner-file.mjs";
-import { lstatSync, readFileSync } from "node:fs";
-import { localReply } from "./backend-local-reply.mjs";
+import { readFileSync } from "node:fs";
+import { gatewayArguments, localReply, ownerOnlySocket } from "./backend-local-reply.mjs";
 import { isAbsolute } from "node:path";
 import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
@@ -586,10 +585,6 @@ export function buildSshStdinShellArgv(
   return buildSshCommandArgv(profile, resolvedReferences, SSH_STDIN_SHELL, options);
 }
 
-export function gatewayArguments(path, generation) {
-  return ["gateway", "--socket-hex", Buffer.from(path, "utf8").toString("hex"), "--expected-generation", generation];
-}
-
 export function buildBackendSshArgv(
   profile,
   resolvedReferences,
@@ -618,7 +613,7 @@ export function buildBackendSshArgv(
 }
 
 export async function exchangeLocalBackendRequest(endpoint, input, {
-  connect, clearResponse = false, deadlineMs, lstat = lstatSync, platform = process.platform,
+  connect, clearResponse = false, deadlineMs, lstat, platform = process.platform,
   maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES, signal, generation,
   environment = process.env, spawnProcess, onStdout,
 }) {
@@ -662,17 +657,6 @@ export async function exchangeLocalBackendRequest(endpoint, input, {
       finish("unavailable");
     }
   });
-}
-
-export function ownerOnlySocket(pathname, lstat = lstatSync) {
-  const expectedUid = process.geteuid?.();
-  if (!Number.isSafeInteger(expectedUid)) return false;
-  try {
-    const metadata = lstat(pathname);
-    return !metadata.isSymbolicLink() && metadata.isSocket() && ownerOnly(metadata, process.platform, expectedUid);
-  } catch {
-    return false;
-  }
 }
 
 export function exchangeSshBackendRequest(

@@ -8,14 +8,13 @@ import { createConnection } from "node:net";
 import { constants as osConstants } from "node:os";
 import { APP_BACKEND_ID } from "./app-control-location.mjs";
 import { requestPastAdmission } from "./backend-admission.mjs";
+import { gatewayArguments, ownerOnlySocket } from "./backend-local-reply.mjs";
 import { localEndpointSupported } from "./backend-profiles.mjs";
 import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import {
   createBackendTransportRequest,
-  gatewayArguments,
   MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
-  ownerOnlySocket,
   parseBackendTransportResponse,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
