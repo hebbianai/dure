@@ -353,6 +353,7 @@ impl ClaudeSdkHostSupervisor {
             .current_dir(&self.configuration.state_root)
             .env_clear()
             .envs(self.configuration.environment.iter().cloned())
+            .envs(person_launch::path_override())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(stderr_sink);

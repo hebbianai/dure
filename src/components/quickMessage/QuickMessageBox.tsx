@@ -158,7 +158,7 @@ export function QuickMessageBox({
 				boxPictures.drop(chip.id);
 			}
 		},
-		scope: recipient?.files && !fixed ? recipient.id : null,
+		scope: recipient && !fixed ? recipient.id : null,
 		unavailable: recipient && !recipient.files ? t("team.notice.noFiles") : undefined,
 		onError: setAttachError,
 		onAttach: () => setAttachError(undefined),
@@ -172,6 +172,10 @@ export function QuickMessageBox({
 	// A Send that waits for a file is on its way as far as the person sees:
 	// the box's window is told while it waits, and once it went or will not.
 	const sendHeld = useRef(false);
+	const markHeld = () => {
+		sendHeld.current = true;
+		onSendHeld?.(true);
+	};
 	useEffect(() => {
 		if (!sendHeld.current || attachments.submitHeld()) return;
 		sendHeld.current = false;
@@ -216,11 +220,7 @@ export function QuickMessageBox({
 		// by now, they go to it with the Send, and it answers for them.
 		if (held !== undefined && (draft?.heldForWords === undefined || draft.heldForWords === now.body)) return;
 		// A file still being read goes with it: this comes back once it is in.
-		if (attachments.deferSubmit()) {
-			sendHeld.current = true;
-			onSendHeld?.(true);
-			return;
-		}
+		if (attachments.deferSubmit()) return markHeld();
 		// Files the box shows count, the main window's and its own on their way.
 		if (!now.body.trim() && (draft?.files.length ?? 0) + now.files.length === 0) return;
 		setPicking(false);
@@ -300,6 +300,12 @@ export function QuickMessageBox({
 	return (
 		<div data-slot="quick-message" className="flex flex-col gap-1.5">
 			<ChatComposerShell
+				key={`${shown}:${to}`}
+				holdSubmit={() => {
+					const done = attachments.holdSubmit();
+					if (done) markHeld();
+					return done;
+				}}
 				floating
 				onSubmit={send}
 				notices={
@@ -457,7 +463,8 @@ export function QuickMessageBox({
 				action={
 					<ChatComposerSendButton
 						label={t("agents.chat.send")}
-						disabled={readOnly || waits || holds || (!mirror.body.trim() && chips.length === 0)}
+						disabled={readOnly || waits || holds}
+						empty={!mirror.body.trim() && chips.length === 0}
 					/>
 				}
 			/>

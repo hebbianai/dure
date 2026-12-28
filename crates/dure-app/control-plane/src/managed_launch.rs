@@ -53,7 +53,7 @@ pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
 fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
     let (program, script) = starting(
         Path::new(launch.program),
-        std::env::var_os("PATH").as_deref(),
+        hebbian_bounded_process::person_launch::search_path().as_deref(),
     )?;
     let mut command = Command::new(program);
     command.args(script).args(launch.arguments);
@@ -61,11 +61,10 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
         command.env_remove(key);
     }
     command.env("DURE_APP_CHANNEL", launch.channel);
-    if let Some(directory) = launch.command_directory {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let entries = std::iter::once(directory.into()).chain(std::env::split_paths(&path));
-        let path = std::env::join_paths(entries)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let path = launch
+        .command_path(hebbian_bounded_process::person_launch::search_path())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    if let Some(path) = path {
         command.env("PATH", path);
     }
     Ok(command)
