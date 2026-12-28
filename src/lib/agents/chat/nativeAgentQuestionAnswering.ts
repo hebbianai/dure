@@ -91,6 +91,19 @@ export function answerUnconfirmed(failure: NativeAgentInputFailure | undefined) 
 	);
 }
 
+/** An approval or choice cannot send a key without a backend, or send it
+ * again when the first key may already have reached the terminal. */
+export function nativeAgentKeyStage(
+	attentionId: string,
+	backend: QuestionBackend,
+	answer: NativeAgentRequestAnswer | undefined,
+): "failed" | "terminal" | undefined {
+	if (answer?.attentionId === attentionId && answerUnconfirmed(answer.failure)) {
+		return "failed";
+	}
+	return backend === "none" ? "terminal" : undefined;
+}
+
 /** The question shown and where its answers stand. `pending` is the one the
  * agent waits on now; without one, the question whose answers are on their
  * way, or that someone else answered, still says how that ended. */
@@ -132,13 +145,8 @@ export function nativeAgentQuestionStage(
 	if (outcome?.state === "sent") {
 		return as(outcome.late ? "not_taken" : "sent");
 	}
-	if (
-		requestAnswer?.attentionId === pending.attentionId &&
-		answerUnconfirmed(requestAnswer.failure)
-	) {
-		return as("failed");
-	}
-	if (backend === "none") return as("terminal");
+	const keyStage = nativeAgentKeyStage(pending.attentionId, backend, requestAnswer);
+	if (keyStage) return as(keyStage);
 	if (
 		pending.request.takesAnswers &&
 		backend === "current" &&

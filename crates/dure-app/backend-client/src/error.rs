@@ -19,6 +19,10 @@ pub struct DureBackendTransportError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// The request's final newline never reached the SSH child. Only the
+    /// writer can establish this, including when the deadline interrupts it.
+    #[serde(skip)]
+    pub(crate) incomplete_ssh_write: bool,
 }
 
 impl DureBackendTransportError {
@@ -44,6 +48,7 @@ impl DureBackendTransportError {
             code: code.into(),
             message: message.into(),
             details: None,
+            incomplete_ssh_write: false,
         }
     }
 
@@ -86,7 +91,7 @@ impl DureBackendTransportError {
             .is_some_and(|details| details.get("routeCode").is_some())
     }
 
-    /// A question's SSH exchange failed without a receipt. The Host may
+    /// A native answer's SSH exchange failed without a receipt. The Host may
     /// already have handed over the answers or typed the key. Only a clear
     /// refusal before delivery leaves the original connection error.
     pub fn unconfirmed_ssh_answer(
@@ -97,8 +102,11 @@ impl DureBackendTransportError {
         if matches!(selected.profile.transport, ProfileTransport::Ssh { .. })
             && matches!(
                 operation,
-                "agent_runtime.native.answer_questions" | "agent_runtime.native.answer_question"
+                "agent_runtime.native.answer_questions"
+                    | "agent_runtime.native.answer_question"
+                    | "agent_runtime.native.answer"
             )
+            && !self.incomplete_ssh_write
             && !self.of_route()
             && !self.login_denied()
             && self.code != BACKEND_REPLACED_CODE
@@ -135,6 +143,7 @@ impl DureBackendTransportError {
             code: code.into(),
             message: message.into(),
             details,
+            incomplete_ssh_write: false,
         }
     }
 }

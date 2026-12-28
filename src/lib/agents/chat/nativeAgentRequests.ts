@@ -6,6 +6,7 @@ import {
 } from "@/lib/agents/approvalRequest";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import {
+	nativeAgentKeyStage,
 	type NativeAgentQuestionAnswering,
 	type NativeAgentQuestionStage,
 	nativeAgentQuestionStage,
@@ -29,9 +30,7 @@ export interface NativeAgentRequests {
 	readonly question?: PendingQuestion;
 	/** The question the card answers with a key, when it answers one so. */
 	readonly answerable?: AgentQuestion;
-	/** Where the person's answers to the whole ask stand, while the Host takes
-	 * them or this window gave them; else the question is answered with a key
-	 * or in the terminal. */
+	/** Where a whole ask stands, or why a key can only be given in the terminal. */
 	readonly stage?: NativeAgentQuestionStage;
 	/** The card takes an answer here. */
 	readonly answersHere: boolean;
@@ -65,7 +64,7 @@ export function nativeAgentRequests(
 	) => (pendingRequestShown(pending, requestAnswer) ? pending : undefined);
 	const approval = shown(pendingApproval(runtime));
 	const { question, stage } = approval
-		? {}
+		? { stage: nativeAgentKeyStage(approval.attentionId, backend, requestAnswer) }
 		: nativeAgentQuestionStage(
 				runtime,
 				shown(pendingQuestion(runtime)),
@@ -77,11 +76,11 @@ export function nativeAgentRequests(
 	const answerable =
 		question && !stage ? answerableQuestion(question.request) : undefined;
 	const answersHere =
-		(approval !== undefined && approval.request.choices.length > 0) ||
+		(approval !== undefined && !stage && approval.request.choices.length > 0) ||
 		answerable !== undefined ||
 		stage === "open" ||
 		stage === "sending";
-	const unshown = approval && approvalUnshown(approval.request);
+	const unshown = approval && answersHere && approvalUnshown(approval.request);
 	return {
 		...(approval ? { approval } : {}),
 		...(question ? { question } : {}),

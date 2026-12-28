@@ -10,7 +10,6 @@ import {
 	nativeAgentApprovalChoice,
 	nativeAgentApprovalDecisions,
 } from "@/lib/agents/chat/nativeAgentApproval";
-import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import {
 	type NativeAgentRequestAnswer,
@@ -87,7 +86,7 @@ export function useNativeAgentRequests(
 	);
 	const { approval, question, answerable, answer, stage } = requests;
 	const terminalEpoch = runtime?.terminalEpoch;
-	const questionProfile = managedBackendProfileId(agent);
+	const backendProfileId = managedBackendProfileId(agent);
 	// The attention the agent waits on when a refusal comes back.
 	const waitsOn = useRef<string>(undefined);
 	useEffect(() => {
@@ -102,14 +101,18 @@ export function useNativeAgentRequests(
 			: undefined;
 	const sendAnswer = async (
 		attentionId: string,
-		backendProfileId: string,
 		send: (target: {
 			agentId: string;
 			backendProfileId: string;
 			expectedTerminalEpoch: string;
 		}) => Promise<unknown>,
 	) => {
-		if (answer?.state === "sending" || terminalEpoch === undefined) return;
+		if (
+			!backendProfileId ||
+			!requests.answersHere ||
+			answer?.state === "sending" ||
+			terminalEpoch === undefined
+		) return;
 		setRequestAnswer({ attentionId, state: "sending" });
 		try {
 			await send({
@@ -131,8 +134,7 @@ export function useNativeAgentRequests(
 		asked: AgentQuestion,
 		option: string,
 	) =>
-		questionProfile &&
-		sendAnswer(attentionId, questionProfile, (target) =>
+		sendAnswer(attentionId, (target) =>
 			answerNativeAgentQuestion(target, attentionId, asked.question, option),
 		);
 	/** The whole ask's answers, once for this window. */
@@ -140,7 +142,7 @@ export function useNativeAgentRequests(
 		const { byAgent, change } = useAnswerings.getState();
 		const held = byAgent.get(agent.id);
 		if (
-			!questionProfile ||
+			!backendProfileId ||
 			held?.question.attentionId !== attentionId ||
 			held.outcome?.state === "sending"
 		)
@@ -154,7 +156,7 @@ export function useNativeAgentRequests(
 			await answerNativeAgentQuestions(
 				{
 					agentId: agent.id,
-					backendProfileId: questionProfile,
+					backendProfileId,
 					expectedTerminalEpoch: held.terminalEpoch,
 				},
 				attentionId,
@@ -206,8 +208,7 @@ export function useNativeAgentRequests(
 			const choice =
 				approval && nativeAgentApprovalChoice(approval.request, value);
 			if (!approval || !choice) return;
-			const profile = nativeAgentPromptBackendProfileId(agent);
-			void sendAnswer(approval.attentionId, profile, (target) =>
+			void sendAnswer(approval.attentionId, (target) =>
 				answerNativeAgentApproval(
 					target,
 					approval.attentionId,
@@ -291,6 +292,7 @@ export function NativeAgentRequestCards({
 					alwaysRule={approval.request.alwaysRule}
 					busy={busy}
 					onAnswer={requests.answerApproval}
+					answersElsewhere={requests.answersInTerminal}
 					// What the card leaves to the terminal, said beside its answers
 					// in plain words.
 					aside={
