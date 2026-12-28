@@ -92,6 +92,7 @@ export function attachPullToRefresh(
   host.addEventListener(
     "touchmove",
     (event) => {
+      if (event.defaultPrevented) return close();
       if (startY === undefined || event.touches.length !== 1) return;
       reading = pullReading({
         startY,
