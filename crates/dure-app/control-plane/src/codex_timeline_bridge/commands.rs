@@ -44,6 +44,11 @@ where
                     limit_resets_at_ms: None,
                 });
             }
+            self.timeline_projection
+                .lock()
+                .await
+                .unanswered
+                .insert(intent.client_message_id.clone());
             let response = self
                 .client
                 .request_once(
@@ -52,6 +57,13 @@ where
                         .turn_start_params(&self.thread_id, intent),
                 )
                 .await;
+            // A lost answer ends this connection: its successor reads the
+            // start from the timeline.
+            self.timeline_projection
+                .lock()
+                .await
+                .unanswered
+                .remove(&intent.client_message_id);
             match response {
                 Ok(response) => {
                     if let Some(provider_turn_id) =
