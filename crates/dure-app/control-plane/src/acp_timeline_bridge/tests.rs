@@ -608,6 +608,23 @@ fn no_turn_is_added_before_one_the_timeline_holds() {
     assert_eq!(added(&replay, &rows), Vec::<String>::new());
 }
 
+/// An older Dure left a terminal turn out and Chat went on after it: the Chat
+/// turn that failed since is still known, so its failure stays the newest.
+#[test]
+fn a_terminal_turn_left_out_before_hides_no_chat_turn_after_it() {
+    let rows = [held(1, "failed", sent("Two"))];
+    let replay = [
+        prompted("In the terminal"),
+        reply("step-1", "Done"),
+        prompted("Two"),
+        failure("step-3", "Busy"),
+        prompted("Three"),
+        reply("step-5", "New"),
+    ];
+    assert_eq!(added(&replay[..4], &rows), Vec::<String>::new());
+    assert_eq!(added(&replay, &rows), ["Three", "New"]);
+}
+
 /// Back in a conversation after another one, its rows are new ones: the store
 /// takes no ID of an earlier epoch again.
 #[test]

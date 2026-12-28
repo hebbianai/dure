@@ -48,7 +48,7 @@ pub(super) fn missing_rows<'a>(
     let mut missing = Vec::new();
     let mut held_through = 0;
     for (number, turn) in turns(session, replay).into_iter().enumerate().rev() {
-        let turn = OpenTurn::new(session, number, &turn.prompt)?.rows(epoch, &turn, at)?;
+        let turn = OpenTurn::new(session, epoch, number)?.rows(turn, at)?;
         if let Some(place) = turn.place_in(&places) {
             held_through = place;
             break;
@@ -103,31 +103,30 @@ fn held_by_prompt(missing: &[ReplayedTurn], timeline: &HydratedTimeline, sequenc
     let mut rows: Vec<_> = rows.filter(|row| row.cursor.sequence > sequence).collect();
     // The timeline is read page by page, the newest page first.
     rows.sort_by_key(|row| row.cursor.sequence);
-    let (mut next, mut held) = (0, 0);
+    let mut held = 0;
     for row in rows {
-        let Some(turn) = missing.get(next) else {
-            break;
-        };
-        let sent = match &row.item.body {
-            _ if row.item.turn_id.as_ref().is_none_or(is_replayed) => false,
+        // An older Dure left terminal turns out, so others may lie between.
+        let mut later = missing[held..].iter();
+        held += later
+            .position(|turn| !turn.is_answered() && is_input(&row.item, &turn.prompt))
+            .map_or(0, |place| place + 1);
+    }
+    held
+}
+
+/// Whether `item` is the input of a Chat turn that sent the agent `prompt`.
+fn is_input(item: &AgentTimelineItemDraftV1, prompt: &str) -> bool {
+    let is_chat_turn = item.turn_id.as_ref().is_some_and(|turn| !is_replayed(turn));
+    is_chat_turn
+        && match &item.body {
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
                 markdown,
             }
-            | AgentTimelineItemBodyV1::Notice { markdown, .. } => {
-                markdown.trim() == turn.prompt.trim()
-            }
-            AgentTimelineItemBodyV1::GoalContinuation { .. } => is_continuation_input(&turn.prompt),
+            | AgentTimelineItemBodyV1::Notice { markdown, .. } => markdown.trim() == prompt.trim(),
+            AgentTimelineItemBodyV1::GoalContinuation { .. } => is_continuation_input(prompt),
             _ => false,
-        };
-        if sent {
-            next += 1;
-            if !turn.is_answered() {
-                held = next;
-            }
         }
-    }
-    held
 }
 
 /// The replay's turns, oldest first. Each prompt is one: agy replays nothing
@@ -162,9 +161,9 @@ fn turns<'a>(session: &str, replay: impl Iterator<Item = &'a Value>) -> Vec<Turn
 
 struct OpenTurn {
     session: String,
+    epoch: AgentTimelineEpochV1,
     number: usize,
     context: TurnContext,
-    prompt: String,
     projection: Projection,
     /// The agent's text whose end the projection has not told yet.
     text: Option<AgentTimelineTextFragmentV1>,
@@ -172,17 +171,18 @@ struct OpenTurn {
 }
 
 impl OpenTurn {
-    fn new(session: &str, number: usize, prompt: &str) -> Result<Self, Error> {
-        let id = digest(&format!("{session}:replayed-turn:{number}"));
+    fn new(session: &str, epoch: &AgentTimelineEpochV1, number: usize) -> Result<Self, Error> {
+        let key = format!("{}:{session}:replayed-turn:{number}", epoch.as_str());
+        let id = digest(&key);
         Ok(Self {
             session: session.to_owned(),
+            epoch: epoch.clone(),
             number,
             context: TurnContext {
                 turn_id: AgentTurnIdV1::new(format!("{TURN_PREFIX}{id}")).map_err(store_error)?,
                 client_message_id: AgentClientMessageIdV1::new(format!("acp-user-{id}"))
                     .map_err(store_error)?,
             },
-            prompt: prompt.to_owned(),
             projection: Projection::new(session, &HydratedTimeline::default()),
             text: None,
             rows: Vec::new(),
@@ -207,16 +207,10 @@ impl OpenTurn {
         }
     }
 
-    /// The turn's rows between its start and its end. The end says
-    /// nothing of a failure, whose words stay the agent's last message:
-    /// recovery would send a turn again that failed just now, as this one's
-    /// time says.
-    fn rows(
-        mut self,
-        epoch: &AgentTimelineEpochV1,
-        turn: &Turn,
-        at: i64,
-    ) -> Result<ReplayedTurn, Error> {
+    /// The turn's rows between its start and its end. The end says nothing of
+    /// a failure, whose words stay the agent's last message: recovery would
+    /// send a turn again that failed just now, as this one's time says.
+    fn rows(mut self, turn: Turn, at: i64) -> Result<ReplayedTurn, Error> {
         for params in &turn.updates {
             // An update with no row to show for it is left out, as a live one is.
             if let Ok(changes) = self
@@ -233,10 +227,10 @@ impl OpenTurn {
             item(&self.session, &key, Some(&self.context), body, at)
         };
         let mut rows = vec![row("started", TurnBoundary::Started.body())?];
-        if !self.prompt.is_empty() {
+        if !turn.prompt.is_empty() {
             let prompt = AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
-                markdown: without_nul(&self.prompt),
+                markdown: without_nul(&turn.prompt),
             };
             rows.push(row("prompt", prompt)?);
         }
@@ -247,13 +241,13 @@ impl OpenTurn {
         // the store takes no ID twice in any.
         let mut live = Vec::with_capacity(rows.len());
         for row in &mut rows {
-            let id = digest(&format!("{}:{}", epoch.as_str(), row.item_id.as_str()));
+            let id = digest(&format!("{}:{}", self.epoch.as_str(), row.item_id.as_str()));
             let id =
                 AgentTimelineItemIdV1::new(format!("acp-replayed-{id}")).map_err(store_error)?;
             live.push(std::mem::replace(&mut row.item_id, id));
         }
         Ok(ReplayedTurn {
-            prompt: turn.prompt.clone(),
+            prompt: turn.prompt,
             rows,
             live,
         })
