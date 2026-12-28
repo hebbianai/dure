@@ -129,6 +129,7 @@ kinds! {
     AgentQuestionAnswerV1 => Answer,
     SshKeyAnswerV1 => Answer,
     FolderAnswerV1 => Answer,
+    AgentContextV1 => Write,
     SetAgentSettingV1 => Write,
     RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
@@ -675,6 +676,14 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             HubRequest::SetAgentSettingV1 {
                 agent_id: id(OWN),
                 setting: AgentSetting::NotificationsMuted { muted: true },
+            },
+            &[],
+        ),
+        with(
+            HubRequest::AgentContextV1 {
+                box_id: BOX_ID.into(),
+                agent_id: id("agent"),
+                request: dure_hub_protocol::agent_context::ContextRequest::Handover { action_id: id("press") },
             },
             &[],
         ),

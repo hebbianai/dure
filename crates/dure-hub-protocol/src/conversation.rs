@@ -721,6 +721,11 @@ const MAX_WATCH_DETAIL_BYTES: usize = 2 * 1024;
 pub struct HubConversationWatchEvent {
     pub hub_conversation_version: u16,
     pub signal: WatchSignal,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_context::LoadUpdate::unchanged"
+    )]
+    pub agent_load: crate::agent_context::LoadUpdate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<ConversationRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -731,6 +736,7 @@ impl HubConversationWatchEvent {
     #[must_use]
     pub fn signal(signal: WatchSignal) -> Self {
         Self {
+            agent_load: Default::default(),
             hub_conversation_version: HUB_CONVERSATION_VERSION,
             signal,
             code: None,
@@ -743,6 +749,7 @@ impl HubConversationWatchEvent {
         let mut detail = detail.into();
         truncate_on_char_boundary(&mut detail, MAX_WATCH_DETAIL_BYTES);
         Self {
+            agent_load: Default::default(),
             hub_conversation_version: HUB_CONVERSATION_VERSION,
             signal: WatchSignal::Refused,
             code: Some(code),

@@ -66,6 +66,7 @@ pub(super) fn serve(
         // not act in a team organization. They are answered to a member's
         // device or an invite, which come on a link of their own (`team_gate`).
         HubRequest::Unsupported
+        | HubRequest::AgentContextV1 { .. }
         | HubRequest::TeamQueryV1 { .. }
         | HubRequest::TeamCommandV1 { .. }
         | HubRequest::TeamWatchV1 { .. }

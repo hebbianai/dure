@@ -92,11 +92,19 @@ pub struct HubHello {
     /// the answer so both choose the same presentation independently.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_chat_diffs: bool,
+    /// Reads load changes and understands a held terminal prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_load_v1: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HubRequest {
+    AgentContextV1 {
+        box_id: String,
+        agent_id: String,
+        request: crate::agent_context::ContextRequest,
+    },
     /// Replaces this authenticated device's subscription. None disables push.
     UpdatePushSubscriptionV1 {
         subscription: Option<crate::push::PushSubscription>,
@@ -973,6 +981,9 @@ pub struct HubHelloAck {
     /// without one: then the phone learns no reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attach_outcome: bool,
+    /// Only echoed by a hub serving context actions for this phone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_load_v1: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1029,6 +1040,13 @@ fn encode_greeting(
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
+            agent_load_v1: from_the_phone_app
+                && matches!(
+                    request,
+                    HubRequest::AgentContextV1 { .. }
+                        | HubRequest::AgentChatWatchV1 { .. }
+                        | HubRequest::ConversationWatchV1 { .. }
+                ),
             shows_chat_diffs: from_the_phone_app
                 && matches!(
                     request,
@@ -1087,8 +1105,18 @@ pub fn encode_ack_for(
     device_label: &str,
     attach_outcome: bool,
 ) -> Result<Vec<u8>, FrameError> {
+    encode_ack_with_load(device_id, device_label, attach_outcome, false)
+}
+
+pub fn encode_ack_with_load(
+    device_id: &str,
+    device_label: &str,
+    attach_outcome: bool,
+    agent_load_v1: bool,
+) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHelloAck {
+            agent_load_v1,
             attach_outcome,
             hub_hello_version: HUB_HELLO_VERSION,
             device_id: device_id.to_string(),
@@ -2029,6 +2057,7 @@ mod tests {
         assert_eq!(
             ack,
             HubHelloAck {
+                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".to_string(),
@@ -2082,6 +2111,7 @@ mod tests {
                 removal_notice: false,
                 tells_held_hosts: false,
                 shows_chat_diffs: false,
+                agent_load_v1: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -2098,6 +2128,7 @@ mod tests {
     fn ack_rejects_a_version_this_build_does_not_speak() {
         let framed = frame::encode(
             &HubHelloAck {
+                agent_load_v1: false,
                 attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION + 1,
                 device_id: "device-1".to_string(),
@@ -2127,6 +2158,7 @@ mod tests {
             removal_notice: true,
             tells_held_hosts: true,
             shows_chat_diffs: false,
+            agent_load_v1: false,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");
@@ -2281,5 +2313,93 @@ mod attach_tests {
         let ack = read_ack(&mut new.as_slice()).unwrap();
         assert_ne!(read_ack(&mut old.as_slice()).unwrap(), ack);
         assert_eq!(frame::encode(&ack, MAX_HELLO_BYTES).unwrap(), new);
+    }
+}
+
+#[cfg(test)]
+mod agent_load_tests {
+    use super::*;
+
+    #[test]
+    fn an_older_phone_never_negotiates_agent_load() {
+        let bytes = encode_hello_for(
+            "t",
+            HubRequest::AgentChatWatchV1 {
+                box_id: "b".into(),
+                agent_id: "a".into(),
+            },
+        )
+        .unwrap();
+        let hello = read_hello(&mut bytes.as_slice()).unwrap();
+        assert_eq!(
+            serde_json::to_value(hello).unwrap().get("agent_load_v1"),
+            None
+        );
+        let ack = encode_ack("d", "p").unwrap();
+        assert_eq!(
+            serde_json::to_value(read_ack(&mut ack.as_slice()).unwrap())
+                .unwrap()
+                .get("agent_load_v1"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_older_hub_does_not_offer_agent_load() {
+        let bytes = encode_phone_hello_for(
+            "t",
+            HubRequest::AgentChatWatchV1 {
+                box_id: "b".into(),
+                agent_id: "a".into(),
+            },
+        )
+        .unwrap();
+        let hello = read_hello(&mut bytes.as_slice()).unwrap();
+        assert_eq!(serde_json::to_value(hello).unwrap()["agent_load_v1"], true);
+        let old: HubHelloAck = serde_json::from_value(serde_json::json!({
+            "hub_hello_version":2, "device_id":"d", "device_label":"p"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(old).unwrap().get("agent_load_v1"),
+            None
+        );
+    }
+
+    #[test]
+    fn both_watches_keep_the_same_change_and_clear() {
+        use crate::{agent_chat, conversation};
+        let load = serde_json::json!({
+            "can_handover":true, "can_compact":true,
+            "line":{"episode":"c:1","held_up_seconds":3300}
+        });
+        for value in [load, serde_json::Value::Null] {
+            let chat = serde_json::json!({"hub_agent_chat_version":agent_chat::HUB_AGENT_CHAT_VERSION,
+                "signal":"changed", "agent_load":value});
+            let event: agent_chat::HubAgentChatWatchEvent =
+                serde_json::from_value(chat.clone()).unwrap();
+            assert_eq!(serde_json::to_value(event).unwrap(), chat);
+            let terminal = serde_json::json!({"hub_conversation_version":conversation::HUB_CONVERSATION_VERSION,
+                "signal":"changed", "agent_load":value});
+            let event: conversation::HubConversationWatchEvent =
+                serde_json::from_value(terminal.clone()).unwrap();
+            assert_eq!(serde_json::to_value(event).unwrap(), terminal);
+        }
+    }
+
+    #[test]
+    fn agent_load_press_carries_a_key_or_an_episode() {
+        for (action, field) in [
+            ("handover", "action_id"),
+            ("compact", "action_id"),
+            ("cancel", "episode"),
+            ("resend", "episode"),
+            ("dismiss", "episode"),
+        ] {
+            let wire = serde_json::json!({"kind":"agent_context_v1", "box_id":"b", "agent_id":"a",
+                "request":{"action":action, (field):"k"}});
+            let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), wire);
+        }
     }
 }
