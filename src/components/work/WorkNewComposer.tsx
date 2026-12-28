@@ -59,6 +59,7 @@ import {
 } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamDraftFile } from "@/lib/team/teamModel";
 import { NEW_AGENT_DRAFT, appendNewAgentDraft } from "@/lib/work/newAgentDraft";
+import { startWorkNewTerminal } from "@/lib/work/startWorkNewTerminal";
 import { usesIsolatedWorktree } from "@/lib/work/newAgentCheckout";
 import {
 	NewAgentNotStarted,
@@ -506,7 +507,18 @@ function NewComposer({
 							</div>
 						)}
 						{state.backendSetup && (
-							<WorkNewBackendLine key={state.backendSetup.host.id} {...state.backendSetup} />
+							<WorkNewBackendLine
+								key={state.backendSetup.host.id}
+								{...state.backendSetup}
+								disabled={draft.sending || Boolean(state.attempt) || attachments.pending ||
+									(!draft.body.trim() && !draft.files.length)}
+								onStart={() => void startWorkNewTerminal(state.isRepo, openFolderPicker, (message) => {
+									setCause(undefined);
+									setFailedFor(undefined);
+									setError(message);
+									setInstalled(undefined);
+								})}
+							/>
 						)}
 						{showMissingLocalProviderBanner && (
 							<Alert

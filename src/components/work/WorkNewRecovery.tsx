@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { useWorkProviderInstall } from "@/components/work/useWorkProviderInstall";
 import { type ProviderInstallCommand, providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
-import { retryQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { retryWorkTerminal } from "@/lib/work/startWorkNewTerminal";
 import {
 	canRetryQuickDispatchFailure,
 	completeQuickDispatchIntent,
@@ -70,7 +70,10 @@ export function WorkNewRecovery({
 				</div>
 			)}
 			{intents
-				.filter((intent) => intent.state === "failed")
+				.filter((intent) =>
+					intent.state === "failed" &&
+					(!host || !intent.remoteTarget || intent.remoteTarget.hostId === host.id),
+				)
 				.map((intent) => (
 					<div key={intent.intentId} className="flex items-center gap-2">
 						<span className="min-w-0 flex-1">
@@ -83,7 +86,7 @@ export function WorkNewRecovery({
 							<Button
 								size="xs"
 								variant="ghost"
-								onClick={() => void retryQuickDispatch(intent.intentId)}
+								onClick={() => void retryWorkTerminal(intent.intentId)}
 							>
 								{t("common.retry")}
 							</Button>

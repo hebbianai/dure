@@ -437,4 +437,29 @@ describe("quick-dispatch intent journal", () => {
 			).toBe(true);
 		});
 	});
+
+	it("writes the chosen commit before a restart can select a different base and reads today's v1 beside it", async () => {
+		const key = "dure:quick-dispatch-intents:v1";
+		const old = {
+			schemaVersion: 1, intentId: `qd_${"1".repeat(32)}`, createdAtMs: 12, state: "pending",
+			promptText: "older", attachmentPaths: [], projectId: "proj", providerId: "codex",
+			model: null, typedName: null, startedBy: "app", useWorktree: false,
+		};
+		localStorage.setItem(key, JSON.stringify({ schemaVersion: 1, intents: [old] }));
+		const resolvedBaseSha = "a".repeat(40);
+		const request = { ...input, useWorktree: true, resolvedBaseSha };
+		const fresh = await beginQuickDispatchIntent(request);
+		expect(readQuickDispatchIntents()).toEqual([old, { ...fresh, resolvedBaseSha }]);
+		await expect(beginQuickDispatchIntent(request, fresh.intentId)).rejects.toThrow();
+		expect(readQuickDispatchIntents()).toEqual([old, fresh]);
+	});
+
+	it("refuses to reopen a start whose message might already be there", async () => {
+		const { intentId } = await beginQuickDispatchIntent(input);
+		await failQuickDispatchIntent(intentId, {
+			code: "agent_run_prompt_uncertain", message: "Check delivery.", atMs: 12, doNotReplay: true,
+		});
+		await expect(reopenQuickDispatchIntent(intentId)).rejects.toThrow();
+		expect(readQuickDispatchIntents()[0].state).toBe("failed");
+	});
 });

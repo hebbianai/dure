@@ -15,7 +15,9 @@ export function WorkNewBackendLine({
 	message,
 	run,
 	profileId,
-}: WorkNewBackendSetup) {
+	disabled,
+	onStart,
+}: WorkNewBackendSetup & { disabled: boolean; onStart(): void }) {
 	const [open, setOpen] = useState(false);
 	const close = () => setOpen(false);
 	const appVersion = useBackendCompatibilityStore(
@@ -40,6 +42,11 @@ export function WorkNewBackendLine({
 						</span>
 					)}
 				</div>
+				{(message === "work.new.backendPassword" || message === "work.new.backendWindows") && (
+					<Button type="button" size="xs" variant="outline" disabled={disabled} onClick={onStart}>
+						{t("work.new.startInTerminal")}
+					</Button>
+				)}
 				{profileId && (
 					<Button
 						type="button"
