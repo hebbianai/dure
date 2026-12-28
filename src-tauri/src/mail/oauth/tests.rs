@@ -20,16 +20,16 @@ fn only_the_desktop_client_is_imported_and_no_secret_leaves_in_the_browser_url()
         desktop(br#"{"installed":{"client_id":"x","client_secret":"anything"}}"#).err(),
         Some(Error::InvalidClient)
     );
-    let redirect = "http://127.0.0.1:3000/";
-    let verifier = random_string().unwrap();
-    let url = authorization_url(&personal(), redirect, "state", &verifier).unwrap();
+    let flow = Browser::open().unwrap();
+    let url = authorization_url(&flow, &personal()).unwrap();
+    let verifier = flow.verifier.as_str();
     assert!(url.as_str().starts_with(AUTHORIZE));
     assert!(!url.as_str().contains("private"));
-    assert!(!url.as_str().contains(&verifier));
+    assert!(!url.as_str().contains(verifier));
     let params = url
         .query_pairs()
         .collect::<std::collections::HashMap<_, _>>();
-    assert_eq!(params["redirect_uri"], redirect);
+    assert_eq!(params["redirect_uri"], flow.redirect);
     assert_eq!(params["access_type"], "offline");
     assert_eq!(params["scope"], format!("openid email {MAIL_SCOPE}"));
     assert_eq!(params["code_challenge_method"], "S256");
@@ -48,16 +48,18 @@ fn browser_callback_ignores_wrong_paths_unrelated_states_and_ambiguous_replies()
         "/?state=x&state=y&code=z",
         "/?state=x&code=a&code=b",
     ] {
-        assert!(callback(path, "x").is_none());
+        assert!(callback(path, "x", None).is_none());
     }
     assert_eq!(
-        callback("/?state=x&error=access_denied", "x")
+        callback("/?state=x&error=access_denied", "x", None)
             .unwrap()
             .err(),
         Some(Error::Cancelled)
     );
     assert_eq!(
-        *callback("/?state=x&code=a%2Bb", "x").unwrap().unwrap(),
+        *callback("/?state=x&code=a%2Bb", "x", None)
+            .unwrap()
+            .unwrap(),
         "a+b"
     );
 }
