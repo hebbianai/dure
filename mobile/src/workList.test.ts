@@ -473,7 +473,7 @@ describe("the Work list's conversations", () => {
 		const ssh = { ...session, presentation: undefined };
 		const held = heldAccounts(
 			[{ id: "host", account }],
-			[{ id: "srv-build", host: "build.local", user: "dev", host_key_fingerprint: "key" }],
+			[{ id: "srv-build", username: "dev", host_key_fingerprint: "key" }],
 			[host],
 			(h) => h.id,
 		);

@@ -1471,13 +1471,14 @@ describe("a row whose agent isn't running (#3407)", () => {
     expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ row: messages[0].rows[0] }));
   });
 
-  it("keeps an offline resting agent out of Finished and keeps its unconfirmed message waiting", () => {
+  it("keeps an offline resting agent out of Finished and keeps silent ended sessions hidden", () => {
     const atMs = NOW - 5 * MINUTE;
     const resting = agent("rests", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
     const unconfirmed = agent("unsent", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
+    const silentEnded = agent("gone", "exited", 9, { ready: false, lifecycle: "exited" });
     const screen = renderHomeScreen(
       model({
-        ...onLaptop([resting, unconfirmed], false),
+        ...onLaptop([resting, unconfirmed, silentEnded], false),
         said: inbox([
           said("rests", "Done.", 5),
           { ...mine("unsent", "Ship it?", 4), messagesUnconfirmed: true },
@@ -1487,8 +1488,9 @@ describe("a row whose agent isn't running (#3407)", () => {
       NOW,
     );
     expect(names(screen)).toEqual(["unsent", "rests"]);
-    expect(screen.querySelector(".work-finished")).toBeNull();
+    expect(screen.querySelector('[data-group="finished"]')).toBeNull();
     expect(wordsNamed(screen, "rests")).toBe(t("work.row.unreachable"));
+    expect(rowOf(screen, "rests")?.querySelector(".session-row__badge")).toBeNull();
     expect(rowOf(screen, "unsent")?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
   });
 
