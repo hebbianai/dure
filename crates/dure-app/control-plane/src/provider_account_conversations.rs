@@ -377,10 +377,14 @@ pub(super) fn provider_sessions_on(
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File};
+    use std::fs;
+    #[cfg(unix)]
+    use std::fs::File;
+    #[cfg(unix)]
     use std::io::{BufRead as _, BufReader};
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::process::{Child, Command, Stdio};
 
     use dure_app_sqlite::SqliteDomainStore;
@@ -408,12 +412,10 @@ mod tests {
                 .unwrap(),
         );
         let folder = home.join("accounts/antigravity-work");
+        dure_private_files::create_private_folders(&folder).unwrap();
         let state = folder.join(".gemini/antigravity-cli");
         for part in ["conversations", "presence"] {
             fs::create_dir_all(state.join(part)).unwrap();
-        }
-        for private in [&home.join("accounts"), &folder] {
-            fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
         }
         fs::write(state.join(format!("conversations/{CONVERSATION}.db")), "x").unwrap();
         fs::write(state.join(format!("presence/{CONVERSATION}.lock")), "").unwrap();
@@ -452,9 +454,11 @@ mod tests {
                 .join("accounts/antigravity-work/.gemini/antigravity-cli")
         }
 
+        #[cfg(unix)]
         fn hold(&self) -> File {
             let lock = self.state().join(format!("presence/{CONVERSATION}.lock"));
             let file = File::open(lock).unwrap();
+            // SAFETY: The open file owns the descriptor for the entire call.
             assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
             file
         }
@@ -474,6 +478,7 @@ mod tests {
     /// A provider that runs on the account `folder`, until it is killed. It has
     /// said that it runs: macOS's `sh` first replaces itself with another shell,
     /// and meanwhile the kernel gives no arguments of it to find it by.
+    #[cfg(unix)]
     fn provider_running_on(folder: &Path) -> Child {
         let mut provider = Command::new("sh")
             .args(["-c", "echo running; read -r _", "agy", "--gemini_dir"])
@@ -492,6 +497,7 @@ mod tests {
 
     /// The stopped agent's provider may be slow to let go. The switch waits,
     /// and starts nothing while the conversation stays open.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_conversation_that_stays_open_is_never_shared() {
         let fixture = fixture().await;
@@ -516,6 +522,7 @@ mod tests {
 
     /// Once the accounts share already, only the conversation's own lock
     /// still holds a switch back.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_shared_conversation_waits_for_its_lock_too() {
         let fixture = fixture().await;
@@ -534,6 +541,7 @@ mod tests {
 
     /// Any process that names the account's folder runs on it, whether or not
     /// it has a conversation open yet.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_provider_process_on_the_account_holds_the_change_back() {
         let fixture = fixture().await;
@@ -700,8 +708,7 @@ mod tests {
         let fixture = fixture().await;
         let root = fixture.root.path();
         let folder = root.join("accounts/antigravity-other");
-        fs::create_dir(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&folder).unwrap();
         let other = fixture
             .accounts
             .register(super::super::RegisterProviderCredentialProfileBodyV1 {
@@ -770,6 +777,7 @@ mod tests {
 
     /// Another switch shared the account and started there while this one
     /// waited: that process holds nothing back any more.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_switch_that_waited_sees_an_account_shared_meanwhile() {
         let fixture = fixture().await;

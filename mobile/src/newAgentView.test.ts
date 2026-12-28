@@ -912,3 +912,205 @@ describe("phone New", () => {
 		expect(labels).toContain(`Spare · ${t("new.account.signed_out")}`);
 	});
 });
+
+describe("New where the project's tasks use a cloud when possible (#4429)", () => {
+	const offered = {
+		...newOffer,
+		cloudProjects: ["demo-project"],
+		defaults: { providerId: "codex", model: "opus" },
+	};
+	const project = { kind: "project" as const, projectId: "demo-project" };
+	const cloudResult = (state: string, code?: string): NewResult => ({
+		...newFailed("structured_prompt_delivery", code ?? "cloud_turn_failed"),
+		conversation: { conversation: "conversation-demo", seq: 1 },
+		receipt: {
+			...newFailed("structured_prompt_delivery", code ?? "cloud_turn_failed").receipt!,
+			state,
+			plan: {
+				agentId: "agent-demo",
+				request: { agentName: "tidy", providerId: "codex", worktree: { kind: "cloud" } },
+			},
+		},
+	});
+	async function shown(overrides: Partial<NewAgentPorts> = {}, draft = {}) {
+		keepNew(localStorage, { version: 1, draft: { hubId: "computer", note: "Tidy up", place: project, ...draft } });
+		const view = setup({
+			computers: () => [
+				{ id: "other", label: "Studio", reachable: true, offered: true },
+				{ id: "computer", label: "Laptop", reachable: true, offered: true },
+			],
+			offer: async () => answered(offered),
+			...overrides,
+		});
+		await settle();
+		return view;
+	}
+	const input = ({ ports }: { ports: NewAgentPorts }) => vi.mocked(ports.start).mock.lastCall?.[1];
+	const openPlaces = (root: HTMLElement) => {
+		runLine(root).click();
+		choose(root, t("new.computer"));
+	};
+
+	it("names the cloud before Send and lets the computer decide", async () => {
+		const view = await shown();
+		expect(runLine(view.root).textContent).toBe("Laptop · Codex Cloud if possible");
+		openPlaces(view.root);
+		const rows = [...view.root.querySelectorAll(".new-agent-sheet .new-agent__choice")];
+		expect(rows.map((row) => row.textContent)).toEqual([
+			"Studio", "Codex Cloud if possibleOtherwise Laptop", "Laptop",
+		]);
+		view.send().click();
+		await settle();
+		expect(input(view)?.cloudIfChosen).toBe(true);
+	});
+
+	it("keeps one task on the computer without emptying the rest", async () => {
+		const view = await shown({}, { name: "Tidier" });
+		openPlaces(view.root);
+		choose(view.root, "Laptop");
+		await settle();
+		expect(readNew(localStorage)?.draft).toMatchObject({ here: true, place: project, name: "Tidier" });
+		expect(view.root.textContent).not.toContain("Codex Cloud");
+		view.send().click();
+		await settle();
+		expect(input(view)).not.toHaveProperty("cloudIfChosen");
+		expect(input(view)).not.toHaveProperty("here");
+	});
+
+	it("says why a picked model keeps the task on the computer", async () => {
+		const view = await shown({}, { model: "opus", effort: "high" });
+		expect(runLine(view.root).textContent).not.toContain("Codex Cloud");
+		openPlaces(view.root);
+		const cloud = view.root.querySelector<HTMLButtonElement>(".new-agent__choice--two")!;
+		expect(cloud.disabled).toBe(true);
+		expect(cloud.textContent).toContain("Codex Cloud can't use the model and effort you picked.");
+		view.send().click();
+		await settle();
+		expect(input(view)).not.toHaveProperty("cloudIfChosen");
+	});
+
+	it.each([
+		["where nobody chose it", { offer: async () => answered({ ...offered, cloudProjects: undefined }) }, {}],
+		["for another project", {}, { place: { kind: "project", projectId: "demo-notes" } }],
+		["for a provider whose cloud this phone doesn't know", {}, { providerId: "gemini" }],
+	])("shows nothing new %s", async (_name, ports, draft) => {
+		const view = await shown(ports, draft);
+		openPlaces(view.root);
+		expect(view.root.querySelector(".new-agent__choice--two")).toBeNull();
+		expect(view.root.textContent).not.toContain("if possible");
+	});
+
+	it("offers the computer once the cloud surely has nothing of the task", async () => {
+		const refused = {
+			...cloudResult("retry_required", "cloud_usage_limit"),
+			cloudRefused: "cloud_usage_limit",
+			placeNotice: { kind: "cloud", account: "Work" },
+		};
+		const start = vi.fn(async () => answered<NewResult>(refused));
+		const view = await shown({ start, status: vi.fn(async () => answered<NewResult>({ ...refused, placeNotice: undefined })) });
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain("Codex Cloud refused the task, because account “Work” reached its limit.");
+		expect(view.root.textContent).not.toContain(t("new.checkAgain"));
+		const key = readNew(localStorage)?.attempt?.input.idempotencyKey;
+		choose(view.root, t("new.changeSettings"));
+		await settle();
+		expect(start).toHaveBeenCalledOnce();
+		expect(runLine(view.root).textContent).not.toContain("Codex Cloud");
+		start.mockResolvedValueOnce(answered(newResult));
+		view.send().click();
+		await settle();
+		expect(input(view)).toMatchObject({ note: "Tidy up", insteadOf: key });
+		expect(input(view)?.idempotencyKey).not.toBe(key);
+		expect(input(view)).not.toHaveProperty("cloudIfChosen");
+	});
+
+	it("goes on with a start that somebody sent again meanwhile", async () => {
+		const refused = { ...cloudResult("retry_required", "cloud_usage_limit"), cloudRefused: "cloud_usage_limit" };
+		const view = await shown({ start: vi.fn(async () => answered<NewResult>(refused)), status: vi.fn(async () => answered(newResult)) });
+		view.send().click();
+		await settle();
+		choose(view.root, t("new.changeSettings"));
+		await settle();
+		expect(view.ports.opened).toHaveBeenCalledOnce();
+		expect(readNew(localStorage)?.draft.insteadOf).toBeUndefined();
+	});
+
+	it("starts nothing again while the task may be in the cloud", async () => {
+		const unproven = cloudResult("retry_required");
+		const view = await shown({ start: vi.fn(async () => answered(unproven)), status: vi.fn(async () => answered(unproven)) });
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain("Check there before you start it again.");
+		expect(view.root.textContent).not.toContain(t("new.changeSettings"));
+		choose(view.root, t("new.checkAgain"));
+		await settle();
+		expect(view.ports.start).toHaveBeenCalledOnce();
+		// The way out sends nothing: it empties the note for another one.
+		choose(view.root, t("new.cloud.newNote"));
+		await settle();
+		expect(view.input().value).toBe("");
+		expect(view.input().readOnly).toBe(false);
+		expect(readNew(localStorage)?.attempt).toBeUndefined();
+		expect(view.ports.start).toHaveBeenCalledOnce();
+	});
+
+	it("doesn't start here once the computer lost the proof", async () => {
+		const unproven = { code: "agent_spawn_cloud_unproven", message: "raw", disposition: "terminal" as const };
+		const view = await shown(
+			{ start: vi.fn(async () => ({ hub_agent_spawn_version: 1 as const, error: unproven })) },
+			{ here: true, insteadOf: "refused-key" },
+		);
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain(t("new.cloud.sentAgain"));
+		expect(view.root.textContent).not.toContain(t("new.changeSettings"));
+		choose(view.root, t("new.cloud.newNote"));
+		await settle();
+		expect(readNew(localStorage)?.draft).toEqual({ hubId: "computer", note: "Tidy up", place: project });
+	});
+
+	it("keeps the words where no conversation holds them", async () => {
+		const lost = { ...cloudResult("retry_required"), conversation: null };
+		const view = await shown({ start: vi.fn(async () => answered<NewResult>(lost)) });
+		view.send().click();
+		await settle();
+		choose(view.root, t("new.cloud.newNote"));
+		await settle();
+		expect(view.input().value).toBe("Tidy up");
+		expect(readNew(localStorage)?.attempt).toBeUndefined();
+	});
+
+	it("forgets the refused start on another computer", async () => {
+		const view = await shown({}, { here: true, insteadOf: "refused-key" });
+		openPlaces(view.root);
+		choose(view.root, "Studio");
+		await settle();
+		const draft = readNew(localStorage)?.draft;
+		expect(draft?.hubId).toBe("other");
+		expect(draft).not.toHaveProperty("insteadOf");
+		expect(draft).not.toHaveProperty("here");
+	});
+
+	it("doesn't name another provider's cloud before its computer did", async () => {
+		const offer = vi.fn(async (_hub: string, asked: { providerId?: string }) => {
+			if (asked.providerId === "claude") throw new Error("offline");
+			return answered(offered);
+		});
+		const view = await shown({ offer });
+		runLine(view.root).click();
+		choose(view.root, t("new.provider"));
+		choose(view.root, "Claude Code");
+		await settle();
+		expect(runLine(view.root).textContent).not.toContain("Claude Cloud");
+	});
+
+	it("names the missing step where the cloud was never asked", async () => {
+		const refused = { ...cloudResult("retry_required", "cloud_sign_in"), cloudRefused: "cloud_sign_in" };
+		const view = await shown({ start: vi.fn(async () => answered<NewResult>(refused)) });
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain("Codex Cloud isn't set up for this project yet. Sign in to Codex");
+		expect(view.root.textContent).not.toContain("refused the task");
+	});
+});

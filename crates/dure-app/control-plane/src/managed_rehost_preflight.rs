@@ -136,6 +136,7 @@ mod tests {
         MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
         ManagedCreateRequest, ManagedRehostRecipe, ManagedRehostReplacement, PermissionMode,
     };
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     /// The source recipe a control-plane launch records: Dure's launch
@@ -192,6 +193,7 @@ mod tests {
 
     /// A channel install as `dure install` lays it out, with the version a
     /// session was launched from before the channel command rule.
+    #[cfg(unix)]
     fn channel_install(root: &Path) -> PathBuf {
         let version = root.join("versions/0.2.81");
         executable(&version.join("bin/dure"));
@@ -244,6 +246,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_recipe_recorded_with_a_version_command_directory_resumes_with_the_channel_command() {
         let temporary = tempfile::tempdir().unwrap();
