@@ -1081,7 +1081,7 @@ async fn deliver(
 ) -> Result<()> {
     let claim = crate::agent_inbox::Typing::Context { before, after };
     inbox
-        .deliver_with(state, person_message(id, text), false, Some(claim))
+        .deliver_with(state, person_message(id, text), false, Some(claim), None)
         .await
 }
 
