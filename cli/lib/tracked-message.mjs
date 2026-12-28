@@ -7,7 +7,7 @@ import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
 import { integrationCommand } from "./integration-commands-help.mjs";
-import { INSTALLABLE_PROVIDERS } from "./orchestration-integration-target.mjs";
+import { INSTALLABLE_PROVIDERS, ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { backgroundAtSend, notAgentNorSession } from "./exact-session-input.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
@@ -127,13 +127,17 @@ function senderClaim(backend, { session, label, replaceKey } = {}) {
 function remoteInboxWarning(detail, profile, provider) {
   if (profile.transport?.kind !== "ssh" || detail.remoteCode !== "orchestration_generation_conflict" ||
       detail.reasonCode !== "session_dispatch_unassigned") return;
+  if (!ORCHESTRATION_INTEGRATION_PROVIDERS.includes(provider)) {
+    return { code: detail.reasonCode, message: "This provider has no Dure inbox integration. " +
+      "dure send --backend cannot reach this running terminal agent." };
+  }
   const setup = INSTALLABLE_PROVIDERS.includes(provider)
     ? ` Check the server with \`${integrationCommand("status", provider, profile.id)}\`. ` +
       `If missing, a person can approve global settings with \`${integrationCommand("install", provider, profile.id)}\` ` +
       "before the next session starts."
     : "";
   return { code: detail.reasonCode, message: "This terminal agent has no inbox yet. " +
-    "dure send --backend always uses the inbox." + setup };
+    "dure send --backend needs it to reach this running agent." + setup };
 }
 
 function messageContext(backend, session, request, options) {
@@ -143,7 +147,7 @@ function messageContext(backend, session, request, options) {
 /** Check only the launched generation, once. A failed read says nothing
  * about the inbox unless the backend explicitly reports it unassigned. */
 export async function checkRemoteInbox(backend, session, request = invoke) {
-  if (!session || backend?.profile?.transport?.kind !== "ssh" ||
+  if (!session || backend?.profile?.transport?.kind !== "ssh" || !INSTALLABLE_PROVIDERS.includes(session.providerId) ||
       !TRACKED_CAPABILITIES.every((capability) => advertises(backend, capability))) return;
   try {
     await messageContext(backend, session, request, { deadlineMs: MESSAGE_READ_DEADLINE_MS });

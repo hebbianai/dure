@@ -729,6 +729,22 @@ describe("dure backend install", () => {
     expect(JSON.stringify(report.readiness)).not.toMatch(/private|untrusted/);
   });
 
+  it("keeps other provider findings alongside a missing inbox and ignores unknown providers", async () => {
+    const dependencies = [{
+      id: "orchestration-integration", label: "durable orchestration integration", ok: false,
+      details: [{ provider: "codex", status: "outdated" }, { provider: "claude", status: "missing" },
+        null, { provider: "untrusted", status: "missing" }],
+    }];
+    const host = linuxHost({ readiness: () => success(readinessOutput({ dependencies })) });
+    const report = await machine(host).run();
+    const text = formatBackendInstallReport(report);
+    expect(text).toContain("running terminal agent");
+    expect(text).toContain("claude (missing): dure integration install --global --provider claude --approve-global-config");
+    expect(text).toContain("codex (outdated): dure integration status --global --provider codex");
+    expect(text).not.toContain("untrusted");
+    expect(report.readiness.missing[0].fixCommand).toBeNull();
+  });
+
   it("says which older releases the host removed, and why another stays", async () => {
     const cleanup = {
       kind: "dure.releases.cleanup",

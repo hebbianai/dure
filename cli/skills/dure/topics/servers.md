@@ -196,7 +196,7 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 ```
 
 Before relying on two-way messages, check the receiving end in each direction.
-For a terminal agent, `dure send --backend ID AGENT_ID TEXT` always needs its
+For a running terminal agent, `dure send --backend ID AGENT_ID TEXT` needs its
 inbox, even if you omit `--track`. For Claude or Codex, check the server with
 `dure integration status --global --provider PROVIDER --remote --backend ID`.
 If missing, a person can approve the global integration before starting a

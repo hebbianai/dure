@@ -715,14 +715,18 @@ const NO_CLEANUP = Object.freeze({
 function readinessAdvice(dependency) {
   if (dependency.id === "orchestration-integration") {
     const details = records(dependency.details);
-    const missing = INSTALLABLE_PROVIDERS.filter((id) =>
-      details.some(({ provider, status }) => provider === id && status === "missing"));
-    if (missing.length) {
-      const commands = missing.map((id) => integrationCommand("install", id));
+    const findings = INSTALLABLE_PROVIDERS.flatMap((id) => {
+      const status = details.find(({ provider }) => provider === id)?.status;
+      if (!["missing", "outdated", "invalid"].includes(status)) return [];
+      const action = status === "missing" ? "install" : "status";
+      return [{ id, status, command: integrationCommand(action, id) }];
+    });
+    if (findings.some(({ status }) => status === "missing")) {
       return {
-        fixCommand: commands.length === 1 ? commands[0] : null,
-        guidance: "dure send --backend needs a terminal inbox. Before starting the agent, a person can install " +
-          "the missing integration globally for the provider in use with " + commands.join(" or "),
+        fixCommand: findings.length === 1 ? findings[0].command : null,
+        guidance: "To reach a running terminal agent, dure send --backend needs its inbox. " +
+          "Before starting one, a person can approve a missing integration globally for the provider in use. " +
+          findings.map(({ id, status, command }) => `${id} (${status}): ${command}`).join(". "),
       };
     }
   }
