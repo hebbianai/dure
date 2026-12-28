@@ -184,7 +184,7 @@ fn the_launchs_word_ends_with_the_first_submit_that_answers_no_question() {
             .unwrap();
         // The rule itself: the person's Enter may hold the prompt besides.
         assert_eq!(
-            replay.rests_before_its_first_report(&target),
+            replay.takes_a_prompt_before_its_first_report(&target),
             stands,
             "{case}"
         );
@@ -192,4 +192,66 @@ fn the_launchs_word_ends_with_the_first_submit_that_answers_no_question() {
             assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
         }
     }
+}
+
+/// Moving an agent to Chat stops its terminal here. No turn ran, so the stop
+/// ends no work, whether or not the launch named a conversation. It is no idle
+/// time: hibernation still waits for the provider's word.
+#[test]
+fn a_provider_at_rest_before_its_first_report_may_be_stopped() {
+    let fresh = || {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        replay
+    };
+    for mut replay in [started_again(), fresh()] {
+        assert!(!replay.is_stop_boundary(), "a silent program");
+        for (status, stops) in [
+            (SIGN_IN, false),
+            (IDLE, true),
+            ("state=working", false),
+            ("state=blocked:kind=permission", false),
+            ("state=done", true),
+        ] {
+            program_says(&mut replay, status);
+            assert_eq!(replay.is_stop_boundary(), stops, "{status}");
+        }
+        assert!(!replay.is_semantically_quiescent());
+        assert_eq!(
+            replay.semantic_idle_ms_at(Instant::now() + Duration::from_secs(60)),
+            None
+        );
+    }
+}
+
+/// The person's unsent text, what they submitted and a brief the Host holds
+/// would be lost with the terminal.
+#[test]
+fn input_before_the_first_report_keeps_the_provider() {
+    let mut typed = started_again();
+    program_says(&mut typed, IDLE);
+    typed
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    assert!(!typed.is_stop_boundary());
+
+    let mut submitted = started_again();
+    program_says(&mut submitted, IDLE);
+    submitted
+        .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+        .unwrap();
+    program_says(&mut submitted, IDLE);
+    assert!(!submitted.is_stop_boundary());
+
+    let mut briefed = started_again();
+    program_says(&mut briefed, IDLE);
+    briefed.hold_fresh_prompt(AgentPromptKey::of(b"the brief"));
+    assert!(!briefed.is_stop_boundary());
 }

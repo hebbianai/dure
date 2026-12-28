@@ -1411,18 +1411,23 @@ impl TerminalReplay {
     /// Whether a quiescence-fenced managed stop may end the provider here:
     /// it is semantically quiescent, its turn settled on a provider error,
     /// typed or not, or it is stopped at a gate such as an expired sign-in,
-    /// and nobody has answered that yet. Input pending at the prompt, an
-    /// Escape that may have interrupted a turn, or key input since it was
-    /// raised (a person may be answering it in the terminal) keeps the
-    /// session, except an Escape that only cancelled a limit's wait. Never
-    /// idle: semantic idle age and hibernation stay quiescence-only.
+    /// and nobody has answered that yet. Some providers report nothing until
+    /// their first turn (#1925): one whose program says that it rests there
+    /// has begun none, unless the Host still holds its brief. Input pending at
+    /// the prompt, an Escape that may have interrupted a turn, or key input
+    /// since it was raised (a person may be answering it in the terminal)
+    /// keeps the session, except an Escape that only cancelled a limit's wait.
+    /// Never idle: semantic idle age and hibernation stay quiescence-only.
     pub(crate) fn is_stop_boundary(&self) -> bool {
         self.is_semantically_quiescent()
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
                 && self.agent_runtime_state().is_some_and(|state| {
-                    (state.is_settled_turn_failure() || state.is_settled_startup_gate())
-                        && (!self.keys_since_raised.any() || self.escape_cancelled_limit_wait())
+                    ((state.is_settled_turn_failure() || state.is_settled_startup_gate())
+                        && (!self.keys_since_raised.any() || self.escape_cancelled_limit_wait()))
+                        || (state.attention == AgentRuntimeAttention::None
+                            && self.held_fresh_prompt.is_none()
+                            && self.rests_before_its_first_report())
                 }))
     }
 
