@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
-import { runOf } from "./fixtures/send-backend.mjs";
+import { refusal, runOf } from "./fixtures/send-backend.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const temporaryRoots = [];
@@ -75,10 +75,12 @@ function run(args, environment, cwd) {
 
 /** `run` while this process answers as the computer's backend, which records
  * `runs`. */
-async function runWithBackend(args, environment, cwd, runs) {
-  const { profile, socketPath } = managedLocalCatalog(environment.DURE_HOME, ["agent_spawn.list"]);
-  const { server, requests } = localBackendServer(profile, ({ body }) => ({ schemaVersion: 1, nextCursor: null,
-    runs: runs.filter((entry) => entry.agentId === body.selector) }));
+async function runWithBackend(args, environment, cwd, runs, capabilities = ["agent_spawn.list"]) {
+  const { profile, socketPath } = managedLocalCatalog(environment.DURE_HOME, capabilities);
+  const { server, requests } = localBackendServer(profile, ({ operation, body }) => {
+    if (operation === "client_link.client") throw refusal("client_link_agent_unknown");
+    return { schemaVersion: 1, nextCursor: null, runs: runs.filter((entry) => entry.agentId === body.selector) };
+  });
   await listen(server, socketPath);
   try {
     const child = spawn(process.execPath, [cliPath, ...args], { env: environment, cwd });
@@ -98,6 +100,15 @@ function strictFailure(result) {
 }
 
 describe("dure whoami", () => {
+  it("names a listed terminal before the backend has adopted its new Session", async () => {
+    const { root, environment } = fixture();
+    const result = await runWithBackend(["whoami", "--json"], { ...environment, HMUX_WORKSPACE_ID: "workspace-1" },
+      root, [], ["client_link.v1"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ id: "agent-1", displayName: "Release QA", source: "session" });
+    expect(result.requests.map(({ operation }) => operation)).toEqual(["client_link.client"]);
+  });
+
   it("reads the latest display name by stable session identity", () => {
     const { environment } = fixture();
     const result = run(["whoami"], environment);

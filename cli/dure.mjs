@@ -1753,16 +1753,15 @@ function invalidRunParentOptions(opts) {
 /** The parent a new Run records (run-parent.mjs), or null after writing why
  * it can't be resolved. `registry`, the app's Agent list, resolves
  * --parent AGENT. */
-async function resolveCliRunParent(opts, backend, registry, errorKind) {
+async function resolveCliRunParent(opts, backend, registry, errorKind, caller) {
   const { resolveRunParentAcrossBackends } = await import("./lib/run-parent.mjs");
   try {
     return await resolveRunParentAcrossBackends({
       selector: opts.parent,
       workspaceId: opts.parentWorkspace,
       noParent: opts.noParent === true,
-      environment: process.env,
-      registry,
-      backend,
+      caller, registry, backend,
+      deadlineMs: Number(opts.deadlineMs ?? Infinity),
     });
   } catch (error) {
     writeCliActionError(error, opts, "dure.run-parent/v1", errorKind, "run_parent_invalid");
@@ -1934,14 +1933,18 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       ? leadRun.leadRunPrompt(task, { mergePolicy: opts.mergePolicy })
       : task || undefined;
   const { failedRunPresentation, hasPresentableAgentRuntime, presentAgentRunRuntime, registerAgentRunInBackground, resolveRunSpaceTarget, runCommandExitCode, runReceiptSummary } = await import("./lib/run-presentation.mjs");
-  const { isCallerAgent } = await import("./lib/caller-agent.mjs");
+  const { callerForRun } = await import("./lib/caller-agent.mjs");
+  const { keepsClientOutbox } = await import("./lib/client-introduction.mjs");
   const clientRegistry = loadClientProjection();
-  const agentCaller = !opts.spaceSpecified && await isCallerAgent({ loadRegistry: () => clientRegistry });
+  const backend = await backendProfileQueryContext(opts);
+  const deadlineMs = opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
+  const caller = opts.spaceSpecified ? undefined : await callerForRun({ loadRegistry: () => clientRegistry,
+    deadlineMs, asClient: !opts.noParent && !opts.parent && keepsClientOutbox(backend) });
   let presentationTarget;
   try {
     presentationTarget = resolveRunSpaceTarget({
       spaceSelector: opts.spaceSpecified ? opts.space : undefined,
-      agentCaller,
+      agentCaller: caller?.agentCaller,
       environment: process.env,
       registry: clientRegistry,
     });
@@ -1964,8 +1967,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     resolveAgentRunInterface,
     resolveAgentRunAccount,
   } = await import("./lib/agent-run.mjs");
-  const backend = await backendProfileQueryContext(opts);
-  const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
+  const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error", caller);
   if (!runParent) return;
   let notify;
   try {
@@ -1977,8 +1979,6 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
-  const deadlineMs =
-    opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
   let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });

@@ -3442,6 +3442,7 @@ describe("dure run and spawn CLI", () => {
       await new Promise((resolve) => local.server.close(resolve));
     }
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(local.requests.map(({ operation }) => operation)).toEqual(["client_link.client"]);
     const calls = JSON.parse(readFileSync(remote.log, "utf8")).map(({ request }) => request);
     expect(calls.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
     for (const { body, expected } of calls) {

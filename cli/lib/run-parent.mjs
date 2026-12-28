@@ -1,6 +1,6 @@
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { acceptsAgentOrigin } from "./agent-start-query.mjs";
-import { isCallerAgent } from "./caller-agent.mjs";
+import { callerForRun } from "./caller-agent.mjs";
 import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -15,7 +15,7 @@ import {
   validSpawnParentAgent,
   validSpawnParentClaim,
 } from "./contracts/spawn-parent.mjs";
-import { identifyCaller, keepsClientOutbox } from "./client-introduction.mjs";
+import { keepsClientOutbox } from "./client-introduction.mjs";
 import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
@@ -190,7 +190,7 @@ async function wholeParentSession(options, list = (keep) => sessionCensus(keep, 
  * needs to hear when it has no link, but cannot stand in for the latter.
  */
 export async function resolveRunParentAcrossBackends(options, {
-  identify = identifyCaller, list, requestBackend, callerBackend,
+  identify, list, requestBackend, callerBackend,
 } = {}) {
   const withSession = await wholeParentSession(options, list);
   const registry = withSession.noParent || withSession.backend?.error ||
@@ -209,12 +209,12 @@ export async function resolveRunParentAcrossBackends(options, {
   if (!acceptsOrigin && (options.noParent || (resolved.parent && resolved.source !== "caller_agent"))) return resolved;
   // --parent can name someone else. Only the calling environment and this
   // computer's evidence about it say who placed the order.
-  const caller = callerClaim(environment);
   const askForClient = !resolved.parent && !options.noParent && keepsClientOutbox(backend);
-  const client = caller && askForClient && await identify({ caller });
-  const known = client || (client !== null && await isCallerAgent({ environment, callerBackend, requestBackend,
-    loadRegistry: () => registry, forStart: true, askedForClient: askForClient }));
-  if (!known) return resolved.source === "caller_agent" ? { parent: undefined, source: "none" } : resolved;
+  const caller = options.caller ?? await callerForRun({ environment, callerBackend, requestBackend,
+    loadRegistry: () => registry, deadlineMs: options.deadlineMs, asClient: askForClient, identify });
+  if (caller.rejected && resolved.source === "caller_agent") return { parent: undefined, source: "none" };
+  if (!caller.confirmed) return resolved;
+  const client = askForClient && caller.client;
   const link = client ? { parent: client, source: "caller_client" } : resolved;
   return {
     ...link,

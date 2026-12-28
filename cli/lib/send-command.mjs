@@ -17,7 +17,7 @@ import { callerAgent } from "./caller-agent.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
-import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
+import { answerRoute, introduceCaller, keepsClientOutbox, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { sendTargetDelivery } from "./send-delivery.mjs";
 import {
@@ -498,14 +498,6 @@ async function fromInput(read) {
   }
 }
 
-/** The name the dure send header gives the sender: the Agent this CLI runs
- * for (callerAgent). None outside an Agent, or when it is not known or not one
- * Agent; that never stops a send. */
-async function senderName(scope) {
-  const { agents } = await callerAgent(scope);
-  return agents.length === 1 ? agentDisplayName(agents[0]) : undefined;
-}
-
 const printSendHelp = () => void process.stdout.write(SEND_HELP);
 
 export async function runSendCommand(args, dependencies) {
@@ -594,7 +586,7 @@ async function sendCommand(args, {
   requestBackend = performBackendProfileRequest, environment = process.env,
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
-  identify = identifyCaller, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
+  identify, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
   ownBackend = appBackendContext,
 }, onMissing) {
   const target = await fromInput(() => extractToClient(args));
@@ -684,7 +676,7 @@ async function sendCommand(args, {
   // A target on another backend than the one this CLI runs for, as --backend
   // names it or the app's list places it: the Session this CLI runs in means
   // nothing there, and the sender is named as that backend's dure send
-  // --to-client reaches it, when it may (callerAsClient).
+  // --to-client reaches it, when it may.
   const remote = elsewhere(backend);
   if (remote && replaceKey !== undefined) {
     throw invalidSendArguments(`--replaces needs the backend to know the sending Agent, and ${backend.profile.id} ` +
@@ -714,11 +706,14 @@ async function sendCommand(args, {
   // exact, but for the line that says how to answer an agent of this
   // computer from that backend; a provider command goes without either, and
   // names no sender there.
-  const client = remote && !command ? await callerAsClient(backend, { environment, identify }) : undefined;
+  const caller = !command && await callerAgent({
+    loadRegistry: named ? loadRegistry : () => registry, environment, callerBackend, requestBackend,
+    asClient: remote && keepsClientOutbox(backend), identify, deadlineMs: Number(opts.deadlineMs ?? Infinity),
+  });
+  const client = caller?.client;
   const header = command ? undefined : formatDureSendHeader({
     agentName: client ? `${client.agentId} on client ${client.clientId}`
-      : await senderName({ loadRegistry: named ? loadRegistry : () => registry, environment,
-        callerBackend, requestBackend }),
+      : caller.agents.length === 1 ? agentDisplayName(caller.agents[0]) : undefined,
     label: sender,
   });
   opts.messageTitle = header;

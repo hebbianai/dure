@@ -6,7 +6,7 @@ import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { answerRoute, identifyCaller, introduceCaller, messagesFromBackend, recordRunParent } from "../cli/lib/client-introduction.mjs";
 import { resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
-import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 // A Run started on a remote backend by an agent of this computer records
 // that agent as its parent there, introduced through this computer's own
@@ -112,6 +112,91 @@ describe("dure run warns the caller before starting a worker it cannot hear from
   const chat = { DURE_AGENT_ID: CLIENT.agentId, ...CALLER_ENV };
   const terminal = { id: CLIENT.agentId, runtimeBinding: { source: "local", hostId: "local", ...SESSION } };
   const origin = "agent_spawn.started_by_agent.v1";
+
+  it.each([
+    ["a store error", [CLIENT_LINK_CAPABILITY, "agent_spawn.list"], {
+      "client_link.client": refusal("client_link_store_failed"),
+      "agent_spawn.list": refusal("agent_spawn_store_failed"),
+    }],
+    ["an older backend with no Run record", ["agent_spawn.list"], {}],
+    ["no local answer", [], {}],
+  ])("keeps a local Chat parent without claiming origin after %s", async (_why, capabilities, answers) => {
+    const local = sendBackend({ capabilities, answers });
+    const options = { environment: chat, backend: backend({ kind: "local",
+      capabilities: [origin, "agent_spawn.parent_claim.v1"] }) };
+    const first = await resolveRunParentAcrossBackends(options, {
+      callerBackend: async () => capabilities.length ? local.backend : null, requestBackend: local.requestBackend,
+    });
+    expect(first).toEqual({ parent: { agentId: CLIENT.agentId }, source: "caller_agent" });
+    const recovered = sendBackend({ capabilities: [CLIENT_LINK_CAPABILITY], answers: { "client_link.client": CLIENT } });
+    const retry = await resolveRunParentAcrossBackends(options, {
+      callerBackend: async () => recovered.backend, requestBackend: recovered.requestBackend,
+    });
+    expect(retry).toEqual({ ...first, startedByAgent: true });
+  });
+
+  it("keeps the local Chat claim when discovering the caller backend exceeds the deadline", async () => {
+    const local = backend({ kind: "local", capabilities: [origin, "agent_spawn.parent_claim.v1", CLIENT_LINK_CAPABILITY] });
+    vi.useFakeTimers();
+    try {
+      const requestBackend = vi.fn(async () => ({ result: CLIENT }));
+      const callerBackend = () => new Promise((resolve) => setTimeout(() => resolve(local), 200));
+      const start = resolveRunParentAcrossBackends({ environment: chat, backend: local, deadlineMs: 100 },
+        { callerBackend, requestBackend }).then((answer) => ({ answer, finished: Date.now() }));
+      const started = Date.now();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await start).toEqual({ finished: started + 100,
+        answer: { parent: { agentId: CLIENT.agentId }, source: "caller_agent" } });
+      expect(requestBackend).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("spends only the remaining command budget checking the local Chat Run after a store error", async () => {
+    const local = backend({ kind: "local", capabilities: [origin, "agent_spawn.parent_claim.v1",
+      CLIENT_LINK_CAPABILITY, "agent_spawn.list"] });
+    vi.useFakeTimers();
+    try {
+      const reads = [];
+      const callerBackend = async () => { vi.advanceTimersByTime(10); return local; };
+      const requestBackend = async (_profile, { operation }, { deadlineMs }) => {
+        reads.push([operation, deadlineMs]);
+        if (operation === "client_link.client") {
+          vi.advanceTimersByTime(60);
+          throw refusal("client_link_store_failed");
+        }
+        return { result: { schemaVersion: 1, nextCursor: null, runs: [runOf({ agentId: CLIENT.agentId, name: "lead" })] } };
+      };
+      const resolved = await resolveRunParentAcrossBackends({ environment: chat, backend: local, deadlineMs: 100 },
+        { callerBackend, requestBackend });
+      expect(reads).toEqual([["client_link.client", 90], ["agent_spawn.list", 30]]);
+      expect(resolved).toEqual({ parent: { agentId: CLIENT.agentId }, source: "caller_agent", startedByAgent: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([[undefined, 2500], [100, 100]])(
+    "shares the caller lookup budget across a local Chat start with deadline %s", async (deadlineMs, limit) => {
+      const local = backend({ kind: "local", capabilities: [origin, "agent_spawn.parent_claim.v1",
+        CLIENT_LINK_CAPABILITY, "agent_spawn.list"] });
+      vi.useFakeTimers();
+      try {
+        const started = Date.now();
+        const requestBackend = vi.fn(async (_profile, _request, options) => {
+          vi.advanceTimersByTime(options.deadlineMs);
+          throw Object.assign(new Error("timeout"), { code: "backend_transport_timeout" });
+        });
+        const resolved = await resolveRunParentAcrossBackends({ environment: chat, backend: local, deadlineMs },
+          { callerBackend: async () => local, requestBackend });
+        expect(Date.now() - started).toBeLessThanOrEqual(limit);
+        expect(requestBackend).toHaveBeenCalledTimes(1);
+        expect(resolved).toEqual({ parent: { agentId: CLIENT.agentId }, source: "caller_agent" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
   it.each([
     ["with an outbox", {}, [CLIENT_OUTBOX_CAPABILITY]],
