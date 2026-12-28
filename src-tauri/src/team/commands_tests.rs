@@ -587,11 +587,14 @@ fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
     let main = app.get_webview_window("main").unwrap();
     assert_eq!(caller(main.as_ref()), Ok("main".to_owned()));
 
-    // main may still create windows for dev/QA harnesses, under labels the team
-    // capability names, but the record still refuses them. Popout windows hold
-    // no window creation permission at all.
-    create_window(&main, "win-9-9").unwrap();
-    let named = app.get_webview_window("win-9-9").unwrap();
+    // Neither main nor popouts hold JS window creation permission, and even an
+    // unrecorded window with a full-window-shaped label is refused by the record.
+    let main_refused = create_window(&main, "win-9-9").unwrap_err();
+    assert!(
+        main_refused.contains("not allowed"),
+        "win-9-9: {main_refused}"
+    );
+    let named = window(&app, "win-9-9");
     let refused = invoke(&named, "plugin:team|workspaces", json!({})).unwrap_err();
     assert!(refused.contains(NOT_ALLOWED), "win-9-9: {refused}");
 
@@ -1155,6 +1158,11 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         person_key: *organization.member.keys.person(),
     };
     let read = MessagesRead {
+        agent_deliveries: vec![dure_team::host::AgentDelivery {
+            seq: 1,
+            previously_taken: true,
+            retraction_taken: None,
+        }],
         place: general.clone(),
         root: Some(super::super::reading::RootShown::Unverified {
             seq: 4,
@@ -1198,6 +1206,10 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     );
     assert_eq!(written["answer"], "messages");
     let with = &written["with"];
+    assert_eq!(
+        with["agentDeliveries"],
+        json!([{"seq": 1, "previouslyTaken": true}])
+    );
     assert_eq!(with["messages"][0]["shownAs"], "signed");
     assert_eq!(with["messages"][0]["body"], "hello");
     assert_eq!(with["messages"][1]["shownAs"], "agent");
@@ -1714,6 +1726,7 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
             dure_team::host::Answer::Messages(dure_team::host::MessagePage {
                 messages: vec![root],
                 receipts: Vec::new(),
+                agent_deliveries: Vec::new(),
                 progress: None,
                 more: false,
                 following: None,

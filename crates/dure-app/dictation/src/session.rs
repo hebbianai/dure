@@ -206,7 +206,7 @@ impl Dictation {
             Err(DictationError::NotRecording)
         } else if has_voice {
             transcriber
-                .transcribe(&speech, live.phrase(), stop)
+                .transcribe(&speech, live.phrase(crate::PhraseEnd::Cut), stop)
                 .map(Some)
         } else {
             Ok(None)

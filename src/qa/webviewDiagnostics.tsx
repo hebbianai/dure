@@ -1,11 +1,8 @@
-import {
-	getCurrentWebviewWindow,
-	WebviewWindow,
-} from "@tauri-apps/api/webviewWindow";
-import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useEffect } from "react";
 import { AppErrorBoundary } from "@/components/AppErrorBoundary";
 import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import { qaLog } from "@/lib/qa/qaLog";
 
 const proof = new URLSearchParams(location.search).get("qaWebviewDiagnostics");
@@ -37,13 +34,9 @@ export function WebviewDiagnosticsQaRoot() {
 			}, 0);
 			void Promise.reject(new Error("diagnostic-fixture-secret-rejection"));
 			if (label === "main") {
-				new WebviewWindow("win-195-1", {
-					...options,
+				await openQaWindow({
+					label: "win-195-1",
 					url: `index.html?qaWebviewDiagnostics=${encodeURIComponent(proof)}`,
-					visible: false,
-					focus: false,
-					focusable: false,
-					backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
 				});
 			}
 			// Native writes are asynchronous; the external client reads the real

@@ -1,6 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { t } from "./i18n";
-import { countListBack, listBack } from "./listBack";
+import { backButton, countListBack, listBack } from "./listBack";
+
+describe("backButton", () => {
+	it("builds a plain chevron back without the list-back class", () => {
+		const back = vi.fn();
+		const button = backButton(back, "icon-tap session__back");
+		expect(button.getAttribute("aria-label")).toBe(t("뒤로"));
+		expect([...button.classList]).toEqual(["icon-tap", "session__back"]);
+		expect(button.querySelector(".list-back__count")).toBeNull();
+		button.click();
+		expect(back).toHaveBeenCalledOnce();
+	});
+});
 
 describe("listBack", () => {
 	it("is a plain back while nothing waits on the list", () => {

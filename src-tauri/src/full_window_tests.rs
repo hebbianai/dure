@@ -6,8 +6,8 @@ use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WindowEvent};
 use super::test_support::{self, answer, create_window, invoke, window, MockApp};
 use super::{
     caller, desktop_url, for_listed_windows, forget_destroyed, full_window_config,
-    main_rebuilt_by, minted_label, open_desktop_window, open_secondary_window, own_page,
-    secondary_window_config, secondary_window_spec, FullWindows, SecondaryWindowFrame,
+    main_rebuilt_by, maximize_once_open, minted_label, open_desktop_window, open_secondary_window,
+    own_page, secondary_window_config, secondary_window_spec, FullWindows, SecondaryWindowFrame,
     SecondaryWindowOptions, SecondaryWindowRole, FULL_WINDOW_COMMANDS, MAIN_WINDOW_LABEL,
     PANE_WINDOW_COMMANDS, PRESENTATION_WINDOW_LABEL,
 };
@@ -61,7 +61,7 @@ fn full_window_shape(label: &str) -> bool {
 }
 
 #[test]
-fn non_main_windows_cannot_create_arbitrary_windows() {
+fn no_window_can_create_arbitrary_windows_from_js() {
     let app = app();
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
     let before: Vec<String> = app.webview_windows().into_keys().collect();
@@ -69,6 +69,7 @@ fn non_main_windows_cannot_create_arbitrary_windows() {
     let torn_out = opened_since(&app, &before).pop().unwrap();
 
     for label in [
+        MAIN_WINDOW_LABEL,
         torn_out.as_str(),
         "win-1751234567890-0",
         "win-popout-desk-a",
@@ -85,14 +86,6 @@ fn non_main_windows_cannot_create_arbitrary_windows() {
         assert!(refused.contains("not allowed"), "{label}: {refused}");
         assert!(app.get_webview_window("win-1-1").is_none(), "{label}");
     }
-}
-
-#[test]
-fn only_main_keeps_js_window_creation_for_qa_harnesses() {
-    let app = app();
-    let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-    create_window(&main, "win-qa-peer").unwrap();
-    assert!(app.get_webview_window("win-qa-peer").is_some());
 }
 
 #[test]
@@ -222,8 +215,8 @@ fn non_pane_windows_and_invalid_ids_cannot_open_secondary_windows() {
         tauri::generate_handler![open_secondary_window],
     )));
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-    create_window(&main, "win-9-9").unwrap();
-    let unrecorded_full = app.get_webview_window("win-9-9").unwrap();
+    assert!(create_window(&main, "win-9-9").is_err());
+    let unrecorded_full = window(&app, "win-9-9");
 
     for page in [
         unrecorded_full,
@@ -354,6 +347,16 @@ fn secondary_window_configs_inherit_platform_chrome_and_apply_role_defaults() {
     assert_eq!((placed.width, placed.height), (900.0, 600.0));
     assert_eq!((placed.x, placed.y, placed.center, placed.maximized), (Some(300.0), Some(200.0), false, true));
 
+    // Where the window library would place a maximized window again, the
+    // config keeps the frame and the maximizing is left for later.
+    let mut later = placed.clone();
+    assert!(maximize_once_open(&mut later, true));
+    assert_eq!(later, WindowConfig { maximized: false, ..placed.clone() });
+    assert!(!maximize_once_open(&mut later, true));
+    let mut at_once = placed.clone();
+    assert!(!maximize_once_open(&mut at_once, false));
+    assert_eq!(at_once, placed);
+
     let sanitized = secondary_window_config(
         &mac_config,
         &popout_spec,
@@ -460,9 +463,11 @@ fn secondary_window_configs_inherit_platform_chrome_and_apply_role_defaults() {
 fn a_window_a_page_named_like_a_full_window_is_not_one() {
     let app = app();
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-    // main may still create windows, under any label it chooses.
-    create_window(&main, "win-9-9").unwrap();
-    let named = app.get_webview_window("win-9-9").unwrap();
+    let refused = create_window(&main, "win-9-9").unwrap_err();
+    assert!(refused.contains("not allowed"), "{refused}");
+    // Defense in depth: even an unrecorded full-shaped window (e.g. opened by a
+    // debug QA harness) is not admitted as a full window.
+    let named = window(&app, "win-9-9");
     assert!(!app.state::<FullWindows>().admits("win-9-9"));
 
     for page in [
@@ -735,8 +740,8 @@ fn the_listed_commands_answer_full_windows_alone() {
         assert_eq!(invoke(page, "hub_host_act", json!({})), Ok(()), "{}", page.label());
     }
 
-    create_window(&main, "win-9-9").unwrap();
-    let mut others = vec![app.get_webview_window("win-9-9").unwrap()];
+    assert!(create_window(&main, "win-9-9").is_err());
+    let mut others = vec![window(&app, "win-9-9")];
     for label in ["win-popout-desk-a", "win-session-agent-a", "win-presentation"] {
         others.push(window(&app, label));
     }
