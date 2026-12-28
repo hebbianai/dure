@@ -177,13 +177,21 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
     }
 }
 
-// Return the owned operation guard to the synchronous caller. It must live
-// through the Host's confirmed write, including any attachment transfer.
+// A phone waits for its answer, and nothing is written while another operation
+// holds the agent. Past this the text goes back to the phone's message box.
+const LOCK_WITHIN: Duration = Duration::from_secs(5);
+// Older rows of one terminal can name it again, so an owner is not one row.
+const MAX_OWNERS: u32 = 8;
+
+// Return the owned operation guards to the synchronous caller. They must live
+// through the Host's confirmed write, including any attachment transfer. Only
+// a handover changes what happens to a message: without one, a stale or
+// doubled binding is no reason to refuse what the Host itself still checks.
 pub(crate) async fn terminal_prompt(
     state: &crate::ServiceState,
     request: &PromptRequest,
     permission: &PhonePermission,
-) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, HubAgentPromptResult> {
+) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, HubAgentPromptResult> {
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1 as Observed, read_locked};
     use dure_app::AgentRuntimeBindingAuthorityV1::NativeCli;
     let refuse = || {
@@ -192,28 +200,37 @@ pub(crate) async fn terminal_prompt(
             "This agent cannot take this message now",
         )
     };
-    let owners = crate::agent_runtime_session_lookup::session_owners(
+    let owners: Vec<_> = crate::agent_runtime_session_lookup::session_owners(
         state,
         &request.session_id,
         Some(&request.workspace_id),
-        2,
+        MAX_OWNERS,
     )
     .await
-    .ok_or_else(refuse)?;
-    let [owner] = owners.as_slice() else {
-        if owners.is_empty()
-            && !state
-                .store
-                .context_queues_input(&request.session_id)
-                .await
-                .map_err(|_| refuse())?
-        {
-            return Ok(None);
-        }
+    .ok_or_else(refuse)?
+    .into_iter()
+    .map(|owner| owner.binding.agent_id)
+    .collect();
+    let guards = tokio::time::timeout(
+        LOCK_WITHIN,
+        state.agent_operations.acquire_all(owners.clone()),
+    )
+    .await
+    .map_err(|_| refuse())?;
+    if !guards.is_empty() && !state.is_mutation_authority() {
+        return Err(refuse());
+    }
+    if !state
+        .store
+        .context_queues_input(&request.session_id)
+        .await
+        .map_err(|_| refuse())?
+    {
+        return Ok(guards);
+    }
+    let Some(id) = owners.first().filter(|_| guards.len() == 1) else {
         return Err(refuse());
     };
-    let id = &owner.binding.agent_id;
-    let guard = state.agent_operations.acquire(id).await;
     let observed = read_locked(state, id).await.map_err(|_| refuse())?;
     let (selection, authority) = match &observed {
         Observed::Stable {
@@ -229,22 +246,10 @@ pub(crate) async fn terminal_prompt(
     let NativeCli { authority } = authority else {
         return Err(refuse());
     };
-    if !state.is_mutation_authority()
-        || authority.binding.session_id != request.session_id
+    if authority.binding.session_id != request.session_id
         || authority.runtime_workspace_id != request.workspace_id
         || authority.terminal_epoch != request.expected_terminal_epoch
-    {
-        return Err(refuse());
-    }
-    if !state
-        .store
-        .context_queues_input(&request.session_id)
-        .await
-        .map_err(|_| refuse())?
-    {
-        return Ok(Some(guard));
-    }
-    if !request.keep_during_handover
+        || !request.keep_during_handover
         || !request.attachments.is_empty()
         || permission.to_write().is_err()
     {

@@ -338,6 +338,22 @@ async fn phone_context_holds_only_accepted_terminal_text_and_locks_direct_writes
         .unwrap();
     assert!(state.agent_operations.try_acquire(&id).is_none());
     drop(direct);
+    // Without a handover the Host alone judges the terminal, as before.
+    let bound = std::mem::replace(
+        &mut request.expected_terminal_epoch,
+        "newer-terminal".into(),
+    );
+    assert!(terminal_prompt(&state, &request, &permission).await.is_ok());
+    request.expected_terminal_epoch = bound;
+    // Nothing is written while the agent is taken, so the text goes back.
+    let taken = state.agent_operations.acquire(&id).await;
+    let reply = terminal_prompt(&state, &request, &permission)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(reply.state, AgentPromptState::Refused);
+    assert_eq!(reply.code, Some(ConversationRefusal::Unavailable));
+    drop(taken);
     ask(&state, &ask_body).await.unwrap();
     let mut job = state.store.context_action(&id).await.unwrap().unwrap();
     for step in [

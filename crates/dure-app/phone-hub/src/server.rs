@@ -136,6 +136,7 @@ pub(super) struct ServedHub<'a> {
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The backend that owns context requests for either kind of agent.
     pub agent_contexts: Option<&'a dyn super::agent_context::AgentContexts>,
+    /// The side that reads and drives a chat-owned agent's conversation.
     pub agent_chats: Option<&'a dyn super::agent_chat::AgentChatSink>,
     /// The side that keeps what this box's agents say to the person: its
     /// backend. None: it keeps nothing, and a phone's question reads as
@@ -252,6 +253,7 @@ pub struct HubServices {
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The backend that owns context requests for either kind of agent.
     pub(crate) agent_contexts: Option<Arc<dyn super::agent_context::AgentContexts>>,
+    /// The side that reads and drives a chat-owned agent's conversation.
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
     pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
