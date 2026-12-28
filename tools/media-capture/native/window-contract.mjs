@@ -161,28 +161,25 @@ export function nativeWindowDeclarations(scenarioId) {
 }
 
 export function assertNativeInteractionWindowRequest({
-  label,
+  role,
   options,
   scenarioId,
 }) {
   const window = scenarioWindows(scenarioId).find(
-    (candidate) => candidate.label === label && candidate.create === false,
+    (candidate) =>
+      candidate.create === false &&
+      candidate.agentId &&
+      role?.kind === "sessionWindow" &&
+      candidate.agentId === role.agentId,
   );
-  if (!window?.agentId || options?.label !== label) {
+  if (!window?.agentId) {
     throw new Error("native media interaction window is not declared");
   }
-  const requestedUrl = new URL(options.url, "http://dure.invalid/");
   const expectedPane = `${window.desktopId}:agent:${window.agentId}`;
   if (
-    requestedUrl.origin !== "http://dure.invalid" ||
-    requestedUrl.pathname !== "/index.html" ||
-    requestedUrl.searchParams.size !== 3 ||
-    requestedUrl.searchParams.get("sessionWindow") !== window.agentId ||
-    requestedUrl.searchParams.get("sourceWindow") !== "main" ||
-    requestedUrl.searchParams.get("sourcePane") !== expectedPane ||
-    options.width !== window.width ||
-    options.height !== window.height ||
-    options.focus !== true
+    role.sourceWindow !== "main" ||
+    role.sourcePane !== expectedPane ||
+    options?.focus !== true
   ) {
     throw new Error("native media interaction window request is invalid");
   }
