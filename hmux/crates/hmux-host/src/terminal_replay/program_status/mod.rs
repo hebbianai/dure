@@ -10,7 +10,7 @@
 //! as the last four items below say; nothing else lets them. The one key
 //! they ever lead the Host to write is an Enter for a sender: a brief's the
 //! program never read (`brief_submit`, below), or that of a message still on
-//! its line, where any status will do (`left_message`). The Host reads them in eleven places:
+//! its line, where any status will do (`left_message`). The Host reads them in twelve places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -19,6 +19,8 @@
 //! - before the provider's first report it admits a prompt to the conversation
 //!   the launch named only while the program says `idle` or `done`
 //!   (`TerminalReplay::rests_before_its_first_report`);
+//! - before that report it admits a fenced stop only while the program says
+//!   `idle` (`TerminalReplay::is_stop_boundary`);
 //! - the person's bare Enter while the program reports `blocked` answers that
 //!   dialog, as does a key the dialog surely took
 //!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting

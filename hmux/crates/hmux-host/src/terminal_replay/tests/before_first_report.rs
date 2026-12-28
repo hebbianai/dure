@@ -249,10 +249,17 @@ fn input_before_the_first_report_keeps_the_provider() {
         .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
         .unwrap();
     program_says(&mut submitted, IDLE);
+    // Past the time the submit itself counts as work.
+    submitted
+        .expire_agent_runtime_state(Instant::now() + Duration::from_millis(DEFAULT_WORKING_TTL_MS))
+        .unwrap();
     assert!(!submitted.is_stop_boundary());
 
     let mut briefed = started_again();
     program_says(&mut briefed, IDLE);
+    briefed.fresh_prompt_write_began();
+    assert!(!briefed.is_stop_boundary(), "its brief waits for the start");
     briefed.hold_fresh_prompt(AgentPromptKey::of(b"the brief"));
-    assert!(!briefed.is_stop_boundary());
+    briefed.fresh_prompt_write_ended();
+    assert!(!briefed.is_stop_boundary(), "the Host holds its brief");
 }
