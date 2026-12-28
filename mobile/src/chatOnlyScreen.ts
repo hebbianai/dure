@@ -16,11 +16,11 @@ import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatPage } from "./agentChatScreen";
 import { createAgentChatView } from "./agentChatView";
 import { cloudAnswers } from "./cloudChanges";
-import type { hubSessionOrigin } from "./allSessions";
+import { currentRowKey, type hubSessionOrigin } from "./allSessions";
 import { failureRowText, listedTurnFailure, recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { goesOn } from "./goesOn";
-import { faultWait } from "./homeProjection";
+import { faultWait, homeRows } from "./homeProjection";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
@@ -218,6 +218,14 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      switchAccount: () => {
+        const asks = deps.asks;
+        if (!asks?.switchAccount) return undefined;
+        const listing = asks.listing();
+        const key = currentRowKey(listing, source, session.session_id);
+        const view = homeRows(listing).rows.find(({ row }) => row.key === key);
+        return view?.row.source.reachable ? asks.switchAccount({ view, status: { kind: "error" } }) : undefined;
+      },
       turnFailure: () => {
         const now = presentationNow(screen, deps);
         return now?.displayState === "error" && hubNow(screen, deps)?.reachable !== false

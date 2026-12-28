@@ -353,9 +353,9 @@ describe("a failed turn in the chat", () => {
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 9 } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { turn: { turn_id: "turn-2" } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { latest_failure: undefined }))).toEqual([]);
-    // Signing in and choosing a model are the computer's to do.
+    // Signing in needs the computer, but the phone can change accounts.
     const signedOut = failedTurn("prompt-a", 1, { reason: "authentication_failed", cause: { status: 401 } });
-    expect(retry(failedTimeline(signedOut))).toEqual([]);
+    expect(retry(failedTimeline(signedOut))).toEqual([{ kind: "switch_account" }]);
     // The message comes from the computer, whole, or not at all.
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4 } }))).toEqual([]);
     expect(retry(failedTimeline(transient, { latest_failure: { sequence: 4, user_input: " " } }))).toEqual([]);
@@ -386,7 +386,7 @@ describe("a failed turn in the chat", () => {
       sequence: 9, copy: "agentChat.status.turnFailed", detail: null, recoveries: [],
     });
     expect(lastTurnFailure(outside, presentTurnFailure("authentication_failed"))).toEqual({
-      sequence: 9, copy: "agents.chat.turnFailure.authenticationFailed", detail: null, recoveries: [],
+      sequence: 9, copy: "agents.chat.turnFailure.authenticationFailed", detail: null, recoveries: [{ kind: "switch_account" }],
     });
   });
 

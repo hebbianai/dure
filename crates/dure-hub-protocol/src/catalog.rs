@@ -633,12 +633,39 @@ pub struct SessionPresentation {
 #[serde(rename_all = "camelCase")]
 pub struct SessionTurnFailure {
     pub reason: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "failure_code"
+    )]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "runtime_version"
+    )]
     pub required_runtime_version: Option<String>,
+}
+
+// Match the activity feed's token bounds. Discard only the malformed detail.
+fn failure_code<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    Ok(readable_note(input)?.filter(|code: &String| {
+        (1..=128).contains(&code.len())
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }))
+}
+
+fn runtime_version<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    Ok(readable_note(input)?.filter(|version: &String| {
+        (1..=64).contains(&version.len())
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+    }))
 }
 
 /// The passing fault an Agent goes on after by itself
@@ -1068,6 +1095,38 @@ const DOCUMENT: Document = Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_failure_tokens_drop_prose_but_keep_the_other_facts() {
+        use serde_json::json;
+        let read = |error, version| {
+            let row: SessionPresentation = serde_json::from_value(json!({
+                "turnFailure": {
+                    "reason": "provider_error", "status": 503,
+                    "error": error, "requiredRuntimeVersion": version
+                }
+            }))
+            .unwrap();
+            json!(row.turn_failure)
+        };
+        let basic = json!({"reason": "provider_error", "status": 503});
+        for (error, version) in [
+            (json!("private provider text"), json!("update to 2")),
+            (json!("ServerError"), json!("2_1")),
+            (json!(""), json!("")),
+            (json!("a".repeat(129)), json!("v".repeat(65))),
+            (json!(true), json!(42)),
+        ] {
+            assert_eq!(read(error, version), basic);
+        }
+        let code = "a_01".repeat(32);
+        let version = "v1.2-A+3".repeat(8);
+        assert_eq!(read(json!(code), json!("bad version"))["error"], code);
+        assert_eq!(
+            read(json!("bad code"), json!(version))["requiredRuntimeVersion"],
+            version
+        );
+    }
 
     #[test]
     fn live_presentation_roundtrips_and_old_catalogs_keep_it_absent() {

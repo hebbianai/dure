@@ -19,7 +19,7 @@ import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
 import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
-import { standingFailureCopy } from "./agentChat";
+import { canSwitchAccount, standingFailureCopy } from "./agentChat";
 import { openedDiffs } from "./agentChatFiles";
 import {
 	addPermissionAnswers,
@@ -294,7 +294,8 @@ export function renderFailureRow(
 	const waits = offered ? undefined : card.view.modelChangeWaits;
 	const atLimit = offered !== undefined || waits !== undefined || stoppedAtLimit(card);
 	// One that goes on by itself only gets an offer: it doesn't stand still for the person.
-	const look = card.view.continuesAtMs !== undefined ? "goes-on" : atLimit ? "limit" : (card.failure ?? card.view.turnFailure)?.unconfirmed ? "unconfirmed" : "failed";
+	const failure = card.failure ?? card.view.turnFailure;
+	const look = card.view.continuesAtMs !== undefined ? "goes-on" : atLimit ? "limit" : failure?.unconfirmed ? "unconfirmed" : "failed";
 	const item = element("li", `needs-you__card talk-ask talk-ask--${look}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
@@ -320,7 +321,7 @@ export function renderFailureRow(
 		placed.wire(goOn, pressKey(card), () => press.moving, press.run);
 		item.append(goOn);
 	}
-	const canSwitch = atLimit || card.view.turnFailure?.recoveries.includes("switch_account");
+	const canSwitch = atLimit || canSwitchAccount(failure);
 	const switchAccount = canSwitch ? actions.switchAccount?.(card) : undefined;
 	if (switchAccount) {
 		const change = element("button", `needs-you__action ${press || waits ? "" : "needs-you__action--primary "}talk-ask__way`, t("account.action"));

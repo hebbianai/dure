@@ -257,15 +257,19 @@ function sessionStateMark(model: SessionStateModel): HTMLElement {
 /** The live Host supersedes the listing as soon as the agent progresses. */
 function paintStop(stop: HTMLElement, { runtime, unavailable, failureText }: SessionStateModel, reset?: string): void {
   if (reset) stop.dataset.reset = reset;
+  if (failureText) stop.dataset.failure = failureText;
   const failed = runtime?.lifecycle === "running" && runtime.attention === "error";
   const dialog = runtime?.attention === "input_required" && runtime.inputReason === "terminal_dialog";
   if (unavailable || (runtime && !failed && !dialog)) {
     delete stop.dataset.reset;
+    delete stop.dataset.failure;
     stop.textContent = "";
     return;
   }
   const reason = failed && runtime.turnFailure ? listedTurnFailure({ reason: runtime.turnFailure }) : undefined;
-  const words = stop.dataset.reset ?? (reason ? failureRowText(reason, false) : failureText ?? (failed ? t("home.needsYou.error") : undefined));
+  if (reason && !reason.atLimit) delete stop.dataset.reset;
+  const words = stop.dataset.reset ?? (reason ? failureRowText(reason, false) : stop.dataset.failure)
+    ?? (failed ? t("home.needsYou.error") : undefined);
   stop.textContent = words ? `${words} · ` : "";
 }
 

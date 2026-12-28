@@ -309,7 +309,9 @@ export function finalAnswer({ items, turn }: Pick<AgentChatTimeline, "items" | "
 }
 
 /** What the phone does about a failed turn, with what it needs to. */
-export type AgentChatRecovery = { readonly kind: "retry"; readonly text: string };
+export type AgentChatRecovery =
+  | { readonly kind: "retry"; readonly text: string }
+  | { readonly kind: "switch_account" };
 
 /** A failed turn as the chat draws it, by the desktop's presentation. */
 export interface AgentChatTurnFailure {
@@ -336,10 +338,21 @@ export function standingFailureCopy({ copy, unconfirmed }: Pick<AgentChatTurnFai
  * needs of it. The others need the computer: signing in, the model picker,
  * its update. */
 const PHONE_RECOVERIES: {
-  readonly [Kind in TurnFailureRecovery]?: (failure: AgentChatLatestFailure) => AgentChatRecovery | undefined;
+  readonly [Kind in TurnFailureRecovery]?: (failure?: AgentChatLatestFailure) => AgentChatRecovery | undefined;
 } = {
-  retry: ({ user_input }) => (user_input?.trim() ? { kind: "retry", text: user_input } : undefined),
+  retry: (failure) => failure?.user_input?.trim() ? { kind: "retry", text: failure.user_input } : undefined,
+  switch_account: () => ({ kind: "switch_account" }),
 };
+
+function phoneRecoveries(failure: TurnFailurePresentation, latest?: AgentChatLatestFailure) {
+  return failure.recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? []);
+}
+
+/** Both a catalog observation and a loaded turn can offer another account. */
+export function canSwitchAccount(failure?: AgentChatTurnFailure | TurnFailurePresentation): boolean {
+  return failure?.recoveries.some((action) =>
+    (typeof action === "string" ? action : action.kind) === "switch_account") ?? false;
+}
 
 /**
  * Each failed turn as the chat draws it, by its status row's sequence. Only
@@ -347,17 +360,18 @@ const PHONE_RECOVERIES: {
  * never for a message that may have reached the agent (`unconfirmedMessages`).
  */
 export function turnFailures(timeline: AgentChatTimeline, listed?: TurnFailurePresentation): ReadonlyMap<number, AgentChatTurnFailure> {
-  const latest = timeline.turn ? undefined : (timeline.latest_failure ?? undefined);
+  const standing = timeline.queued.length === 0 ? standingFailure(timeline) : undefined;
   const unconfirmed = unconfirmedMessages(timeline.items);
   return new Map(
     failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, prompt, presentation }) => {
       // Only the current failure can borrow a missing reason. Retrying still
       // requires the timeline's own cause and the original message.
-      const fallback = listed && latest?.sequence === sequence && presentation.copy === "agentChat.status.turnFailed";
-      const { copy, atLimit, unconfirmed: unknown, passing } = fallback ? listed : presentation;
-      const { detail, recoveries } = presentation;
-      const offered = latest?.sequence === sequence && !unconfirmed.has(prompt ?? "")
-        ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
+      const fallback = listed && standing === sequence && presentation.copy === "agentChat.status.turnFailed";
+      const active = fallback ? listed : presentation;
+      const { copy, atLimit, unconfirmed: unknown, passing } = active;
+      const { detail } = presentation;
+      const offered = standing === sequence && !unconfirmed.has(prompt ?? "")
+        ? phoneRecoveries(active, fallback ? undefined : timeline.latest_failure ?? undefined)
         : [];
       return [sequence, { copy, detail, ...(atLimit && { atLimit }), ...(unknown && { unconfirmed: unknown }), ...(passing && { passing }), recoveries: offered }];
     }),
@@ -397,7 +411,9 @@ export function lastTurnFailure(timeline: AgentChatTimeline, listed?: TurnFailur
   if (sequence === undefined) return undefined;
   const failure = turnFailures(timeline, listed).get(sequence);
   if (failure) return { sequence, ...failure };
-  return { sequence, ...(listed ?? { copy: "agentChat.status.turnFailed", detail: null }), recoveries: [] };
+  return listed
+    ? { sequence, ...listed, recoveries: phoneRecoveries(listed) }
+    : { sequence, copy: "agentChat.status.turnFailed", detail: null, recoveries: [] };
 }
 
 /** An older page put in front of what the chat shows. */

@@ -646,12 +646,17 @@ export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" |
 
 /** The stop reported by a reachable route. A future reset takes precedence. */
 export function sessionStop(routes: readonly RowRoute[]): { limitResetsAtMs?: number; failureText?: string } {
-	let failureText: string | undefined;
+	let failure: HomeRow["turnFailure"];
+	let atLimit: boolean | undefined;
+	let limitResetsAtMs: number | undefined;
 	for (const { hub, session } of routes) {
 		const shown = session.presentation;
 		if (!hub.reachable || !shown || !isFailedDisplayState(presentedDisplayState(shown)) || shown.continuesAtMs) continue;
-		failureText ??= failureRowText(listedTurnFailure(shown.turnFailure), shown.atLimit === true);
-		if (shown.limitResetsAtMs !== undefined) return { limitResetsAtMs: shown.limitResetsAtMs, failureText };
+		if (!failure || failure.row === "agents.chat.lifecycle.turn_failed") {
+			failure = listedTurnFailure(shown.turnFailure) ?? failure;
+		}
+		atLimit ||= shown.atLimit === true;
+		limitResetsAtMs ??= shown.limitResetsAtMs;
 	}
-	return { failureText };
+	return atLimit === undefined ? {} : { limitResetsAtMs, failureText: failureRowText(failure, atLimit) };
 }

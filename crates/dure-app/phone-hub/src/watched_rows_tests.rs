@@ -1758,6 +1758,47 @@ fn rows_carry_at_limit_beside_error_for_terminal_and_chat_agents() {
     assert_eq!(serve_held("error", Some("build")).at_limit, None);
 }
 
+#[test]
+fn a_screen_held_chat_only_borrows_a_missing_local_turn_failure() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    rows.layout.publish(seating(&["chat-held"]));
+    let mut activity = chat_activity("waiting", "error");
+    let failure = SessionTurnFailure {
+        reason: "authentication_failed".into(),
+        ..SessionTurnFailure::default()
+    };
+    activity.turn_failure = Some(failure.clone());
+    rows.rows.chat_read("chat-held", &activity, Some(T0));
+    let serve = |state: &str, remote: bool, reason| {
+        let mut row = chat_session("chat-held");
+        row.runs_on = remote.then(|| "build".into());
+        row.presentation = Some(SessionPresentation {
+            display_state: Some(state.into()),
+            at_limit: Some(true),
+            turn_failure: reason,
+            ..SessionPresentation::default()
+        });
+        let screen = rows.layout.get_with_screen().1;
+        rows.rows.serve_chats(
+            std::slice::from_mut(&mut row),
+            &screen,
+            true,
+            &Recovery::default(),
+            None,
+        );
+        row.presentation.unwrap().turn_failure
+    };
+    assert_eq!(serve("error", false, None), Some(failure));
+    assert_eq!(serve("working", false, None), None);
+    assert_eq!(serve("error", true, None), None);
+    let own = SessionTurnFailure {
+        reason: "usage_limit".into(),
+        ..SessionTurnFailure::default()
+    };
+    assert_eq!(serve("error", false, Some(own.clone())), Some(own));
+}
+
 /// A chat agent's row shows what its feed told: the state by the rule a
 /// Host's reading goes by, the time its timeline was last active, and when
 /// recovery continues it. It carries no approval, as on the desktop.

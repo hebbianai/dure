@@ -1803,6 +1803,61 @@ describe("the chat of a chat-owned agent", () => {
       ...overrides,
     });
 
+  it.each(["usage_limit", "rate_limit", "authentication_failed"])("offers Switch account only on a standing %s with a route", async (reason) => {
+    let available = true;
+    const change = vi.fn();
+    const page = limited({
+      items: [1, 5].map((sequence) => ({ kind: "status" as const, sequence, state: "turn_failed", reason })),
+    });
+    const { container, options } = open({
+      fetch: vi.fn(async () => answer(page)),
+      switchAccount: () => available ? change : undefined,
+    });
+    await flush();
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure button")];
+    expect(buttons().map((button) => button.textContent)).toEqual([t("account.action")]);
+    expect(container.querySelector(".agent-chat__failure--quiet button")).toBeNull();
+    buttons()[0].click();
+    expect(change).toHaveBeenCalledOnce();
+    expect(options.act).not.toHaveBeenCalled();
+    available = false;
+    controller?.listed();
+    expect(buttons()).toHaveLength(0);
+  });
+
+  it("offers account switching and removal for an off-page limit, without a retry", async () => {
+    const change = vi.fn();
+    const remove = vi.fn();
+    const { container } = open({
+      fetch: vi.fn(async () => answer(limited({ items: [], older: 6, history_complete: false }))),
+      turnFailure: () => presentTurnFailure("usage_limit"),
+      switchAccount: () => change,
+      onRemove: remove,
+    });
+    await flush();
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure button")];
+    expect(buttons.map((button) => button.textContent)).toEqual([t("account.action"), t("agentRemove.action")]);
+    buttons[0].click();
+    buttons[1].click();
+    expect(change).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    undefined,
+    presentTurnFailure("provider_error", { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null }),
+  ])("shows an off-page failure's automatic repair with catalog cause %j", async (listed) => {
+    const { container } = open({
+      fetch: vi.fn(async () => answer(overloaded({ items: [], older: 5, history_complete: false }))),
+      turnFailure: () => listed,
+      repairs: () => ({ goesOn: { words: "Goes on soon" } }),
+      onRemove: vi.fn(),
+    });
+    await flush();
+    expect(container.querySelector(".agent-chat__failure [role=status]")?.textContent).toBe("Goes on soon");
+    expect(container.querySelector(".agent-chat__failure button")).toBeNull();
+  });
+
   it("says when the limit that stopped the last turn resets, only while that is ahead (#4588)", async () => {
     const resetsAtMs = Date.now() + 26 * 3_600_000;
     let listed: number | undefined;

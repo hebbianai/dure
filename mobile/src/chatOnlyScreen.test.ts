@@ -114,6 +114,48 @@ describe("the conversation on screen", () => {
 		}
 	});
 
+	it("opens the current chat's account switch from a timeline failure on an older computer", async () => {
+		const listing = workFixture(false);
+		const [hub] = listing.hubs;
+		const session = { ...hub.sessions[0], session_id: "chat-account", session_class: "chat_owned",
+			agent_chat: true, presentation: { displayState: "error" as const } };
+		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({
+			outcome: "timeline", timeline: {
+				provider_id: "claude", history_complete: true, latest: 1, latest_failure: { sequence: 1 }, pending: [], queued: [],
+				items: [{ kind: "status", sequence: 1, state: "turn_failed", reason: "authentication_failed" }],
+			},
+		});
+		const change = vi.fn();
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+		let reachable = true;
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(),
+			asks: {
+				listing: () => ({ ...listing, hubs: [{ ...hub, reachable, sessions: [...hub.sessions, session] }] }),
+				answers: () => ({}), open: vi.fn(), answer: vi.fn(),
+				switchAccount: ({ view }) => () => change(view.row.sessionId),
+			},
+		});
+		const page = screens.render({ source, session }, vi.fn());
+		try {
+			document.body.append(page);
+			screens.sync({ source, session });
+			await vi.waitFor(() => expect(page.querySelector(".agent-chat__failure")).not.toBeNull());
+			const button = () => page.querySelector<HTMLButtonElement>(".agent-chat__failure button");
+			expect(button()?.textContent).toBe(t("account.action"));
+			button()?.click();
+			expect(change).toHaveBeenCalledExactlyOnceWith("chat-account");
+			reachable = false;
+			screens.listed();
+			expect(button()).toBeNull();
+		} finally {
+			screens.dispose();
+			read.mockRestore();
+			page.remove();
+		}
+	});
+
 	it("follows the listing for the limit that stopped a Chat agent (#4588)", async () => {
 		const listing = workFixture(false, Date.now());
 		const [hub] = listing.hubs;

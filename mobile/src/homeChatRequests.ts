@@ -239,8 +239,8 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 
 		async retry(card) {
 			const { source } = card.view.row;
-			const [recovery] = card.failure?.recoveries ?? [];
-			if (source.kind !== "hub" || recovery?.kind !== "retry") return false;
+			const recovery = card.failure?.recoveries.find((action) => action.kind === "retry");
+			if (source.kind !== "hub" || !recovery) return false;
 			const key = needsYouKey(card);
 			if (!canRetry(answers[key])) return false;
 			const settle = (next: Omit<ChatRequestAnswer, "requestId">) => {

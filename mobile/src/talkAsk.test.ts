@@ -5,7 +5,7 @@ import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
-import type { AgentChatLastFailure } from "./agentChat";
+import { type AgentChatLastFailure, lastTurnFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
@@ -534,6 +534,27 @@ describe("a failed turn in the conversation (#4290)", () => {
 		const node = card && renderTalkAsk(card, {}, { open, openTerminal, retryTurn }, chatAnswers);
 		return { card, node, says: node?.querySelector("[role=status]")?.textContent, button: node?.querySelector("button") };
 	}
+
+	it.each([
+		["context_window_exceeded", "authentication_failed", false],
+		["authentication_failed", undefined, true],
+	] as const)("uses the timeline's %s recovery ahead of the catalog's %s", (reason, listed, canSwitch) => {
+		const failure = lastTurnFailure({
+			provider_id: "claude", history_complete: true, latest: 1, pending: [], queued: [],
+			items: [{ kind: "status", sequence: 1, state: "turn_failed", reason }],
+			latest_failure: { sequence: 1 },
+		});
+		const { card } = draw(chatAgent({ turnFailure: listed ? { reason: listed } : undefined }), failure);
+		if (!card) throw new Error("no card");
+		const change = vi.fn();
+		const node = renderTalkAsk(card, {}, { open, switchAccount: () => change });
+		const buttons = [...(node?.querySelectorAll("button") ?? [])];
+		expect(buttons.map((button) => button.textContent)).toEqual([
+			...(canSwitch ? [t("account.action")] : []), t("talk.openChat"),
+		]);
+		buttons.find((button) => button.textContent === t("account.action"))?.click();
+		expect(change).toHaveBeenCalledTimes(canSwitch ? 1 : 0);
+	});
 
 	it("says why, and sends the message again where its chat offers that", () => {
 		const { node, says, button } = draw(chatAgent(), lost);

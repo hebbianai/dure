@@ -689,18 +689,21 @@ impl WatchedRows {
                 }
             }
             if screen.holds(&row.agent_id) {
-                // An older screen can publish an error without the limit
-                // that stopped this local Chat. Fill it from the backend (#4724).
+                // Fill only facts an older screen omitted about this local Chat's error.
                 if row.runs_on.is_none()
                     && let Some(presentation) = &mut row.presentation
                     && presentation.display_state.as_deref() == Some("error")
-                    && presentation.at_limit.is_none()
-                    && held
-                        .chats
-                        .get(&row.agent_id)
-                        .is_some_and(|chat| row_state::shows(&chat.reading, None, None).at_limit)
+                    && let Some(chat) = held.chats.get(&row.agent_id)
                 {
-                    presentation.at_limit = Some(true);
+                    let shows = row_state::shows(&chat.reading, None, None);
+                    if presentation.at_limit.is_none() && shows.at_limit {
+                        presentation.at_limit = Some(true);
+                    }
+                    if presentation.turn_failure.is_none()
+                        && shows.display_state == row_state::RowState::Error
+                    {
+                        presentation.turn_failure.clone_from(&chat.turn_failure);
+                    }
                 }
                 continue;
             }
