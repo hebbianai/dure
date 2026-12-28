@@ -28,6 +28,7 @@ import { resolveAppSshHostId } from "./ssh-host-selection.mjs";
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
 export { runBackendEndPreviousCommand, runBackendPreviousCommand } from "./backend-previous.mjs";
+export { runBackendLeaveHereCommand } from "./backend-leave-here.mjs";
 export { runBackendRemoveHereCommand } from "./backend-remove-here.mjs";
 
 const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
