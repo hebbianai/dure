@@ -25,8 +25,7 @@ export function WorkNewRecovery({
 }: {
 	state: ReturnType<typeof useWorkNew>;
 	cause: unknown;
-	/** The failed step of the last start, in words, with its code for a report.
-	 *  It needs none of the help a `cause` can get. */
+	/** The failed start in words, with its codes for a report. */
 	failure?: { text: string; details: string };
 	/** The missing CLI's installer finished, so the start can be sent again. */
 	onInstalled(): void;
@@ -53,7 +52,7 @@ export function WorkNewRecovery({
 	};
 	return (
 		<div className="space-y-2 px-1 text-meta">
-			{failure ? (
+			{failure && !guide ? (
 				<div role="status" className="pb-2">
 					<FailureLine
 						text={<QuickDispatchFailureText text={failure.text} />}
@@ -63,7 +62,7 @@ export function WorkNewRecovery({
 			) : cause !== undefined && (
 				<div className="pb-2">
 					<ProviderInstallGuidance
-						failure={{ cause, guide }}
+						failure={{ cause, guide, details: failure?.details }}
 						hostName={host?.name}
 						hostId={host?.id}
 						onInstall={install}

@@ -13,6 +13,7 @@ pub(crate) struct PreparedInput<'a> {
     written: usize,
     effect: ControllerInputEffect,
     admission: InputAdmission,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     admitted_revision: Option<u64>,
 }
 
@@ -51,8 +52,17 @@ impl<'a> PreparedInput<'a> {
             written: 0,
             effect,
             admission,
+            input_actor: None,
             admitted_revision: None,
         })
+    }
+
+    pub(crate) fn with_input_actor(
+        mut self,
+        input_actor: Option<hmux_host::local_protocol::InputActor>,
+    ) -> Self {
+        self.input_actor = input_actor;
+        self
     }
 
     #[cfg(unix)]
@@ -162,6 +172,7 @@ impl<'a> PreparedInput<'a> {
                         completes_frame: self.written == self.encoded.len(),
                     },
                     &self.admission,
+                    self.admission.submit_person_override(self.input_actor),
                     read,
                 )
                 .map_err(InputTransactionFailure::after_write)?,
