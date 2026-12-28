@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep, timeout};
 
-use super::relay::{AcpRelay, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
+use super::relay::{AcpRelay, Allowed, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
 use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
 use crate::stdio_connection_driver::{Error, Output, Relay};
 
@@ -273,6 +273,47 @@ fn an_agent_that_asks_again_with_the_same_id_is_answered_once() {
         json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": 7}}),
     ));
     assert_eq!(open(&mut relay), json!([other]));
+}
+
+/// The driver answers what the permission mode allows with the agent's own
+/// one-time option, with or without a client, and leaves the rest open.
+#[test]
+fn approvals_the_mode_gave_are_answered_without_the_person() {
+    let ask = |id: u64, kind: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s", "toolCall": {"kind": kind}, "options": [
+                {"optionId": "always", "kind": "allow_always"},
+                {"optionId": "once", "kind": "allow_once"},
+                {"optionId": "reject", "kind": "reject_once"},
+            ],
+        }})
+    };
+    for (allowed, answered) in [
+        (Allowed::Nothing, [false, false]),
+        (Allowed::Edits, [true, false]),
+        (Allowed::Everything, [true, true]),
+    ] {
+        let mut relay = AcpRelay::allowing(allowed);
+        let mut left = Vec::new();
+        for (id, (kind, answered)) in (1..).zip(["edit", "execute"].into_iter().zip(answered)) {
+            let sent = relay.on_agent(ask(id, kind));
+            if answered {
+                let outcome = json!({"outcome": "selected", "optionId": "once"});
+                assert_eq!(
+                    agent(sent)["result"]["outcome"],
+                    outcome,
+                    "{allowed:?} {kind}"
+                );
+            } else {
+                left.push(client(sent));
+            }
+        }
+        assert_eq!(open(&mut relay), json!(left), "{allowed:?}");
+        // Another request is never the mode's to answer.
+        let question =
+            json!({"jsonrpc": "2.0", "id": 9, "method": "elicitation/create", "params": {}});
+        client(relay.on_agent(question));
+    }
 }
 
 #[test]
@@ -547,4 +588,40 @@ async fn a_second_connection_answers_the_agent_and_gets_the_first_ones_prompt_an
     );
     assert_eq!(seen[3]["result"]["outcome"]["optionId"], "once");
     driver.abort();
+}
+
+/// The server an agent opens for itself has a password of its own each run,
+/// which the driver's own output never names.
+#[tokio::test]
+async fn the_agent_gets_a_new_secret_each_run() {
+    let root = private_root();
+    let executable = root.path().join("agent");
+    crate::fixture_executable::write_fixture_executable(
+        &executable,
+        "#!/bin/sh\nprintf %s \"$AGENT_PASSWORD\" > \"$1\"\n",
+    );
+    let mut secrets = std::collections::BTreeSet::new();
+    for run in ["first", "second"] {
+        let written = root.path().join(run);
+        let arguments = [
+            "--allow".into(),
+            "edits".into(),
+            "--secret".into(),
+            "AGENT_PASSWORD".into(),
+            "--endpoint".into(),
+            root.path().join("driver.sock").into_os_string(),
+            "--".into(),
+            executable.clone().into_os_string(),
+            written.clone().into_os_string(),
+        ];
+        // The agent ends as soon as it has written its secret.
+        let _ = super::run_from_arguments(arguments.into_iter()).await;
+        let secret = std::fs::read_to_string(written).unwrap();
+        assert_eq!(secret.len(), 43);
+        secrets.insert(secret);
+    }
+    assert_eq!(secrets.len(), 2);
+
+    let refused = super::run_from_arguments(["--allow".into(), "all".into()].into_iter()).await;
+    assert!(refused.is_err());
 }

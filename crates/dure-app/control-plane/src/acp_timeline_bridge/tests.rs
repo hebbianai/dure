@@ -22,10 +22,13 @@ struct Agent {
     /// The mode the agent reports, and whether it refuses to change it.
     mode: String,
     keeps_mode: bool,
+    without_modes: bool,
     /// The updates `session/load` replays before its answer.
     replay: Vec<Value>,
     /// The session's `configOptions`, if it lists any.
     options: Option<Value>,
+    /// The options it lists once its model is set, if they change.
+    options_of_model: Option<Value>,
     /// The requests the driver says the agent still waits on.
     open: Vec<Value>,
     /// The driver's prompt receipts, by client message ID.
@@ -52,6 +55,9 @@ impl Agent {
             return Vec::new();
         };
         let mut session = json!({"sessionId": SESSION, "modes": {"currentModeId": self.mode}});
+        if self.without_modes {
+            session["modes"].take();
+        }
         if let Some(options) = &self.options {
             session["configOptions"] = options.clone();
         }
@@ -81,7 +87,10 @@ impl Agent {
                     .unwrap_or_else(|| json!({"status": "missing"}))
             }
             "_dure/open_requests" => json!({"requests": self.open}),
-            "session/set_config_option" => json!({}),
+            "session/set_config_option" => match self.options_of_model.clone() {
+                Some(options) => json!({"configOptions": options}),
+                None => json!({}),
+            },
             "session/prompt" => {
                 self.prompt = Some(id);
                 return Vec::new();
@@ -673,6 +682,31 @@ fn a_terminal_turn_left_out_before_hides_no_chat_turn_after_it() {
     assert_eq!(added(&replay, &rows), ["Three", "New"]);
 }
 
+/// The rows that Dure 0.3.93 and older wrote name OpenCode's messages, so the
+/// first replay over ACP adds only the turns after them. What OpenCode told
+/// the model itself is no turn, and a prompt in parts is one.
+#[test]
+fn opencodes_older_rows_hold_their_turns() {
+    let part = |message: &str, text: &str| json!({"sessionUpdate": "user_message_chunk", "messageId": message, "content": {"type": "text", "text": text}});
+    let mut internal = part("msg_5", "Continue if you have next steps");
+    internal["content"]["annotations"] = json!({"audience": ["assistant"]});
+    let replay = [
+        part("msg_1", "One"),
+        reply("msg_2", "Done"),
+        part("msg_3", "Two, "),
+        part("msg_3", "in parts"),
+        reply("msg_4", "Summary"),
+        internal,
+        reply("msg_6", "Done too"),
+    ];
+    let mut row = held(1, "older", sent("One"));
+    row.item.provider_message_id = Some(AgentProviderMessageIdV1::new("opencode-msg_1").unwrap());
+    let new = ["Two, in parts", "Summary", "Done too"];
+    assert_eq!(added(&replay, &[row.clone()]), new);
+    row.item.provider_message_id = Some(AgentProviderMessageIdV1::new("opencode-msg_6").unwrap());
+    assert_eq!(added(&replay, &[row]), Vec::<String>::new());
+}
+
 /// Back in a conversation after another one, its rows are new ones: the store
 /// takes no ID of an earlier epoch again.
 #[test]
@@ -1099,16 +1133,37 @@ async fn a_stopped_turn_ends_canceled_and_a_failed_one_says_what_the_agent_said(
     send(&service, &binding, &attached, 3).await;
     acp.end_prompt(json!({"error": {"code": -32000, "message": "Quota exhausted"}}))
         .await;
-    let page = until(&service, &binding, |page| turn_ends(page).len() == 3).await;
+    until(&service, &binding, |page| turn_ends(page).len() == 3).await;
+    // OpenCode names the provider's refusal after JSON-RPC's own words.
+    send(&service, &binding, &attached, 4).await;
+    acp.end_prompt(json!({"error": {"code": -32603, "message": "Internal error: No such key"}}))
+        .await;
+    until(&service, &binding, |page| turn_ends(page).len() == 4).await;
+    // It ends a turn that is stopped while it waits to ask again as if done.
+    send(&service, &binding, &attached, 5).await;
+    let stop = AgentInterruptTurnRequestV1 {
+        turn_id: AgentTurnIdV1::new("turn-5").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-5").unwrap(),
+        interrupt_request_id: "stop-5".into(),
+        ..stop
+    };
+    let commands = &attached.commands;
+    commands.interrupt_turn(&binding, &stop).await.unwrap();
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 5).await;
 
     assert_eq!(
         turn_ends(&page),
         [
             "TurnCanceled",
             "TurnFailed authentication_failed",
-            "TurnFailed provider_error"
+            "TurnFailed provider_error",
+            "TurnFailed provider_error",
+            "TurnCanceled"
         ]
     );
+    assert!(said(&page).contains(&"Error provider_error: No such key".into()));
     assert!(said(&page).contains(&"Error authentication_failed: Authentication required".into()));
     assert!(said(&page).contains(&"Error provider_error: Quota exhausted".into()));
 }
@@ -1166,6 +1221,50 @@ async fn only_a_mode_that_asks_before_less_than_chosen_refuses_the_launch() {
             json!({"sessionId": SESSION, "configId": "model", "value": "gemini-4-carbon"}),
             json!({"sessionId": SESSION, "configId": "thought_level", "value": "low"}),
         ]
+    );
+}
+
+/// OpenCode has no permission modes, lists the thinking levels of the model
+/// that is set, and opens a conversation in the mode a terminal left it in.
+#[tokio::test]
+async fn a_conversation_a_terminal_left_planning_builds_in_chat() {
+    let option = |category: &str, value: &str| json!({"id": category, "category": category, "currentValue": value});
+    let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let agent = Agent {
+        options: Some(json!([option("model", "one"), option("mode", "plan")])),
+        options_of_model: Some(json!([
+            option("model", "two"),
+            option("mode", "build"),
+            option("thought_level", "low"),
+        ])),
+        without_modes: true,
+        ..Agent::default()
+    };
+    let chosen = ProviderTurnSettings::new(
+        ProviderPermissionModeV1::Default,
+        Some(AgentSpawnModelSelectionV1::parse("fixture/two").unwrap()),
+        Some(AgentSpawnEffortSelectionV1::parse("high").unwrap()),
+    );
+    let (acp, started) =
+        attach_again(&temporary, &service, &binding, "open.sock", agent, chosen).await;
+    assert!(started.is_ok());
+    let sent = acp.agent().sent.clone();
+    let set: Vec<_> = sent
+        .iter()
+        .filter(|message| message["method"] == "session/set_config_option")
+        .map(|message| (&message["params"]["configId"], &message["params"]["value"]))
+        .collect();
+    assert_eq!(
+        set,
+        [
+            (&json!("mode"), &json!("build")),
+            (&json!("model"), &json!("fixture/two")),
+            (&json!("thought_level"), &json!("high")),
+        ]
+    );
+    assert!(
+        sent.iter()
+            .all(|message| message["method"] != "session/set_mode")
     );
 }
 
@@ -1507,7 +1606,7 @@ async fn a_turn_the_agent_never_received_asks_to_send_it_again() {
     let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
     assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
     assert!(said(&page).contains(
-        &"Error provider_error: The agent never received this message. Send it again.".into()
+        &"Error provider_error: The agent stopped before it answered this message. Send it again.".into()
     ));
 }
 

@@ -52,8 +52,46 @@ struct OpenRequest {
     bytes: usize,
 }
 
+/// The approvals the launch's permission mode already gave. The driver answers
+/// them itself, so a turn goes on while no Dure app is connected.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Allowed {
+    /// The person answers each one.
+    #[default]
+    Nothing,
+    Edits,
+    Everything,
+}
+
+impl Allowed {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "edits" => Some(Self::Edits),
+            "everything" => Some(Self::Everything),
+            _ => None,
+        }
+    }
+
+    /// The agent's own one-time option for its permission `request`, if this
+    /// allows it.
+    fn option(self, request: &Value) -> Option<&Value> {
+        let allows = match self {
+            Self::Nothing => false,
+            Self::Edits => request["params"]["toolCall"]["kind"] == "edit",
+            Self::Everything => true,
+        };
+        if !allows || request["method"] != "session/request_permission" {
+            return None;
+        }
+        let options = request["params"]["options"].as_array()?;
+        let once = options.iter().find(|option| option["kind"] == "allow_once");
+        once?.get("optionId")
+    }
+}
+
 #[derive(Default)]
 pub(super) struct AcpRelay {
+    allowed: Allowed,
     serial: u64,
     connection: u64,
     routes: BTreeMap<String, Route>,
@@ -119,6 +157,13 @@ impl Relay for AcpRelay {
 }
 
 impl AcpRelay {
+    pub(super) fn allowing(allowed: Allowed) -> Self {
+        Self {
+            allowed,
+            ..Self::default()
+        }
+    }
+
     /// The client's answer to one of the agent's requests. An answer to a
     /// request that is no longer open is late, and the agent has moved on.
     fn client_answer(&mut self, message: &Value) -> Option<Output> {
@@ -135,6 +180,10 @@ impl AcpRelay {
     /// An agent that asks again, as it may when a conversation is loaded,
     /// still asks once.
     fn agent_request(&mut self, id: Value, request: Value) -> Vec<Output> {
+        if let Some(option) = self.allowed.option(&request) {
+            let outcome = json!({"outcome": {"outcome": "selected", "optionId": option}});
+            return vec![Output::Agent(reply(id, outcome))];
+        }
         let key = id.to_string();
         self.open.retain(|open| open.key != key);
         let bytes = request.to_string().len();

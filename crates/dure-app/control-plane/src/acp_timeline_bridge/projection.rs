@@ -499,7 +499,14 @@ pub(super) fn turn_end(
                 &error.detail,
             );
         }
-        Err(error) => return failed(AgentTurnFailureReasonV1::ProviderError, &error.detail),
+        Err(error) => {
+            // OpenCode puts JSON-RPC's own words before the provider's.
+            let words = error.detail.strip_prefix("Internal error: ");
+            return failed(
+                AgentTurnFailureReasonV1::ProviderError,
+                words.unwrap_or(&error.detail),
+            );
+        }
         Ok(result) => result.get("stopReason").and_then(Value::as_str),
     };
     let stopped = match reason {

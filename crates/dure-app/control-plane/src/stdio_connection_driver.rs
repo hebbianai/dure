@@ -49,10 +49,13 @@ pub(crate) trait Relay {
     fn on_agent(&mut self, message: Value) -> Result<Vec<Output>, Error>;
 }
 
-/// Runs `[--account <PROVIDER>] --endpoint <PATH> -- <AGENT> [ARGS...]` until
-/// the agent exits. With `--account`, an agent launched on one of
-/// `PROVIDER`'s Dure accounts runs on it, as every process Dure starts on the
-/// account does (`provider_account_process::apply_account_invocation`).
+/// Runs `[--account <PROVIDER>] [--secret <VARIABLE>] --endpoint <PATH> --
+/// <AGENT> [ARGS...]` until the agent exits. With `--account`, an agent
+/// launched on one of `PROVIDER`'s Dure accounts runs on it, as every process
+/// Dure starts on the account does
+/// (`provider_account_process::apply_account_invocation`). With `--secret`,
+/// the agent finds a random secret of this run in `VARIABLE`, such as the
+/// password of a server it opens for itself.
 pub(crate) async fn run(
     agent: &str,
     mut arguments: impl Iterator<Item = OsString>,
@@ -67,6 +70,14 @@ pub(crate) async fn run(
                 .and_then(|provider| provider.into_string().ok())
                 .ok_or_else(|| format!("{agent} account provider missing"))?,
         );
+        flag = arguments.next();
+    }
+    let mut secret = None;
+    if flag.as_deref() == Some(OsStr::new("--secret")) {
+        let variable = arguments
+            .next()
+            .ok_or_else(|| format!("{agent} secret variable missing"))?;
+        secret = Some((variable, random_secret()?));
         flag = arguments.next();
     }
     if flag.as_deref() != Some(OsStr::new("--endpoint")) {
@@ -93,6 +104,7 @@ pub(crate) async fn run(
     if let Some(provider) = account {
         on_account(&mut command, &provider)?;
     }
+    command.envs(secret);
     let mut child = command
         .args(arguments)
         .stdin(Stdio::piped())
@@ -190,6 +202,13 @@ pub(crate) async fn run(
     writer.abort();
     crate::private_driver_socket::cleanup_socket(&endpoint);
     result
+}
+
+fn random_secret() -> Result<String, Error> {
+    use base64::Engine as _;
+    let mut secret = [0_u8; 32];
+    getrandom::fill(&mut secret).map_err(|_| "no random secret for the agent")?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret))
 }
 
 /// Moves `command` onto the account of `provider` that the launch's state

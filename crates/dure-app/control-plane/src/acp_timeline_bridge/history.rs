@@ -2,11 +2,11 @@
 //! before the agent moved into it: an attach adds them to the timeline from
 //! the replay of its `session/load`, which holds the whole conversation.
 //!
-//! agy repeats each reply and tool call under the ID it had, but names no
-//! prompt and tells no time (measured on 1.6.4). So the newest turn that the
-//! timeline holds is known by those IDs. A Chat turn after it, which failed or
-//! stopped before it had one, is known by its prompt. Rows take the time of
-//! the attach.
+//! agy and OpenCode repeat each reply and tool call under the ID it had, and
+//! tell no time; agy names no prompt (measured on agy 1.6.4 and OpenCode
+//! 1.19.6). So the newest turn that the timeline holds is known by those IDs.
+//! A Chat turn after it, which failed or stopped before it had one, is known
+//! by its prompt. Rows take the time of the attach.
 
 use std::collections::BTreeMap;
 
@@ -27,7 +27,28 @@ pub(super) fn is_replayed(turn: &AgentTurnIdV1) -> bool {
 #[derive(Default)]
 struct Turn<'a> {
     prompt: String,
+    /// The agent's IDs of the turn's messages, the prompt's among them.
+    messages: Vec<&'a str>,
     updates: Vec<&'a Value>,
+}
+
+/// Whether `update` is a prompt, or a part of one. OpenCode also replays what
+/// it told the model itself, for the model alone.
+pub(super) fn is_prompt(update: &Value) -> bool {
+    let audience = update["content"]["annotations"]["audience"].as_array();
+    update["sessionUpdate"] == "user_message_chunk"
+        && audience.is_none_or(|audience| audience.iter().any(|reader| reader == "user"))
+}
+
+/// Where `timeline` holds OpenCode's messages whose rows Dure 0.3.93 and older
+/// wrote, before OpenCode's Chat ran over ACP. It goes in 0.5.0.
+fn older_opencode_messages(timeline: &HydratedTimeline) -> BTreeMap<&str, i64> {
+    let rows = timeline.rows.iter();
+    rows.filter_map(|row| {
+        let message = row.item.provider_message_id.as_ref()?.as_str();
+        Some((message.strip_prefix("opencode-")?, row.cursor.sequence))
+    })
+    .collect()
 }
 
 /// The rows of the turns that `replay` has after those `timeline` holds in
@@ -45,11 +66,14 @@ pub(super) fn missing_rows<'a>(
         .iter()
         .map(|row| (&row.item.item_id, row.cursor.sequence))
         .collect();
+    let older = older_opencode_messages(timeline);
     let mut missing = Vec::new();
     let mut held_through = 0;
     for (number, turn) in turns(session, replay).into_iter().enumerate().rev() {
+        let messages = turn.messages.iter();
+        let older = messages.filter_map(|id| older.get(id).copied()).max();
         let turn = OpenTurn::new(session, epoch, number)?.rows(turn, at)?;
-        if let Some(place) = turn.place_in(&places) {
+        if let Some(place) = turn.place_in(&places).or(older) {
             held_through = place;
             break;
         }
@@ -136,8 +160,10 @@ fn turns<'a>(session: &str, replay: impl Iterator<Item = &'a Value>) -> Vec<Turn
     let mut turns: Vec<Turn> = Vec::new();
     for params in replay.filter(|params| params["sessionId"] == session) {
         let update = &params["update"];
-        if update["sessionUpdate"] != "user_message_chunk" {
+        let message = update["messageId"].as_str();
+        if !is_prompt(update) {
             if let Some(turn) = turns.last_mut() {
+                turn.messages.extend(message);
                 turn.updates.push(params);
             }
             continue;
@@ -146,12 +172,17 @@ fn turns<'a>(session: &str, replay: impl Iterator<Item = &'a Value>) -> Vec<Turn
         let text = update["content"]["text"].as_str().unwrap_or_default();
         match turns.last_mut() {
             Some(turn)
-                if turn.updates.is_empty() && (turn.prompt.is_empty() || text.is_empty()) =>
+                if turn.updates.is_empty()
+                    && (turn.prompt.is_empty()
+                        || text.is_empty()
+                        || message.is_some_and(|id| turn.messages.contains(&id))) =>
             {
                 turn.prompt.push_str(text);
+                turn.messages.extend(message);
             }
             _ => turns.push(Turn {
                 prompt: text.to_owned(),
+                messages: message.into_iter().collect(),
                 ..Turn::default()
             }),
         }

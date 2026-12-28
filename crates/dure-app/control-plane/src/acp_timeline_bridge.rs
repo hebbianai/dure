@@ -1,5 +1,5 @@
 //! Chat with an agent that speaks the Agent Client Protocol (#1925), today
-//! Antigravity's `agy acp`, behind the `acp-connection-driver` that Hmux owns
+//! Antigravity's `agy acp` and OpenCode's `opencode acp`, behind the `acp-connection-driver` that Hmux owns
 //! and that keeps the agent running across backend restarts.
 //!
 //! The agent keeps the conversation. An attach opens it (`session/new`) or
@@ -133,8 +133,11 @@ where
     // An attach that only stops the agent gives it nothing.
     let tools = async {
         match login {
-            AttachLogin::Serves { .. } => DureTools::installed(binding.provider_id.as_str()).await,
-            AttachLogin::StopsOnly { .. } => None,
+            // The CLI names no server for another agent.
+            AttachLogin::Serves { .. } if binding.provider_id.as_str() == "antigravity" => {
+                DureTools::installed("antigravity").await
+            }
+            AttachLogin::Serves { .. } | AttachLogin::StopsOnly { .. } => None,
         }
     };
     attach_inner(binding, endpoint, cwd, login, settings, service, tools)
@@ -365,10 +368,22 @@ async fn apply_settings(
     opened: &Value,
     settings: &ProviderTurnSettings,
 ) -> Result<Value, Error> {
+    let mut options = opened["configOptions"].clone();
     let mut mode = opened
         .pointer("/modes/currentModeId")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // OpenCode lists its modes as an option, without one per permission mode:
+    // its driver answers what the person allowed. A conversation a terminal
+    // left planning would refuse to edit in Chat.
+    if mode.is_none()
+        && set_option(client, session, &mut options, "mode", None)
+            .await
+            .as_deref()
+            == Some("plan")
+    {
+        set_option(client, session, &mut options, "mode", Some("build")).await;
+    }
     let chosen = match settings.permission_mode {
         ProviderPermissionModeV1::Plan => Some("plan"),
         ProviderPermissionModeV1::Default => Some("default"),
@@ -376,7 +391,7 @@ async fn apply_settings(
         // The launch's own flag skips every approval.
         ProviderPermissionModeV1::SkipPermissions => None,
     };
-    if let Some(chosen) = chosen {
+    if let Some(chosen) = chosen.filter(|_| mode.is_some()) {
         if mode.as_deref() != Some(chosen)
             && client
                 .request(
@@ -401,25 +416,26 @@ async fn apply_settings(
             ));
         }
     }
-    // agy names models as Dure does in its `model` option; its model IDs
-    // carry a thinking level.
+    // Both name models as Dure does in their `model` option. An OpenCode
+    // model brings its own thinking levels, so the model is set first.
     let model = settings.model.as_ref().map(|model| model.as_str());
-    let model = set_option(client, session, opened, "model", model).await;
+    let model = set_option(client, session, &mut options, "model", model).await;
     let effort = settings.effort.as_ref().map(|effort| effort.as_str());
-    let effort = set_option(client, session, opened, "thought_level", effort).await;
+    let effort = set_option(client, session, &mut options, "thought_level", effort).await;
     Ok(json!({"model": model, "permissionMode": mode, "effort": effort}))
 }
 
-/// Sets `session`'s option of `category`, which `opened` lists, to `wanted`,
-/// and returns its value then. The agent refuses a value it doesn't list.
+/// Sets `session`'s option of `category` to `wanted`, and returns its value
+/// then. The agent refuses a value it doesn't list. `options` are the
+/// session's, and become those the agent lists after the change.
 async fn set_option(
     client: &JsonRpcSocketClient,
     session: &str,
-    opened: &Value,
+    options: &mut Value,
     category: &str,
     wanted: Option<&str>,
 ) -> Option<String> {
-    let option = opened["configOptions"]
+    let option = options
         .as_array()?
         .iter()
         .find(|option| option["category"] == category)?;
@@ -429,7 +445,12 @@ async fn set_option(
     };
     let set = json!({"sessionId": session, "configId": option["id"], "value": wanted});
     match client.request("session/set_config_option", set).await {
-        Ok(_) => Some(wanted.to_owned()),
+        Ok(mut answer) => {
+            if answer["configOptions"].is_array() {
+                *options = answer["configOptions"].take();
+            }
+            Some(wanted.to_owned())
+        }
         Err(_) => current,
     }
 }
@@ -449,11 +470,12 @@ async fn prompt_status(
     })
 }
 
-/// How a turn whose prompt never reached the agent ends.
+/// How a turn ends whose prompt the running agent doesn't know: it never got
+/// there, or an agent that is gone had it.
 fn lost() -> JsonRpcSocketClientError {
     JsonRpcSocketClientError {
         code: "prompt_lost".into(),
-        detail: "The agent never received this message. Send it again.".into(),
+        detail: "The agent stopped before it answered this message. Send it again.".into(),
     }
 }
 
@@ -484,7 +506,7 @@ fn newest_turn(events: &[JsonRpcSocketIncomingV1], session: &str, through: u64) 
             event.sequence <= through
                 && event.method == "session/update"
                 && event.params["sessionId"] == session
-                && event.params["update"]["sessionUpdate"] == "user_message_chunk"
+                && history::is_prompt(&event.params["update"])
         })
         .map(|event| event.sequence)
         .max()
@@ -638,6 +660,14 @@ where
             return Ok(());
         }
         let at = now_ms()?;
+        // OpenCode ends a turn that is stopped while it waits to ask the model
+        // again as if it had finished.
+        let answer = match answer {
+            Ok(result) if state.stopping && result["stopReason"] == "end_turn" => {
+                Ok(json!({"stopReason": "cancelled"}))
+            }
+            answer => answer,
+        };
         let finished = matches!(&answer, Ok(result) if result["stopReason"] == "end_turn");
         let (changes, failure) = state.projection.end_turn(finished, at)?;
         self.apply(changes).await?;
