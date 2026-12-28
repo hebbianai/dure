@@ -20,13 +20,84 @@ use crate::{ControlPlaneError, ServiceState, now_ms};
 const SNAPSHOT_FILE: &str = "conversation-storage-v1.json";
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
 
+/// Concrete provider identifiers whose conversation folders Dure measures and
+/// can remove. Any other Hmux `descriptor.provider_id` (such as `"local-shell"`,
+/// `"shell"`, or empty) can host any provider, so an uninspected live session
+/// with such a descriptor fails closed across every provider.
+fn is_known_conversation_provider(provider: &str) -> bool {
+    matches!(
+        provider,
+        "claude" | "codex" | "antigravity" | "gemini" | "pi"
+    )
+}
+
+fn process_is_proven_absent(process: &hmux_client::ProcessDescriptor) -> bool {
+    matches!(
+        hmux_client::probe_local_process_generation(process),
+        Ok(hmux_client::LocalProcessGenerationStatus::Absent)
+    )
+}
+
+struct ObservedHmuxSession<'a> {
+    descriptor_provider: &'a str,
+    health: hmux_client::SessionHealth,
+    host_process: &'a hmux_client::ProcessDescriptor,
+    provider_process: &'a hmux_client::ProcessDescriptor,
+    identity: Option<(&'a str, &'a str)>,
+}
+
+fn classify_live_hmux_sessions<'a>(
+    sessions: impl IntoIterator<Item = ObservedHmuxSession<'a>>,
+    mut process_absent: impl FnMut(&hmux_client::ProcessDescriptor) -> bool,
+) -> RemovalProtection {
+    let mut protection = RemovalProtection::default();
+    for session in sessions {
+        let descriptor_provider = session.descriptor_provider.trim();
+        if let Some((reported_provider, conversation_id)) = session.identity {
+            let provider = {
+                let reported = reported_provider.trim();
+                if reported.is_empty() {
+                    descriptor_provider
+                } else {
+                    reported
+                }
+            };
+            if !provider.is_empty() && !conversation_id.is_empty() {
+                protection
+                    .conversations
+                    .insert((provider.to_owned(), conversation_id.to_owned()));
+            }
+            continue;
+        }
+        let definitely_not_running = match session.health {
+            hmux_client::SessionHealth::Healthy | hmux_client::SessionHealth::Exited => true,
+            // `StaleTransport` covers non-timeout probe errors on live Hosts too,
+            // so treat it as exited only when both recorded processes are proven
+            // absent by the OS generation probe.
+            hmux_client::SessionHealth::StaleTransport => {
+                process_absent(session.host_process) && process_absent(session.provider_process)
+            }
+            hmux_client::SessionHealth::Unprobed
+            | hmux_client::SessionHealth::IncompatibleProtocol
+            | hmux_client::SessionHealth::GenerationChanged => false,
+        };
+        if !definitely_not_running {
+            if is_known_conversation_provider(descriptor_provider) {
+                protection
+                    .uninspected_providers
+                    .insert(descriptor_provider.to_owned());
+            } else {
+                protection.protect_all = true;
+            }
+        }
+    }
+    protection
+}
+
 /// Collects live local Hmux conversation IDs and any providers with an
 /// uninspected Ready session so deletion fails closed rather than treating an
 /// unreachable runtime as exited.
 pub(crate) fn live_hmux_protection(discovery_root: &Path) -> Result<RemovalProtection, String> {
-    if !discovery_root.exists() {
-        return Ok(RemovalProtection::default());
-    }
     let catalog = hmux_client::LocalSessionCatalog::new(discovery_root);
     let descriptors = catalog
         .list()
@@ -40,29 +111,24 @@ pub(crate) fn live_hmux_protection(discovery_root: &Path) -> Result<RemovalProte
     }
     let inspections =
         hmux_client::inspect_local_sessions(&catalog, ready, 4, std::time::Duration::from_secs(2));
-    let mut protection = RemovalProtection::default();
-    for inspection in inspections {
-        let provider = inspection.descriptor.provider_id.trim();
-        if let Some(identity) = inspection.provider_conversation_identity {
-            if !provider.is_empty() && !identity.conversation_id.is_empty() {
-                protection
-                    .conversations
-                    .insert((provider.to_owned(), identity.conversation_id));
-            }
-        } else if !matches!(
-            inspection.health,
-            hmux_client::SessionHealth::Healthy
-                | hmux_client::SessionHealth::Exited
-                | hmux_client::SessionHealth::StaleTransport
-        ) {
-            if !provider.is_empty() {
-                protection.uninspected_providers.insert(provider.to_owned());
-            } else {
-                protection.protect_all = true;
-            }
-        }
-    }
-    Ok(protection)
+    Ok(classify_live_hmux_sessions(
+        inspections.iter().map(|inspection| ObservedHmuxSession {
+            descriptor_provider: &inspection.descriptor.provider_id,
+            health: inspection.health,
+            host_process: &inspection.descriptor.host_process,
+            provider_process: &inspection.descriptor.provider_process,
+            identity: inspection
+                .provider_conversation_identity
+                .as_deref()
+                .map(|identity| {
+                    (
+                        identity.provider_id.as_str(),
+                        identity.conversation_id.as_str(),
+                    )
+                }),
+        }),
+        process_is_proven_absent,
+    ))
 }
 
 /// Best-effort live Hmux conversations for read-only measurement.
@@ -108,6 +174,15 @@ fn write_snapshot(
         if !state.is_mutation_authority() {
             return Ok(());
         }
+        // Never persist an empty stopped-early snapshot (0 files, 0 bytes):
+        // after removal, drop any stale pre-removal snapshot so the next open
+        // re-measures instead of serving a bogus empty cache for 24 hours.
+        if snapshot.stopped_early && snapshot.file_count == 0 && snapshot.total_bytes == 0 {
+            if replace_with_partial {
+                let _ = std::fs::remove_file(&path);
+            }
+            return Ok(());
+        }
         if !replace_with_partial
             && snapshot.stopped_early
             && load_snapshot(state).is_some_and(|existing| !existing.stopped_early)
@@ -135,4 +210,128 @@ pub(crate) fn save_snapshot_after_removal(
 
 pub(crate) fn current_wall_ms() -> Result<i64, crate::BackendDispatchError> {
     now_ms().map_err(|_| crate::BackendDispatchError::from("backend_clock_invalid"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hmux_client::{ProcessDescriptor, SessionHealth};
+
+    fn proc_desc(pid: u32) -> ProcessDescriptor {
+        ProcessDescriptor {
+            process_id: pid,
+            start_marker: "1".into(),
+        }
+    }
+
+    #[test]
+    fn live_hmux_classification_uses_reported_provider_and_fails_closed_on_shells_and_stale_live_hosts()
+     {
+        let live_host = proc_desc(100);
+        let live_provider = proc_desc(101);
+        let dead_host = proc_desc(200);
+        let dead_provider = proc_desc(201);
+
+        // 1. A shell session reporting a Claude conversation protects ("claude", id),
+        //    not ("local-shell", id).
+        let shell_with_claude = classify_live_hmux_sessions(
+            [ObservedHmuxSession {
+                descriptor_provider: "local-shell",
+                health: SessionHealth::Healthy,
+                host_process: &live_host,
+                provider_process: &live_provider,
+                identity: Some(("claude", "conv-in-shell")),
+            }],
+            |_| false,
+        );
+        assert!(shell_with_claude.is_protected("claude", "conv-in-shell"));
+        assert!(!shell_with_claude.is_protected("claude", "other-conv"));
+        assert!(!shell_with_claude.protect_all);
+
+        // 2. An uninspected shell session fails closed across all providers.
+        let uninspected_shell = classify_live_hmux_sessions(
+            [ObservedHmuxSession {
+                descriptor_provider: "local-shell",
+                health: SessionHealth::Unprobed,
+                host_process: &live_host,
+                provider_process: &live_provider,
+                identity: None,
+            }],
+            |_| false,
+        );
+        assert!(uninspected_shell.protect_all);
+        assert!(uninspected_shell.is_protected("claude", "any"));
+        assert!(uninspected_shell.is_protected("codex", "any"));
+
+        // 3. An uninspected known provider blocks only that provider.
+        let uninspected_codex = classify_live_hmux_sessions(
+            [ObservedHmuxSession {
+                descriptor_provider: "codex",
+                health: SessionHealth::Unprobed,
+                host_process: &live_host,
+                provider_process: &live_provider,
+                identity: None,
+            }],
+            |_| false,
+        );
+        assert!(!uninspected_codex.protect_all);
+        assert!(uninspected_codex.is_protected("codex", "any"));
+        assert!(!uninspected_codex.is_protected("claude", "any"));
+
+        // 4. `StaleTransport` with a live/unproven process stays protected, while
+        //    `StaleTransport` with both host and provider proven Absent does not block.
+        let stale_live = classify_live_hmux_sessions(
+            [ObservedHmuxSession {
+                descriptor_provider: "claude",
+                health: SessionHealth::StaleTransport,
+                host_process: &live_host,
+                provider_process: &live_provider,
+                identity: None,
+            }],
+            |proc| proc.process_id >= 200,
+        );
+        assert!(stale_live.is_protected("claude", "any"));
+
+        let stale_half_alive = classify_live_hmux_sessions(
+            [ObservedHmuxSession {
+                descriptor_provider: "claude",
+                health: SessionHealth::StaleTransport,
+                host_process: &dead_host,
+                provider_process: &live_provider,
+                identity: None,
+            }],
+            |proc| proc.process_id >= 200,
+        );
+        assert!(stale_half_alive.is_protected("claude", "any"));
+
+        let stale_dead = classify_live_hmux_sessions(
+            [ObservedHmuxSession {
+                descriptor_provider: "claude",
+                health: SessionHealth::StaleTransport,
+                host_process: &dead_host,
+                provider_process: &dead_provider,
+                identity: None,
+            }],
+            |proc| proc.process_id >= 200,
+        );
+        assert!(!stale_dead.is_protected("claude", "any"));
+        assert!(!stale_dead.protect_all);
+    }
+
+    #[test]
+    fn live_hmux_protection_allows_absent_root_and_fails_closed_on_unreadable_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        let empty = live_hmux_protection(&missing).expect("missing discovery root is empty");
+        assert!(!empty.protect_all);
+        assert!(empty.conversations.is_empty());
+
+        // A regular file where a discovery directory is expected fails closed.
+        let not_a_dir = dir.path().join("not-a-directory");
+        std::fs::write(&not_a_dir, b"blocked").unwrap();
+        assert!(
+            live_hmux_protection(&not_a_dir).is_err(),
+            "unreadable discovery root must fail closed"
+        );
+    }
 }

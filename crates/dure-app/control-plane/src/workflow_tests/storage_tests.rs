@@ -646,6 +646,24 @@ async fn conversation_storage_remove_deletes_only_old_unprotected_project_files_
         .expect("alpha recent conversation remains");
     assert_eq!(alpha_row["oldBytes"], 0);
     assert_eq!(alpha_row["oldConversationCount"], 0);
+
+    // Removing with `timeLimitMs: 0` deletes old files and clears the stale
+    // cached snapshot rather than persisting an empty 0-file stopped-early cache.
+    let alpha_old_2 =
+        disposable_home.join(format!(".claude/projects/{key_alpha}/old-conv-2.jsonl"));
+    write_dated(&alpha_old_2, 20);
+    let cut_remove = remove(json!({
+        "schemaVersion": 1,
+        "projectId": "alpha",
+        "timeLimitMs": 0
+    }))
+    .await;
+    assert_eq!(cut_remove["kind"], BACKEND_RESPONSE_KIND, "{cut_remove}");
+    assert_eq!(cut_remove["result"]["removedConversations"], 1);
+    assert!(!alpha_old_2.exists());
+    assert_eq!(cut_remove["result"]["snapshot"]["stoppedEarly"], true);
+    let after_cut = inspect(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(after_cut["result"]["snapshot"], Value::Null);
 }
 
 #[tokio::test]

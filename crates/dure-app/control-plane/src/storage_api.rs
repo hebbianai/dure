@@ -627,19 +627,18 @@ async fn remove_conversations(
         }));
     };
 
-    let _walk = state
+    let walk = state
         .storage_inspection
         .turn()
         .await
         .ok_or("storage_busy: another storage scan is running")?;
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
-    let ends = request
-        .time_limit_ms
-        .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
     let all_projects = conversation_projects(&catalog);
 
     // Phase 1: discover candidate old bundles belonging to the requested project.
+    // The walk permit moves into each blocking phase so a cancelled future never
+    // releases the lock while the worker thread is still finishing its turn.
     let initial_inventory = state
         .store
         .conversation_storage_inventory()
@@ -649,8 +648,8 @@ async fn remove_conversations(
     let discover_projects = all_projects.clone();
     let discover_project_id = request.project_id.clone();
     let discover_cancel = Arc::clone(&cancel);
-    let candidates = tokio::task::spawn_blocking(move || {
-        dure_git_checkout::in_background(move || {
+    let (candidates, walk) = tokio::task::spawn_blocking(move || {
+        let candidates = dure_git_checkout::in_background(move || {
             let view = ConversationInventory {
                 project_roots: &initial_inventory.project_roots,
                 conversation_projects: &initial_inventory.conversation_projects,
@@ -664,7 +663,8 @@ async fn remove_conversations(
                 started_ms,
                 || discover_cancel.load(Ordering::Relaxed),
             )
-        })
+        });
+        (candidates, walk)
     })
     .await
     .map_err(|_| "storage_reclaim_failed")?;
@@ -680,10 +680,12 @@ async fn remove_conversations(
     let remove_wall_ms = current_wall_ms()?;
     let discovery_root = state.hmux_identity.discovery_root.clone();
     let retention_for_walk = retention.clone();
+    let measure_time_limit_ms = request.time_limit_ms;
     let (summary, snapshot): (
         ConversationRemovalSummaryV1,
         crate::conversation_storage::ConversationStorageSnapshotV1,
     ) = tokio::task::spawn_blocking(move || {
+        let _walk = walk;
         dure_git_checkout::in_background(move || {
             let mut protection = live_hmux_protection(&discovery_root).map_err(|detail| {
                 BackendDispatchError::from(format!("storage_reclaim_failed: {detail}"))
@@ -698,6 +700,10 @@ async fn remove_conversations(
             fresh_inventory
                 .protected_conversations
                 .extend(protection.conversations);
+            // Start the post-removal measurement budget after removal finishes
+            // so slow deletions never starve re-measurement into a 0 B snapshot.
+            let measure_ends = measure_time_limit_ms
+                .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
             let measured_at_ms = current_wall_ms().unwrap_or(remove_wall_ms);
             let view = ConversationInventory {
                 project_roots: &fresh_inventory.project_roots,
@@ -712,7 +718,7 @@ async fn remove_conversations(
                 measured_at_ms,
                 || {
                     cancel.load(Ordering::Relaxed)
-                        || ends.is_some_and(|ends| Instant::now() >= ends)
+                        || measure_ends.is_some_and(|ends| Instant::now() >= ends)
                 },
             );
             Ok::<_, BackendDispatchError>((summary, snapshot))

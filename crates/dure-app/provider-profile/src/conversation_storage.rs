@@ -997,6 +997,11 @@ pub fn collect_project_old_conversations(
         out: &mut out,
     };
     scan_all_providers(roots, &index, inventory, cutoff_secs, &mut guard, &mut sink);
+    // Never return partially scanned bundles for deletion if the walk stopped
+    // early (sibling directories or newer files in a bundle might be unread).
+    if guard.halted {
+        return Vec::new();
+    }
     out
 }
 
@@ -1461,7 +1466,7 @@ fn is_uuid_like(candidate: &str) -> bool {
 
 fn codex_conversation_id(file_name: &str, known_ids: &BTreeSet<&str>) -> String {
     let stem = file_name.strip_suffix(".jsonl").unwrap_or(file_name);
-    if stem.len() >= 36 {
+    if stem.len() >= 36 && stem.is_char_boundary(stem.len() - 36) {
         let tail = &stem[stem.len() - 36..];
         let boundary = stem.len() == 36 || stem.as_bytes()[stem.len() - 37] == b'-';
         if boundary && is_uuid_like(tail) {
@@ -1781,7 +1786,7 @@ fn scan_gemini<F: Fn() -> bool>(
             ) {
                 continue;
             }
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
                 continue;
             };
             let Ok(metadata) = chat.metadata() else {
@@ -1796,12 +1801,12 @@ fn scan_gemini<F: Fn() -> bool>(
             let project_id = path_project.or_else(|| {
                 inventory
                     .conversation_projects
-                    .get(&("gemini".to_owned(), id.to_owned()))
+                    .get(&("gemini".to_owned(), id.clone()))
                     .map(String::as_str)
             });
             let protected = inventory
                 .protected_conversations
-                .contains(&("gemini".to_owned(), id.to_owned()))
+                .contains(&("gemini".to_owned(), id.clone()))
                 || stats.newest_mtime_secs >= cutoff_secs;
             let artifacts = if wants_artifacts {
                 vec![BundleArtifact::File {
@@ -1814,7 +1819,7 @@ fn scan_gemini<F: Fn() -> bool>(
             sink.record(
                 project_id,
                 "gemini",
-                id.to_owned(),
+                id,
                 &stats,
                 !protected,
                 Vec::new(),
@@ -1877,10 +1882,13 @@ fn scan_pi<F: Fn() -> bool>(
             if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
                 continue;
             }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|stem| stem.rsplit_once('_').map_or(stem, |(_, id)| id).to_owned())
+            else {
                 continue;
             };
-            let id = stem.rsplit_once('_').map_or(stem, |(_, id)| id);
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
@@ -1893,12 +1901,12 @@ fn scan_pi<F: Fn() -> bool>(
             let project_id = folder_project.or_else(|| {
                 inventory
                     .conversation_projects
-                    .get(&("pi".to_owned(), id.to_owned()))
+                    .get(&("pi".to_owned(), id.clone()))
                     .map(String::as_str)
             });
             let protected = inventory
                 .protected_conversations
-                .contains(&("pi".to_owned(), id.to_owned()))
+                .contains(&("pi".to_owned(), id.clone()))
                 || stats.newest_mtime_secs >= cutoff_secs;
             let artifacts = if wants_artifacts {
                 vec![BundleArtifact::File {
@@ -1911,7 +1919,7 @@ fn scan_pi<F: Fn() -> bool>(
             sink.record(
                 project_id,
                 "pi",
-                id.to_owned(),
+                id,
                 &stats,
                 !protected,
                 Vec::new(),
@@ -2664,5 +2672,46 @@ mod tests {
         assert!(outside_secret.exists());
         assert!(conv_file.exists());
         assert!(conv_sub.exists());
+    }
+
+    #[test]
+    fn codex_multibyte_filenames_do_not_panic_and_stopped_discovery_returns_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        fs::create_dir_all(&repo).unwrap();
+
+        let now_secs = 1_800_000_000u64;
+        let now_ms = i64::try_from(now_secs).unwrap() * 1000;
+
+        // Multi-byte UTF-8 filename where `stem.len() - 36` lands inside a
+        // 3-byte Hangul character must not panic.
+        let multibyte =
+            home.join(".codex/sessions/2026/12/01/한글대화기록파일이름테스트1234567890.jsonl");
+        write_dated_file(&multibyte, 4_096, 20, now_secs);
+
+        let key = claude_project_key(repo.to_str().unwrap());
+        write_dated_file(
+            &home.join(format!(".claude/projects/{key}/old.jsonl")),
+            8_192,
+            20,
+            now_secs,
+        );
+
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+        let retention = read_retention(&roots);
+        let projects = vec![project_root("app", "app", repo)];
+        let empty = TestInventory::default();
+        let view = empty.as_view();
+
+        let snapshot =
+            measure_conversations(&roots, &retention, &projects, &view, now_ms, || false);
+        assert_eq!(snapshot.file_count, 2);
+
+        // If `stopped()` triggers during discovery, zero bundles are emitted for removal.
+        let halted =
+            collect_project_old_conversations(&roots, &projects, &view, "app", now_ms, || true);
+        assert!(halted.is_empty());
     }
 }
