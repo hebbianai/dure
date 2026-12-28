@@ -77,7 +77,7 @@ function Composer({ onKeyDown, sent, scope = "A", target, composition }: {
 				onCompositionStart: composition, onCompositionEnd: composition,
 				...attachments.inputProps,
 			}}
-			controls={<button type="button" onClick={() => setDraft((v) => v + "\nqueued")}>Restore</button>}
+			controls={<button type="button" onClick={() => setDraft((v) => `${v}\nqueued`)}>Restore</button>}
 			action={<ChatComposerSendButton disabled={false} empty={!draft} />}
 		/>
 	);
