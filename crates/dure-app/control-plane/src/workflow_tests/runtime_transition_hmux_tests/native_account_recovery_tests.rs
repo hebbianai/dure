@@ -20,7 +20,7 @@ pub(super) struct NativeRecovery {
     pub(super) agent_id: AgentIdV1,
     pub(super) source: WorkflowSessionGenerationV1,
     pub(super) accounts: Vec<ProviderRecoveryAccountV1>,
-    prompts: FakePromptDeliverer,
+    pub(super) prompts: FakePromptDeliverer,
 }
 
 /// A running terminal Agent on account A of a recovery pool [A, B], whose
