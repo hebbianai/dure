@@ -243,19 +243,17 @@ async fn list(
     .fetch_all(pool)
     .await
     .map_err(|error| map_sqlx("list_schedules", error))?;
-    let complete = rows.len() <= maximum;
-    let records = rows
+    let read = rows.len();
+    let records: Vec<_> = rows
         .into_iter()
-        .take(maximum)
-        .map(schedule_from_row)
-        .filter(|row| {
-            if ticking && let Err(error) = row {
-                log::warn!("Skipping an unreadable schedule: {error}");
-                return false;
-            }
-            true
+        .filter_map(|row| {
+            schedule_from_row(row)
+                .inspect_err(|error| log::warn!("Skipping an unreadable schedule: {error}"))
+                .ok()
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .take(maximum)
+        .collect();
+    let complete = records.len() == read;
     Ok((records, complete))
 }
 

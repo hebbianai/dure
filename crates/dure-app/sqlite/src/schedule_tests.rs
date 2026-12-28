@@ -120,6 +120,30 @@ async fn schedule_progress_checks_new_launches_without_starving_older_blocked_ru
     ));
 }
 
+#[tokio::test]
+async fn an_unreadable_schedule_leaves_a_partial_list_of_readable_schedules() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let healthy = store.put_schedule(&put_request(), 0).await.unwrap();
+    let mut other = put_request();
+    other.schedule_id = ScheduleIdV1::new("earlier").unwrap();
+    other.idempotency_key = "schedule-put-2".into();
+    store.put_schedule(&other, 0).await.unwrap();
+    sqlx::query("UPDATE schedules SET run_template_json = '{' WHERE schedule_id = ?1")
+        .bind(other.schedule_id.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let (schedules, complete) = store.schedules(10).await.unwrap();
+    assert_eq!(schedules, [healthy]);
+    assert!(!complete);
+    assert_eq!(store.schedules(1).await.unwrap(), (schedules, false));
+    assert!(store.schedule(&other.schedule_id).await.is_err());
+}
+
 /// The target as its column holds it.
 async fn stored_target(store: &SqliteDomainStore, schedule: &ScheduleIdV1) -> String {
     sqlx::query_scalar("SELECT run_template_json FROM schedules WHERE schedule_id = ?1")
