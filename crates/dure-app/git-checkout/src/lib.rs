@@ -932,6 +932,16 @@ fn preflight_plain_removal(
                 ));
             }
         }
+        // A clean detached checkout can hold the last reference to a commit.
+        if disposable::head_branch(&current.canonical_path)?.is_none() {
+            let head = git_line(&current.canonical_path, &["rev-parse", "--verify", "HEAD"])?;
+            if !reclaim::head_is_reachable(&repository.checkout_root, Some(&head))? {
+                return Err(GitCheckoutInstanceError::new(
+                    "worktree_remove_failed",
+                    "save the detached commit on a branch or tag before removing this worktree",
+                ));
+            }
+        }
     }
     Ok(GitCheckoutRemovalPreflight::Ready(repository))
 }
