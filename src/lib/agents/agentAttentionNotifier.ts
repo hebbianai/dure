@@ -308,6 +308,9 @@ export async function notifyAgentEvent(
     /** The conversation an agent's message is kept in (#2968), which a
      *  click on its alert opens in Work (#3105). */
     kept?: ChatMessagePlace;
+    /** The words are an answer in the agent's own pane (#3242): a visible
+     *  pane shows it, so hides the alert. */
+    inPane?: boolean;
     /** A notice for Work as a whole, with no single pane to open. */
     workTitle?: string;
     /** The free terminal the alert is about: its title, and the pane a click
@@ -330,7 +333,7 @@ export async function notifyAgentEvent(
   if (!np.enabled || !np[policy.pref]) return { agent: sender, desktop: { status: "disabled" }, phone };
   const st = useStore.getState();
   const terminalPane = options?.terminal?.pane;
-  if (policy.suppressWhenVisible && np.suppressWhenVisible) {
+  if ((policy.suppressWhenVisible || (agent && options?.inPane)) && np.suppressWhenVisible) {
     const api = getDockview(st.activeSpaceId);
     const panel = agent
       ? api && findAgentPanel(api, agent.id)

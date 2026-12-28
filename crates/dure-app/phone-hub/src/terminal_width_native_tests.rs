@@ -148,6 +148,7 @@ fn old_host_follows_phone_width_on_same_desktop_attachment() {
         capability_token: "observation-fixture".into(),
         authorization_proof_reference: None,
         initial_snapshot_profile: None,
+        input_actor: None,
     };
     observer.observe(
         Direction::Upstream,

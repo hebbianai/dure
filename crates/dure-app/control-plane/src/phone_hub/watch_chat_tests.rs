@@ -5,14 +5,15 @@ use super::*;
 use crate::agent_conversation_activity::ActivityLifecycle;
 use crate::phone_hub::alerts::ListedChats;
 use dure_app::{
-    AgentClientMessageIdV1, AgentExecutionProfileV1, AgentInteractionBindingV1,
-    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
-    AgentPendingRequestDraftV1, AgentPendingRequestKindV1, AgentProviderEventCommitV1,
-    AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1, AgentRecordV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTimelineEpochV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore as _, AgentTurnIdV1,
-    ProviderPermissionModeV1, WorkspaceIdV1,
+    AgentClientMessageIdV1, AgentCompleteTurnEffectV1, AgentExecutionProfileV1, AgentInputOriginV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
+    AgentInteractionSessionIdV1, AgentPendingRequestDraftV1, AgentPendingRequestKindV1,
+    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderRuntimeFenceV1,
+    AgentRecordV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
+    AgentStartTurnIntentV1, AgentTimelineEpochV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTimelineStore as _,
+    AgentTurnEffectStateV1, AgentTurnIdV1, ProviderPermissionModeV1, WorkspaceIdV1,
 };
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -34,6 +35,7 @@ enum Did {
     Wonders(&'static str),
     Answered(&'static str),
     Started(&'static str),
+    Says(&'static str),
     Finished(&'static str),
     Failed(&'static str),
     Limited(&'static str),
@@ -156,6 +158,19 @@ impl Chat {
                     resolved_at_ms: at,
                 },
                 Did::Started(id) => ends(id, AgentTimelineLifecycleStateV1::TurnStarted, None),
+                Did::Says(words) => AgentTimelineMutationV1::Append {
+                    item: AgentTimelineItemDraftV1 {
+                        item_id: AgentTimelineItemIdV1::new("answer").unwrap(),
+                        turn_id: turn(),
+                        client_message_id: Some(message()),
+                        provider_message_id: None,
+                        body: AgentTimelineItemBodyV1::Message {
+                            role: AgentTimelineMessageRoleV1::Assistant,
+                            markdown: (*words).into(),
+                        },
+                        created_at_ms: at,
+                    },
+                },
                 Did::Finished(id) => ends(id, AgentTimelineLifecycleStateV1::TurnCompleted, None),
                 Did::Failed(id) => ends(
                     id,
@@ -191,6 +206,41 @@ impl Chat {
         };
         let conversations = watched.hosts.state.agent_conversations.service();
         conversations.commit_provider_event(&event).await.unwrap();
+    }
+
+    /// The agent's turn starts with an input from `origin`, which its
+    /// provider takes.
+    async fn takes(&self, watched: &Watched, origin: Option<AgentInputOriginV1>) {
+        let now = i64::try_from(self.clock.load(Ordering::SeqCst)).unwrap();
+        let message = AgentClientMessageIdV1::new("message").unwrap();
+        let store = &watched.hosts.state.store;
+        store
+            .record_agent_turn_intent(
+                &AgentStartTurnIntentV1 {
+                    schema_version: 1,
+                    interaction_session_id: self.binding.interaction_session_id.clone(),
+                    runtime: self.binding.runtime.clone(),
+                    turn_id: AgentTurnIdV1::new("turn").unwrap(),
+                    client_message_id: message.clone(),
+                    input: "Fix the build".into(),
+                    requested_at_ms: now,
+                },
+                origin,
+            )
+            .await
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: self.binding.interaction_session_id.clone(),
+                runtime: self.binding.runtime.clone(),
+                client_message_id: message,
+                state: AgentTurnEffectStateV1::Accepted,
+                provider_receipt: Some(json!({ "turn": "turn" })),
+                updated_at_ms: now,
+            })
+            .await
+            .unwrap();
     }
 
     fn agent(&self) -> &AgentIdV1 {
@@ -1465,4 +1515,318 @@ async fn a_grouped_limit_on_chat_survives_an_unavailable_lookup_without_a_new_tu
         "It stopped. This account is at its usage limit."
     );
     assert!(events.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_chat_input_alerts_the_desktop_and_the_phone_once() {
+    use crate::phone_hub::notices::{self, Notices};
+    for (looks_at_it, listens) in [(false, true), (true, true), (false, false)] {
+        let mut watched = Watched::hosting().await;
+        let phone = watched.phone("aa", PushPreference::All);
+        watched.hosts.state.phone_hub.notices = Notices::new(watched.home.path(), true);
+        watched
+            .hosts
+            .state
+            .phone_hub
+            .notices
+            .hold_phones_for(Duration::ZERO);
+        let mut person = Chat::join(&watched, "person").await;
+        let mut other = Chat::join(&watched, "other").await;
+        let mut muted = Chat::join(&watched, "muted").await;
+        let mute = dure_app::AgentMuteV1 {
+            agent_id: muted.agent().clone(),
+            muted: true,
+        };
+        let state = &watched.hosts.state;
+        state.agent_mutes.set(mute, false).await.unwrap();
+        assert_eq!(
+            state.phone_hub.notices.record.answers_since(999_000).await,
+            999_000
+        );
+        let typed = Some(AgentInputOriginV1::Person);
+        for (chat, origin) in [
+            (&mut person, typed),
+            (&mut other, None),
+            (&mut muted, typed),
+        ] {
+            chat.takes(&watched, origin).await;
+            let answered = [
+                Did::Started("s"),
+                Did::Says("The build is fixed.\nThe cause was a path."),
+                Did::Finished("f"),
+            ];
+            chat.does(&watched, &answered).await;
+        }
+        let state = Arc::new(watched.hosts.state);
+        state.phone_hub.shutdown().await;
+        state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+        let alerting = state.phone_hub.alerting().unwrap();
+        let rules = dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        };
+        alerting.owner.follow_rules(rules);
+        let mut apps = listens.then(|| state.phone_hub.notices.join().unwrap());
+
+        let mut watch = Watch::new(&state, Arc::new(|| 1_000_000), Arc::default());
+        watch.backend = Arc::downgrade(&state);
+        watch.begin(Some(alerting.clone()));
+        watch.include_opening_chats().await;
+        let mut ids = Vec::new();
+        if let Some((subscriber, events)) = &mut apps {
+            for _ in 0..2 {
+                let told = tokio::time::timeout(Duration::from_secs(10), events.recv());
+                let event = told.await.expect("the desktop is told").unwrap();
+                assert_eq!(event.text, "The build is fixed.");
+                let from = event.sender.unwrap().agent_id;
+                assert_ne!(&from, other.agent());
+                let visible = looks_at_it && &from == person.agent();
+                let desktop = if visible {
+                    json!({ "status": "not_sent", "reason": "visible" })
+                } else {
+                    json!({ "status": "shown" })
+                };
+                let receipt = json!({
+                    "schemaVersion": 1,
+                    "notice": event.id,
+                    "subscriber": subscriber,
+                    "desktop": desktop,
+                });
+                notices::dispatch(&state, notices::RECEIPT, &receipt)
+                    .await
+                    .unwrap();
+                ids.push((from, event.id));
+            }
+        }
+        let mut sent = Vec::new();
+        if !looks_at_it {
+            sent = once("the push", || async {
+                let sent = watched.pushes.take_events();
+                (!sent.is_empty()).then_some(sent)
+            })
+            .await;
+        }
+        watch.end(true).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        sent.extend(watched.pushes.take_events());
+        assert_eq!(sent.len(), usize::from(!looks_at_it), "{sent:?}");
+        if let Some((_, events)) = &mut apps {
+            assert!(events.try_recv().is_err());
+        }
+        let Some((_, push)) = sent.first() else {
+            continue;
+        };
+        assert_eq!(push["kind"], "message");
+        assert!(!push.to_string().contains("build"), "{push}");
+        let id = push["eventId"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("notify:")
+            .unwrap();
+        if listens {
+            assert!(ids.contains(&(person.agent().clone(), id.to_owned())));
+        }
+        let read = state
+            .phone_hub
+            .notices
+            .store
+            .answer(id, &phone, std::time::Instant::now());
+        let read = serde_json::to_value(read).unwrap();
+        assert_eq!(read["text"], "The build is fixed.");
+    }
+}
+
+/// Phone-side suppression and override rules for answer alerts (#3242):
+/// 1. The asking phone reads the answer after the turn finishes -> quiet.
+/// 2. It left the chat before the turn finished -> rings.
+/// 3. A second phone that did not read the answer -> still rings.
+/// 4. A prompt from a phone with the pane visible on the desktop -> rings.
+/// 5. A prompt from the desktop with the pane visible on the desktop -> quiet.
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_reading_and_prompt_origin_control_answer_pushes() {
+    use crate::phone_hub::notices::{self, Notices};
+
+    #[derive(Clone, Copy)]
+    struct Case {
+        name: &'static str,
+        from_phone: bool,
+        desktop_visible: bool,
+        /// Phone `aa` read timestamp relative to turn finish (`Some(0)` = after finish, `Some(-1)` = before finish).
+        phone_a_read_delta: Option<i64>,
+        phone_a_terminal_open: bool,
+        pair_second_phone: bool,
+        expected_tokens: &'static [&'static str],
+    }
+
+    for case in [
+        Case {
+            name: "asking phone reads answer (quiet)",
+            from_phone: true,
+            desktop_visible: false,
+            phone_a_read_delta: Some(0),
+            phone_a_terminal_open: false,
+            pair_second_phone: false,
+            expected_tokens: &[],
+        },
+        Case {
+            name: "asking phone left chat before end (rings)",
+            from_phone: true,
+            desktop_visible: false,
+            phone_a_read_delta: Some(-1),
+            phone_a_terminal_open: false,
+            pair_second_phone: false,
+            expected_tokens: &["aa"],
+        },
+        Case {
+            name: "asking phone reads answer while second phone rings",
+            from_phone: true,
+            desktop_visible: false,
+            phone_a_read_delta: Some(0),
+            phone_a_terminal_open: false,
+            pair_second_phone: true,
+            expected_tokens: &["bb"],
+        },
+        Case {
+            name: "phone with open terminal is quiet while second phone rings",
+            from_phone: false,
+            desktop_visible: false,
+            phone_a_read_delta: None,
+            phone_a_terminal_open: true,
+            pair_second_phone: true,
+            expected_tokens: &["bb"],
+        },
+        Case {
+            name: "prompt from phone with desktop pane visible still rings phone",
+            from_phone: true,
+            desktop_visible: true,
+            phone_a_read_delta: Some(-500),
+            phone_a_terminal_open: false,
+            pair_second_phone: false,
+            expected_tokens: &["aa"],
+        },
+        Case {
+            name: "prompt from desktop with desktop pane visible silences phone",
+            from_phone: false,
+            desktop_visible: true,
+            phone_a_read_delta: None,
+            phone_a_terminal_open: false,
+            pair_second_phone: false,
+            expected_tokens: &[],
+        },
+    ] {
+        let mut watched = Watched::hosting().await;
+        let phone_a = watched.phone("aa", PushPreference::All);
+        let _phone_b = case
+            .pair_second_phone
+            .then(|| watched.phone("bb", PushPreference::All));
+        watched.hosts.state.phone_hub.notices = Notices::new(watched.home.path(), true);
+        watched
+            .hosts
+            .state
+            .phone_hub
+            .notices
+            .hold_phones_for(Duration::ZERO);
+        let mut person = Chat::join(&watched, "person").await;
+        let state = &watched.hosts.state;
+        assert_eq!(
+            state.phone_hub.notices.record.answers_since(999_000).await,
+            999_000
+        );
+        let started_at = watched.clock.load(Ordering::SeqCst) as i64;
+        if case.from_phone {
+            state
+                .phone_hub
+                .notices
+                .store
+                .activity()
+                .record_prompt_at(person.agent().as_str(), started_at);
+        }
+        person
+            .takes(&watched, Some(AgentInputOriginV1::Person))
+            .await;
+        person
+            .does(
+                &watched,
+                &[
+                    Did::Started("s"),
+                    Did::Says("The build is fixed.\nDetails."),
+                    Did::Finished("f"),
+                ],
+            )
+            .await;
+        let finished_at = watched.clock.load(Ordering::SeqCst) as i64;
+        if let Some(delta) = case.phone_a_read_delta {
+            state.phone_hub.notices.store.activity().record_read_at(
+                &phone_a,
+                person.agent().as_str(),
+                finished_at + delta,
+            );
+        }
+        let terminal_handle = case.phone_a_terminal_open.then(|| {
+            state
+                .phone_hub
+                .notices
+                .store
+                .activity()
+                .open_terminal(&phone_a, person.agent().as_str())
+        });
+
+        let state = Arc::new(watched.hosts.state);
+        state.phone_hub.shutdown().await;
+        state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+        let alerting = state.phone_hub.alerting().unwrap();
+        alerting
+            .owner
+            .follow_rules(dure_phone_hub::alerts::AlertRules {
+                agent_messages: true,
+            });
+        let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+
+        let mut watch = Watch::new(&state, Arc::new(|| 1_000_000), Arc::default());
+        watch.backend = Arc::downgrade(&state);
+        watch.begin(Some(alerting));
+        watch.include_opening_chats().await;
+
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("the desktop is told")
+            .unwrap();
+        let desktop = if case.desktop_visible {
+            json!({ "status": "not_sent", "reason": "visible" })
+        } else {
+            json!({ "status": "shown" })
+        };
+        let receipt = json!({
+            "schemaVersion": 1,
+            "notice": event.id,
+            "subscriber": subscriber,
+            "desktop": desktop,
+        });
+        notices::dispatch(&state, notices::RECEIPT, &receipt)
+            .await
+            .unwrap();
+
+        let mut sent = Vec::new();
+        if !case.expected_tokens.is_empty() {
+            sent = once("the expected phone push", || async {
+                let batch = watched.pushes.take_events();
+                (!batch.is_empty()).then_some(batch)
+            })
+            .await;
+        }
+        watch.end(true).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        sent.extend(watched.pushes.take_events());
+        if let Some(handle) = terminal_handle {
+            state
+                .phone_hub
+                .notices
+                .store
+                .activity()
+                .close_terminal(handle);
+        }
+
+        let mut got_tokens: Vec<&str> = sent.iter().map(|(token, _)| token.as_str()).collect();
+        got_tokens.sort_unstable();
+        assert_eq!(got_tokens, case.expected_tokens, "{}", case.name);
+    }
 }
