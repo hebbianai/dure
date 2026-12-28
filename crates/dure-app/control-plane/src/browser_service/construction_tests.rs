@@ -1,12 +1,14 @@
 use super::*;
+#[cfg(unix)]
 use crate::fixture_executable::{copy_fixture_executable, write_fixture_executable};
+#[cfg(unix)]
 mod deletion;
 mod init_scripts;
 mod personal;
+#[cfg(unix)]
 mod profiles;
 mod recovery;
 use dure_app::{ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1};
-use std::os::unix::fs::PermissionsExt;
 
 struct Fixture {
     root: PathBuf,
@@ -16,12 +18,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new(chromium: &Path) -> Self {
-        let root = tempfile::Builder::new()
-            .prefix("dure-browser-service-create-")
-            .tempdir_in("/tmp")
-            .unwrap()
-            .keep();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = crate::fixture_files::private_root().keep();
         let store = SqliteDomainStore::open(root.join("domain.sqlite3"))
             .await
             .unwrap();
@@ -49,21 +46,15 @@ impl Fixture {
             .unwrap();
         let backend = crate::backend_runtime_root::ensure(&root).unwrap();
         let service = BrowserService::new(backend, "generation:construction", &root);
-        std::fs::create_dir(root.join("browser")).unwrap();
-        std::fs::write(
+        dure_private_files::create_private_directory(&root.join("browser")).unwrap();
+        crate::fixture_files::write_private(
             &service.installation,
             serde_json::to_vec(&json!({
                 "engineExecutable":std::env::var("DURE_BROWSER_TEST_BINARY").unwrap(),
                 "chromiumExecutable":chromium,
             }))
             .unwrap(),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &service.installation,
-            std::fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
+        );
         Self {
             root,
             service,
@@ -96,6 +87,7 @@ impl Fixture {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires the pinned native engine and Chromium paths"]
 async fn initial_browser_construction_is_listed_and_closeable_before_startup_finishes() {
@@ -164,6 +156,7 @@ async fn initial_browser_construction_is_listed_and_closeable_before_startup_fin
     assert_eq!(replay["receipt"]["state"], "failed");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires the pinned native engine and Chromium paths"]
 async fn failed_initial_browser_cleanup_remains_reachable_for_service_close_retry() {

@@ -1,6 +1,7 @@
 use hmux_client::{interactive_terminal_environment_policy, TerminalEnvironment};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 #[cfg(unix)]
@@ -14,7 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::login_shell::resolve_login_shell;
-use dure_provider_adapter::program_files::{folders_in, programs_in};
+use dure_provider_adapter::program_files::{folders_in, programs_in, starting};
+use hebbian_bounded_process::person_launch;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const ENVIRONMENT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -436,7 +438,7 @@ fn capture_login_environment(
     _timeout: Duration,
 ) -> Result<BTreeMap<String, String>, CommandFailure> {
     // Windows names no variable twice, however it is written.
-    let mut environment: BTreeMap<String, String> = std::env::vars_os()
+    let mut environment: BTreeMap<String, String> = person_launch::environment()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
         .map(|(key, value)| (key.to_ascii_uppercase(), value))
         .collect();
@@ -864,8 +866,11 @@ fn run_version(
     environment: &BTreeMap<String, String>,
     timeout: Duration,
 ) -> Result<String, CommandFailure> {
-    let mut command = Command::new(executable);
+    let (program, script) = starting(executable, environment.get("PATH").map(OsStr::new))
+        .map_err(|error| CommandFailure::Failed(error.to_string()))?;
+    let mut command = Command::new(program);
     command
+        .args(script)
         .arg("--version")
         .current_dir(cwd)
         .env_clear()
@@ -1006,7 +1011,7 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn discover_in_parent_path(command_name: &str, spawn_path: &str, cwd: &Path) -> Option<PathBuf> {
-    let parent_path = std::env::var("PATH").ok()?;
+    let parent_path = person_launch::search_path()?.into_string().ok()?;
     if parent_path == spawn_path {
         return None;
     }

@@ -6,7 +6,7 @@
 //! traits. Speech is read on this computer and is never sent anywhere: the
 //! one request this module makes is the download of the model's file.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -91,6 +91,9 @@ pub(crate) struct DictationState {
     turns: Mutex<Turns>,
     shelf: OnceLock<Shelf>,
     download: Arc<Download>,
+    /// True once a recording has opened or reported `microphone_not_allowed` in
+    /// this app run, so macOS will not show the first-time permission prompt.
+    permission_answered: AtomicBool,
 }
 
 /// Whose turn it is to dictate. A turn begins with the press, before anything
@@ -307,6 +310,12 @@ pub(crate) fn end<R: Runtime>(app: &AppHandle<R>) {
 }
 
 #[derive(serde::Serialize)]
+struct Words {
+    settled: String,
+    provisional: String,
+}
+
+#[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DictationStatus {
     /// `missing`, `downloading` or `ready`.
@@ -320,6 +329,7 @@ pub(crate) struct DictationStatus {
     download_failure: Option<&'static str>,
     /// The turn of the asking window whose microphone is open.
     recording: Option<u64>,
+    words: Option<Words>,
     /// How loud the microphone is now, 0 to 1.
     level: f32,
     /// Why the open recording hears nothing more: `full` or `gone`.
@@ -330,6 +340,7 @@ pub(crate) struct DictationStatus {
 pub(crate) async fn dictation_status<R: Runtime>(
     app: AppHandle<R>,
     webview: tauri::Webview<R>,
+    turn: Option<u64>,
 ) -> Result<DictationStatus, String> {
     let state = app.state::<DictationState>();
     let Shelf { engine, store } = state.shelf()?;
@@ -338,6 +349,9 @@ pub(crate) async fn dictation_status<R: Runtime>(
     }
     let downloading = *lock(&state.download.running);
     let download_failure = *lock(&state.download.failure);
+    // Take the same lock order as start. Never wait on opening or finishing
+    // a different turn, and only return words to the listening composer.
+    let mut slot = state.dictation.try_lock().ok();
     // Reading the level keeps a recording going, so only its own window does.
     let open = match &lock(&state.turns).0 {
         Some(Turn {
@@ -348,7 +362,19 @@ pub(crate) async fn dictation_status<R: Runtime>(
         }) if window == webview.label() => Some((*id, Arc::clone(meter))),
         _ => None,
     };
+    let words = open.as_ref().and_then(|(id, _)| {
+        if Some(*id) != turn {
+            return None;
+        }
+        let live = slot.as_mut()?.as_mut()?.progress().ok()?;
+        Some(Words {
+            settled: live.settled,
+            provisional: live.provisional,
+        })
+    });
+    drop(slot);
     Ok(DictationStatus {
+        words,
         model: match (store.installed(engine.as_ref()), downloading) {
             (true, _) => "ready",
             (false, true) => "downloading",
@@ -412,6 +438,21 @@ pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> R
     Ok(())
 }
 
+/// Whether the result of `dictation_start` means the system microphone
+/// permission question has been answered (Allow or Don't Allow, or already
+/// decided), rather than cancelled, timed out, or failed before an answer.
+/// `MicrophoneMissing` only arrives after `allowed()` returned true in the
+/// macOS helper (`crates/dure-app/dictation/src/helper/program.rs`).
+fn permission_answered(result: &Result<(), String>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(code) => {
+            code == DictationError::MicrophoneNotAllowed.code()
+                || code == DictationError::MicrophoneMissing.code()
+        }
+    }
+}
+
 /// Opens the microphone for `turn`, a number the caller makes up and names to
 /// `dictation_finish` and `dictation_cancel`.
 #[tauri::command]
@@ -424,6 +465,10 @@ pub(crate) async fn dictation_start<R: Runtime>(
     let stop = lock(&state.turns)
         .begin(webview.label(), turn)
         .ok_or_else(|| refused(DictationError::AlreadyRecording))?;
+    let opening = (webview.label() == crate::quick_message::QUICK_MESSAGE_LABEL).then(|| {
+        let may_prompt = !state.permission_answered.load(Ordering::Relaxed);
+        crate::quick_message::dictation_opening(&app, may_prompt, Arc::clone(&stop))
+    });
     let state_of = app.clone();
     let started = aside(app.clone(), move |dictation| {
         // One whose turn has ended and that nobody closed yet.
@@ -445,6 +490,13 @@ pub(crate) async fn dictation_start<R: Runtime>(
     .await;
     if started.is_err() {
         lock(&state.turns).end(turn);
+    }
+    let answered = permission_answered(&started);
+    if answered {
+        state.permission_answered.store(true, Ordering::Relaxed);
+    }
+    if let Some(opening) = opening {
+        opening.finish(answered);
     }
     started
 }
@@ -657,6 +709,25 @@ mod tests {
         let port = serve(200, vec![7; 1024]);
         let stopped = fetch_locally(port, &mut |_| Err(DictationError::ModelCorrupt));
         assert_eq!(stopped, Err(DictationError::ModelCorrupt));
+    }
+
+    #[test]
+    fn only_success_not_allowed_and_missing_count_as_a_permission_answer() {
+        assert!(permission_answered(&Ok(())));
+        assert!(permission_answered(&Err(
+            DictationError::MicrophoneNotAllowed.code().to_owned()
+        )));
+        assert!(permission_answered(&Err(DictationError::MicrophoneMissing
+            .code()
+            .to_owned())));
+        for code in [
+            DictationError::NotRecording.code(),
+            DictationError::AlreadyRecording.code(),
+            DictationError::MicrophoneUnavailable("timeout".into()).code(),
+            DictationError::ModelMissing.code(),
+        ] {
+            assert!(!permission_answered(&Err(code.to_owned())), "{code}");
+        }
     }
 
     #[test]

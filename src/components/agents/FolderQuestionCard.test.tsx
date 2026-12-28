@@ -5,11 +5,20 @@ import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { t } from "@/lib/i18n";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
+import type { ServerIdNotice } from "@/lib/ipc/serverIds";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 
 const answer = vi.hoisted(() =>
 	vi.fn(async (..._args: unknown[]): Promise<{ kind: string }> => ({ kind: "ended" })),
 );
+const ids = vi.hoisted(() => ({
+	serverIdNotices: vi.fn(async (): Promise<ServerIdNotice[]> => []),
+	confirmServerId: vi.fn(async (_notice: ServerIdNotice) => {}),
+}));
+vi.mock("@/lib/ipc/serverIds", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/serverIds")>()),
+	...ids,
+}));
 const errors = vi.hoisted(() => ({ show: vi.fn() }));
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
@@ -46,6 +55,9 @@ const show = (waiting: FolderQuestion[], hidden = false) => (
 beforeEach(() => {
 	vi.useFakeTimers();
 	answer.mockClear();
+	errors.show.mockClear();
+	ids.serverIdNotices.mockReset();
+	ids.confirmServerId.mockReset();
 });
 afterEach(() => {
 	cleanup();
@@ -196,6 +208,78 @@ describe("the card that asks whether to trust a folder", () => {
 			cleanup();
 			render(show([question({ server, accountGone: true })]));
 			expect(card().textContent).toContain(server);
+		});
+
+		const notice: ServerIdNotice = {
+			profileId: server,
+			said: { ids: { backend: "server-id" } },
+			news: "first",
+			sharedWith: null,
+		};
+		const confirm = () => within(card()).getByRole("button", {
+			name: `${t("settings.backends.serverId.confirm")}: ${server}`,
+		});
+		const trust = () => within(card()).queryByRole("button", { name: t("agents.folderTrust.trust") });
+
+		it("offers the server check in place after a refusal and waits for a new Trust press", async () => {
+			ids.serverIdNotices.mockResolvedValueOnce([]).mockResolvedValueOnce([notice]);
+			answer.mockRejectedValueOnce({ code: "backend_scope_mismatch", message: "" });
+			render(show([there]));
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(button("agents.folderTrust.trust")));
+			expect(errors.show).not.toHaveBeenCalled();
+			expect(trust()).toBeNull();
+			expect(card().textContent).toContain(t("agents.folderTrust.confirmServer", { server }));
+			expect(confirm().getAttribute("data-variant")).toBe("default");
+			press(confirm());
+			expect(ids.confirmServerId).not.toHaveBeenCalled();
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(confirm()));
+			expect(ids.confirmServerId).toHaveBeenCalledWith(notice);
+			expect(answer).toHaveBeenCalledTimes(1);
+			press(button("agents.folderTrust.trust"));
+			expect(answer).toHaveBeenCalledTimes(1);
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(button("agents.folderTrust.trust")));
+			expect(answer).toHaveBeenCalledTimes(2);
+			expect(answer).toHaveBeenLastCalledWith(there, true, [there], false);
+		});
+
+		it("shows a pending ID before Trust and reads it again if it changed under the press", async () => {
+			ids.serverIdNotices.mockResolvedValueOnce([notice]).mockResolvedValueOnce([
+				{ ...notice, news: "account", said: { ids: { backend: "another" } } },
+			]);
+			ids.confirmServerId.mockRejectedValueOnce({ code: "server_id_not_as_shown", message: "Changed" });
+			await act(async () => { render(show([there])); });
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			expect(trust()).toBeNull();
+			await act(async () => press(confirm()));
+			expect(card().textContent).toContain(t("settings.backends.serverId.account"));
+			expect(trust()).toBeNull();
+			expect(answer).not.toHaveBeenCalled();
+			expect(ids.confirmServerId).toHaveBeenCalledTimes(1);
+		});
+
+		it("never offers to confirm an ID two servers report and still lets the person decline", async () => {
+			ids.serverIdNotices.mockResolvedValue([{ ...notice, sharedWith: "other" }]);
+			await act(async () => { render(show([there])); });
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			expect(trust()).toBeNull();
+			expect(within(card()).getAllByRole("button")).toEqual([button("agents.folderTrust.dontTrust")]);
+			await act(async () => press(button("agents.folderTrust.dontTrust")));
+			expect(answer).toHaveBeenCalledWith(there, false, [there], false);
+			expect(ids.confirmServerId).not.toHaveBeenCalled();
+		});
+
+		it("does not ask about a different server or a phone-only ID", async () => {
+			ids.serverIdNotices.mockResolvedValue([
+				{ ...notice, profileId: "other" },
+				{ ...notice, said: { ids: { phones: "phone-id" } } },
+			]);
+			render(show([there]));
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			expect(trust()).toBeTruthy();
+			expect(ids.confirmServerId).not.toHaveBeenCalled();
 		});
 
 		it("says where to confirm a server whose ID isn't pinned, and keeps the question", async () => {

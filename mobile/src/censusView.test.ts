@@ -1640,6 +1640,22 @@ describe("Search", () => {
     expect(screen.querySelector<HTMLInputElement>(".work-search__input")?.maxLength).toBe(80);
   });
 
+  it("shows an empty search together with every computer it missed", () => {
+    const missed = [
+      { computer: "Workshop", why: "unreachable" },
+      { computer: "Studio", why: "old" },
+      { computer: "Office", why: "failed" },
+    ] as const;
+    const screen = renderHomeScreen({
+      ...both({ query: "no such words" }),
+      messages: { look: (_, show) => show({ hits: [], pending: false, more: false, missed }), stop: vi.fn() },
+    }, noActions, NOW);
+    const results = screen.querySelector(".work-results")!;
+    expect(results.querySelector(".work-search__none")?.textContent).toBe(t("work.search.none"));
+    expect([...results.querySelectorAll("[role=status]")].map((line) => line.textContent))
+      .toEqual(missed.map(({ computer, why }) => t(`work.search.${why}`, { computer })));
+  });
+
   it("offers to narrow a search only while matching messages are visible in the scope", () => {
     const row = said("other", "Done", 1, {
       with: [{ principal: "other", kind: "agent", name: "review" }],

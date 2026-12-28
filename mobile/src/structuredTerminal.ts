@@ -89,7 +89,8 @@ export interface StructuredTerminalSurface {
   /** Characters typed outside the terminal's own field. */
   sendText(text: string): void;
   paste(content?: TerminalPasteContent): Promise<void>;
-  dispose(): void;
+  /** `keepPicture`: what was drawn stays, and takes nothing more. */
+  dispose(keepPicture?: boolean): void;
 }
 
 /** How long a notice stays before taking itself down. */
@@ -647,7 +648,7 @@ export function mountStructuredTerminal(
       if (!text) return;
       sendGuarded((recordId, fence) => encodeTerminalTextIntent(recordId, fence, text));
     },
-    dispose: () => {
+    dispose: (keepPicture = false) => {
       disposed = true;
       keyboard.dispose();
       resizeObserver?.disconnect();
@@ -658,6 +659,7 @@ export function mountStructuredTerminal(
       contentNotice.dispose();
       if (noticeTimer !== undefined) clearTimeout(noticeTimer);
       host.removeEventListener("click", focus);
+      if (keepPicture) return;
       renderer.clear(grid);
       host.replaceChildren();
     },

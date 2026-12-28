@@ -11,7 +11,8 @@ import { turnClock } from "./computerClock";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
-import { createTalkView, type TalkController } from "./talkView";
+import { createTalkView } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 import type { TalkViewOptions } from "./talkViewOptions";
 
 const AT = new Date(2026, 11, 20, 14, 5).getTime();
@@ -93,6 +94,40 @@ describe("talkView", () => {
 		host.querySelector<HTMLButtonElement>(".chat__send")!.click();
 		await settle();
 	};
+
+	it("posts a message the person didn't type, and leaves the box as it is (#4429)", async () => {
+		query.mockResolvedValue(page([message(1, "Fixed.")]));
+		command.mockResolvedValue(DONE);
+		open();
+		await settle();
+		input().value = "Half a thought";
+		input().dispatchEvent(new Event("input"));
+		// It stands there at once, before the computer lists it.
+		query.mockReturnValue(new Promise(() => {}));
+		expect(await view?.post("Push your changes.", "press-1")).toBeUndefined();
+		await settle();
+		expect(sent("post")).toEqual([{ do: "post", conversation: "cnv-1", body: "Push your changes.", clientId: "press-1" }]);
+		expect(host.textContent).toContain("Push your changes.");
+		expect(input().value).toBe("Half a thought");
+		command.mockRejectedValueOnce(new Error("gone"));
+		expect(await view?.post("Push your changes.", "press-2")).toMatchObject({ why: expect.any(String) });
+		expect(input().value).toBe("Half a thought");
+	});
+
+	it("leaves the agent's line about its changes to the card that asks about them, while it stands (#4429)", async () => {
+		const body = "Fixed.\n\nChanges not pushed.";
+		query.mockResolvedValue(page([message(1, body), message(2, body)]));
+		let asked = true;
+		const offer = document.createElement("li");
+		offer.dataset.cloudChanges = "";
+		open({ asks: () => (asked ? offer : document.createElement("li")) });
+		await settle();
+		const lines = () => words().map((each) => each?.includes("Changes not pushed."));
+		expect(lines()).toEqual([true, false]);
+		asked = false;
+		view?.asked();
+		expect(lines()).toEqual([true, true]);
+	});
 
 	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
 		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
@@ -542,7 +577,7 @@ describe("talkView", () => {
 		open();
 		await settle();
 		const row = host.querySelector(".chat__messages .chat__row")!;
-		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file):not(.talk__reply)")].map((each) => each.textContent)).toEqual([
+		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file):not(.talk__action)")].map((each) => each.textContent)).toEqual([
 			"It is ready.", expect.stringContaining("a.md"), "Which one?", "The chart", "A table",
 		]);
 	});
@@ -2277,6 +2312,69 @@ describe("talkView", () => {
 			finish(DONE);
 			await settle();
 			expect(left).toBeUndefined();
+		});
+	});
+
+	describe("copying a whole message (#4837)", () => {
+		const copyButtons = () => [...host.querySelectorAll<HTMLButtonElement>(".talk__copy")];
+
+		it("copies the whole text of agent and user messages and places Copy before Reply", async () => {
+			const copyText = vi.fn(async () => true);
+			query.mockResolvedValue(
+				page([
+					message(1, "First paragraph.\n\nSecond paragraph."),
+					mine(2, "Looks good, ship it."),
+				]),
+			);
+			open({ copyText });
+			await settle();
+
+			const rows = [...host.querySelectorAll<HTMLElement>(".chat__messages .chat__row")];
+			expect(rows).toHaveLength(2);
+			for (const rowEl of rows) {
+				const buttons = [...rowEl.querySelectorAll<HTMLButtonElement>(".talk__actions button")];
+				expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual([
+					t("common.copy"),
+					t("team.message.answer"),
+				]);
+			}
+
+			copyButtons()[0].click();
+			await vi.waitFor(() =>
+				expect(copyText).toHaveBeenCalledWith("First paragraph.\n\nSecond paragraph."),
+			);
+			expect(copyButtons()[0].dataset.copied).toBe("true");
+
+			copyButtons()[1].click();
+			await vi.waitFor(() => expect(copyText).toHaveBeenCalledWith("Looks good, ship it."));
+			expect(copyButtons()[1].dataset.copied).toBe("true");
+		});
+
+		it("omits Copy on deleted, removed, file-only, sent-secret, and secret-card messages, while keeping Copy when closed", async () => {
+			const file = [{ id: "f-1", name: "log.txt", mediaType: "text/plain", bytes: 4, sha256: "00" }];
+			query.mockResolvedValue(
+				page([
+					message(1, "Live message."),
+					message(2, "Deleted.", { deletedAtMs: AT }),
+					message(3, "Removed.", { deletedAtMs: AT, shownAs: "removed" }),
+					message(4, "", { attachments: file }),
+					mine(5, "Top secret value.", { clientId: `offer-${"a".repeat(32)}` }),
+					message(6, "Needs token.", { ask: { state: "open", response: { kind: "secret" } } }),
+					message(7, "Needs key.", {
+						ask: {
+							state: "open",
+							response: { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" },
+						},
+					}),
+				]),
+			);
+			open({ row: { ...row, with: [{ ...row.with[0], here: false }] } });
+			await settle();
+
+			// Only message 1 offers Copy (even though the conversation is closed and Reply is hidden).
+			expect(copyButtons()).toHaveLength(1);
+			expect(copyButtons()[0].closest<HTMLElement>(".chat__row")?.dataset.seq).toBe("1");
+			expect(host.querySelector(".talk__reply")).toBeNull();
 		});
 	});
 });

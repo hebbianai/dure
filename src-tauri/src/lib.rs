@@ -8,6 +8,7 @@ mod app_channel;
 mod app_instance;
 mod app_update;
 mod app_run_record;
+pub mod app_sign_in;
 mod worktree_release;
 mod app_home;
 #[cfg(test)]
@@ -1416,8 +1417,8 @@ async fn usage_recent(
 
 /// 최근 N일 사용량 통계 (세션·턴·일별 포함) — 설정 '통계 및 사용량' 페이지용.
 #[tauri::command]
-async fn usage_stats(days: u64) -> Result<usage::UsageStats, String> {
-    tauri::async_runtime::spawn_blocking(move || usage::usage_stats(days.clamp(1, 365)))
+async fn usage_stats(days: u64, sources: usage::LogSources) -> Result<usage::UsageStats, String> {
+    tauri::async_runtime::spawn_blocking(move || usage::usage_stats(days.clamp(1, 365), sources))
         .await
         .map_err(|error| format!("usage stats task failed: {error}"))
 }
@@ -2241,6 +2242,8 @@ pub fn run() {
             return;
         }
     };
+    #[cfg(windows)]
+    launch_environment::offer_dure_command(&app_instance.channel().name);
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
     dropped_files::tidy_attachment_folders();
     dure_backend_transport::remove_left_ssh_folders_in_background();
@@ -2454,6 +2457,7 @@ pub fn run() {
             durable_writes::durable_write_newest,
             durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
+            full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,

@@ -1,3 +1,4 @@
+import { withoutUnpushed } from "@/lib/agents/chat/cloudResult";
 import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
@@ -21,6 +22,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 
 import "./talkView.css";
 import { isCompacting, type LiveTurn, sameTurn } from "./workingTurn";
+import { canCopyMessage } from "@/lib/team/grantedControls";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostReply } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
@@ -38,43 +40,24 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
 import { launchRow } from "./launchLine";
-import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before } from "./personalKept";
 import { after, FILES_LOST, isSame, named, REFUSED_TEXT, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
 import { talkOpenButton } from "./talkAsk";
+import { createTalkAskArea } from "./talkAskArea";
 import { createTalkDelivery, messageCaption } from "./talkDelivery";
 import { createTalkFiles } from "./talkFiles";
 import { createTalkQuestions } from "./talkQuestion";
-import { createReplyBar, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
+import { createReplyBar, createTalkCopy, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
 import { createTalkStatus } from "./talkStatus";
 import { createTalkTimeline, TIMELINE_PAGE_SIZE } from "./talkTimeline";
 import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
 import { createTalkVersions } from "./talkVersions";
-import type { TalkViewOptions } from "./talkViewOptions";
+import type { TalkController, TalkViewOptions } from "./talkViewOptions";
 
 /** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
 const MOST_FILES = 10;
-
-export interface TalkController {
-	giveFirst?(): void;
-	mount(container: HTMLElement): void;
-	/** Reads, and marks as read, only while shown. */
-	setVisible(visible: boolean): void;
-	/** Its computer told of a change, or can be reached again, or no longer. */
-	told(): void;
-	/** The terminal or the agent's request may have changed. */
-	listed(): void;
-	/** What its agent asks, or whether its computer takes answers, may have
-	 * changed (`asks`, `unanswered`). */
-	asked(): void;
-	/** Whether its agent works now, as home's row for it says. */
-	agentWorks(works: boolean | LiveTurn): void;
-	/** Settles once the answers on their way went, or didn't. None: none is. */
-	sent(): Promise<void> | undefined;
-	dispose(): void;
-}
 
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
@@ -148,19 +131,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 	});
 	const uploads = createTalkUploads(options.command, row.conversation);
-	/** What the agent asks the person, between the messages and the box. */
-	const asks = element("ul", "talk__asks");
-	asks.hidden = true;
+	const asks = createTalkAskArea({ card: () => options.asks?.(), aboutChanged: paintRows, resized: () => frame.followEnd() });
 	const secrets = options.secrets && createSecretCards(options.secrets, computer, refreshCard, () => frame.followEnd());
 	let offered = secrets?.available();
-	const replyBar = createReplyBar({
-		onGo: (seq) => frame.goTo(seq),
-		onClear: () => clearReply(),
-	});
+	const replyBar = createReplyBar({ onGo: (seq) => frame.goTo(seq), onClear: () => clearReply() });
+	const copy = createTalkCopy(options.copyText, now);
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
-		aboveComposer: secrets ? [asks, secrets.receipts, secrets.note] : [asks],
+		aboveComposer: secrets ? [asks.root, secrets.receipts, secrets.note] : [asks.root],
 		composerHeader: replyBar.root,
 		composerTray: picker.tray,
 		...(picker.attach ? { composerLeading: [picker.attach] } : {}),
@@ -311,6 +290,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		paintComposer();
 	}
 
+	/** The answer whose changes the card above the box asks about. */
+	const askedAbout = () =>
+		asks.asksAboutChanges() ? pages?.messages.reduce<number | undefined>(
+			(last, message) => (others.has(message.author) ? message.seq : last), undefined) : undefined;
+
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
 		switch (item.kind) {
 			case "day": {
@@ -341,19 +325,21 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const secret = offered && (asked || sent) ? secrets : undefined;
 				const fold = versions.fold(message, item.versions, pages?.older === true);
 				const { newer } = item;
+				const unpushed = message.seq === askedAbout();
 				const gone = message.deletedAtMs !== undefined;
 				const removed = message.shownAs === "removed";
 				const answered = !gone && !removed && message.answers?.value === undefined ? message.answers?.seq : undefined;
 				const quote = answered !== undefined ? talkQuote(pages?.messages, answered) : undefined;
 				const matched = message.seq === timeline.match;
+				const canCopy = canCopyMessage(message);
 				const canReply = !closed && !gone && !removed && !threaded.has(message.id) && !isSecretAsk(message);
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canReply, matched]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply, unpushed, matched]),
 					draw: () => {
 						const pictures = files.pictures(message);
 						const body = sent && message.editedAtMs === undefined
 							? (secret ? "" : t("talk.secret.value"))
-							: message.body;
+							: (unpushed && withoutUnpushed(message.body)) || message.body;
 						// Text, files, question, choices.
 						const apart = !gone && role === "agent" && message.ask?.response && message.attachments?.length
 							? questionApart(body)
@@ -380,10 +366,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							captionEl.append(...meta.lines.map((line) => delivery.draw(line, message)));
 							if (meta.waiting) captionEl.dataset.terminalWait = "";
 						}
-						const replyEl = canReply
-							? replyButton(message.seq, replyTo === message.seq, () => pickReply(message.seq), sending !== undefined)
-							: undefined;
-						const metaNodes = talkMetaNodes(role, captionEl, replyEl);
+						const copyEl = canCopy ? copy.button(message.id, message.body) : undefined;
+						const replyEl = canReply ? replyButton(message.seq, replyTo === message.seq, () => pickReply(message.seq), sending !== undefined) : undefined;
+						const metaNodes = talkMetaNodes(role, captionEl, copyEl, replyEl);
 						if (metaNodes.length > 0) withMeta(drawn, ...metaNodes);
 						if (fold) drawn.append(fold.draw());
 						if (newer !== undefined) drawn.append(versions.newer(newer));
@@ -795,18 +780,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	input.value = left?.text ?? "";
 	picker.restore(left?.items ?? []);
 	paint();
-	paintAsks();
-
-	/** Draws what the agent asks again only where it changed, so a button
-	 * under the finger, or under a screen reader's focus, stays the one there. */
-	function paintAsks(): void {
-		const card = options.asks?.();
-		if (card?.outerHTML === asks.firstElementChild?.outerHTML) return;
-		keepReadingCards(asks, () => {
-			asks.replaceChildren(...(card ? [card] : []));
-			asks.hidden = !card;
-		});
-	}
+	asks.paint();
 
 	return {
 		giveFirst: () => secrets?.giveFirst(),
@@ -830,12 +804,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		listed() {
 			if (!visible) return;
 			readMore();
-			paintAsks();
+			asks.paint();
 			frame.keepPlace(paintTerminal);
 			frame.followEnd();
 		},
 		asked() {
-			paintAsks();
+			asks.paint();
 			if (offered !== secrets?.available()) {
 				offered = secrets?.available();
 				paint();
@@ -843,6 +817,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			}
 			questions.recheck();
 			readMore();
+		},
+		async post(body, clientId) {
+			const outcome = await told({ do: "post", conversation: row.conversation, body, clientId });
+			if (outcome === "done" && !disposed) {
+				posted = [...posted, named(clientId, { text: body, items: [] })];
+				frame.pin();
+				paint();
+			}
+			if (!disposed) void refresh();
+			if (outcome === "done") return undefined;
+			return {
+				why: refusedWords(REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other"),
+				unsure: UNSURE.has(outcome.refused),
+			};
 		},
 		agentWorks(now) {
 			if (works === now) return;
@@ -867,6 +855,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (disposed) return;
 			disposed = true;
 			talkStatus.dispose();
+			copy.dispose();
 			followWait();
 			secrets?.dispose();
 			files.dispose();

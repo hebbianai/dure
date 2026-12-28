@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	canCopyMessage,
 	composerControls,
 	messageControls,
 	NO_MESSAGE_CONTROLS,
@@ -60,6 +61,13 @@ describe("messageControls", () => {
 		// Files alone.
 		expect(copies({ body: " " })).toBe(false);
 		expect(copies({ deletedAtMs: 1, body: "" })).toBe(false);
+		expect(copies({ shownAs: "removed" })).toBe(false);
+		// Secret cards and unedited sent secrets never offer Copy (#4837).
+		const secret = { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" } as const;
+		expect(copies({ ask: { state: "open", response: secret } })).toBe(false);
+		expect(copies({ ask: { state: "answered", response: { kind: "secretElsewhere" } } })).toBe(false);
+		expect(copies({ clientId: `offer-${"a".repeat(32)}` })).toBe(false);
+		expect(canCopyMessage(message({ clientId: `offer-${"a".repeat(32)}`, editedAtMs: 10 }))).toBe(true);
 	});
 
 	it("keeps a question and a chosen answer as they were sent, and an answer in words editable", () => {

@@ -21,6 +21,7 @@ import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteH
 import {
 	type HmuxAgentIdentity,
 	type HmuxAgentRuntimeState,
+	type HmuxStructuredTerminalAccess,
 	type HmuxStructuredTerminalAttachAccess,
 	type HmuxStructuredTerminalAttachReceipt,
 	type HmuxWorkingDirectory,
@@ -59,8 +60,8 @@ export interface StructuredTerminalRecordAttachRequest {
 	readonly onAttachReceipt?: (
 		receipt: HmuxStructuredTerminalAttachReceipt,
 	) => void;
-	/** A retained recovery attach must include one complete viewport frame in
-	 * the Host's ordered initial-delivery batch. */
+	/** When replacing a painted viewport, require a complete initial frame
+	 * unless the Host negotiated a state-only stream. */
 	readonly requireInitialViewportFrame?: boolean;
 	readonly signal?: AbortSignal;
 	readonly isCurrent?: () => boolean;
@@ -98,8 +99,23 @@ class StructuredTerminalAttachInitialDeliveryTimeoutError extends Error {
 	}
 }
 
+/** A free shell needs its bells, command markers and final screen even while
+ * hidden. Only agent panes can rely on semantic notifications alone. */
+export function structuredTerminalPaneAccess(
+	binding: HmuxPaneBindingV1,
+	access: HmuxStructuredTerminalAccess,
+): HmuxStructuredTerminalAccess | "alerts" {
+	return access === "hidden" &&
+		(binding.runtime !== "hmux_managed_v1" ||
+			binding.workspaceId === HMUX_LOCAL_SHELL_WORKSPACE_ID)
+		? "alerts"
+		: access;
+}
+
 export interface StructuredTerminalRecordAttachment
 	extends HmuxStructuredTerminalAttachReceipt {
+	/** The Host accepted observation without a viewport revision. */
+	readonly runtimeStateOnly: boolean;
 	/** Installs the typed receipt before exposing its ordered initial records. */
 	startDelivery(): readonly StructuredTerminalCarrierRecord[];
 	/** Pulls exactly one decoded transition. Multipart records remain contiguous. */
@@ -137,6 +153,7 @@ export async function attachStructuredTerminalRecords(
 	if (end) {
 		return {
 			...end.receipt,
+			runtimeStateOnly: false,
 			startDelivery: () => {
 				if (deliveryStarted) return [];
 				requireCurrentAttachment(request);
@@ -210,6 +227,9 @@ export async function attachStructuredTerminalRecords(
 	}
 	requireCurrentAttachment(request);
 	request.onAttachReceipt?.(receipt);
+	const runtimeStateOnly =
+		(access === "hidden" || access === "semantic") &&
+		receipt.selectedCapabilities?.includes("agent_runtime_state_only_v1") === true;
 	const initialDeliveryRecordCount = receipt.initialDeliveryRecordCount;
 	if (
 		!Number.isSafeInteger(initialDeliveryRecordCount) ||
@@ -236,6 +256,7 @@ export async function attachStructuredTerminalRecords(
 	requireCurrentAttachment(request);
 	return {
 		...receipt,
+		runtimeStateOnly,
 		startDelivery: () => {
 			if (deliveryStarted) return [];
 			requireCurrentAttachment(request);
@@ -243,6 +264,7 @@ export async function attachStructuredTerminalRecords(
 			deliveryStarted = true;
 			if (
 				request.requireInitialViewportFrame &&
+				!runtimeStateOnly &&
 				!pending.some(isTerminalAttachFailureRecord) &&
 				!pending.some(
 					(record) =>

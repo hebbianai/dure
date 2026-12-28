@@ -10,7 +10,6 @@ import { t } from "@/lib/i18n";
 export function useFileDocument(
   { path, source, hostId, sessionId }: FileTarget,
   autoSaveEnabled: boolean,
-  autoSaveDelayMs: number,
   readOnly: boolean,
 ) {
   const io = useContext(FileDocumentIOContext);
@@ -30,6 +29,6 @@ export function useFileDocument(
       void document.detach().then(unsubscribe, unsubscribe);
     };
   }, [document]);
-  useEffect(() => document.configureAutoSave(autoSaveEnabled, autoSaveDelayMs), [document, autoSaveEnabled, autoSaveDelayMs]);
+  useEffect(() => document.configureAutoSave(autoSaveEnabled, 1000), [document, autoSaveEnabled]);
   return { ...state, document };
 }

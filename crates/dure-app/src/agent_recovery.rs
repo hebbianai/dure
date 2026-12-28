@@ -383,6 +383,22 @@ impl AgentRecoveryAttemptV1 {
         }
     }
 
+    pub fn target_mut(&mut self) -> &mut Option<ProviderRecoveryAccountV1> {
+        match self {
+            Self::Conversation(record) => &mut record.target,
+            Self::Native(record) => &mut record.target,
+        }
+    }
+
+    /// The provider of the target, when the Agent goes on with another one
+    /// than it stopped on (#2857).
+    #[must_use]
+    pub fn other_provider(&self) -> Option<&ProviderIdV1> {
+        self.target()
+            .map(|target| &target.profile.provider_id)
+            .filter(|provider_id| *provider_id != self.provider_id())
+    }
+
     #[must_use]
     pub fn unusable_targets(&self) -> &[ProviderCredentialProfileV1] {
         match self {
@@ -656,6 +672,9 @@ pub struct AgentRecoveryWaitV1 {
     /// Why the turn was cut off, where the conversation itself says so.
     #[serde(skip)]
     pub fault_cause: Option<crate::AgentPassingFaultCauseV1>,
+    /// The failure a terminal agent waits after.
+    #[serde(skip)]
+    pub native_failure: Option<AgentNativeTurnFailureV1>,
 }
 
 /// A native terminal Agent whose recovery moves it to another account if

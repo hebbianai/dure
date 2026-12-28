@@ -14,11 +14,57 @@ const recent = (project: string) => page("recent", { items: [{
 	conversation: "same", kind: "dm", with: [{ principal: "prn-agent", kind: "agent", name: "review", project }],
 	newest: { seq: 60, atMs: 100, author: "prn-agent", text: "Done" },
 }] });
+const source = (id: string) => ({
+	id, label: id, reachable: true, readAtMs: 100,
+	rows: [{
+		conversation: "same", kind: "dm" as const, with: [{ principal: "prn-agent", kind: "agent" as const, name: "review", project: "Atlas" }],
+		newest: { seq: 60, atMs: 100, author: "prn-agent", text: "Done", files: 0 }, unread: 0, lastReadSeq: 60,
+	}],
+});
 const query = vi.fn<(id: string, query: PersonalQuery) => Promise<PersonalOutcome>>();
 let result: WorkMatches;
 const show = (next: WorkMatches) => { result = next; };
 beforeEach(() => { vi.useFakeTimers(); query.mockReset(); });
 afterEach(() => { vi.useRealTimers(); });
+
+it("uses the listed conversation for both authors without asking for recent again", async () => {
+	const search = createWorkMessageSearch(query);
+	const observe = (said: ReturnType<typeof source>[]) => search.observe([place("Desk")], { Desk: hub("Desk") }, {}, new Map(), said);
+	observe([]);
+	const desk = source("Desk");
+	observe([desk]);
+	query.mockResolvedValueOnce(page("found", { complete: true, hits: [
+		{ id: "m-1", conversation: "same", seq: 1, body: "Check timeout", author: "person", createdAtMs: 1 },
+		{ id: "m-2", conversation: "same", seq: 2, body: "Fixed timeout", author: "prn-agent", createdAtMs: 2 },
+	] }));
+	search.look({ query: "timeout" }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	expect(query.mock.calls.map(([, asked]) => asked.read)).toEqual(["search"]);
+	expect(result.hits.map(({ message }) => [message.body, message.shownAs])).toEqual([
+		["Fixed timeout", "agent"], ["Check timeout", "local"],
+	]);
+	expect(result.hits[0].talk.source).toBe(desk);
+});
+
+it("pages only for missing conversations on the same computer and stops when they are found", async () => {
+	const search = createWorkMessageSearch(query);
+	const desk = source("Desk");
+	const other = source("Other");
+	other.rows[0].conversation = "older";
+	search.observe([place("Desk")], { Desk: hub("Desk") }, {}, new Map(), [other, desk]);
+	query.mockResolvedValueOnce(page("found", { complete: true, hits: [
+		{ id: "m-1", conversation: "same", seq: 1, body: "Check timeout", author: "person", createdAtMs: 3 },
+		{ id: "m-2", conversation: "older", seq: 2, body: "Fixed timeout", author: "person", createdAtMs: 2 },
+	] })).mockResolvedValue(page("recent", {
+		items: other.rows, next: { atMs: 100, conversation: "older" },
+	}));
+	search.look({ query: "timeout" }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	expect(query.mock.calls.map(([id, asked]) => [id, asked.read])).toEqual([["Desk", "search"], ["Desk", "recent"]]);
+	expect(result.hits.map(({ talk, message }) => [talk.source.id, talk.row.conversation, message.shownAs]))
+		.toEqual([["Desk", "same", "local"], ["Desk", "older", "local"]]);
+	expect(result.missed).toEqual([]);
+});
 
 it("keeps same-named agents and matching conversation IDs separate, including past the recent page", async () => {
 	const search = createWorkMessageSearch(query);
@@ -100,6 +146,27 @@ it("searches a shared account once through the pairing that supports it", async 
 	expect(query.mock.calls.map(([id]) => id)).toEqual(["new", "new"]);
 	expect(result.hits[0].talk.source.id).toBe("new");
 	expect(result.missed).toEqual([]);
+});
+
+it("drops a selection and stale list metadata when the same pairing changes account", async () => {
+	const search = createWorkMessageSearch(query);
+	const desk = source("Desk");
+	const observe = (user: string) => search.observe([place("Desk")], {
+		Desk: { ...hub("Desk"), account: { user, host_key_fingerprints: ["key"] } },
+	}, {}, new Map(), [desk]);
+	query.mockImplementation(async (_, asked) => asked.read === "search" ? found("timeout") : recent("Beacon"));
+	observe("first");
+	search.look({ query: "timeout" }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	const match = { ...result.hits[0].talk, match: 1 };
+	search.select(match);
+	expect(search.selected?.row.with[0].project).toBe("Atlas");
+	observe("second");
+	expect(search.selected).toBeUndefined();
+	search.select(match);
+	expect(search.selected).toBeUndefined();
+	await vi.advanceTimersByTimeAsync(300);
+	expect(result.hits[0].talk.row.with[0].project).toBe("Beacon");
 });
 
 it("discards late answers on a new query, changed account or removed pairing", async () => {
