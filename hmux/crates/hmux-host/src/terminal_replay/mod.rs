@@ -704,6 +704,9 @@ pub struct TerminalReplay {
     fresh_agent_prompt_consumed: bool,
     /// How far the provider's start has progressed in this terminal epoch.
     provider_start: ProviderStart,
+    /// A SessionStart can confirm the launch identity before Gemini loads
+    /// the resumed chat. Preserve the launch fact across that confirmation.
+    gemini_resume: Option<line_reading::GeminiResume>,
     /// The provider reported a turn in this terminal epoch, or a key reached
     /// the terminal that may have answered a question it asks as it starts
     /// (`start_question_takes`): a submit, Escape, Ctrl+C or another key that
@@ -1093,6 +1096,7 @@ impl TerminalReplay {
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             provider_start: ProviderStart::Unreported,
+            gemini_resume: None,
             past_start_question: false,
             input_before_provider_start: false,
             held_fresh_prompt: None,
@@ -1514,6 +1518,11 @@ impl TerminalReplay {
             // launch brief to the new one.
             self.launch_conversation_in_doubt |= self.is_gemini();
             self.finish_compaction();
+        }
+        if projection.source == ProviderConversationIdentitySource::LaunchRequest
+            && projection.provider_id == AgentProvider::Gemini.as_str()
+        {
+            self.gemini_resume = Some(line_reading::GeminiResume::default());
         }
         self.provider_conversation_identity = Some(projection.clone());
         Ok(Some(projection))

@@ -921,6 +921,166 @@ fn seed_resume(replay: &mut TerminalReplay) {
         .unwrap();
 }
 
+// Loaded --resume, 100x40. Ink draws an active editor, replaces it
+// with the spinner, then commits history before remounting InputPrompt.
+// Keep the spinner, hook status and final answer rows from these frames.
+const RESUMING: &str =
+    "\x1b[38;2;215;175;255m⠋\x1b[39m \x1b[38;2;255;255;255mResuming session...\x1b[39m\r\n";
+const HOOKS: &str = "  \x1b[3m\x1b[38;2;255;255;255mExecuting Hooks: fixture-observer (1/2), dure-gemini-lifecycle (2/2)\x1b[23m\x1b[39m              \x1b[38;2;175;175;175m? for shortcuts\x1b[39m\r\n";
+const CLEAR_HISTORY: &str = "\x1b[?2026h\x1b[1;1H\x1b[J\x1b[?2026l";
+const RESTORED: &str =
+    "\x1b[38;2;215;175;255m✦ \x1b[38;2;255;255;255mDURE_GEMINI_OK_initial\x1b[39m";
+
+fn resuming() -> String {
+    format!("{}{RESUMING}\x1b[?2026l", redraw())
+}
+
+fn report_resume(replay: &mut TerminalReplay) {
+    replay
+        .apply_agent_state_report_with_identity(
+            state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            ),
+            Some(ProviderConversationIdentityObservation::new(
+                "gemini",
+                "original",
+                ProviderConversationIdentitySource::ProviderEvent,
+            )),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_resume_waits_past_the_first_editor_with_or_without_session_start() {
+    for reported in [false, true] {
+        let mut replay = silent_launch();
+        seed_resume(&mut replay);
+        // Even a report after this first editor settled is too early.
+        let start = Instant::now() - Duration::from_secs(2);
+        replay.ingest_output_at(&empty(), start).unwrap();
+        if reported {
+            report_resume(&mut replay);
+        }
+        let target = fresh_agent_prompt_target();
+        replay.follow_startup_editor(start + Duration::from_secs(2));
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Pending
+        );
+        let during = start + Duration::from_millis(2100);
+        replay
+            .ingest_output_at(resuming().as_bytes(), during)
+            .unwrap();
+        assert!(replay.prepare_agent_prompt(&target).is_none());
+        let history = format!("{CLEAR_HISTORY}\x1b[?2026h{RESTORED}\r\n\x1b[?2026l");
+        replay.ingest_output_at(history.as_bytes(), during).unwrap();
+        assert!(replay.prepare_agent_prompt(&target).is_none());
+        replay.ingest_output_at(&empty(), during).unwrap();
+        replay.follow_startup_editor(during + Duration::from_millis(999));
+        assert!(replay.prepare_agent_prompt(&target).is_none());
+        replay.follow_startup_editor(during + Duration::from_secs(1));
+        assert!(replay.prepare_agent_prompt(&target).is_some());
+    }
+}
+
+#[test]
+fn a_resumed_editor_settles_after_the_startup_hooks_leave() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    report_resume(&mut replay);
+    let start = Instant::now();
+    replay
+        .ingest_output_at(resuming().as_bytes(), start)
+        .unwrap();
+    let with_hooks = editor(HOOKS, &[(HINT, 61)], 4);
+    replay
+        .ingest_output_at(CLEAR_HISTORY.as_bytes(), start)
+        .unwrap();
+    replay
+        .ingest_output_at(&resumed(RESTORED, &with_hooks), start)
+        .unwrap();
+    let after_hooks = start + Duration::from_secs(2);
+    replay.follow_startup_editor(after_hooks);
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_none()
+    );
+    replay.ingest_output_at(&empty(), after_hooks).unwrap();
+    replay.follow_startup_editor(after_hooks + Duration::from_secs(1));
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_some()
+    );
+}
+
+#[test]
+fn a_missed_resume_spinner_costs_only_the_resume_grace() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    report_resume(&mut replay);
+    let first = Instant::now() + LATER;
+    replay.follow_startup_editor(first);
+    assert!(replay.startup_editor_pending());
+    replay.ingest_output_at(&empty(), first).unwrap();
+    replay.follow_startup_editor(first + Duration::from_millis(4999));
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_none()
+    );
+    replay.follow_startup_editor(first + Duration::from_secs(5));
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_some()
+    );
+}
+
+#[test]
+fn a_spinner_quoted_in_history_cannot_extend_the_resume_grace() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    let start = Instant::now();
+    let quote = format!("{RESTORED}\r\n\r\n  \x1b[38;2;255;255;255m⠋ Resuming session...\x1b[39m");
+    replay
+        .ingest_output_at(&resumed(&quote, &empty()), start)
+        .unwrap();
+    // With no live spinner observed, use exactly the missed-frame grace.
+    replay.follow_startup_editor(start + Duration::from_secs(2));
+    assert!(replay.startup_editor_pending());
+    replay.follow_startup_editor(start + Duration::from_secs(5));
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_some()
+    );
+}
+
+#[test]
+fn a_resumed_brief_allows_a_slow_paste_guard_but_only_one_extra_enter() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    draws(&mut replay, &empty());
+    replay.follow_startup_editor(Instant::now() + LATER);
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_some()
+    );
+    submit(&mut replay, SubmitWrite::Brief, ONE);
+    let start = Instant::now();
+    replay.ingest_output_at(&left(""), start).unwrap();
+    assert!(!replay.claim_resubmit(start + Duration::from_millis(399)));
+    assert!(replay.claim_resubmit(start + Duration::from_millis(400)));
+    submit(&mut replay, SubmitWrite::Resubmit, "");
+    draws(&mut replay, &left(""));
+    assert!(!replay.claim_resubmit(start + LATER));
+}
+
 #[test]
 fn a_silent_resume_waits_through_trust_then_takes_one_brief() {
     let mut replay = silent_launch();
@@ -941,6 +1101,10 @@ fn a_silent_resume_waits_through_trust_then_takes_one_brief() {
     );
     assert!(!replay.fresh_prompt_attempt_over(&target));
     let back = start + LATER;
+    replay
+        .ingest_output_at(resuming().as_bytes(), back)
+        .unwrap();
+    assert!(!replay.fresh_prompt_attempt_over(&target));
     replay.ingest_output_at(&empty(), back).unwrap();
     assert!(replay.prepare_agent_prompt(&target).is_none());
     assert!(!replay.fresh_prompt_attempt_over(&target));
@@ -1416,6 +1580,8 @@ fn resumed_shell_output_does_not_hold_the_brief() {
         format!("╭{rule}╮\r\n│ ✓  \x1b[1mShell\x1b[22m printf \"ready\\n\"{padding}│\r\n╰{rule}╯");
     let mut replay = silent_launch();
     seed_resume(&mut replay);
+    draws(&mut replay, resuming().as_bytes());
+    draws(&mut replay, CLEAR_HISTORY.as_bytes());
     draws(&mut replay, &resumed(&color, &empty()));
     replay.follow_startup_editor(Instant::now() + Duration::from_secs(1));
     assert!(

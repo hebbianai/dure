@@ -70,6 +70,11 @@ pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
 /// windows. An Enter then cleared the editor in 5–23 ms in both runs.
 const GEMINI_SETTLE: Duration = Duration::from_millis(150);
 
+/// InputPrompt inserts a newline until its 40 ms paste guard clears.
+/// Under CPU load a resumed brief still gained a newline at 190 ms.
+/// Allow ten timer intervals for this first paste, never another Enter.
+const GEMINI_RESUME_SETTLE: Duration = Duration::from_millis(400);
+
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
 pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
@@ -92,6 +97,8 @@ pub(super) struct SentMessage {
     /// A finished frame hid the editor, possibly before even the first
     /// draw. Its absence is not the unseen-message timeout.
     gemini_paused: bool,
+    /// Only the first paste on a resumed start gets the longer guard.
+    gemini_resume_brief: bool,
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
     /// What its prompt showed in the last complete frame drawn since, if that
@@ -221,6 +228,7 @@ impl TerminalReplay {
         self.sent_message = Some(SentMessage {
             gemini_text,
             gemini_paused: false,
+            gemini_resume_brief: write == SubmitWrite::Brief && self.gemini_resume.is_some(),
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
@@ -423,7 +431,13 @@ impl TerminalReplay {
     /// Claims the Host's own Enter for a message left on the line, if it is
     /// due.
     pub(super) fn claim_left_message(&mut self, now: Instant) -> bool {
-        let wait = if self.is_gemini() {
+        let wait = if self
+            .sent_message
+            .as_ref()
+            .is_some_and(|sent| sent.gemini_resume_brief)
+        {
+            GEMINI_RESUME_SETTLE
+        } else if self.is_gemini() {
             GEMINI_SETTLE
         } else {
             LEFT_MESSAGE_SETTLE

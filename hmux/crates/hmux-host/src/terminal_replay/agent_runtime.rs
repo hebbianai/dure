@@ -1912,7 +1912,8 @@ impl TerminalReplay {
         if self.is_gemini() {
             // Only the launch brief waits for a first look at Gemini's editor.
             return self.provider_start != ProviderStart::Ready
-                && (self.synchronized_update.is_open()
+                && (self.gemini_resume.is_some()
+                    || self.synchronized_update.is_open()
                     || !self.line_view.gemini_editor_settled(Instant::now())
                     || self.gemini_holds_input());
         }
@@ -1933,7 +1934,8 @@ impl TerminalReplay {
             }
             let empty = self.at_available_gemini_editor();
             let settled = self.line_view.observe_gemini_start(empty, now);
-            let drawn = !self.screen_contents().trim().is_empty();
+            let screen = self.screen_contents();
+            let drawn = !screen.trim().is_empty();
             let overdue = match self.provider_start {
                 ProviderStart::Unreported => {
                     self.start_held()
@@ -1951,6 +1953,9 @@ impl TerminalReplay {
                 }
                 ProviderStart::Ready => false,
             };
+            if self.gemini_resume_pending(&screen, now) {
+                return;
+            }
             if (settled || (!empty && overdue))
                 && !self.gemini_holds_input()
                 && !self.has_open_provider_prompt()

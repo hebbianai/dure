@@ -905,6 +905,59 @@ fn gemini_input_prompt(above: &str, row: &str) -> bool {
                 .any(|prefix| input.trim_start().starts_with(prefix)))
 }
 
+/// In 0.74.1 useSessionResume awaits resumeChat before restoring history
+/// and clearing isResuming. Composer unmounts InputPrompt in the meantime.
+/// The first editor can precede all of this, even with SessionStart.
+#[derive(Default)]
+pub(super) struct GeminiResume {
+    saw_spinner: bool,
+    drawn: SteadyLooks,
+}
+
+// A PTY read can contain the entire spinner and its replacement. Give
+// slow starts five editor settling intervals to show the transition, then
+// use the usual start checks. No time on a blank screen counts.
+const GEMINI_RESUME_GRACE: Duration = Duration::from_secs(5);
+
+impl super::TerminalReplay {
+    pub(super) fn gemini_resume_pending(&mut self, screen: &str, now: Instant) -> bool {
+        let Some(resume) = &mut self.gemini_resume else {
+            return false;
+        };
+        let rows: Vec<_> = screen.lines().map(str::trim).collect();
+        let prompt = rows
+            .windows(2)
+            .any(|pair| gemini_input_prompt(pair[0], pair[1]));
+        // A spinner quoted in restored history above a prompt is not live.
+        let started = !resume.saw_spinner
+            && !prompt
+            && rows.iter().any(|row| {
+                row.strip_prefix(|c| matches!(c, '\u{2800}'..='\u{28ff}'))
+                    == Some(" Resuming session...")
+            });
+        if started {
+            resume.saw_spinner = true;
+            resume.drawn = SteadyLooks::default();
+        }
+        let overdue = resume
+            .drawn
+            .seen_for(!screen.trim().is_empty(), GEMINI_RESUME_GRACE, now);
+        if started {
+            // A question can have held the brief for longer than its grace.
+            self.held_brief_start_moved(now);
+            return true;
+        }
+        // Ink commits the transcript separately from the composer. Wait
+        // through both that gap and the startup hooks still running over it.
+        !overdue
+            && (!resume.saw_spinner
+                || !prompt
+                || rows.iter().any(|row| {
+                    row.starts_with("Executing Hook:") || row.starts_with("Executing Hooks:")
+                }))
+    }
+}
+
 // Gemini CLI 0.74.1 draws sent messages between the very same two rules.
 // With focus, only the box containing the hidden cursor is the editor.
 // After CSI O, Ink leaves the cursor below the footer. Only the box
