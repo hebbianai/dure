@@ -342,6 +342,8 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			}),
 			"continue",
 			true,
+			undefined,
+			{ automated: true },
 		);
 		expect(mocks.synchronize).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -405,7 +407,11 @@ describe("spawn --reuse managed successor reconciliation", () => {
 				}),
 			);
 			expect(mocks.sendHmuxAgentCommandInput).toHaveBeenCalledWith(
-				reused, "continue", true,
+				reused,
+				"continue",
+				true,
+				undefined,
+				{ automated: true },
 			);
 			expect(api.panels.map((pane) => pane.id)).toEqual([
 				"agent:agent-cleaner", "pane:actual-agent",
@@ -566,6 +572,8 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			}),
 			"continue",
 			true,
+			undefined,
+			{ automated: true },
 		);
 	});
 
@@ -677,6 +685,8 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			}),
 			"continue",
 			true,
+			undefined,
+			{ automated: true },
 		);
 	});
 

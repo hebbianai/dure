@@ -247,6 +247,9 @@ export const hmux = {
 		/** Automated input waits up to this long for the user's draft and is
 		 * refused, unwritten, while one remains. */
 		draftGuardWaitMs?: number;
+		/** Input sent by a CLI, pane action, or script rather than a person
+		 * typing or clicking a send button (#3242). */
+		automated?: boolean;
 	}) => {
 		const value = await invoke<unknown>("hmux_command_input", {
 			request: {
@@ -258,6 +261,7 @@ export const hmux = {
 				...(request.draftGuardWaitMs === undefined
 					? {}
 					: { draftGuardWaitMs: request.draftGuardWaitMs }),
+				...(request.automated ? { automated: true } : {}),
 			},
 		});
 		return parseHmuxCommandInputReceipt(value, {

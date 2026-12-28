@@ -161,9 +161,7 @@ pub(super) async fn apply_marked(
         }
         AdmissionOutcome::Transition(Box::new(existing), None)
     } else {
-        // Both large steps wait on the heap: held in place, they added to the
-        // stack of every caller, and a debug build ran out of its 2 MiB.
-        Box::pin(admission::load_or_admit_with_activation(
+        admission::load_or_admit_with_activation(
             state,
             &body,
             (operation_id, idempotency_key.clone()),
@@ -171,7 +169,7 @@ pub(super) async fn apply_marked(
             activation,
             None,
             at_rest,
-        ))
+        )
         .await?
     };
     let (transition, prepared) = match admission {
@@ -207,6 +205,7 @@ pub(super) async fn apply_marked(
     };
 
     state.agent_runtime_recovery_wake.notify_one();
+    // On the heap, as admission is, to keep the callers' stack small.
     drive_outcome(
         Box::pin(drive_prepared(
             state,

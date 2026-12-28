@@ -8,6 +8,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices } from "@/lib/work/workSections";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const calls = vi.hoisted(() => ({ retry: vi.fn(), remove: vi.fn(), change: vi.fn(), toast: vi.fn(), answer: vi.fn() }));
 vi.mock("@/lib/work/failedStart", () => ({ retryStart: calls.retry, removeStart: calls.remove }));
@@ -27,6 +28,7 @@ import { useFailedStarts } from "@/lib/work/failedStartStore";
 const row = { key: "row", waits: true, direct: { conversation: "dm-a", source: { profile: "local" } } } as unknown as WorkRow;
 const start = {
 	agentId: "agent-a", name: "review", operationId: "start-a",
+	authority: testDureBackendRouteAuthority("backend", "generation"),
 	step: { stage: "structured_launch", errorCode: "host_failed", providerId: "claude" },
 } as FailedStart;
 const shows = () => render(<WorkFailedStart row={row} name="review" line={<p>agent line</p>} />);
@@ -184,6 +186,26 @@ describe("the line of a start that failed (#3532)", () => {
 		press("common.retry");
 		press("common.retry");
 		expect(calls.retry).toHaveBeenCalledExactlyOnceWith("local", start);
+	});
+
+	it("explains a refused retry even when the Run has no new step", async () => {
+		const reasonCode = "permission_mode_unsupported";
+		calls.retry.mockRejectedValue(Object.assign(new Error(reasonCode), {
+			code: "agent_spawn_provider_preflight_failed", details: { reasonCode },
+		}));
+		shows();
+		press("common.retry");
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledWith(t("agents.startFailure.permissionUnsupported")));
+	});
+
+	it("keeps a refused retry on its server even if the server list has gone away", async () => {
+		const authority = testDureBackendRouteAuthority("backend", "generation", "server");
+		useFailedStarts.setState({ starts: new Map([["row", { ...start, authority }]]) });
+		calls.retry.mockRejectedValue({
+			code: "agent_spawn_provider_unavailable", details: { reasonCode: "provider_executable_not_found" },
+		});
+		await useFailedStarts.getState().retry("row", "server");
+		expect(calls.toast).toHaveBeenCalledWith(t("agents.startFailure.programMissingThere", { host: "backend.example.test" }));
 	});
 
 	it("asks before it removes, then hides the row", async () => {

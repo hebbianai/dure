@@ -26,7 +26,7 @@ const LARGEST_ROWS = 10;
 const STORAGE_HELP = `dure storage — free space and build output on the backend's host (Beta)
 
   dure storage [--project PROJECT] [--all] [--backend ID] [--json]
-  dure storage reclaim [--project PROJECT] [--yes] [--backend ID] [--json]
+  dure storage reclaim [--project PROJECT] [--yes] [--include-ignored] [--backend ID] [--json]
 
 dure storage shows the free space of the volumes holding the backend's
 registered projects, the space used by store migration backups, and, for each
@@ -45,15 +45,19 @@ an open shell. A stopped agent holds its worktree until it is removed; when only
 stopped agents hold one, the command that removes them is shown.
 
 A worktree Dure created for a Run is reclaimable when no session uses it, it
-has no uncommitted or untracked changes, Git has not locked it, its commits are
+has no uncommitted or untracked changes, it holds no non-regenerable ignored
+files (such as .env or local output), Git has not locked it, its commits are
 on a branch, and no other worktree, clone or registered project lies inside it.
 "merged" means everything its branch changed is already on the default branch.
-dure storage reclaim lists the reclaimable worktrees and the ignored
-CACHEDIR.TAG build outputs of merged, unused worktrees and removes nothing;
-with --yes it removes them (git worktree remove for whole worktrees, or only
+dure storage reclaim lists the reclaimable worktrees, any worktrees kept only
+for ignored files (naming them), and the ignored CACHEDIR.TAG build outputs of
+merged, unused worktrees and removes nothing; with --yes it removes the clean
+worktrees and build outputs (git worktree remove for whole worktrees, or only
 the build output folder while keeping code, commits and uncommitted files),
-checking each one again first. Branches and commits are kept, so a worktree
-can be created again. Worktrees Dure did not create are never removed whole.
+checking each one again first. Add --include-ignored alongside --yes to also
+remove worktrees kept only for ignored files after reviewing their names.
+Branches and commits are kept, so a worktree can be created again. Worktrees
+Dure did not create are never removed whole.
 
 Worktrees are removed one at a time and each result is shown as it comes.
 Exit status: 0 done, 1 a removal failed or was cut off, 2 refused before
@@ -65,6 +69,7 @@ const HOLD_LABELS = {
   contains_checkout: "holds another checkout",
   dirty: "uncommitted changes",
   detached_unreachable: "commits on no branch",
+  ignored_files: "ignored files",
   unavailable: "could not check",
 };
 
@@ -77,7 +82,9 @@ function usage(message) {
 export function parseStorageCommand(args) {
   const action = args[0] === "reclaim" ? "reclaim" : "inspect";
   const list = action === "reclaim" ? args.slice(1) : args;
-  const flags = action === "reclaim" ? ["--yes", "--json"] : ["--all", "--json"];
+  const flags = action === "reclaim"
+    ? { "--yes": "yes", "--include-ignored": "includeIgnored", "--json": "json" }
+    : { "--all": "all", "--json": "json" };
   const options = {};
   for (let index = 0; index < list.length; index += 1) {
     const argument = list[index];
@@ -91,8 +98,8 @@ export function parseStorageCommand(args) {
       if (Object.hasOwn(options, key)) throw usage(`${argument} was given twice.`);
       options[key] = value;
       index += 1;
-    } else if (flags.includes(argument)) {
-      options[argument.slice(2)] = true;
+    } else if (Object.hasOwn(flags, argument)) {
+      options[flags[argument]] = true;
     } else {
       const command = action === "reclaim" ? "dure storage reclaim" : "dure storage";
       throw usage(
@@ -123,9 +130,16 @@ function checkoutLabel(storage, checkout) {
   return checkout.path.startsWith(root) && /^[\\/]./u.test(rest) ? rest.slice(1) : checkout.path;
 }
 
-/** Why a worktree stays. One in use says who holds it. `heldBy` is absent when
- * the backend predates it or knows no Agent there. */
-function holdLabel({ hold, heldBy }) {
+/** Why a worktree stays. One in use says who holds it; one kept for ignored
+ * files names them. `heldBy` and `ignoredFiles` are absent when the backend
+ * predates them or has none to name. */
+function holdLabel({ hold, heldBy, ignoredFiles }) {
+  if (hold === "ignored_files" && Array.isArray(ignoredFiles?.entries) && ignoredFiles.entries.length > 0) {
+    const listed = ignoredFiles.entries.join(", ");
+    return ignoredFiles.more > 0
+      ? `ignored files: ${listed} and ${ignoredFiles.more} more`
+      : `ignored files: ${listed}`;
+  }
   const label = HOLD_LABELS[hold] ?? hold;
   if (!heldBy) return label;
   const names = heldBy.agents.map(({ name, stopped }) => (stopped ? `${name} (stopped)` : name));
@@ -189,16 +203,20 @@ function isReclaimable(checkout) {
   return Boolean(checkout.reclaim) && checkout.reclaim.hold === null;
 }
 
+function isIgnoredFilesHeld(checkout) {
+  return Boolean(checkout.reclaim) && checkout.reclaim.hold === "ignored_files";
+}
+
 function sum(values) {
   return values.reduce((total, value) => total + value, 0);
 }
 
-/** Every reclaimable worktree, with the project to reclaim it through. */
-function reclaimableWorktrees(result) {
+function matchingWorktrees(result, predicate, includeIgnored = false) {
   return result.repositories.flatMap((repository) =>
     repository.storage
-      ? repository.storage.checkouts.filter(isReclaimable).map((checkout) => ({
+      ? repository.storage.checkouts.filter(predicate).map((checkout) => ({
           kind: "worktree",
+          includeIgnored,
           projectId: repository.projects[0].id,
           label: checkoutLabel(repository.storage, checkout),
           checkout,
@@ -206,6 +224,9 @@ function reclaimableWorktrees(result) {
       : [],
   );
 }
+
+const reclaimableWorktrees = (result) => matchingWorktrees(result, isReclaimable, false);
+const ignoredFilesWorktrees = (result) => matchingWorktrees(result, isIgnoredFilesHeld, true);
 
 /** Every reclaimable ignored `CACHEDIR.TAG` build output folder in a merged,
  * unused linked worktree (#2685). */
@@ -318,6 +339,13 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
         formatBytes(sum(reclaimable.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
     );
   }
+  const ignored = storage.checkouts.filter(isIgnoredFilesHeld);
+  if (ignored.length > 0) {
+    lines.push(
+      `  Kept for ignored files ${ignored.length} worktree${ignored.length === 1 ? "" : "s"}, ` +
+        formatBytes(sum(ignored.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
+    );
+  }
   const buildOutputs = storage.checkouts.flatMap((checkout) => checkout.reclaimableBuildOutputs ?? []);
   if (buildOutputs.length > 0) {
     lines.push(
@@ -349,8 +377,11 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs, hol
   for (const repository of result.repositories) {
     lines.push("", ...repositoryLines(result, repository, { all, backendId, holderId }));
   }
-  if (reclaimableWorktrees(result).length > 0 || reclaimableBuildOutputs(result).length > 0) {
+  const hasClean = reclaimableWorktrees(result).length > 0 || reclaimableBuildOutputs(result).length > 0;
+  if (hasClean) {
     lines.push("", "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).");
+  } else if (ignoredFilesWorktrees(result).length > 0) {
+    lines.push("", "See what can go: dure storage reclaim. Add --include-ignored --yes to remove worktrees with ignored files, --project PROJECT for one project (branches are kept).");
   }
   return lines.join("\n");
 }
@@ -384,38 +415,59 @@ function uncheckedRecord(result) {
   return unchecked.length > 0 ? { unchecked } : {};
 }
 
-function formatReclaimPlan(rows, buildOutputs, project, backendId) {
-  if (rows.length === 0 && buildOutputs.length === 0) return "Nothing to reclaim.";
-  const command = dureCommandLine([
-    "storage", "reclaim", ...(project ? ["--project", project] : []), "--backend", backendId, "--yes",
+function reclaimCommand(project, backendId, includeIgnored = false) {
+  return dureCommandLine([
+    "storage",
+    "reclaim",
+    ...(project ? ["--project", project] : []),
+    ...(includeIgnored ? ["--include-ignored"] : []),
+    "--backend",
+    backendId,
+    "--yes",
   ]);
-  const lines = [];
-  if (rows.length > 0) {
-    const total = sum(rows.map((row) => row.checkout.reclaim.sizeBytes ?? 0));
-    const width = Math.max(...rows.map((row) => row.label.length));
+}
+
+function worktreePlanSection(heading, rows, detail) {
+  if (rows.length === 0) return [];
+  const total = sum(rows.map((row) => row.checkout.reclaim.sizeBytes ?? 0));
+  const width = Math.max(...rows.map((row) => row.label.length));
+  return [
+    `${heading} ${rows.length} worktree${rows.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
+    ...rows.map(
+      (row) =>
+        `  ${formatBytes(row.checkout.reclaim.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ${detail(row)}`,
+    ),
+  ];
+}
+
+function formatReclaimPlan(rows, ignoredRows, buildOutputs, project, backendId) {
+  if (rows.length === 0 && ignoredRows.length === 0 && buildOutputs.length === 0) return "Nothing to reclaim.";
+  const buildWidth = buildOutputs.length > 0 ? Math.max(...buildOutputs.map((item) => item.label.length)) : 0;
+  const sections = [
+    worktreePlanSection("Reclaimable", rows, (row) => REASON_LABELS[row.checkout.reclaimReason] ?? "no session"),
+    buildOutputs.length === 0
+      ? []
+      : [
+          `Reclaimable build output ${buildOutputs.length} folder${buildOutputs.length === 1 ? "" : "s"}, ${formatBytes(sum(buildOutputs.map((row) => row.candidate.sizeBytes ?? 0)))}`,
+          ...buildOutputs.map(
+            (row) =>
+              `  ${formatBytes(row.candidate.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(buildWidth)}  build output only · merged (code and commits stay)`,
+          ),
+        ],
+    worktreePlanSection("Kept for ignored files", ignoredRows, (row) => holdLabel(row.checkout.reclaim)),
+  ].filter((section) => section.length > 0);
+  const lines = sections.flatMap((section, index) => (index === 0 ? section : ["", ...section]));
+  lines.push("");
+  if (rows.length > 0 || buildOutputs.length > 0) {
+    lines.push(`Remove them with ${reclaimCommand(project, backendId)}. Branches and commits are kept.`);
+    if (ignoredRows.length > 0) {
+      lines.push(`Remove the worktrees with ignored files too with ${reclaimCommand(project, backendId, true)}.`);
+    }
+  } else {
     lines.push(
-      `Reclaimable ${rows.length} worktree${rows.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
-      ...rows.map(
-        (row) =>
-          `  ${formatBytes(row.checkout.reclaim.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ` +
-          (REASON_LABELS[row.checkout.reclaimReason] ?? "no session"),
-      ),
+      `Remove them, including their ignored files, with ${reclaimCommand(project, backendId, true)}. Branches and commits are kept.`,
     );
   }
-  if (buildOutputs.length > 0) {
-    if (lines.length > 0) lines.push("");
-    const total = sum(buildOutputs.map((row) => row.candidate.sizeBytes ?? 0));
-    const width = Math.max(...buildOutputs.map((row) => row.label.length));
-    lines.push(
-      `Reclaimable build output ${buildOutputs.length} folder${buildOutputs.length === 1 ? "" : "s"}, ${formatBytes(total)}`,
-      ...buildOutputs.map(
-        (row) =>
-          `  ${formatBytes(row.candidate.sizeBytes ?? 0).padStart(9)}  ${row.label.padEnd(width)}  ` +
-          "build output only · merged (code and commits stay)",
-      ),
-    );
-  }
-  lines.push("", `Remove them with ${command}. Branches and commits are kept.`);
   return lines.join("\n");
 }
 
@@ -424,7 +476,7 @@ function outcomeLine(row, outcome) {
     case "removed":
       return `  removed ${row.label} (${formatBytes(outcome.freedBytes)})`;
     case "kept":
-      return `  kept ${row.label}: ${HOLD_LABELS[outcome.hold] ?? outcome.hold}`;
+      return `  kept ${row.label}: ${holdLabel(outcome)}`;
     default:
       return `  failed ${row.label}: ${outcome.message} (${outcome.code})`;
   }
@@ -466,7 +518,11 @@ function resultRecord({ kind, projectId, checkout, candidate, outcome }) {
 /** Removes the offered worktrees and build outputs one request at a time,
  * reporting each as it returns, so a request cut off by its deadline loses no
  * earlier result. */
-async function removeWorktrees(rows, request, { json, inspected, output, errorOutput, profile }) {
+async function removeWorktrees(
+  rows,
+  request,
+  { json, inspected, output, errorOutput, profile, skippedIgnored = [], project },
+) {
   const results = [];
   const worktreeCount = rows.filter((row) => row.kind !== "build_output").length;
   const buildOutputCount = rows.length - worktreeCount;
@@ -480,9 +536,18 @@ async function removeWorktrees(rows, request, { json, inspected, output, errorOu
   for (const row of rows) {
     let outcome;
     try {
+      const ignoredDigest = row.includeIgnored ? row.checkout.reclaim.ignoredFiles?.digest : undefined;
+      if (row.includeIgnored && (typeof ignoredDigest !== "string" || ignoredDigest.length === 0)) {
+        throw new Error("the backend's answer named no ignored-file digest");
+      }
       const body = row.kind === "build_output"
         ? { schemaVersion: 1, projectId: row.projectId, buildOutputs: [row.candidate] }
-        : { schemaVersion: 1, projectId: row.projectId, instances: [row.checkout.reclaim.instance] };
+        : {
+            schemaVersion: 1,
+            projectId: row.projectId,
+            instances: [row.checkout.reclaim.instance],
+            ...(ignoredDigest ? { includeIgnored: [ignoredDigest] } : {}),
+          };
       const response = await request("storage.reclaim", body);
       outcome = response.outcomes[0];
       if (!outcome || typeof outcome.outcome !== "string") {
@@ -522,10 +587,18 @@ async function removeWorktrees(rows, request, { json, inspected, output, errorOu
     results.push(result);
     if (!json) output(outcomeLine(row, result.outcome));
   }
+  const skippedNote =
+    !json && skippedIgnored.length > 0
+      ? [
+          "",
+          `Kept ${skippedIgnored.length} worktree${skippedIgnored.length === 1 ? "" : "s"} with ignored files. ` +
+            `Inspect with dure storage reclaim, or add --include-ignored: ${reclaimCommand(project, profile.id, true)}`,
+        ]
+      : [];
   output(
     json
       ? JSON.stringify({ schemaVersion: 1, results: results.map(resultRecord), ...uncheckedRecord(inspected) })
-      : removalReport(results, inspected, profile),
+      : [removalReport(results, inspected, profile), ...skippedNote].join("\n"),
   );
   return results.some((result) => result.outcome.outcome === "failed") ? 1 : 0;
 }
@@ -634,8 +707,13 @@ export async function runStorageCommand(
       return 0;
     }
     const rows = reclaimableWorktrees(inspected);
-    const buildOutputs = reclaimableBuildOutputs(inspected);
-    if (!parsed.yes || (rows.length === 0 && buildOutputs.length === 0)) {
+    const ignoredRows = ignoredFilesWorktrees(inspected);
+    const selectedWorktrees = parsed.includeIgnored ? [...rows, ...ignoredRows] : rows;
+    const removedPaths = new Set(selectedWorktrees.map((row) => row.checkout.path));
+    const buildOutputs = reclaimableBuildOutputs(inspected).filter(
+      (row) => !removedPaths.has(row.checkout.path),
+    );
+    if (!parsed.yes || (selectedWorktrees.length === 0 && buildOutputs.length === 0)) {
       output(
         parsed.json
           ? JSON.stringify({
@@ -647,6 +725,17 @@ export async function runStorageCommand(
                 sizeBytes: checkout.reclaim.sizeBytes,
                 reason: checkout.reclaimReason,
               })),
+              ...(ignoredRows.length > 0
+                ? {
+                    keptForIgnoredFiles: ignoredRows.map(({ projectId, checkout }) => ({
+                      projectId,
+                      path: checkout.path,
+                      branch: checkout.branch,
+                      sizeBytes: checkout.reclaim.sizeBytes,
+                      ignoredFiles: checkout.reclaim.ignoredFiles,
+                    })),
+                  }
+                : {}),
               ...(buildOutputs.length > 0
                 ? {
                     reclaimableBuildOutputs: buildOutputs.map(({ projectId, checkout, candidate }) => ({
@@ -661,18 +750,20 @@ export async function runStorageCommand(
               ...uncheckedRecord(inspected),
             })
           : [
-              formatReclaimPlan(rows, buildOutputs, project.word, backend.profile.id),
+              formatReclaimPlan(rows, ignoredRows, buildOutputs, project.word, backend.profile.id),
               ...uncheckedLines(inspected, backend.profile.id),
             ].join("\n"),
       );
       return 0;
     }
-    return await removeWorktrees([...rows, ...buildOutputs], request, {
+    return await removeWorktrees([...selectedWorktrees, ...buildOutputs], request, {
       json: parsed.json,
       inspected,
       output,
       errorOutput,
       profile: backend.profile,
+      skippedIgnored: parsed.includeIgnored ? [] : ignoredRows,
+      project: project.word,
     });
   } catch (error) {
     const report = backendRequestErrorReport(error, backend?.profile);

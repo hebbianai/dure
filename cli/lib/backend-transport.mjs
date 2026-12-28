@@ -17,6 +17,7 @@ import {
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { ownerOnly } from "./owner-file.mjs";
@@ -850,6 +851,9 @@ export function backendTransportErrorReport(error, profile) {
         : {}),
       ...(validToken(typed.details?.reasonCheck)
         ? { reasonCheck: typed.details.reasonCheck }
+        : {}),
+      ...(isDureDomainIdV1(typed.details?.alternative)
+        ? { alternative: typed.details.alternative }
         : {}),
       ...(validToken(typed.details?.reasonLogin)
         ? { reasonLogin: typed.details.reasonLogin }

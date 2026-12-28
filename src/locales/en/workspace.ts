@@ -56,6 +56,7 @@ export const workspaceEnglishTranslations = {
 	"workspace.paneMenu.hideHint": "Stay in Spaces",
 	"workspace.externalOpen.failed": "Could not open workspace: {error}",
 	"workspace.popout.returnHint": "Return panes to their original position and close",
+	"workspace.popout.returnPanesToSpace": "Return {count} panes to {space}",
 	"workspace.agentWindow.viewSession": "View the {provider} session in a large window",
 	"workspace.externalOpen.opened": "Opened workspace in {target}",
 	"workspace.externalOpen.fileOpened": "Opened file in {target}",
