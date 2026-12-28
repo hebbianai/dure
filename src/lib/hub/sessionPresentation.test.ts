@@ -179,3 +179,17 @@ it("carries the exact settled message time independently of activity and omits u
 		.toMatchObject({ settledAtMs: time, activityAt: time + 456 });
 	expect(sessionPresentation({ kind: "agent", activityAt: time })).not.toHaveProperty("settledAtMs");
 });
+
+it("carries heavyTurnWait on working or waiting rows and omits it when absent", () => {
+	const wait = { program: "cargo", ahead: 1, sinceMs: 1_700_000_000_000 } as const;
+	const now = { kind: "responding", display: "working", sinceMs: 42, heavyTurnWait: wait } as const;
+	expect(sessionPresentation({ displayState: "working", now })).toMatchObject({
+		workingSinceMs: 42,
+		heavyTurnWait: wait,
+	});
+	expect(sessionPresentation({ displayState: "waiting", now })).toMatchObject({
+		displayState: "waiting",
+		heavyTurnWait: wait,
+	});
+	expect(sessionPresentation({ displayState: "working" })).not.toHaveProperty("heavyTurnWait");
+});

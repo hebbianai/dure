@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
+import { answersOnlyInTerminal } from "@/lib/work/agentInWork";
 import {
 	isWorkAttentionState,
 	resolveWorkAttentionRoute,
@@ -358,6 +360,22 @@ describe("resolveWorkAttentionRoute", () => {
 				display: "blocked",
 			}),
 		).toEqual({ kind: "work_card" });
+
+		const server = sshManagedAgent({ provider: "claude" });
+		const direct = sshManagedAgent({
+			provider: "claude",
+			runtimeBinding: remoteHmuxManagedBinding("sess-ssh", "ws-ssh", "ssh-dev", "nonce-ssh-1"),
+		});
+		for (const target of [server, direct]) {
+			expect(answersOnlyInTerminal(target, approvalRuntime)).toBe(target === direct);
+			expect(
+				resolveWorkAttentionRoute({
+					agent: target,
+					runtime: approvalRuntime,
+					display: "blocked",
+				}),
+			).toEqual({ kind: target === direct ? "terminal" : "work_card" });
+		}
 
 		const questionRuntime: HmuxAgentRuntimeState = {
 			...runningRuntime,

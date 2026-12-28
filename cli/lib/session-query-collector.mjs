@@ -149,6 +149,23 @@ export function withRestingAgents(collect, {
   };
 }
 
+const liveAgentIds = (session) => session.liveness.state === "alive"
+  ? namingProjection(session).agents.map(({ id }) => id).filter(isDureDomainIdV1) : [];
+
+/** Tell the backend which conversation the Host already reported, unless
+ * two Sessions name one Agent and only the backend knows which it runs in. */
+export function turnModelRequests(rows) {
+  const asked = new Map();
+  for (const session of rows) {
+    const conversationId = session.runtime?.conversationIdentity?.conversationId;
+    for (const agentId of liveAgentIds(session)) {
+      const known = conversationId && !asked.has(agentId);
+      asked.set(agentId, { agentId, ...(known ? { running: { sessionId: session.sessionId, conversationId } } : {}) });
+    }
+  }
+  return asked;
+}
+
 /** Each live row also says what the latest turn of its Agents ran on
  * (`turnModels`), read once for the whole listing after the Agents are named,
  * within its deadline. The census has asked each row's Host which conversation
@@ -158,27 +175,17 @@ export function withTurnModels(collect, {
   localBackend = null,
   readModels = readTurnModels,
 } = {}) {
-  const agentIds = (session) => session.liveness.state === "alive"
-    ? namingProjection(session).agents.map(({ id }) => id).filter(isDureDomainIdV1) : [];
   return async (query) => {
     const report = await collect(query);
     const rows = report.sessions ?? (report.session ? [report.session] : []);
-    const asked = new Map();
-    for (const session of rows) {
-      const conversationId = session.runtime?.conversationIdentity?.conversationId;
-      for (const agentId of agentIds(session)) {
-        // Two Sessions can name one Agent; only the backend knows which it runs in.
-        const known = conversationId && !asked.has(agentId);
-        asked.set(agentId, { agentId, ...(known ? { running: { sessionId: session.sessionId, conversationId } } : {}) });
-      }
-    }
+    const asked = turnModelRequests(rows);
     const models = asked.size === 0 ? [] : await readModels(query.backend ?? localBackend, [...asked.values()], {
       requestBackend: query.requestBackend,
       deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
       signal: query.signal,
     });
     return mapReportSessions(report, (sessions) => sessions.map((session) => {
-      const own = agentIds(session);
+      const own = liveAgentIds(session);
       return { ...session, turnModels: own.length === 0 ? []
         : models && models.filter(({ agentId }) => own.includes(agentId)) };
     }));

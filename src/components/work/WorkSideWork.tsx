@@ -255,12 +255,15 @@ export function WorkSideWork({
 		onTerminalShown?.(terminalShown);
 		return () => onTerminalShown?.(undefined);
 	}, [onTerminalShown, terminalShown]);
-	const answering = useNativeAgentQuestionAnswering(agent, runtime);
-	const request = nativeAgentRequests(runtime, undefined, answering);
+	const { backend, answering } = useNativeAgentQuestionAnswering(agent, runtime);
+	const request = nativeAgentRequests(runtime, undefined, backend, answering);
+	// An SSH agent has no transcript view. Work still moves its answerable
+	// card here, unless the person chose the terminal itself.
 	const showNativeTopCard =
 		surface.kind === "terminal" &&
-		!surface.showsTerminal &&
-		(request.answersHere || request.stage !== undefined);
+		(surface.showsTerminal
+			? !surface.conversationOffered && !surface.forceTerminal && request.answersHere
+			: request.answersHere || request.stage !== undefined);
 	const showChatTopCard =
 		surface.kind === "chat" &&
 		(CHAT_ATTENTION_STATES.has(displayState) || focusCardToken !== undefined);

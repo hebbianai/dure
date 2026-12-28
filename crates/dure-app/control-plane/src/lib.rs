@@ -2526,6 +2526,7 @@ async fn agent_spawn_preview_failure(
     // repository changes.
     if code == "agent_spawn_project_not_found"
         || code == workspace_git::AGENT_SPAWN_WORKTREE_BRANCH_EXISTS
+        || code == agent_spawn_preview::SETUP_NEEDS_GIT_FOR_WINDOWS
     {
         return BackendDispatchError::terminal(&code);
     }
@@ -4538,7 +4539,9 @@ async fn dispatch_authorized(
 ) -> Result<Value, BackendDispatchError> {
     if matches!(
         request.operation.as_str(),
-        pull_requests::review::REVIEW | pull_requests::review::ANSWER
+        pull_requests::review::REVIEW
+            | pull_requests::review::ANSWER
+            | pull_requests::review::READER
     ) {
         return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
     }
