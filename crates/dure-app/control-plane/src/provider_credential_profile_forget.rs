@@ -28,7 +28,7 @@ pub(crate) const FORGET_OPERATION: &str = "provider_credential_profile.forget";
 /// No account folder carries the generation an Agent on a forgotten account
 /// was bound with, or more than one does, so none of them is known to be the
 /// Agent's. Its message says which.
-pub(crate) const FORGOTTEN: &str = "provider_credential_profile_forgotten";
+pub(crate) use crate::runtime_login_failures::FORGOTTEN_CREDENTIAL_PROFILE as FORGOTTEN;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

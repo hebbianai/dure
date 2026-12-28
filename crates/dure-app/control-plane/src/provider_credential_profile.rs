@@ -1064,8 +1064,7 @@ impl From<ProviderCredentialProfileErrorV1> for ProviderCredentialLaunchFailureV
 
 /// Why an account's folder that is there can't be used, in the words the
 /// launch's own folder checks use (`credential_directory_untrusted`).
-pub(crate) const PRIVATE_FOLDER_REFUSAL: &str = "credential_directory_untrusted: account folder must \
-     be a real directory that only the current user can open";
+pub(crate) use crate::runtime_login_failures::{PRIVATE_FOLDER_REFUSAL, public_check_in};
 
 /// Whether something is at the account's folder, a link included, and at the
 /// folder of accounts: what a refusal of one that isn't private says.
@@ -1087,22 +1086,6 @@ const MAX_PREPARATION_CHECK_BYTES: usize = 240;
 /// The failed check a launch preparation's `detail` names, from its code on,
 /// when it is one a person can do something about, as
 /// [`ProviderCredentialLaunchFailureV1::public_check`] says.
-pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
-    const CHECKS: &[&str] = &[
-        "credential_overlay_wrong_type: ",
-        "credential_overlay_wrong_target: ",
-        "credential_overlay_source_untrusted: ",
-        "credential_overlay_io: inspect ",
-        "provider_account_login_",
-        "credential_overlay_unwritable: ",
-        "credential_overlay_home_unreadable: ",
-        // An Agent on a forgotten account whose folder isn't known.
-        forget::FORGOTTEN,
-    ];
-    CHECKS
-        .iter()
-        .find_map(|check| detail.find(check).map(|at| &detail[at..]))
-}
 
 fn public_preparation_check(error: &str) -> String {
     let (code, message) = error.split_once(':').unwrap_or((error, ""));
