@@ -181,7 +181,7 @@ fn only_the_complete_message_gets_one_early_enter() {
         assert!(!replay.resubmit_admitted());
         draws(&mut replay, &screen);
         assert!(replay.sent_message_untaken(due));
-        assert!(!replay.sent_message_untaken(due + LATER));
+        assert!(replay.sent_message_untaken(due + LATER));
         assert!(!replay.claim_resubmit(due + LATER));
         draws(&mut replay, &empty());
         assert!(!replay.sent_message_untaken(due + LATER));
@@ -480,7 +480,7 @@ fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
         ("plain", plain.into_bytes()),
         ("no background", no_background.into_bytes()),
         ("screen reader", reader.into_bytes()),
-        ("unknown", format!("{}\x1b[?2026l", redraw()).into_bytes()),
+        ("blank", format!("{}\x1b[?2026l", redraw()).into_bytes()),
     ] {
         let mut replay = ready("gemini");
         draws(&mut replay, &frame);
@@ -498,7 +498,11 @@ fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
         replay.follow_startup_editor(Instant::now() + LATER);
         assert_eq!(
             replay.agent_prompt_admission(&fresh_agent_prompt_target()),
-            AgentPromptAdmission::Eligible,
+            if name == "blank" {
+                AgentPromptAdmission::Pending
+            } else {
+                AgentPromptAdmission::Eligible
+            },
             "{name}"
         );
         submit(&mut replay, SubmitWrite::Admitted, ONE);
@@ -584,7 +588,7 @@ fn answering_an_approval_with_enter_does_not_spend_the_messages_enter() {
 }
 
 #[test]
-fn only_the_unchanged_spent_message_stops_holding_senders() {
+fn a_spent_enter_cannot_let_the_next_message_join_an_unsent_one() {
     for resubmit in [false, true] {
         let mut replay = sent(ONE);
         draws(&mut replay, &left(""));
@@ -594,16 +598,13 @@ fn only_the_unchanged_spent_message_stops_holding_senders() {
         } else {
             replay.record_controller_key_input();
         }
-        draws(&mut replay, &left(""));
-        let now = Instant::now();
-        assert!(replay.input_reserved_for_person());
-        assert!(!replay.claim_resubmit(now + LATER));
-        replay.settle_sent_message(now + LATER);
-        assert!(!replay.input_reserved_for_person_at(now + LATER));
-        replay
-            .ingest_output_at(&left(WORKING), now + LATER)
-            .unwrap();
-        assert!(!replay.input_reserved_for_person_at(now + LATER));
+        let later = Instant::now() + LATER;
+        assert!(replay.sent_message_untaken(later));
+        draws(&mut replay, &left(WORKING));
+        replay.settle_sent_message(later);
+        assert!(replay.sent_message_untaken(later));
+        assert!(replay.input_reserved_for_person_at(later));
+        assert!(!replay.claim_resubmit(later));
         assert_eq!(
             replay.agent_prompt_admission(&AgentPromptTarget::ExistingConversation {
                 expected_provider_id: "gemini".into(),
@@ -611,46 +612,11 @@ fn only_the_unchanged_spent_message_stops_holding_senders() {
                 accepts_input_while_working: false,
                 limit_hold_until_unix_ms: None,
             }),
-            AgentPromptAdmission::Eligible
+            AgentPromptAdmission::Refused
         );
-        draws(&mut replay, &single_row());
-        replay.settle_sent_message(now + LATER * 2);
-        assert!(replay.input_reserved_for_person());
-        draws(&mut replay, &left(""));
-        assert!(replay.input_reserved_for_person());
-        assert!(!replay.claim_resubmit(now + LATER * 3));
+        draws(&mut replay, &empty());
+        assert!(!replay.sent_message_untaken(later));
     }
-}
-
-#[test]
-fn an_unfinished_redraw_cannot_release_or_strand_a_spent_message() {
-    let mut replay = sent(ONE);
-    let frame = left("");
-    draws(&mut replay, &frame);
-    let (partial, end) = frame.split_at(frame.len() - b"\x1b[?2026l".len());
-    draws(&mut replay, partial);
-    replay.record_controller_key_input();
-    let later = Instant::now() + LATER;
-    replay.settle_sent_message(later);
-    assert!(replay.input_reserved_for_person_at(later));
-    replay.ingest_output_at(end, later).unwrap();
-    replay.settle_sent_message(later + LATER);
-    assert!(!replay.claim_resubmit(later + LATER));
-    assert!(!replay.input_reserved_for_person_at(later + LATER));
-}
-
-#[test]
-fn giving_up_on_a_message_also_bounds_its_hold() {
-    let mut replay = sent(SIX);
-    let label = editor("", &[(SIX_LABEL, 75), (CURSOR, 96)], 4);
-    draws(&mut replay, &label);
-    let later = Instant::now() + LATER;
-    replay.settle_sent_message(later);
-    assert!(!replay.claim_resubmit(later));
-    replay.settle_sent_message(later + Duration::from_millis(2999));
-    assert!(replay.input_reserved_for_person_at(later + Duration::from_millis(2999)));
-    replay.settle_sent_message(later + Duration::from_secs(3));
-    assert!(!replay.input_reserved_for_person_at(later + Duration::from_secs(3)));
 }
 
 fn dialog(row: &str) -> String {
@@ -738,20 +704,40 @@ fn a_wrapped_hint_in_a_narrow_terminal_holds_nobody() {
 }
 
 #[test]
-fn session_start_bounds_the_wait_for_an_unknown_editor_only() {
+fn session_start_bounds_the_wait_from_the_first_finished_nonblank_screen() {
     let mut replay = ready("gemini");
     let target = fresh_agent_prompt_target();
     let start = Instant::now();
-    replay.follow_startup_editor(start + Duration::from_secs(1));
+    replay.follow_startup_editor(start + LATER);
+    assert!(replay.startup_editor_pending());
+    replay
+        .ingest_output_at(b"\x1b[?2026h", start + LATER)
+        .unwrap();
+    replay
+        .ingest_output_at(NOTICE.as_bytes(), start + LATER)
+        .unwrap();
+    let first = start + LATER * 2;
+    replay.follow_startup_editor(first);
+    assert!(replay.startup_editor_pending());
+    replay.ingest_output_at(b"\x1b[?2026l", first).unwrap();
+    replay.follow_startup_editor(first + Duration::from_millis(1999));
+    assert!(replay.startup_editor_pending());
     assert_eq!(
         replay.agent_prompt_admission(&target),
         AgentPromptAdmission::Pending
     );
-    replay.follow_startup_editor(start + Duration::from_secs(2));
+    replay.follow_startup_editor(first + Duration::from_secs(2));
+    assert!(!replay.startup_editor_pending());
     assert_eq!(
         replay.agent_prompt_admission(&target),
         AgentPromptAdmission::Eligible
     );
+}
+
+#[test]
+fn session_start_waits_for_the_question_to_leave_and_the_next_screen_to_appear() {
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
     for question in QUESTIONS {
         let mut replay = ready("gemini");
         draws(&mut replay, dialog(question).as_bytes());
@@ -763,6 +749,9 @@ fn session_start_bounds_the_wait_for_an_unknown_editor_only() {
         assert!(replay.input_reserved_for_person());
         draws(&mut replay, redraw().as_bytes());
         draws(&mut replay, b"\x1b[?2026l");
+        replay.follow_startup_editor(start + LATER);
+        assert!(replay.startup_editor_pending());
+        draws(&mut replay, NOTICE.as_bytes());
         replay.follow_startup_editor(start + LATER);
         assert_eq!(
             replay.agent_prompt_admission(&target),
@@ -1093,16 +1082,16 @@ fn a_trust_heading_above_a_settled_editor_still_blocks_the_start() {
 }
 
 #[test]
-fn a_rounded_notice_without_choices_or_a_question_releases_start() {
+fn a_bordered_sign_in_notice_without_choices_still_holds_start() {
     const AUTH_NOTICE: &str = "\x1b[38;2;215;255;215m│\x1b[39m   \x1b[38;2;255;135;175mNo authentication method selected.\x1b[39m                                                             \x1b[38;2;215;255;215m│\x1b[39m";
     let panel = dialog(QUESTIONS[0]).replace(QUESTIONS[0], AUTH_NOTICE);
     for mut replay in [silent_launch(), ready("gemini")] {
         draws(&mut replay, panel.as_bytes());
         replay.follow_startup_editor(Instant::now() + LATER);
-        assert!(!replay.input_reserved_for_person());
+        assert!(replay.input_reserved_for_person());
         assert_eq!(
             replay.agent_prompt_admission(&fresh_agent_prompt_target()),
-            AgentPromptAdmission::Eligible
+            AgentPromptAdmission::Pending
         );
     }
 }
@@ -1123,5 +1112,114 @@ fn a_numbered_startup_choice_outlasts_both_timeouts() {
         draws(&mut replay, &empty());
         replay.follow_startup_editor(Instant::now() + LATER);
         assert!(!replay.input_reserved_for_person());
+    }
+}
+
+#[test]
+fn authentication_holds_the_brief_with_or_without_borders() {
+    // 0.74.1 screen-reader rows at 30 columns, then the default UI at 100.
+    const KEY: &str = "\x1b[38;2;215;255;215m│\x1b[39m \x1b[1m\x1b[38;2;255;255;255mEnter Gemini API Key\x1b[22m\x1b[39m                                                                             \x1b[38;2;215;255;215m│\x1b[39m";
+    const WAIT: &str = "\x1b[38;2;135;135;135m│\x1b[39m ⠋ Waiting for authentication... (Press Esc or Ctrl+C to cancel)                                  \x1b[38;2;135;135;135m│\x1b[39m";
+    for screen in [
+        "?  Get started".to_owned(),
+        "How would you like to \r\nauthenticate for this project?".to_owned(),
+        "(checked) 1. Sign in with \r\nGoogle".to_owned(),
+        "2. Use Gemini API Key".to_owned(),
+        "No authentication method \r\nselected.".to_owned(),
+        "Enter Gemini API Key".to_owned(),
+        "⠋ Waiting for \r\nauthentication... (Press Esc \r\nor Ctrl+C to cancel)".to_owned(),
+        dialog(QUESTIONS[0]).replace(QUESTIONS[0], KEY),
+        dialog(WAIT),
+    ] {
+        for mut replay in [silent_launch(), ready("gemini")] {
+            draws(&mut replay, screen.as_bytes());
+            replay.follow_startup_editor(Instant::now() + LATER);
+            assert!(replay.startup_editor_pending(), "{screen}");
+            assert!(replay.input_reserved_for_person());
+            assert_eq!(
+                replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+                AgentPromptAdmission::Pending
+            );
+        }
+        if !screen.contains('│') {
+            // After launch, a transcript can quote these same words.
+            let mut replay = ready("gemini");
+            replay
+                .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                    AgentRuntimeStateSource::ProviderEvent,
+                ))
+                .unwrap();
+            draws(&mut replay, screen.as_bytes());
+            assert!(!replay.input_reserved_for_person(), "{screen}");
+        }
+    }
+}
+
+// Banner.tsx and UpdateNotification.tsx at 30 columns, with a local
+// banner string and version in place of the experiment and npm responses.
+const HEADER: &str = " \x1b[1m\x1b[38;2;255;255;255mGemini CLI\x1b[22m\x1b[38;2;175;175;175m v0.74.1\x1b[39m\r\n\r\n \x1b[38;2;255;255;255mAuthenticated with gemini-api\x1b[38;2;175;175;175m /auth\x1b[39m\r\n\r\n\r\n";
+const BANNER: &str = "\x1b[38;2;255;255;175m│\x1b[39m \x1b[1m\x1b[38;2;255;255;175mService notice\x1b[22m\x1b[39m             \x1b[38;2;255;255;175m│\x1b[39m";
+const UPDATE: &str = "\x1b[38;2;255;255;175m│\x1b[39m \x1b[38;2;255;255;175mGemini CLI update\x1b[39m          \x1b[38;2;255;255;175m│\x1b[39m\r\n\
+\x1b[38;2;255;255;175m│\x1b[39m \x1b[38;2;255;255;175mavailable! 0.74.1 → 0.74.2\x1b[39m \x1b[38;2;255;255;175m│\x1b[39m";
+
+fn notice(body: &str) -> String {
+    format!(
+        "\x1b[38;2;255;255;175m╭────────────────────────────╮\x1b[39m\r\n{body}\r\n\x1b[38;2;255;255;175m╰────────────────────────────╯\x1b[39m\r\n"
+    )
+}
+
+#[test]
+fn the_header_banner_and_update_notice_do_not_hold_an_unrecognized_editor() {
+    let banner = format!("{HEADER}{}", notice(BANNER));
+    // At 30 columns the update can scroll the version off the top.
+    let clipped = banner.split_once("\r\n\r\n").unwrap().1;
+    let update = notice(UPDATE);
+    for screen in [
+        banner.clone(),
+        update.clone(),
+        format!("{clipped}\r\n{update}"),
+    ] {
+        let mut replay = ready_at_width("gemini", 30);
+        draws(&mut replay, screen.as_bytes());
+        replay.follow_startup_editor(Instant::now() + LATER);
+        assert!(!replay.startup_editor_pending());
+        assert!(!replay.input_reserved_for_person());
+    }
+}
+
+#[test]
+fn a_box_outside_the_header_still_holds_even_with_an_update_below_it() {
+    let other = notice(BANNER);
+    for screen in [other.clone(), format!("{other}\r\n{}", notice(UPDATE))] {
+        let mut replay = ready_at_width("gemini", 30);
+        draws(&mut replay, screen.as_bytes());
+        replay.follow_startup_editor(Instant::now() + LATER);
+        assert!(replay.input_reserved_for_person());
+    }
+}
+
+#[test]
+fn a_box_above_the_editor_still_holds_but_a_clipped_old_answer_does_not() {
+    // After folder trust, the bottom of the answered dialog can stay
+    // above the restarted CLI. The heading and upper border have scrolled off.
+    const ANSWER: &str = " \x1b[38;2;255;255;175m│\x1b[39m \x1b[38;2;215;255;215m\x1b[48;2;0;95;0m●\x1b[39m \x1b[38;2;175;175;175m1.\x1b[39m \x1b[38;2;215;255;215mTrust folder (work)\x1b[39m              \x1b[49m                                                         \x1b[38;2;255;255;175m│\x1b[39m";
+    let trust = dialog(QUESTIONS[1]);
+    let bottom = trust.split_once(QUESTIONS[1]).unwrap().1;
+    let answered = format!("{ANSWER}{bottom}");
+    let approval = dialog(QUESTIONS[2]);
+    for (panel, holds) in [
+        (&approval[redraw().len()..], true),
+        (answered.as_str(), false),
+    ] {
+        let mut replay = ready("gemini");
+        let mut frame = format!(
+            "\x1b[?25l\x1b[?2026h{}",
+            panel.trim_end_matches("\x1b[?2026l")
+        )
+        .into_bytes();
+        frame.extend_from_slice(&empty()[redraw().len()..]);
+        draws(&mut replay, &frame);
+        replay.follow_startup_editor(Instant::now() + LATER);
+        assert_eq!(replay.input_reserved_for_person(), holds);
     }
 }

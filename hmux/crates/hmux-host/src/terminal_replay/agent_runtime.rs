@@ -24,8 +24,8 @@ pub(super) enum ProviderStart {
 }
 
 /// The editor can flash before folder trust. Allow two one-second editor
-/// settling intervals after Gemini's first SessionStart for a different UI
-/// to appear. A known question, queue or draft has no such time limit.
+/// settling intervals after both SessionStart and a finished nonblank
+/// screen. A question, queue or draft has no such time limit.
 const GEMINI_START_GRACE: Duration = Duration::from_secs(2);
 
 /// With hooks disabled we have no report to start the shorter grace.
@@ -1943,17 +1943,21 @@ impl TerminalReplay {
             }
             let empty = self.at_available_gemini_editor();
             let settled = self.line_view.observe_gemini_start(empty, now);
+            let drawn = !self.screen_contents().trim().is_empty();
             let overdue = match self.provider_start {
                 ProviderStart::Unreported => {
                     self.start_held()
                         && self.line_view.gemini_drawn.seen_for(
-                            !self.screen_contents().trim().is_empty(),
+                            drawn,
                             GEMINI_SILENT_START_GRACE,
                             now,
                         )
                 }
                 ProviderStart::AwaitingEditor(reported) => {
-                    now.saturating_duration_since(reported) >= GEMINI_START_GRACE
+                    self.line_view
+                        .gemini_drawn
+                        .seen_for(drawn, GEMINI_START_GRACE, now)
+                        && now.saturating_duration_since(reported) >= GEMINI_START_GRACE
                 }
                 ProviderStart::Ready => false,
             };
