@@ -518,6 +518,12 @@ export async function collectScheduleUpdate({
   }
   const current = await collectScheduleCommand({ ...request, action: "show", scheduleId });
   if (current.kind === "dure.schedules.error") return current;
+  if (current.schedule.agentPrompt && (changes.model !== undefined || changes.effort !== undefined)) {
+    return errorReport("put", "backend_schedule_request_invalid", Date.now(), 0, {
+      message: `${scheduleId} sends its prompt to an agent that exists, which keeps its own model and effort: ` +
+        "set changes its --cron, --timezone, --name and --prompt. Nothing was changed.",
+    });
+  }
   return collectScheduleCommand({
     ...request,
     ...scheduleUpdateCommand(current.schedule, changes),
@@ -532,6 +538,8 @@ export function scheduleCommandExitCode(report) {
 
 export function formatScheduleCommand(report) {
   if (report.kind === "dure.schedules.error") {
+    // What is wrong with the command's own words is said as that, not as an outage.
+    if (report.error.code === "backend_schedule_request_invalid" && report.error.message) return report.error.message;
     return `Dure schedules unavailable: ${report.error.remoteCode ?? report.error.code}`;
   }
   if (["dure.schedules.run_once", "dure.schedules.inspect"].includes(report.kind)) {
@@ -610,7 +618,7 @@ const PROMPT_WAITS = {
   signedOut: "it is signed out",
   providerError: "it is stopped at an error or a limit",
   turnFailed: "it is stopped at an error or a limit",
-  asleep: "it is asleep",
+  asleep: (agentId) => `it is asleep; if it stays so, dure runs resume ${agentId} --confirm-restart wakes it`,
   antigravitySetup: "Antigravity's first setup is still open",
   loginAtLimit: "its login is at its usage limit",
   couldNotStart: (agentId) => `it couldn't be started; dure runtime get ${agentId} says why`,

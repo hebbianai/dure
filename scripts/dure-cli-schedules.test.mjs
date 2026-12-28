@@ -253,18 +253,31 @@ describe("dure schedule", () => {
         HMUX_DISCOVERY_ROOT: join(fixture.root, "hmux"), DURE_APP_CHANNEL: "stable",
         DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
     });
-    for (const [args, problem, usage] of [
+    for (const [args, problem, usage, status = 1] of [
       [["create", "do it"], '--cron "M H D M W" is needed: it says when the schedule runs.', "dure schedule create"],
       [["create", "--cron", "0 9 * * *", "--no-worktree", "--base-commit", "abc123", "do it"],
         "--no-worktree runs in the project's folder, so it takes no --base-commit.", "dure schedule create"],
       [["create", "--agent", "worker", "--provider", "codex", "--cron", "0 9 * * *", "do it"],
-        "--agent sends the prompt to an agent that exists, so it takes no --provider: those describe a new one.", "dure schedule create"],
-      [["delete", "nightly"], "--expected-revision N is needed: dure schedule show nightly prints the revision.", "dure schedule delete"],
+        "--agent sends the prompt to an agent that exists, so it takes no --provider: that describes a new one.", "dure schedule create"],
+      // An option without its value takes the next word: named, not read as a missing --cron.
+      [["create", "--agent", "--cron", "0 9 * * *", "do it"], "--agent needs a value: --cron came right after it.", "dure schedule create"],
+      [["delete", "nightly", "--backend", "remote"],
+        "--expected-revision N is needed, a whole number from 1: dure schedule show nightly --backend remote prints the revision.",
+        "dure schedule delete"],
+      [["delete", "nightly", "--expected-revision", "abc"],
+        "--expected-revision N is needed, a whole number from 1: dure schedule show nightly prints the revision.", "dure schedule delete"],
       [["set", "nightly", "--expected-revision", "2"],
         "Say what to change: --enabled, --disabled, --cron, --timezone, --name, --prompt, --model or --effort.", "dure schedule set"],
+      [["set", "nightly", "--expected-revision", "2", "new prompt"],
+        "dure schedule set takes one schedule ID; give a new prompt with --prompt TEXT.", "dure schedule set"],
+      // An option of create is refused where a mistyped one is, with what it would have meant.
+      [["set", "nightly", "--expected-revision", "2", "--provider", "codex", "--enabled"],
+        "set doesn't change --provider: a schedule keeps its ID, and the agent it starts or sends to. Create another schedule for that.",
+        "dure schedule set", 2],
+      [["prune"], "dure schedule prune needs one schedule ID; dure schedule list shows them.", "dure schedule prune"],
     ]) {
       const result = refused(...args);
-      expect(result.status, args.join(" ")).toBe(1);
+      expect(result.status, args.join(" ")).toBe(status);
       expect(result.stdout).toBe("");
       expect(result.stderr.startsWith(`${problem}\nUsage: ${usage}`), result.stderr).toBe(true);
     }
@@ -979,9 +992,9 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       "Waiting for a turn of agent agent-work-3: it is working",
       "Waiting for a turn of agent agent-work-3: it has a question open",
       "Waiting for a turn of agent agent-work-3: it is stopped at an error or a limit",
-      "Waiting for a turn of agent agent-work-3: it is asleep",
+      "Waiting for a turn of agent agent-work-3: it is asleep; if it stays so, dure runs resume agent-work-3 --confirm-restart wakes it",
       "Waiting for a turn of agent agent-work-3: its login is at its usage limit",
-      "Waiting for a turn of agent agent-work-3: it is asleep",
+      "Waiting for a turn of agent agent-work-3: it is asleep; if it stays so, dure runs resume agent-work-3 --confirm-restart wakes it",
       "Waiting for a turn of agent agent-work-3: it couldn't be started; dure runtime get agent-work-3 says why",
       "Waiting for a turn of agent agent-work-3: it is signed out",
       "Waiting for a turn of agent agent-work-3: its terminal session has ended",
@@ -1013,6 +1026,8 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
 
     const refused = await collectScheduleUpdate({ ...update, idempotencyKey: "remodel", changes: { model: "claude-opus-5-5" } });
     expect(refused.error?.code).toBe("backend_schedule_request_invalid");
+    expect(formatScheduleCommand(refused)).toBe("check-in sends its prompt to an agent that exists, which keeps its own model and effort: " +
+      "set changes its --cron, --timezone, --name and --prompt. Nothing was changed.");
     expect(requests.map((request) => request.operation)).toEqual(["schedule.show", "schedule.put", "schedule.show"]);
   });
 

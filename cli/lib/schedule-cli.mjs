@@ -3,7 +3,7 @@ import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
 import { classifyMessageArgs, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
-import { scheduleSetProblem, scheduleUsageProblem } from "./schedule-usage.mjs";
+import { fixedByCreate, scheduleSetProblem, scheduleUsageProblem } from "./schedule-usage.mjs";
 
 const EDIT_OPTIONS = {
   "--name": 1, "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1,
@@ -15,6 +15,8 @@ const SCHEDULE_MESSAGE_OPTIONS = {
   "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
   "--skip-permissions": 0, "--no-worktree": 0,
 };
+/** Every option `dure schedule create` takes. */
+const CREATE_OPTIONS = { ...SCHEDULE_MESSAGE_OPTIONS, "-a": 1, "--deadline-ms": 1 };
 
 const subcommandUsage = (name) => `Usage: ${commandUsage(SCHEDULE_COMMANDS, name)}`;
 
@@ -81,11 +83,14 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
         : sub === "run-once" ? "run_once" : sub;
   if (action === "put" || action === "set") {
     // Check the original words, including flags the shared parser took for other commands.
-    const options = action === "put" ? { ...SCHEDULE_MESSAGE_OPTIONS, "-a": 1, "--deadline-ms": 1 }
+    const options = action === "put" ? CREATE_OPTIONS
       : { ...EDIT_OPTIONS, "--enabled": 0, "--deadline-ms": 1 };
     const { outcome, token } = classifyMessageArgs(args, { options, rejectUnknown: true });
     if (outcome === "unknown") {
-      const message = unknownMessageFlag(token, Object.keys(options), action === "put" ? "prompt" : null);
+      const flag = token.split("=")[0];
+      // An option of create is no typing mistake: set can't change what it stands for.
+      const message = action === "set" && Object.hasOwn(CREATE_OPTIONS, flag) ? fixedByCreate(flag)
+        : unknownMessageFlag(token, Object.keys(options), action === "put" ? "prompt" : null);
       fail(action === "put" ? message : `${message}\n${subcommandUsage("set")}`, 2);
     }
   }
@@ -115,7 +120,8 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
         ? 0
         : undefined
       : Number(opts.expectedRevision);
-  const problem = scheduleUsageProblem(opts, { action, sub, scheduleId, expectedRevision, prompt, positionalPrompt, sendsToAgent });
+  const problem = scheduleUsageProblem(opts, { action, sub, scheduleId, expectedRevision, prompt, positionalPrompt, sendsToAgent,
+    options: Object.keys(CREATE_OPTIONS) });
   if (problem) fail(`${problem}\n${subcommandUsage(sub)}`);
 
   if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
@@ -170,7 +176,7 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
   await writeScheduleReport(report, opts);
 }
 
-/** `set` changes the named fields of the current revision; other create options are refused. */
+/** `set` changes the named fields of the current revision. */
 async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
   const scheduleId = opts.rest[1];
   const expectedRevision =
@@ -205,7 +211,9 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
 /** `prune` lists a schedule's idle Runs; with --yes it stops each one. */
 async function runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent }) {
   const scheduleId = opts.rest[1];
-  if (opts.rest.length !== 2 || !scheduleId) fail(subcommandUsage("prune"));
+  if (opts.rest.length !== 2 || !scheduleId) {
+    fail(`dure schedule prune needs one schedule ID; dure schedule list shows them.\n${subcommandUsage("prune")}`);
+  }
   const { collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode } = await import("./schedule-prune.mjs");
   const report = await collectSchedulePrune({
     scheduleId,
