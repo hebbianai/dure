@@ -391,7 +391,7 @@ fn first_hold(
 }
 
 /// Whether a branch, tag or remote ref keeps `head` after its checkout goes.
-fn head_is_reachable(
+pub(super) fn head_is_reachable(
     repository: &Path,
     head: Option<&str>,
 ) -> Result<bool, GitCheckoutInstanceError> {

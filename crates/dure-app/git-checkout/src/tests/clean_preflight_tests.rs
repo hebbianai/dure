@@ -3,6 +3,28 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[test]
+fn plain_removal_keeps_a_detached_commit_until_a_branch_holds_it() {
+    let fixture = fixture();
+    let instance = capture(&fixture.repository, &fixture.linked).unwrap();
+    git(&fixture.linked, &["switch", "--detach"]);
+    std::fs::write(fixture.linked.join("tracked.txt"), "only here\n").unwrap();
+    git(&fixture.linked, &["commit", "-am", "detached work"]);
+    let commit = git(&fixture.linked, &["rev-parse", "HEAD"]);
+
+    let error = remove(&fixture.repository, &instance).unwrap_err();
+    assert_eq!(error.code, "checkout_use_git_failed");
+    assert!(error.message.contains("detached commit"));
+    assert_eq!(git(&fixture.linked, &["rev-parse", "HEAD"]), commit);
+
+    git(&fixture.linked, &["branch", "saved"]);
+    assert_eq!(
+        remove(&fixture.repository, &instance).unwrap().outcome,
+        GitCheckoutRemovalOutcomeV1::Removed
+    );
+    assert_eq!(git(&fixture.repository, &["rev-parse", "saved"]), commit);
+}
+
+#[test]
 fn clean_preflight_distinguishes_clean_tracked_and_untracked_changes() {
     let fixture = fixture();
     assert!(checkout_is_clean_for_plain_remove(&fixture.linked).unwrap());
