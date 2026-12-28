@@ -18,6 +18,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dure_app::{OperationIdV1, WorkflowSessionGenerationV1};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -140,6 +141,27 @@ impl FirstPrompts {
             known.answers.pop_front();
         }
         known.answers.push_back((session.clone(), answer));
+    }
+
+    /// The first prompt beside the live session returned by `sessions.show`.
+    pub(crate) fn shown(&self, session: &Value) -> Option<Value> {
+        let epoch = session["terminal_epoch"].as_str()?;
+        let known = self.standing(epoch, None);
+        // The first published state can already settle a held prompt, before
+        // the watcher hears it. A report without that answer settles nothing.
+        if known == FirstPrompt::Held
+            && let Ok(host) = HmuxSessionInspection::deserialize(session)
+            && host
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.is_well_formed(epoch))
+        {
+            let answer = host.first_prompt(epoch);
+            if answer.is_settled() {
+                return answer.wire();
+            }
+        }
+        known.wire()
     }
 
     pub(crate) fn remembered(&self, session: &str, workspace: &str) -> Option<Value> {
@@ -296,6 +318,46 @@ mod tests {
             "hostInstanceId": "host", "terminalEpoch": "terminal-1",
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn geminis_first_windows_report_shows_the_held_message_as_written_before_exit() {
+        let prompts = FirstPrompts::default();
+        let mut start = session();
+        start.provider_id = dure_app::ProviderIdV1::new("gemini").unwrap();
+        let mut shown = json!({
+            "schema_version": 1, "session_id": start.session_id, "workspace_id": start.workspace_id,
+            "session_class": "managed", "provider_id": start.provider_id, "lifecycle": "ready",
+            "health": "healthy", "runner_principal": start.runner_principal,
+            "runner_instance": start.runner_instance, "channel_epoch": start.channel_epoch,
+            "host_instance_id": start.host_instance_id, "terminal_epoch": start.terminal_epoch,
+            "output_seq": "1"
+        });
+        // The Host typed the message before it could publish any agent state.
+        // Its first projection can reach sessions.show ahead of the watcher.
+        prompts.follow(start, HeldFor::Start);
+        assert_eq!(prompts.shown(&shown), Some(json!({"state": "held"})));
+        shown["agentRuntimeState"] = json!({
+            "terminal_epoch": "terminal-1", "revision": "1", "observed_through_output_seq": "1",
+            "source": "provider_event", "activity": "working", "attention": "none",
+            "lifecycle": "running", "turn_completed_count": "0", "fresh_prompt": {"state": "written"}
+        });
+        assert_eq!(prompts.shown(&shown), Some(json!({"state": "written"})));
+
+        // Neither activity alone nor another terminal proves this message was typed.
+        for (field, value) in [
+            ("terminal_epoch", json!("another-terminal")),
+            ("revision", json!("invalid")),
+            ("fresh_prompt", Value::Null),
+        ] {
+            let mut uncertain = shown.clone();
+            uncertain["agentRuntimeState"][field] = value;
+            assert_eq!(prompts.shown(&uncertain), Some(json!({"state": "held"})));
+        }
+        // Gemini may instead be working on a line the person typed first.
+        let dropped = json!({"state": "let_go", "reason": "person_prompt"});
+        shown["agentRuntimeState"]["fresh_prompt"] = dropped.clone();
+        assert_eq!(prompts.shown(&shown), Some(dropped));
     }
 
     #[test]

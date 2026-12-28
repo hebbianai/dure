@@ -5109,8 +5109,7 @@ async fn dispatch_authorized(
             }
             let mut result = shown?;
             if request.asks_first_prompt()
-                && let Some(epoch) = result["session"]["terminal_epoch"].as_str()
-                && let Some(answer) = state.first_prompts.standing(epoch, None).wire()
+                && let Some(answer) = state.first_prompts.shown(&result["session"])
             {
                 result["firstPrompt"] = answer;
             }
