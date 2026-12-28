@@ -157,7 +157,7 @@ pub(crate) fn respond(
     let Some(grant) = state.get(label, token) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let Some(window) = app.get_webview(label) else {
+    let Some(window) = app.get_webview_window(label) else {
         return empty(StatusCode::NOT_FOUND);
     };
     let limit = MAX_PART_BYTES as u64;
@@ -167,7 +167,9 @@ pub(crate) fn respond(
         "video/mp4",
         limit,
         limit,
-        |start, length| tauri::async_runtime::block_on(grant.video.read(&window, start, length)),
+        |start, length| {
+            tauri::async_runtime::block_on(grant.video.read(window.as_ref(), start, length))
+        },
     );
     if state.get(label, token).is_some() {
         response
