@@ -644,6 +644,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	...(scene === "asks-options" ? { question_answer: true } : {}),
 	presentation: {
 		displayState: displayState as never,
+		...(failedTurn && { turnFailure: { reason: failedTurn.reason, error: failedTurn.error } }),
 		...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" ? { atLimit: true as const } : {}),
 		activityAt: now - 2 * MINUTE,
 		projectName: "dure",
@@ -733,7 +734,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer || modelWait || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || scene === "asks-failed-signin" || modelOffer || modelWait || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
 				modelOffer: createModelOfferPresses({
 					apply: async () => ({ applied: true, code: null }),
 					hubs: () => listing().hubs,

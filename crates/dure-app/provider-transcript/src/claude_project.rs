@@ -1,4 +1,9 @@
-//! The folder Claude keeps one project's conversations in.
+//! The folder Claude keeps one project's conversations in, and the one a
+//! conversation started in.
+
+use crate::{MAX_SESSION_BYTES, bounded_prefix, find_claude_conversation, safe_id};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// The longest key Claude uses as it is.
 const MAX_PLAIN_KEY_LENGTH: usize = 200;
@@ -41,9 +46,45 @@ fn base_36(mut value: u32) -> String {
     digits.iter().rev().collect()
 }
 
+/// The folder `conversation_id` started in, as Claude's own record names it.
+/// Records follow a `cd`, and a project folder's name can stand for several
+/// folders, so only a recorded folder with exactly that name counts.
+#[must_use]
+pub fn claude_conversation_folder(projects: &Path, conversation_id: &str) -> Option<PathBuf> {
+    if !safe_id(conversation_id) {
+        return None;
+    }
+    let (project, file) = find_claude_conversation(projects, conversation_id)?;
+    let key = project.file_name()?.to_str()?;
+    bounded_prefix(&file, MAX_SESSION_BYTES)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|record| {
+            let folder = record.get("cwd")?.as_str()?;
+            (claude_project_key(folder) == key).then(|| PathBuf::from(folder))
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::claude_project_key;
+    use super::*;
+
+    #[test]
+    fn a_conversation_names_the_folder_it_started_in() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join(claude_project_key("/work/dure/app"));
+        std::fs::create_dir(&project).unwrap();
+        let file = project.join("conversation-1.jsonl");
+        // Claude went on elsewhere after a `cd`, and its first record has none.
+        let after_cd = "{\"type\":\"summary\"}\n{\"cwd\":\"/work/dure\"}\n";
+        std::fs::write(&file, format!("{after_cd}{{\"cwd\":\"/work/dure/app\"}}\n")).unwrap();
+        let folder = |id| claude_conversation_folder(root.path(), id);
+        assert_eq!(folder("conversation-1"), Some("/work/dure/app".into()));
+        assert_eq!(folder("conversation-2"), None);
+        assert_eq!(folder("../conversation-1"), None);
+        std::fs::write(&file, after_cd).unwrap();
+        assert_eq!(folder("conversation-1"), None);
+    }
 
     #[test]
     fn keys_match_claudes_own_for_symbols_unicode_and_long_paths() {

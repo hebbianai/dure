@@ -217,6 +217,9 @@ pub(crate) struct LimitEpisodes {
     /// share the reading even when the provider raised no error attention
     /// (#5049).
     limit_menu_resets: Arc<Mutex<BTreeMap<AgentIdV1, LimitMenuReset>>>,
+    /// The Agents whose move to another provider waits for unsent text in
+    /// their terminal (#2857). A restarted backend finds that out again.
+    held_for_text: Arc<Mutex<BTreeSet<AgentIdV1>>>,
 }
 
 /// A passing fault, as `agent_recovery.waits` names it beside its wait.
@@ -267,6 +270,25 @@ impl LimitEpisodes {
     /// What this process knows of the Agent's last passing fault.
     pub(crate) fn fault(&self, agent_id: &AgentIdV1) -> Option<PassingFaultV1> {
         self.faults().get(agent_id).cloned()
+    }
+
+    fn text_holds(&self) -> MutexGuard<'_, BTreeSet<AgentIdV1>> {
+        self.held_for_text
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn hold_for_text(&self, agent_id: &AgentIdV1) {
+        self.text_holds().insert(agent_id.clone());
+    }
+
+    pub(super) fn release_text(&self, agent_id: &AgentIdV1) {
+        self.text_holds().remove(agent_id);
+    }
+
+    /// See `held_for_text`.
+    pub(crate) fn held_for_text(&self) -> BTreeSet<AgentIdV1> {
+        self.text_holds().clone()
     }
 
     fn decided(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, Decided>> {

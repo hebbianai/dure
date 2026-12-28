@@ -1,0 +1,81 @@
+
+ ❯ DURE_TEST
+
+ ⠧ Thinking... (esc to cancel)
+
+
+
+
+
+
+
+
+ Cline needs permission
+
+ Approve tool call?
+ run_commands
+
+   $ printf ok > marker
+  [y] Approve   [n] Deny
+
+
+ gpt-4o ██████ (20) $0.00                                    ○ Plan ● Act (Tab)
+ project
+ Auto-approve all disabled (Shift+Tab)
+---
+
+ ⠸ Thinking... (esc to cancel)
+                                       █
+
+ Cline needs permission
+ Approve tool call?
+ run_commands
+   $ printf ok > marker
+
+  [y] Approve   [n] Deny
+
+ gpt-4o              ○ Plan ● Act (Tab)
+ ██████ (20) $0.00
+ project
+ Auto-approve all disabled (Shift+Tab)
+---
+
+ ❯ DURE_TEST
+
+ ⠦ ask_question(Which color?)
+
+
+
+
+
+
+
+
+ Cline is asking a question
+
+ Which color?
+
+  > Red
+    Blue
+    Type a response...
+
+
+ gpt-4o ██████ (20) $0.00                                    ○ Plan ● Act (Tab)
+ project
+ Auto-approve all disabled (Shift+Tab)
+---
+ ⠦ ask_question(Which color?)          ▄
+
+ Cline is asking a question
+
+ Which color?
+
+  > Red
+    Blue
+    Type a response...
+
+
+ gpt-4o              ○ Plan ● Act (Tab)
+ ██████ (20) $0.00
+ project
+ Auto-approve all disabled (Shift+Tab)
