@@ -347,6 +347,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.authenticationFailed": "Échec du tour : la connexion de ce compte n'est plus valide.",
 	"agents.chat.turnFailure.contextWindowExceeded": "Échec du tour : la conversation dépasse la fenêtre de contexte du modèle.",
 	"agents.chat.turnFailure.providerError": "Échec du tour : le fournisseur a signalé une erreur.",
+	"agents.chat.turnFailure.sendAgainIfUnanswered": "Si l’agent n’y a pas répondu, renvoyez-le.",
+	"agents.chat.turnFailure.writeAgainIfUnanswered": "Si l’agent n’y a pas répondu, réécrivez-le.",
 	"agents.chat.turnFailure.modelUnavailable": "Échec du tour : le modèle sélectionné n'est pas disponible.",
 	"agents.chat.turnFailure.requestRejected": "Échec du tour : le fournisseur a refusé la requête.",
 	"agents.chat.turnFailure.providerUnavailable": "Échec du tour : le fournisseur est indisponible pour le moment.",

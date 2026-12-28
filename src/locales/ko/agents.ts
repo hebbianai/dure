@@ -347,6 +347,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.authenticationFailed": "응답 실패: 이 계정의 로그인이 더 이상 유효하지 않습니다.",
 	"agents.chat.turnFailure.contextWindowExceeded": "응답 실패: 대화가 모델의 컨텍스트 창을 초과했습니다.",
 	"agents.chat.turnFailure.providerError": "응답 실패: 프로바이더가 오류를 보고했습니다.",
+	"agents.chat.turnFailure.sendAgainIfUnanswered": "에이전트가 답하지 않았다면 다시 보내세요.",
+	"agents.chat.turnFailure.writeAgainIfUnanswered": "에이전트가 답하지 않았다면 다시 써서 보내세요.",
 	"agents.chat.turnFailure.modelUnavailable": "응답 실패: 선택한 모델을 사용할 수 없습니다.",
 	"agents.chat.turnFailure.requestRejected": "응답 실패: 프로바이더가 요청을 거부했습니다.",
 	"agents.chat.turnFailure.providerUnavailable": "응답 실패: 지금은 프로바이더를 사용할 수 없습니다.",
