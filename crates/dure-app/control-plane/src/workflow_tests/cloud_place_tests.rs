@@ -242,9 +242,11 @@ async fn a_start_from_the_phone_follows_the_choice() {
     let ask = async |kind, body| {
         super::phone_new_tests::ask(&state, kind, body, PhonePermission::always()).await
     };
-    let choices = json!({ "schemaVersion": 1, "providerId": "codex" });
-    let offered = ask(Ask::Offer, choices.clone()).await.unwrap();
-    assert_eq!(offered.get("cloudProjects"), None);
+    let chosen = async || {
+        let projects = vec![("child-result-project".to_owned(), folder.to_path_buf())];
+        crate::agent_start::chosen_projects(&state, &provider, projects).await
+    };
+    assert!(chosen().await.is_empty());
     let body = json!({ "schemaVersion": 1, "idempotencyKey": "press-cloud", "note": "First",
         "providerId": "codex", "executionProfile": login, "cloudIfChosen": true,
         "place": { "kind": "project", "projectId": "child-result-project" } });
@@ -261,8 +263,7 @@ async fn a_start_from_the_phone_follows_the_choice() {
         at_ms: 1,
     };
     dure_provider_profile::allow_cloud_use(&home, grant).unwrap();
-    let offered = ask(Ask::Offer, choices).await.unwrap();
-    assert_eq!(offered["cloudProjects"], json!(["child-result-project"]));
+    assert_eq!(chosen().await, ["child-result-project"]);
     // A phone that can't show the place, and what only a computer can follow.
     let mut older = body.clone();
     older.as_object_mut().unwrap().remove("cloudIfChosen");
