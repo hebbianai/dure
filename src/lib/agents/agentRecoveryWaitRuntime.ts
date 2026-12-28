@@ -44,6 +44,11 @@ import type { Agent } from "@/types";
  * one small read per backend. */
 export const RECOVERY_WAIT_REFRESH_MS = 15_000;
 
+/** The Host gets a pass to decide what to do with a stop
+ * (limit_stop.rs, DECIDES_WITHIN_MS). Chat may still be waiting for a
+ * usage reading after that, so Work can report the stop alone. */
+const LIMIT_DECISION_MS = 30_000;
+
 /** How many failed reads in a row a backend's last lists outlive: a backend
  * that is busy, restarting or switching generations still speaks for its
  * Agents meanwhile. One that keeps failing past them, or never answers,
@@ -62,8 +67,10 @@ export interface BackendRecoveryReport {
 	readonly lists?: BackendAgentLists;
 	/** Agent id → login when the read began. A wait cannot follow a move. */
 	readonly covers: ReadonlyMap<string, string | undefined>;
-	/** Displayed stops already present when this read began, still current. */
-	readonly limitsAtStart?: Set<string>;
+	/** When this server first reported each terminal or Chat stop. */
+	readonly listedSince?: ReadonlyMap<string, number>;
+	/** Stops old enough at the start of this read for Work to mention. */
+	readonly settledLimits?: Set<string>;
 	/** Reads that failed in a row since. */
 	readonly failures: number;
 	/** A refresh between polls failed. It does not spend a retained read. */
@@ -233,13 +240,9 @@ export function mergeRecoveryWaits(
 		// Work compares logins across servers. A retained answer or a wait
 		// after a passing fault says nothing about retrying a usage limit.
 		if (report.failures === 0 && !report.stale && !fault) {
-			// A display state alone has no backend identity. Only a read
-			// begun during this stop can rule out an upcoming continuation.
-			const confirmed = report.limitsAtStart?.has(agentId) &&
-				!state.agents.some((other) => other !== agent && other.id === agentId);
 			limitRecovery[agentId] = {
 				...limitRecovery[agentId],
-				[profileId]: wait?.resumeAtMs ?? (limit || chat || confirmed ? "stopped" : null),
+				[profileId]: wait?.resumeAtMs ?? (report.settledLimits?.has(agentId) ? "stopped" : null),
 			};
 		}
 		if (rowOwners.get(agentId) !== profileId) continue;
@@ -302,6 +305,7 @@ export function installAgentRecoveryWaitRuntime(
 	let disposed = false;
 	const reported = new Map<string, BackendRecoveryReport>();
 	const inflight = new Map<string, Set<string>>();
+	const displayedSince = new Map<string, number>();
 	// Backends asked for again while a read was under way: that read may
 	// have begun before the change, so another follows it.
 	const again = new Set<string>();
@@ -334,14 +338,38 @@ export function installAgentRecoveryWaitRuntime(
 				.filter(([, owner]) => owner === profileId)
 				.map(([agent]) => [agent.id, agentCredentialReferenceId(agent)] as const),
 		);
-		const limitsAtStart = new Set([...covers.keys()].filter((id) => state.displayStates?.[id] === "limit"));
-		inflight.set(profileId, limitsAtStart);
+		const startedAt = Date.now();
+		const settledLimits = new Set<string>();
+		for (const id of covers.keys()) {
+			// A display state has no backend identity. Duplicates need a
+			// stop listed by the owning server.
+			if (state.displayStates?.[id] !== "limit") continue;
+			if (state.agents.filter((agent) => agent.id === id).length !== 1) continue;
+			const since = displayedSince.get(id) ?? startedAt;
+			displayedSince.set(id, since);
+			if (startedAt - since >= LIMIT_DECISION_MS) settledLimits.add(id);
+		}
+		inflight.set(profileId, settledLimits);
 		// A read that throws before its promise counts as a failed read.
 		void Promise.resolve()
 			.then(() => deps.readWaits(profileId))
 			.then(
 				(lists) => {
-					reported.set(profileId, { lists, covers, limitsAtStart, failures: 0 });
+					const previous = reported.get(profileId);
+					const listedSince = new Map<string, number>();
+					for (const { agentId, terminalEpoch, attentionId } of [
+						...(lists.limitsReached ?? []), ...(lists.chatLimitsReached ?? []),
+					]) {
+						if (!covers.has(agentId)) continue;
+						const key = JSON.stringify([agentId, covers.get(agentId), terminalEpoch, attentionId]);
+						const since = previous?.listedSince?.get(key) ?? Date.now();
+						listedSince.set(key, since);
+						// The server can name a new turn even when the display
+						// stayed at "limit" throughout. Its identity takes priority.
+						if (startedAt - since >= LIMIT_DECISION_MS) settledLimits.add(agentId);
+						else settledLimits.delete(agentId);
+					}
+					reported.set(profileId, { lists, covers, settledLimits, listedSince, failures: 0 });
 				},
 				// A backend that cannot be reached, or that predates the list,
 				// keeps what it last said for a while, then says nothing.
@@ -392,16 +420,12 @@ export function installAgentRecoveryWaitRuntime(
 		// An agent can return to the limit before the next poll, even
 		// while a read from its previous stop is still in flight.
 		for (const id of ended) {
-			for (const report of reported.values()) report.limitsAtStart?.delete(id);
+			displayedSince.delete(id);
+			for (const report of reported.values()) report.settledLimits?.delete(id);
 			for (const limits of inflight.values()) limits.delete(id);
 		}
+		for (const id of began) displayedSince.set(id, Date.now());
 		if (ended.length) publish();
-		if (!began.length) return;
-		const owners = new Set<string>();
-		for (const [agent, profile] of agentProfiles(deps.readState())) {
-			if (began.includes(agent.id)) owners.add(profile);
-		}
-		for (const profile of owners) request(profile);
 	});
 	const timer = deps.setInterval(refresh, RECOVERY_WAIT_REFRESH_MS);
 	refresh();

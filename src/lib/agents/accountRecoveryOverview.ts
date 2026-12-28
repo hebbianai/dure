@@ -238,7 +238,7 @@ export interface AccountRecoveryRisk {
 	readonly loginKey: string;
 	readonly loginName: string;
 	readonly isDefaultLogin: boolean;
-	/** Agents needing a person. Scheduled agents are counted separately. */
+	/** Agents on an unprotected login, or stops with no listed continuation. */
 	readonly agents: readonly Agent[];
 	/** Every planned continuation, earliest first. A later time can change independently. */
 	readonly planned: readonly { agentId: string; atMs: number }[];

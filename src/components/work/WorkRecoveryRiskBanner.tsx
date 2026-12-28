@@ -99,18 +99,13 @@ function ProactiveBanner() {
 		<>
 			{warnings.length > 0 && <Banner><ConfigurationWarning {...state} risks={warnings} /></Banner>}
 			{state.risks.map((risk) => risk.reason === "no_healthy_target" && (
-				<LoginRecovery
-					key={JSON.stringify([risk.id, risk.agents.map((agent) => agent.id).sort(), risk.planned])}
-					risk={risk}
-				/>
+				<LoginRecovery key={risk.id} risk={risk} onClose={() => state.dismiss(risk)} />
 			))}
 		</>
 	);
 }
 
-function LoginRecovery({ risk }: { risk: AccountRecoveryRisk }) {
-	const [closed, setClosed] = useState(false);
-	if (closed) return null;
+function LoginRecovery({ risk, onClose }: { risk: AccountRecoveryRisk; onClose: () => void }) {
 	const { agents, planned } = risk;
 	const login = {
 		server: risk.backendName,
@@ -139,7 +134,7 @@ function LoginRecovery({ risk }: { risk: AccountRecoveryRisk }) {
 						</p>
 					)}
 				</div>
-				<IconButton title={t("common.close")} showTooltip={false} onClick={() => setClosed(true)}>
+				<IconButton title={t("common.close")} showTooltip={false} onClick={onClose}>
 					<X />
 				</IconButton>
 			</div>

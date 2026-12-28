@@ -34,6 +34,10 @@ interface Pair {
 const pairKey = ({ backendProfileId, provider }: Pair) =>
 	`${backendProfileId}\0${provider}`;
 
+function recoveryKey(risk: AccountRecoveryRisk): string {
+	return JSON.stringify([risk.agents.map((agent) => agent.id).sort(), risk.planned]);
+}
+
 /** Work observes usage independently. Registry reads can omit usage, and
  * writing Work's polling state there would reset an open Settings draft. */
 function useWorkLoginUsage(pairs: readonly Pair[]) {
@@ -142,6 +146,7 @@ export function useWorkRecoveryRisks() {
 	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
 		() => new Set(),
 	);
+	const [closed, setClosed] = useState<ReadonlyMap<string, Pair & { key: string }>>(() => new Map());
 	const [busyId, setBusyId] = useState<string | null>(null);
 	const [error, setError] = useState<{
 		readonly id: string;
@@ -224,6 +229,24 @@ export function useWorkRecoveryRisks() {
 		u5,
 	]);
 
+	// An unavailable server says nothing about a dismissed notice. Only
+	// forget it when the login changes or a successful read clears it.
+	useEffect(() => {
+		if (!closed.size) return;
+		const next = new Map(closed);
+		for (const [id, previous] of closed) {
+			const current = risks.find((risk) => risk.id === id);
+			if (current) {
+				if (current.reason === "no_healthy_target" && recoveryKey(current) === previous.key) continue;
+			} else if (activePairs.some((pair) => pairKey(pair) === pairKey(previous))) {
+				if (!snapshots.has(pairKey(previous)) ||
+					!Object.values(limitRecovery).some((facts) => facts[previous.backendProfileId] !== undefined)) continue;
+			}
+			next.delete(id);
+		}
+		if (next.size !== closed.size) setClosed(next);
+	}, [activePairs, closed, limitRecovery, risks, snapshots]);
+
 	const quickEnable = useCallback(async (risk: AccountRecoveryRisk) => {
 		if (!risk.canQuickEnable) return;
 		setBusyId(risk.id);
@@ -251,6 +274,14 @@ export function useWorkRecoveryRisks() {
 	}, [observe]);
 
 	const dismiss = useCallback((risk: AccountRecoveryRisk) => {
+		if (risk.reason === "no_healthy_target") {
+			setClosed((previous) => new Map(previous).set(risk.id, {
+				backendProfileId: risk.backendProfileId,
+				provider: risk.provider,
+				key: recoveryKey(risk),
+			}));
+			return;
+		}
 		setDismissed((prev) => {
 			const next = new Set(prev);
 			next.add(`${risk.id}\0${risk.resetsAtMs ?? "none"}`);
@@ -265,5 +296,8 @@ export function useWorkRecoveryRisks() {
 		});
 	}, []);
 
-	return { risks, busyId, error, quickEnable, dismiss, openSettings };
+	const visible = risks.filter((risk) =>
+		risk.reason !== "no_healthy_target" || closed.get(risk.id)?.key !== recoveryKey(risk),
+	);
+	return { risks: visible, busyId, error, quickEnable, dismiss, openSettings };
 }

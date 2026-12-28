@@ -47,7 +47,7 @@ export interface AttentionBump {
 export interface AgentRecoveryFacts {
   readonly limitMoves?: readonly LimitMove[];
   /** Agent id → backend profile → planned resume time, a reported stop, or
-   *  null for neither. Only a fresh read can rule out a continuation. */
+   *  null for neither. A stop can still be awaiting a usage reading. */
   readonly limitRecovery?: Record<string, Record<string, number | "stopped" | null>>;
   /** agentId → when the same account continues it after its usage limit
    *  resets (Unix ms). */

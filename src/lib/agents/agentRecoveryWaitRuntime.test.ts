@@ -292,7 +292,7 @@ describe("recovery waits", () => {
 			),
 		).toEqual({
 			waits: {},
-			limitRecovery: { a: { local: "stopped" }, b: { team: null } },
+			limitRecovery: { a: { local: null }, b: { team: null } },
 			signedOutSwitches: {},
 			unknown: {},
 			limitsReached: { a: limit("a", 50) },
@@ -430,6 +430,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 	}
 
 	it("keeps equal IDs on two servers distinct and drops stale evidence on a failed refresh", async () => {
+		vi.useFakeTimers();
 		const run = harness({ agents: [chat("a", "local"), chat("a", "team")], projects: [project] });
 		run.readWaits.mockImplementation(async (profile) =>
 			profile === "local" ? lists([wait("a", 10)]) : {
@@ -441,6 +442,8 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		try {
 			await settle();
 			expect(run.readWaits.mock.calls).toEqual([["local"], ["team"]]);
+			expect(last(run.published)?.limitRecovery).toEqual({ a: { local: 10, team: null } });
+			await vi.advanceTimersByTimeAsync(30000);
 			expect(last(run.published)?.limitRecovery).toEqual({ a: { local: 10, team: "stopped" } });
 			run.readWaits.mockRejectedValueOnce(new Error("offline"));
 			run.refresh("local");
@@ -450,6 +453,42 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			stop();
 		}
 	});
+
+	it.each(["limitsReached", "chatLimitsReached"] as const)(
+		"gives each stop reported in %s its own decision window",
+		async (list) => {
+			vi.useFakeTimers();
+			const run = harness({ agents: [terminal("a")], projects: [project] });
+			// A new failed turn can replace a previous one without a display change.
+			if (list === "limitsReached") {
+				const read = run.deps.readState;
+				run.deps.readState = () => ({ ...read(), displayStates: { a: "limit" } });
+			}
+			let attentionId = "first";
+			run.readWaits.mockImplementation(async () => ({
+				...lists([]),
+				[list]: [{ agentId: "a", terminalEpoch: "session", attentionId, resetsAtMs: 400000 }],
+			}));
+			const stop = installAgentRecoveryWaitRuntime(run.deps);
+			try {
+				await settle();
+				const status = () => last(run.published)?.limitRecovery?.a.local;
+				expect(status()).toBeNull();
+				await vi.advanceTimersByTimeAsync(29999);
+				expect(status()).toBeNull();
+				await vi.advanceTimersByTimeAsync(1);
+				expect(status()).toBe("stopped");
+				attentionId = "second";
+				await vi.advanceTimersByTimeAsync(15000);
+				expect(status()).toBeNull();
+				run.readWaits.mockResolvedValue(lists([wait("a", 500000)]));
+				await vi.advanceTimersByTimeAsync(15000);
+				expect(status()).toBe(500000);
+			} finally {
+				stop();
+			}
+		},
+	);
 
 	it("does not combine unscoped facts from different servers", () => {
 		const facts = mergeRecoveryWaits(
