@@ -476,6 +476,7 @@ export function renderSearchBar(search: WorkSearch | undefined, actions: WorkSea
 	field.append(glyph(iconSearch, 16, "work-search__icon"));
 	const input = element("input", "work-search__input");
 	input.type = "search";
+	input.maxLength = 80;
 	input.enterKeyHint = "search";
 	input.autocomplete = "off";
 	input.spellcheck = false;
@@ -606,7 +607,8 @@ export function renderSearchResults(
 		),
 	);
 	const rows = found.length ? [heading, renderWorkRows("found", found, model, actions)] : [];
-	if (messages?.hits.length) rows.push(...messageRows(messages.hits, search, model, actions));
+	const matches = messages?.hits.length ? messageRows(messages.hits, search, model, actions) : [];
+	rows.push(...matches);
 	if (!rows.length && !messages?.pending && !messages?.missed.length)
 		rows.push(heading, element("p", "work-search__none", t("work.search.none")));
 	const status = (words: string) => {
@@ -615,7 +617,7 @@ export function renderSearchResults(
 		rows.push(line);
 	};
 	if (messages?.pending) status(t("work.search.searching"));
-	if (messages?.more) status(t("work.search.more"));
+	if (matches.length > 0 && messages?.more) status(t("work.search.more"));
 	for (const { computer, why } of messages?.missed ?? []) status(t(`work.search.${why}`, { computer }));
 	return rows;
 }

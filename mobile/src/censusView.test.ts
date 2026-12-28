@@ -1635,6 +1635,29 @@ describe("Search", () => {
     expect(screen.querySelector(".work-search__input")).toBe(input);
   });
 
+  it("limits the Work search field to 80 characters", () => {
+    const screen = renderHomeScreen(both({ query: "" }), noActions);
+    expect(screen.querySelector<HTMLInputElement>(".work-search__input")?.maxLength).toBe(80);
+  });
+
+  it("offers to narrow a search only while matching messages are visible in the scope", () => {
+    const row = said("other", "Done", 1, {
+      with: [{ principal: "other", kind: "agent", name: "review" }],
+    });
+    const hit = {
+      talk: { key: recentKey("h1", row.conversation), row, source: inbox([row])[0] },
+      message: { id: "m1", conversation: row.conversation, seq: 1, author: "other", body: "A timeout.", mentions: [], clientId: "post", createdAtMs: NOW, replies: 0 },
+    };
+    const results = (pinned: boolean) => renderHomeScreen({
+      ...both({ query: "timeout", ...(pinned ? { scope: { kind: "pinned" as const } } : {}) }),
+      messages: { look: (_, show) => show({ hits: [hit], pending: false, more: true, missed: [] }), stop: vi.fn() },
+    }, noActions, NOW).querySelector(".work-results")!.textContent;
+    expect(results(false)).toContain(t("work.search.more"));
+    const empty = results(true);
+    expect(empty).toContain(t("work.search.none"));
+    expect(empty).not.toContain(t("work.search.more"));
+  });
+
   it("distinguishes matches with the same name, project and computer and opens each by its own sequence", () => {
     const openTalk = vi.fn();
     const hits = ["one", "two"].map((id, index) => {

@@ -42,6 +42,52 @@ it("keeps same-named agents and matching conversation IDs separate, including pa
 	expect(result.pending).toBe(false);
 });
 
+it("treats a workspace that does not yet exist as empty and names only the server that needs an update", async () => {
+	const search = createWorkMessageSearch(query);
+	const server = JSON.stringify(["Desk", "build"]);
+	search.observe([place("Desk"), { id: server, hubId: "Desk", label: "Build" }], { Desk: hub("Desk") }, {}, new Map());
+	query.mockResolvedValueOnce({ failed: "remote_unsupported" })
+		.mockResolvedValueOnce({ result: { schemaVersion: 1, refused: { reason: "unsupported" } } });
+	search.look({ query: "timeout" }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	expect(result).toEqual({ hits: [], missed: [{ computer: "Build", why: "old" }], pending: false, more: false });
+	expect(query).toHaveBeenCalledTimes(2);
+});
+
+it("keeps searches beyond 256 UTF-8 bytes local and cancels earlier words", async () => {
+	const search = createWorkMessageSearch(query);
+	search.observe([place("Desk")], { Desk: hub("Desk") }, {}, new Map());
+	const limit = "🔍".repeat(64);
+	search.look({ query: "pool" }, show);
+	search.look({ query: `${limit}x` }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	expect(query).not.toHaveBeenCalled();
+	expect(result).toEqual({ hits: [], missed: [], pending: false, more: false });
+	query.mockResolvedValue(page("found", { complete: true, hits: [] }));
+	search.look({ query: limit }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	expect(query).toHaveBeenCalledWith("Desk", { read: "search", kinds: ["dm"], text: limit, limit: 50 });
+});
+
+it.each([
+	{ failedStart: { stage: "folder_not_trusted", startFailedAtMs: 1 } },
+	{ with: [{ principal: "person", kind: "person" }] },
+])("stops paging after finding an excluded conversation without reporting a partial search, %o", async (excluded) => {
+	const search = createWorkMessageSearch(query);
+	search.observe([place("Desk")], { Desk: hub("Desk") }, {}, new Map());
+	const item = {
+		conversation: "same", kind: "dm", with: [{ principal: "prn-agent", kind: "agent", name: "review" }],
+		newest: { seq: 3, atMs: 10, author: "prn-agent", text: "Done" }, ...excluded,
+	};
+	query.mockResolvedValueOnce(found("timeout")).mockResolvedValue(page("recent", {
+		items: [item], next: { atMs: 10, conversation: "same" },
+	}));
+	search.look({ query: "timeout" }, show);
+	await vi.advanceTimersByTimeAsync(300);
+	expect(query).toHaveBeenCalledTimes(2);
+	expect(result).toEqual({ hits: [], missed: [], pending: false, more: false });
+});
+
 it("searches a shared account once through the pairing that supports it", async () => {
 	const search = createWorkMessageSearch(query);
 	const holder = { hubId: "old", label: "Desk" };

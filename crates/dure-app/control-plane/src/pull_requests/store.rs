@@ -14,6 +14,8 @@ pub(crate) type StoreFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, DomainStoreErrorV1>> + Send + 'a>>;
 
 pub(crate) trait PullRequestStore: Send + Sync {
+    fn following_agents(&self) -> StoreFuture<'_, std::collections::BTreeSet<String>>;
+
     /// See [`SqliteDomainStore::branch_runs_changed_since`].
     fn branch_runs_changed_since(
         &self,
@@ -33,6 +35,10 @@ pub(crate) trait PullRequestStore: Send + Sync {
 }
 
 impl PullRequestStore for SqliteDomainStore {
+    fn following_agents(&self) -> StoreFuture<'_, std::collections::BTreeSet<String>> {
+        Box::pin(self.following_agents())
+    }
+
     fn branch_runs_changed_since(
         &self,
         changed_since_ms: i64,

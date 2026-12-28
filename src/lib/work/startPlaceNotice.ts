@@ -32,6 +32,17 @@ export function startNoteReset({ accountNotice, placeNotice }: StartNotices): nu
 	return placeNotice?.place.kind === "cloud" ? placeNotice.place.resetsAtMs : undefined;
 }
 
+/** Whether the start's question about the cloud still stands: it goes once the
+ * person writes to the agent. */
+export function offerStands(
+	started: { readonly seq: number; readonly cloudOffer?: unknown },
+	messages: readonly { readonly seq: number; readonly author: string }[] | undefined,
+	viewer: string | undefined,
+): boolean {
+	return started.cloudOffer !== undefined &&
+		!messages?.some(({ seq, author }) => seq > started.seq && author === viewer);
+}
+
 /** The one line about everything Dure chose for a start. */
 export function startNote(
 	{ accountNotice, placeNotice }: StartNotices,

@@ -25,6 +25,8 @@ export interface WorkMatches {
 type Query = typeof personalCommands.hubPersonalQuery;
 type Show = (matches: WorkMatches) => void;
 const PAGE = 50;
+const MAX_SEARCH_BYTES = 256; // dure_team::host::search
+const EMPTY: WorkMatches = { hits: [], missed: [], pending: false, more: false };
 const MAX_PAGES = 20; // As on desktop, look through at most 1,000 conversations.
 
 /** Only an authorized recent row from the same place can name and open a
@@ -33,7 +35,12 @@ async function searchPlace(query: Query, place: Place, text: string, current: ()
 	const ask = async (asked: Parameters<Query>[1]) =>
 		readPersonal(await query(place.id, asked), ({ answer }) => readHostAnswer(answer, () => "agent"));
 	const found = await ask({ read: "search", kinds: ["dm"], text, limit: PAGE });
-	if (!("answer" in found) || found.answer !== "found") return missed(place, "failed");
+	if ("refused" in found) {
+		// A personal workspace is founded only when a conversation is opened.
+		if (found.refused.reason === "computer.remote_unsupported") return EMPTY;
+		return missed(place, found.refused.reason === "unsupported" ? "old" : "failed");
+	}
+	if (found.answer !== "found") return missed(place, "failed");
 	const wanted = new Set(found.hits.map(({ conversation }) => conversation));
 	const talks = new Map<string, RecentListRow>();
 	let after: TeamRecentPlace | undefined;
@@ -42,7 +49,7 @@ async function searchPlace(query: Query, place: Place, text: string, current: ()
 		if (!("answer" in read) || read.answer !== "recent") break;
 		const source: RecentSource = { id: place.id, label: place.label, reachable: true, readAtMs: Date.now(), rows: read.items };
 		for (const row of read.items) {
-			if (row.kind !== "dm" || !recentAgent(row) || row.failedStart || !wanted.delete(row.conversation)) continue;
+			if (!wanted.delete(row.conversation) || row.kind !== "dm" || !recentAgent(row) || row.failedStart) continue;
 			talks.set(row.conversation, { key: recentKey(place.id, row.conversation), source, row });
 		}
 		if (!read.next || read.next.conversation === after?.conversation) break;
@@ -86,13 +93,13 @@ export function createWorkMessageSearch(query: Query) {
 		const run = new Map<string, WorkMatches>();
 		answers = run;
 		const text = words;
-		if (!text) return tell();
+		if (!text || new TextEncoder().encode(text).length > MAX_SEARCH_BYTES) return tell();
 		const pending = places.filter((place) => {
 			if (computer !== undefined && place.label !== computer) return false;
 			if (!place.reachable) run.set(place.id, missed(place, "away"));
 			else if (!place.supports) run.set(place.id, missed(place, "old"));
 			else {
-				run.set(place.id, { hits: [], missed: [], pending: true, more: false });
+				run.set(place.id, { ...EMPTY, pending: true });
 				return true;
 			}
 			return false;

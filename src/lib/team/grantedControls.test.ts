@@ -81,6 +81,12 @@ describe("messageControls", () => {
 		expect(answers({ ...DIRECT, closed: true })).toBe(false);
 		expect(answers(DIRECT, { deletedAtMs: 1, body: "" })).toBe(false);
 		expect(answers(DIRECT, {}, ["reaction.add"])).toBe(false);
+		// A card asking for a password, key or code never offers Reply, whatever its state (#4837).
+		const secret = { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" } as const;
+		for (const state of ["open", "answered", "withdrawn", "passed", "unknown"] as const) {
+			expect(answers(DIRECT, { ask: { state, response: secret } })).toBe(false);
+			expect(answers(DIRECT, { ask: { state, response: { kind: "secretElsewhere" } } })).toBe(false);
+		}
 	});
 
 	it("shows nothing the host did not grant", () => {

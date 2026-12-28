@@ -8,7 +8,7 @@
 import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
 import { type RecentListRow, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamAnswerGiven, TeamParty } from "@/lib/team/teamModel";
-import type { Document } from "@/lib/team/client/wireReaders";
+import { type Document, record } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { invoke } from "./invokeCommand";
 import { placeOf } from "./personalPlaces";
@@ -81,8 +81,9 @@ export type PersonalCommand =
 			readonly readThrough?: number;
 			/** The files it carries, by the ids their uploads gave. */
 			readonly attachments?: readonly string[];
-			/** The agent's question it answers, with what was chosen or filled in. */
-			readonly answers?: { readonly seq: number; readonly value: TeamAnswerGiven };
+			/** The message it answers or refers to; `value` is set for a question card,
+			 * omitted for a targeted reply in words (#4837). */
+			readonly answers?: { readonly seq: number; readonly value?: TeamAnswerGiven };
 	  }
 	| { readonly do: "mark_read"; readonly conversation: string; readonly seq: number }
 	| {
@@ -146,5 +147,9 @@ export function readPersonal<T>(
 	read: (document: Document) => T | TeamRefused,
 ): T | TeamRefused {
 	if ("failed" in outcome) return { refused: { reason: `computer.${outcome.failed}` } };
+	// The linked server's capability refusal comes from the desktop bridge,
+	// before the workspace can return a core refusal.
+	const refusal = record(outcome.result)?.refused;
+	if (record(refusal)?.reason === "unsupported") return { refused: { reason: "unsupported" } };
 	return readHostDocument(outcome.result, read);
 }

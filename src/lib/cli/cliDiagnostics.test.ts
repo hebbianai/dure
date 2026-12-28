@@ -54,6 +54,11 @@ describe("CLI diagnostics receipt", () => {
       state: "unavailable" as const,
       events: [],
     };
+    const dictationDiagnostics = {
+      schemaVersion: 1 as const,
+      state: "unavailable" as const,
+      events: [],
+    };
     const read = vi.fn().mockResolvedValue(webviewDiagnostics);
     const receipt = await handleCliDiagnostics(
       "request-1",
@@ -62,11 +67,13 @@ describe("CLI diagnostics receipt", () => {
       () => 123,
       read,
       async () => paneRecoveryDiagnostics,
+      async () => dictationDiagnostics,
     );
     expect(receipt).toEqual({
       ...buildCliDiagnosticsReceipt(compatibility, 123),
       webviewDiagnostics,
       paneRecoveryDiagnostics,
+      dictationDiagnostics,
     });
     expect(read).toHaveBeenCalledOnce();
   });
@@ -91,6 +98,11 @@ describe("CLI diagnostics receipt", () => {
       state: "unavailable" as const,
       events: [],
     };
+    const dictationDiagnostics = {
+      schemaVersion: 1 as const,
+      state: "unavailable" as const,
+      events: [],
+    };
     const read = vi.fn().mockResolvedValue(paneRecoveryDiagnostics);
     const receipt = await handleCliDiagnostics(
       "request-1",
@@ -99,11 +111,55 @@ describe("CLI diagnostics receipt", () => {
       () => 123,
       async () => webviewDiagnostics,
       read,
+      async () => dictationDiagnostics,
     );
     expect(receipt).toEqual({
       ...buildCliDiagnosticsReceipt(compatibility, 123),
       webviewDiagnostics,
       paneRecoveryDiagnostics,
+      dictationDiagnostics,
+    });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("includes the bounded dictation fault journal in the claimed receipt", async () => {
+    const dictationDiagnostics = {
+      schemaVersion: 1 as const,
+      state: "available" as const,
+      events: [
+        {
+          fault: "xrun" as const,
+          firstSeenMs: 1,
+          lastSeenMs: 2,
+          count: 3,
+        },
+      ],
+    };
+    const webviewDiagnostics = {
+      schemaVersion: 1 as const,
+      state: "unavailable" as const,
+      events: [],
+    };
+    const paneRecoveryDiagnostics = {
+      schemaVersion: 1 as const,
+      state: "unavailable" as const,
+      events: [],
+    };
+    const read = vi.fn().mockResolvedValue(dictationDiagnostics);
+    const receipt = await handleCliDiagnostics(
+      "request-1",
+      vi.fn().mockResolvedValue(true),
+      async () => compatibility,
+      () => 123,
+      async () => webviewDiagnostics,
+      async () => paneRecoveryDiagnostics,
+      read,
+    );
+    expect(receipt).toEqual({
+      ...buildCliDiagnosticsReceipt(compatibility, 123),
+      webviewDiagnostics,
+      paneRecoveryDiagnostics,
+      dictationDiagnostics,
     });
     expect(read).toHaveBeenCalledOnce();
   });

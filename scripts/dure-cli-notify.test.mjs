@@ -170,11 +170,11 @@ describe("dure notify", () => {
     expect(requests).toEqual([]);
   });
 
-  it("gives the command reminder once in each source of notice guidance", async () => {
+  it("gives the command reminder once in the help and once on the guide's page about the person", async () => {
     const { run } = await fixture();
     const help = await run(["--help"]);
-    const skill = (file) => readFileSync(new URL(`../cli/skills/dure/${file}.md`, import.meta.url), "utf8");
-    for (const text of [help.stdout, skill("SKILL"), skill("GUIDE")]) {
+    const topic = readFileSync(new URL("../cli/skills/dure/topics/person.md", import.meta.url), "utf8");
+    for (const text of [help.stdout, topic]) {
       const words = text.replace(/\s+/g, " ");
       expect(words.split("Give a command the person should run in a fenced code block of its own: "
         + "the exact text to paste, without `$`. Say why first.")).toHaveLength(2);
