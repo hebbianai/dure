@@ -130,7 +130,13 @@ pub(crate) async fn attach<S>(
 where
     S: AgentTimelineStore + 'static,
 {
-    let tools = DureTools::installed(binding.provider_id.as_str()).await;
+    // An attach that only stops the agent gives it nothing.
+    let tools = async {
+        match login {
+            AttachLogin::Serves { .. } => DureTools::installed(binding.provider_id.as_str()).await,
+            AttachLogin::StopsOnly { .. } => None,
+        }
+    };
     attach_inner(binding, endpoint, cwd, login, settings, service, tools)
         .await
         .map_err(|error| {
@@ -149,7 +155,7 @@ async fn attach_inner<S>(
     login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
-    tools: Option<DureTools>,
+    tools: impl Future<Output = Option<DureTools>> + Send,
 ) -> Result<AttachedProviderConnection, Error>
 where
     S: AgentTimelineStore + 'static,
@@ -158,20 +164,19 @@ where
         .await
         .map_err(agent_error)?;
     let early = incoming.collect_early(&client, MAX_REPLAY_BYTES);
-    client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {"readTextFile": false, "writeTextFile": false},
-                    "terminal": false,
-                },
-                "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        )
-        .await
-        .map_err(agent_error)?;
+    let initialize = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+            },
+            "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
+        }),
+    );
+    let (initialized, tools) = tokio::join!(initialize, tools);
+    initialized.map_err(agent_error)?;
     let mut opening = json!({"cwd": cwd, "mcpServers": []});
     if let Some(tools) = tools {
         tools.give_to(&mut opening, &binding.agent_id, service.backend_home());

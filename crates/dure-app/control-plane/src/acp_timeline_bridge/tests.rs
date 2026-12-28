@@ -327,7 +327,7 @@ async fn attach_again(
         login,
         &settings,
         Arc::clone(service),
-        None,
+        std::future::ready(None),
     )
     .await;
     (acp, attached)
@@ -401,10 +401,10 @@ async fn a_conversation_opens_with_dures_tools_for_its_agent() {
             },
             &settings(ProviderPermissionModeV1::Default),
             Arc::clone(&service),
-            Some(DureTools {
+            std::future::ready(Some(DureTools {
                 command: "/opt/dure".into(),
                 args: vec!["relay".into()],
-            }),
+            })),
         )
         .await
         .unwrap();

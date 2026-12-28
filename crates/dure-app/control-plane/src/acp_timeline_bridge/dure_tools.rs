@@ -3,14 +3,18 @@
 //! agent without one gets it with its launch, from the installed CLI, which
 //! names it for the agent's terminal launches too.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use dure_app::AgentIdV1;
+use dure_provider_adapter::cli_channel::agent_command_directory;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
+
+use crate::provider_executable::resolve_on_path;
+use crate::resolve_provider_executable;
 
 /// How long the CLI may take to name the server.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -35,8 +39,10 @@ impl DureTools {
     /// CLI that does: the conversation then runs without the tools, as the
     /// agent's terminal would.
     pub(super) async fn installed(provider: &str) -> Option<Self> {
-        let program = crate::resolve_provider_executable("dure").ok()?;
-        let tools = Self::named_by(&program, provider).await;
+        let tools = match dure_command() {
+            Some(program) => Self::named_by(&program, provider).await,
+            None => None,
+        };
         if tools.is_none() {
             tracing::warn!(
                 provider,
@@ -84,6 +90,16 @@ impl DureTools {
             "append": crate::agent_goal::tool_instructions(agent_id),
         }}});
     }
+}
+
+/// The `dure` the agent's terminal launches run: the backend's own channel
+/// first, then the PATH's.
+fn dure_command() -> Option<PathBuf> {
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|executable| agent_command_directory(&executable))
+        .and_then(|directory| resolve_on_path("dure", Some(directory.as_os_str())).ok());
+    own.or_else(|| resolve_provider_executable("dure").ok())
 }
 
 #[cfg(all(test, unix))]
