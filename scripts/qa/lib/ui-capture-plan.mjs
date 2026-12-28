@@ -184,6 +184,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["failed_words", "failed_words-ko", "failed_words-narrow", "failed_words-narrow-ko", "failed_limit", "failed_limit-ko", "failed_limit-narrow", "failed_limit-narrow-ko", "failed_again", "failed_again-narrow"],
     about: "A Chat whose latest turn failed, in one box with its ways on: with the provider's words, at a limit, and for a cause that may pass, in Korean and in a narrow pane",
   },
+  "chat-goes-on": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["goes_on", "goes_on-narrow", "goes_on-ko", "goes_on-narrow-ko", "goes_on_unreached", "goes_on_soon", "goes_on_went", "failed_again"],
+    about: "A Chat whose turn a passing fault cut off: the wait with its two choices, in Korean and in a narrow pane, while the provider can't be reached, before the wait is set, after it went on, and once Dure gave up",
+  },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },

@@ -52,6 +52,9 @@ message ViewportFrame {
   // screen has more of them than a view may carry. Describes this frame only:
   // a later frame without it is whole. An older Host never sends it.
   bool content_reduced = 24;
+  // True only on the final viewport before Exit for an attachment that
+  // selected terminal_exit_tail_v1. Absent on every ordinary viewport.
+  optional bool exit_tail = 25;
 }
 
 message InputOutputTiming {

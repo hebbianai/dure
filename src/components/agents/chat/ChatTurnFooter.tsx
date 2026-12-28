@@ -7,8 +7,10 @@ import {
 	useBoxedTurnFailure,
 	useChatRecoveryMove,
 	useLatestTurnFailure,
+	useTurnRepairs,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { FailedTurnBox } from "@/components/agents/chat/FailedTurnBox";
+import { FaultWait } from "@/components/team/AgentContinuesLine";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import type { AgentChatTurnBlock } from "@/lib/agents/chat/agentChatProjection";
@@ -50,7 +52,9 @@ export function TurnFooter({
 	const move = useChatRecoveryMove(failed?.itemId);
 	const latest = useLatestTurnFailure(failed);
 	const failure = actionable ? latest : failed;
-	const boxed = useBoxedTurnFailure(actionable ? latest : undefined);
+	const repairing = useTurnRepairs();
+	const repairs = actionable ? repairing : undefined;
+	const boxed = useBoxedTurnFailure(actionable && !repairs ? latest : undefined);
 	const step = useCloudStep(
 		useContext(ChatCloudStepOwner),
 		actionable ? failure?.asks : undefined,
@@ -61,7 +65,7 @@ export function TurnFooter({
 	// The row after a turn Dure lost contact with says all there is to say,
 	// and so does the box.
 	const outcome =
-		boxed || turn.state === "completed" || turn.state === "contact_lost"
+		boxed || repairs?.fault || turn.state === "completed" || turn.state === "contact_lost"
 			? null
 			: turn.state;
 	const worked =
@@ -69,7 +73,7 @@ export function TurnFooter({
 			? formatWorkedDuration(turn.workedMs)
 			: null;
 	const facts = outcome !== null || worked !== null;
-	if (!boxed && !facts && !turn.assistantMarkdown) return null;
+	if (!boxed && !repairs?.fault && !facts && !turn.assistantMarkdown) return null;
 	if (sentAgain) {
 		return (
 			<div
@@ -151,13 +155,13 @@ export function TurnFooter({
 					className={
 						failure?.atLimit
 							? "text-status-warn"
-							: turn.state === "failed"
+							: turn.state === "failed" && actionable && !repairs
 								? "text-destructive"
 								: undefined
 					}
 				>
 					{failure
-						? t(failure.copy, failure.vars)
+						? t((repairs && failure.passing) || failure.copy, failure.vars)
 						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}
@@ -170,13 +174,26 @@ export function TurnFooter({
 					<Copy aria-hidden="true" />
 				</IconButton>
 			)}
-			{!boxed && failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
+			{!boxed && !repairs && failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
 			{!boxed && moved}
-			{!boxed && actionable && failure && (
+			{!boxed && !repairs && actionable && failure && (
 				<ChatTurnFailureActions failure={failure} />
 			)}
 		</div>
 	);
+	if (repairs?.fault && repairs.atMs !== undefined) {
+		return (
+			<>
+				<div
+					data-agent-turn-repairs
+					className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[0.85em] text-muted-foreground not-first:mt-2 @2xl/chat:not-first:mt-2.5 [&_[data-slot=button]]:text-[length:inherit]"
+				>
+					<FaultWait atMs={repairs.atMs} fault={repairs.fault} />
+				</div>
+				{footer}
+			</>
+		);
+	}
 	if (!boxed) return footer;
 	return (
 		<>

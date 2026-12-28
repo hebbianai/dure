@@ -379,6 +379,28 @@ function sectionViolations(section, root, baseline, current) {
   return [...grown, ...stale];
 }
 
+// One compiler process holds both parts of the control plane's library tests
+// (#3323). Count source bytes without a build, including ignored tests. Lower
+// each budget as tests move out so the two parts cannot trade the space back.
+function controlPlaneSourceViolations(root) {
+  const source = path.join(root, "crates/dure-app/control-plane/src");
+  const workflow = "workflow_tests";
+  const library = "library outside workflow_tests";
+  const sizes = { [workflow]: 0, [library]: 0 };
+  for (const pathname of walk(source)) {
+    const file = relative(source, pathname);
+    if (!file.endsWith(".rs") || file === "main.rs" || file.startsWith("bin/")) continue;
+    const part = file === "workflow_tests.rs" || file.startsWith("workflow_tests/") ? workflow : library;
+    sizes[part] += fs.statSync(pathname).size;
+  }
+  const mib = 1024 * 1024;
+  return [[workflow, 6 * mib], [library, 11 * mib]].flatMap(([part, limit]) =>
+    sizes[part] > limit
+      ? [`The control plane's ${part} has ${sizes[part]} bytes of Rust source, over its ${limit}-byte budget. Move a group of tests to a separate test program so the library tests fit in memory (#3323).`]
+      : [],
+  );
+}
+
 function versionlessDtoViolations(root) {
   const violations = [];
   const dtoRoots = [
@@ -438,6 +460,7 @@ export function evaluateArchitectureFitness(
     ...BASELINE_SECTIONS.flatMap((section) =>
       sectionViolations(section, root, baseline, current),
     ),
+    ...controlPlaneSourceViolations(root),
     ...versionlessDtoViolations(root),
   ];
 }
