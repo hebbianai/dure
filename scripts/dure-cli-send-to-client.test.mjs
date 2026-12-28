@@ -397,6 +397,14 @@ describe("dure send --to-client", () => {
     expect(c.failures[0]).toContain("Unknown flag --project.");
   });
 
+  it("refuses a Session deadline before leaving a shortened message for a computer", async () => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const c = collaborators();
+    await runSendCommand(["--to-client", "claude-1", "run tests", "--deadline-ms", "5000"], c);
+    expect(c.sendToClient).not.toHaveBeenCalled();
+    expect(c.failures[0]).toContain("--to-client takes no --deadline-ms");
+  });
+
   it("refuses options that only an ordinary send has", async () => {
     for (const flag of ["--track", "--no-enter", "--ignore-draft", "--backend"]) {
       const c = collaborators();

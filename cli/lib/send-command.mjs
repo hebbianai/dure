@@ -1,4 +1,5 @@
 import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -20,7 +21,7 @@ import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesF
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { sendTargetDelivery } from "./send-delivery.mjs";
 import {
-  extractToClient, formatMessageStatus, formatToClient, messageStatus, sendToClient as sendToClientOutbox, sendToLinkedComputer,
+  extractToClient, formatMessageStatus, formatToClient, messageStatus, PARENT_PLACEMENT, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
   sendTargetAgent, commandOn, RESTING_AGENT_HELP, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
@@ -33,9 +34,7 @@ const MESSAGE_OPTIONS = {
   "--ignore-draft": 0, "--track": 0, "--from": 1, "--replaces": 1, "--backend": 1,
   "--json": 0, "--window-label": 1, "--idempotency-key": 1, "--help": 0, "-h": 0,
 };
-const SEND_OPTIONS = {
-  ...MESSAGE_OPTIONS, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1,
-};
+const SEND_OPTIONS = { ...MESSAGE_OPTIONS, "--to-client": 0, "--parent": 0, "--via": 1, "--client": 1 };
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -346,14 +345,10 @@ function extractSender(args) {
  * no draft or app window. */
 const TERMINAL_ONLY_OPTIONS = [
   ["--no-enter", (opts) => !opts.enter],
+  ["--deadline-ms", (opts) => Object.hasOwn(opts, "deadlineMs")],
   ["--idempotency-key", (opts) => opts.idempotencyKey !== undefined],
   ["--window-label", (opts) => opts.windowLabel !== undefined],
 ];
-
-function terminalOnlyOptions(opts, guard) {
-  return [...TERMINAL_ONLY_OPTIONS.filter(([, used]) => used(opts)).map(([flag]) => flag),
-    ...guard.flags];
-}
 
 /** A send to an Agent that takes dure send only through its durable inbox,
  * in a form only terminal input has. */
@@ -567,6 +562,7 @@ function asksForUsage(opts, source, leadingPositionals, args) {
   // Client routing is already removed. Exact Session lookup takes --deadline-ms before --.
   const options = { ...MESSAGE_OPTIONS, "--deadline-ms": 1 };
   const { outcome, token } = classifyMessageArgs(args, { options, leadingPositionals, rejectUnknown: true });
+  if (token === "--parent") throw misusedOption(PARENT_PLACEMENT);
   if (outcome === "unknown") throw misusedOption(unknownMessageFlag(token, Object.keys(options), "message"));
   return false;
 }
@@ -611,8 +607,10 @@ async function sendCommand(args, {
   const track = remaining.some((arg, index) => arg === "--track" && (terminator < 0 || index < terminator));
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
   if (asksForUsage(opts, source, 1, remaining)) return printSendHelp();
+  // Removing --from or --draft-wait can put a message word next to a key with no value.
+  checkedIdempotencyKey(parseOptions(args).idempotencyKey, (message) => { throw misusedOption(message); });
   opts.draftGuard = guard.draftGuard;
-  const terminalOnly = terminalOnlyOptions(opts, guard);
+  const terminalOnly = [...TERMINAL_ONLY_OPTIONS.filter(([, used]) => used(opts)).map(([flag]) => flag), ...guard.flags];
   // --backend names the backend whose Agent takes a tracked message.
   const tracked = track || opts.backendSpecified;
   if (tracked && terminalOnly.length) {
@@ -671,6 +669,9 @@ async function sendCommand(args, {
     }) });
   if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
+  if (terminalOnly.includes("--deadline-ms") && typeof agent !== "string") {
+    throw misusedOption("--deadline-ms applies only to exact Session lookup. To send it as text, put it after --.");
+  }
   // What a failed Session lookup says of a target that names no Agent.
   opts.notAgent = found?.notAgent;
   // A Chat agent its backend found was looked up with --workspace, if given,
@@ -856,7 +857,7 @@ function elsewhere(backend) {
 /** Flags a message to a computer has no use for: it is always durable, its
  * sender is the agent this runs in, and no terminal is involved. */
 const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
-  "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
+  "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key", "--deadline-ms"];
 
 /** `dure send --to-client --status ENTRY_ID [--json]`: reads, and sends nothing. */
 async function runMessageStatus(args, { targetBackend, fail, readStatus = messageStatus }) {

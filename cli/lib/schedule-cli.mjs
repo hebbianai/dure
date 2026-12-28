@@ -1,14 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
-import { classifyMessageArgs, flagTakenAsMessage, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
+import { classifyMessageArgs, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
 
-const SCHEDULE_MESSAGE_OPTIONS = {
-  "--id": 1, "--name": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--agent": 1,
-  "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1, "--no-worktree": 0,
-  "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
+const EDIT_OPTIONS = {
+  "--name": 1, "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1,
   "--expected-revision": 1, "--disabled": 0, "--idempotency-key": 1, "--prompt": 1,
-  "--skip-permissions": 0, "--backend": 1, "--json": 0, "--help": 0, "-h": 0,
+  "--backend": 1, "--json": 0, "--help": 0, "-h": 0,
+};
+const SCHEDULE_MESSAGE_OPTIONS = {
+  ...EDIT_OPTIONS, "--id": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--agent": 1,
+  "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
+  "--skip-permissions": 0, "--no-worktree": 0,
 };
 
 const subcommandUsage = (name) => `Usage: ${commandUsage(SCHEDULE_COMMANDS, name)}`;
@@ -68,8 +72,6 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     if (first.outcome !== "help") {
       const literal = classifyMessageArgs(opts.rest, { ...settings, literal: true });
       if (literal.outcome === "error") fail(misplacedMessageOption(literal.token), 2);
-      const flag = flagTakenAsMessage(opts, 1, Object.keys(SCHEDULE_MESSAGE_OPTIONS));
-      if (flag) fail(unknownMessageFlag(flag, Object.keys(SCHEDULE_MESSAGE_OPTIONS)), 2);
     }
   }
   const help = commandGroupHelp(SCHEDULE_COMMANDS, opts.rest.slice(0, opts.literalStart));
@@ -88,12 +90,23 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
       : sub === "runs"
         ? "occurrences"
         : sub === "run-once" ? "run_once" : sub;
+  if (action === "put" || action === "set") {
+    // Check the original words, including flags the shared parser took for other commands.
+    const options = action === "put" ? { ...SCHEDULE_MESSAGE_OPTIONS, "-a": 1, "--deadline-ms": 1 }
+      : { ...EDIT_OPTIONS, "--enabled": 0, "--deadline-ms": 1 };
+    const { outcome, token } = classifyMessageArgs(args, { options, rejectUnknown: true });
+    if (outcome === "unknown") {
+      const message = unknownMessageFlag(token, Object.keys(options), action === "put" ? "prompt" : null);
+      fail(action === "put" ? message : `${message}\n${subcommandUsage("set")}`, 2);
+    }
+  }
+  if (["put", "set", "delete", "run_once"].includes(action)) checkedIdempotencyKey(opts.idempotencyKey, fail);
   if (action === "set") {
     await runScheduleSet(opts, { backendProfileQueryContext, fail });
     return;
   }
   const idempotencyKey = action === "inspect" ? opts.rest[1] : ["put", "delete", "run_once"].includes(action)
-    ? opts.idempotencyKey ||
+    ? opts.idempotencyKey ??
       `schedule-${action}-${randomUUID().replaceAll("-", "").slice(0, 12)}`
     : undefined;
   const explicitScheduleId = action === "put" ? opts.id : opts.rest[1];
@@ -214,7 +227,7 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
   ) {
     fail(subcommandUsage("set"));
   }
-  const idempotencyKey = opts.idempotencyKey ||
+  const idempotencyKey = opts.idempotencyKey ??
     `schedule-set-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   announceRetryKey(idempotencyKey, opts);
   const { collectScheduleUpdate } = await import("./schedule-client.mjs");

@@ -262,13 +262,49 @@ describe("scriptable dure send input", () => {
     expect(requests).toEqual([]);
   });
 
+  it("refuses a missing retry key before pressing Enter", async () => {
+    const { enter, requests } = await fixture();
+    const result = await enter(["worker", "--idempotency-key"]);
+    expect(requests).toEqual([]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("--idempotency-key needs a nonempty key.");
+  });
+
+  it.each([[[]], [[""]], [["--no-enter"]], [["--from", "lead", "today"]]])("refuses a missing retry key before sending (%j)", async (value) => {
+    const { run, requests } = await fixture();
+    const result = await run(["worker", "--json", "run tests", "--idempotency-key", ...value]);
+    expect(requests).toEqual([]);
+    expect(result.code).toBe(2);
+    expect(failedReport(result, "not_sent").message).toContain("--idempotency-key needs a nonempty key.");
+  });
+
+  it("refuses a Session deadline before sending a shortened message to a named agent", async () => {
+    const { run, requests } = await fixture();
+    const result = await run(["worker", "--json", "run", "tests", "--deadline-ms", "5000"]);
+    expect(requests).toEqual([]);
+    expect(result.code).toBe(2);
+    expect(failedReport(result, "not_sent").message).toContain("--deadline-ms");
+    expect((await run(["worker", "--", "run", "tests", "--deadline-ms", "5000"])).code).toBe(0);
+    expect(requests[0].payload.text).toBe(`${HEADER}run tests --deadline-ms 5000`);
+  });
+
+  it("explains where --parent goes when used as the recipient", async () => {
+    const { run, requests } = await fixture();
+    const result = await run(["--parent", "text"]);
+    expect(requests).toEqual([]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("--parent goes right after --to-client");
+  });
+
   it.each(["--project", "--parent"])("refuses %s before send can deliver a shortened message", async (flag) => {
     const { run, requests } = await fixture();
     const message = ["run tests", flag, "api"];
     const result = await run(["worker", "--json", ...message]);
     expect(requests.map(({ payload }) => payload.text)).toEqual([]);
     expect(result.code).toBe(2);
-    expect(failedReport(result, "not_sent").message).toContain(`Unknown flag ${flag}.`);
+    expect(failedReport(result, "not_sent").message).toContain(
+      flag === "--parent" ? "--parent goes right after --to-client" : `Unknown flag ${flag}.`,
+    );
 
     expect((await run(["worker", "--", flag, "api"])).code).toBe(0);
     expect(requests[0].payload.text).toBe(`${HEADER}${flag} api`);

@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
@@ -1585,11 +1585,8 @@ async function cmdProviderLaunchDefaults(opts) {
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
     ...command,
-    idempotencyKey:
-      command.action === "get"
-        ? undefined
-        : opts.idempotencyKey ||
-          `provider-defaults:${randomUUID().replaceAll("-", "")}`,
+    idempotencyKey: command.action === "get" ? undefined
+      : opts.idempotencyKey ?? `provider-defaults:${randomUUID().replaceAll("-", "")}`,
     backend,
   });
   process.stdout.write(
@@ -3784,7 +3781,10 @@ async function main() {
       return;
     }
     const opts = parseOpts(rest);
-    try { assertNoConversationProjectOptions(opts); } catch (error) {
+    try {
+      checkedIdempotencyKey(opts.idempotencyKey);
+      assertNoConversationProjectOptions(opts);
+    } catch (error) {
       writeCliActionError(error, opts, "dure.agent-runtime/v1", "dure.agent_runtime.error");
       return;
     }
@@ -3924,6 +3924,7 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
+  if (runOptions || cmd === "workflow" || cmd === "provider-defaults") checkedIdempotencyKey(opts.idempotencyKey, fail);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
@@ -3951,9 +3952,7 @@ async function main() {
   if (cmd === "auto" || cmd === "automations") {
     fail("dure auto has been retired. Use dure schedule instead of file-based automations.json.");
   }
-  if (cmd === "provider-defaults") {
-    return await cmdProviderLaunchDefaults(opts);
-  }
+  if (cmd === "provider-defaults") return await cmdProviderLaunchDefaults(opts);
   // Resolve the shorthand once. A literal dash or a dash read from a file is text.
   if (runOptions && !opts.promptSpecified && opts.promptFile === undefined &&
       opts.literalStart !== 0 && opts.rest.length === 1 && opts.rest[0] === "-") {
