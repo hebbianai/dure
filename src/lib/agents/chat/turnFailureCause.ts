@@ -13,6 +13,10 @@ import {
 	type TurnFailureCause,
 	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
+import {
+	DELIVERY_UNCONFIRMED_WORDS,
+	isDeliveryUnconfirmedRow,
+} from "@/lib/agents/chat/unconfirmedDelivery";
 
 /** dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1 */
 export const TURN_FAILURE_CAUSE_EVIDENCE_KIND = "turn_failure_cause";
@@ -49,8 +53,26 @@ export function isTurnFailureCauseRow(
 	return body.type === "error" && (isFailureWordsCode(body.code) || body.code.startsWith("cloud_"));
 }
 
+/** Whether `row` is Dure's word that nobody knows whether the agent has the
+ * message `clientMessageId`. A cloud's agent says it in its own words, which
+ * send the person to that cloud: those stand on their own. */
+export function saysTurnUnconfirmed(
+	row: TurnFailureCauseRow,
+	clientMessageId: string | null,
+): boolean {
+	const { body } = row.item;
+	return (
+		row.item.clientMessageId === clientMessageId &&
+		isDeliveryUnconfirmedRow(row) &&
+		body.type === "error" &&
+		body.message === DELIVERY_UNCONFIRMED_WORDS
+	);
+}
+
 /** The provider's cause of the failed turn that sent `clientMessageId`, from
- * the cause rows the backend records before that turn's failure. */
+ * the cause rows the backend records before that turn's failure. Without one,
+ * whether anybody knows that the agent has the message: this decides it for
+ * every place that words a failed turn (#4817). */
 export function turnFailureCause(
 	rows: readonly TurnFailureCauseRow[],
 	clientMessageId: string | null,
@@ -86,7 +108,18 @@ export function turnFailureCause(
 			};
 		}
 	}
-	return cause;
+	return (
+		cause ??
+		(rows.some((row) => saysTurnUnconfirmed(row, clientMessageId))
+			? {
+					error: null,
+					status: null,
+					words: null,
+					requiredRuntimeVersion: null,
+					unconfirmed: true,
+				}
+			: undefined)
+	);
 }
 
 export interface LatestTurnFailure {
