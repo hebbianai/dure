@@ -1743,7 +1743,17 @@ describe("public CI workflow wiring", () => {
     const githubEnv = join(cwd, "github-env");
     mkdirSync(runnerTemp);
     writeFileSync(githubEnv, "");
-    const environment = { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv };
+    // The steps only ask Rust for the machine's name, so the test needs no Rust.
+    const triple = "x86_64-unknown-linux-gnu";
+    const programs = join(cwd, "programs");
+    mkdirSync(programs);
+    writeFileSync(join(programs, "rustc"), `#!/bin/sh\necho "host: ${triple}"\n`, { mode: 0o755 });
+    const environment = {
+      ...process.env,
+      PATH: `${programs}:${process.env.PATH}`,
+      RUNNER_TEMP: runnerTemp,
+      GITHUB_ENV: githubEnv,
+    };
     // How GitHub runs a step: `bash -e`, or `bash -eo pipefail` with `shell: bash`.
     const run = (step, env = environment) =>
       spawnSync("bash", [step.shell === "bash" ? "-eo" : "-e", ...(step.shell === "bash" ? ["pipefail"] : []), "-c", step.run], {
@@ -1760,7 +1770,6 @@ describe("public CI workflow wiring", () => {
     // Every program tauri-build copies into the app.
     const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
     expect(bundle.externalBin.toSorted()).toEqual(["binaries/hmux", "binaries/hmux-runtime"]);
-    const triple = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
     expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`)).status).toBe(97);
     let failed = run(steps[check], checked);
     expect(failed.status).toBe(1);
