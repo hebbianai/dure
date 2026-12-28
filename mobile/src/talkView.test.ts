@@ -2021,5 +2021,107 @@ describe("talkView", () => {
 			expect(replyBar().hidden).toBe(true);
 			expect(left).toBeUndefined();
 		});
+
+		it("restores A's reply target and clientId when B is picked while A is pending and A loses confirmation", async () => {
+			const messages = [message(1, "Update A."), message(2, "Update B.")];
+			query.mockResolvedValue(page(messages));
+			let finishA: (outcome: PersonalOutcome) => void = () => {};
+			command.mockImplementation((asked) =>
+				asked.do === "post" ? new Promise((resolve) => (finishA = resolve)) : Promise.resolve(DONE),
+			);
+			openWithDraft();
+			await settle();
+
+			// Send reply targeting A (seq 1).
+			replyButtons()[0].click();
+			input().value = "Ship A";
+			input().dispatchEvent(new Event("input"));
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			// While A is pending, pick B (seq 2).
+			replyButtons()[1].click();
+			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
+
+			// A loses confirmation: giveBack restores A's words under A (not B), keeping A's clientId for retry.
+			finishA({ failed: "unavailable" });
+			await settle();
+			expect(input().value).toBe("Ship A");
+			expect(replyBarQuote().textContent).toBe("login-fix: Update A.");
+			expect(left?.replyTo).toBe(1);
+			expect(left?.answer).toEqual({ text: "Ship A", clientId: "answer-1", replyTo: 1 });
+
+			// Unchanged retry reuses A's exact clientId and target seq 1.
+			command.mockResolvedValue(DONE);
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } })]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship A",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship A",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+			]);
+		});
+
+		it("keeps the reply target on appended text when refresh finds an unconfirmed targeted reply already delivered", async () => {
+			const messages = [message(1, "Update A."), message(2, "Update B.")];
+			query.mockResolvedValue(page(messages));
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "unavailable" } : DONE,
+			);
+			openWithDraft();
+			await settle();
+
+			// A loses confirmation, though it actually landed on the computer.
+			replyButtons()[0].click();
+			await write("Ship A");
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+
+			// User appends text while keeping A quoted and taps Send.
+			input().value = "Ship A\nAlso check the logs.";
+			input().dispatchEvent(new Event("input"));
+			command.mockResolvedValue(DONE);
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } })]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			// Only the appended text is posted, and it keeps answers: { seq: 1 } rather than posting plain.
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship A",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Also check the logs.",
+					clientId: "answer-2",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+			]);
+		});
 	});
 });

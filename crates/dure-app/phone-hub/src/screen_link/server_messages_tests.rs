@@ -281,6 +281,13 @@ fn a_targeted_reply_on_a_server_goes_only_to_an_app_that_checks_answers() {
         "answers": { "seq": 2 }
     });
     let hub = Hub::hosting();
+    // Disconnected screen stays distinct from an unsupported older app.
+    let disconnected = answered(&phones(&hub), command(), &reply);
+    assert_eq!(
+        disconnected,
+        HubPersonalAnswer::failed(PersonalFailure::Unavailable)
+    );
+
     let older_server = Arc::new(Server::default());
     let _older_screen = hub.attach(Arc::new(Desktop(Arc::clone(&older_server), true)));
     let refused = answered(&phones(&hub), command(), &reply);
@@ -289,6 +296,16 @@ fn a_targeted_reply_on_a_server_goes_only_to_an_app_that_checks_answers() {
         HubPersonalAnswer::failed(PersonalFailure::InvalidRequest)
     );
     assert!(older_server.asked().is_empty());
+
+    // An older app that lacks server-messages altogether still reports RemoteUnsupported.
+    let ancient_server = Arc::new(Server::default());
+    let _ancient_screen = hub.attach(Arc::new(Desktop(Arc::clone(&ancient_server), false)));
+    let unsupported = answered(&phones(&hub), command(), &reply);
+    assert_eq!(
+        unsupported,
+        HubPersonalAnswer::failed(PersonalFailure::RemoteUnsupported)
+    );
+    assert!(ancient_server.asked().is_empty());
 
     let hub = Hub::hosting();
     let newer_server = Arc::new(Server::default());

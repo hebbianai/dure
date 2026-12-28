@@ -11,7 +11,7 @@
 //! app's.
 
 use super::chats::{followed, result, tell, tell_changes, unanswered};
-use super::hub::HubLink;
+use super::hub::{HubLink, Unanswered};
 use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, ServerMessagesRequest, ServerMessagesWatchRequest};
@@ -231,7 +231,6 @@ impl PersonalBackend for ScreenMessages {
         if !ASKED.contains(&operation) {
             return Err(not_served());
         }
-        self.servers.served(wire::SERVER_MESSAGES)?;
         // The app sends a server only what its own core knows every word of, and
         // no core knows this one yet: this computer's leaves it unread too.
         if let Some(command) = body.get_mut("command").and_then(Value::as_object_mut) {
@@ -242,18 +241,15 @@ impl PersonalBackend for ScreenMessages {
         {
             body.remove("reads");
         }
-        // An older app that does not check `conversations.ask.v1` on servers
-        // could forward `answers` to an older server that silently drops it
-        // (#4837). Refuse before forwarding.
-        if operation == "team.personal_command"
-            && body.pointer("/command/answers").is_some()
-            && !self.servers.link.serves(wire::SERVER_MESSAGES_ANSWERS)
-        {
-            return Err(BackendFailure {
-                code: "team_request_invalid".to_string(),
-                message: "The app does not check answers on servers".to_string(),
-            });
-        }
+        // Require `SERVER_MESSAGES_ANSWERS` on the exact screen opening the
+        // stream so an older app reconnecting cannot forward `answers` to an
+        // older server that silently drops it (#4837).
+        let required: &[&str] =
+            if operation == "team.personal_command" && body.pointer("/command/answers").is_some() {
+                &[wire::SERVER_MESSAGES_ANSWERS]
+            } else {
+                &[]
+            };
         let question = |within_ms| {
             let request = ServerMessagesRequest {
                 host_id: self.host_id.clone(),
@@ -267,14 +263,22 @@ impl PersonalBackend for ScreenMessages {
         let (answer, _) = self
             .servers
             .link
-            .ask(
+            .ask_requiring(
                 wire::SERVER_MESSAGES,
+                required,
                 until,
                 asks,
                 question,
                 wire::MAX_CHAT_ANSWER_BYTES,
             )
-            .map_err(unanswered)?;
+            .map_err(|why| match why {
+                Unanswered::Unsupported => not_served(),
+                Unanswered::MissingCapability => BackendFailure {
+                    code: "team_request_invalid".to_string(),
+                    message: "The app does not check answers on servers".to_string(),
+                },
+                other => unanswered(other),
+            })?;
         result(answer)
     }
 

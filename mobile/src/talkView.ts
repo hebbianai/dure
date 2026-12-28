@@ -260,7 +260,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	function keepField(): void {
 		const text = sending ? before(sending.text, input.value) : input.value;
 		const items = [...(sending?.items ?? []), ...picker.items];
-		const target = sending?.replyTo ?? replyTo;
+		const target = sending ? sending.replyTo : replyTo;
 		options.draft.write({
 			text,
 			...(answer ? { answer } : {}),
@@ -692,9 +692,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const added = after(unconfirmed.text, said.text)?.trim();
 		// It had files, and only others are here: they may be the same, attached again.
 		const anew = unconfirmed.files !== undefined && items.length > 0 && items.length === said.items.length;
-		const remainingReply =
-			unconfirmed.replyTo !== undefined && said.replyTo === unconfirmed.replyTo ? undefined : said.replyTo;
 		const something = added !== undefined && !anew && (added !== "" || items.length > 0);
+		// If new text/files are being sent with a quote still chosen, keep the
+		// quote so the addition is never silently posted plain. If nothing new
+		// remains, clear a quote that belonged to the already-arrived reply.
+		const remainingReply = something
+			? said.replyTo
+			: unconfirmed.replyTo !== undefined && said.replyTo === unconfirmed.replyTo
+				? undefined
+				: said.replyTo;
 		return {
 			text: added ?? said.text,
 			items,
@@ -709,7 +715,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		uploading = undefined;
 		input.value = before(text, input.value);
 		picker.restore(items);
-		if (replyTo === undefined && target !== undefined) replyTo = target;
+		// Restore the failed send's own target so a target picked while it was
+		// pending never captures its words or breaks an unconfirmed retry's ID.
+		replyTo = target;
 		problem = why;
 		if (arrived(answer)) settle();
 		keepField();
