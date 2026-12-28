@@ -75,7 +75,7 @@ fn a_send_reaches_the_first_prompt_after_a_nested_panel_closes() {
            printf '\033[H\033[2JReview list'
            dd bs=1 count=1 >/dev/null 2>&1
            stty -raw -echo
-           printf '\033[H\033[2J\033[3;1H› \033[2mAsk a question\033[0m\033[3;3H\033[?25h'
+           printf '\033[H\033[2J\033[3;1H\033[1m›\033[22m \033[2mAsk a question\033[0m\033[3;3H\033[?25h'
            while IFS= read -r line; do printf 'RECEIVED:%s\r\n' "$line"; done"#,
     );
     fixture.report_waiting(label);
@@ -123,7 +123,7 @@ fn a_send_reaches_a_guillemet_codex_prompt_after_a_panel_enter_at_rest() {
            dd bs=1 count=1 >/dev/null 2>&1
            stty -raw -echo
            rule='────────────────────────────────────────────────────────────────────────────────'
-           printf '\033[H\033[2J\033[10;1H%s\r\n» \033[2mAsk Codex to do anything\033[0m\r\n%s\r\n  a-model\033[11;3H\033[?25h' "$rule" "$rule"
+           printf '\033[H\033[2J\033[10;1H%s\r\n\033[1m»\033[22m \033[2mAsk Codex to do anything\033[0m\r\n%s\r\n  a-model\033[11;3H\033[?25h' "$rule" "$rule"
            while IFS= read -r line; do printf 'RECEIVED:%s\r\n' "$line"; done"#,
     );
     let session = fixture.created.session();

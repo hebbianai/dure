@@ -977,6 +977,21 @@ fn a_turnless_enter_at_a_shaded_codex_prompt_settles_once_the_prompt_is_back() {
         ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
         assert_released(&replay, marker);
 
+        // Codex's text-input panel (/rename) draws a non-bold `›` with a faint
+        // placeholder and blank rows above/below while staying `idle`; the
+        // submit must stay held past LONG until Escape restores the bold prompt.
+        let rename_panel = "\x1b[?25h\x1b[H\x1b[2J\x1b[24;1H  \x1b[1mName thread\x1b[22m\r\n\r\n\x1b[36m›\x1b[39m \x1b[2mType a name and press Enter\x1b[22m\r\n\r\n  \x1b[2menter submit · esc back\x1b[22m\x1b[26;3H".as_bytes();
+        types(&mut replay, "/rename");
+        draws(&mut replay, &shaded_codex(marker, "/rename"));
+        presses_enter(&mut replay);
+        draws(&mut replay, rename_panel);
+        ticks_for(&mut replay, LONG * 2);
+        assert_waits(&replay, marker);
+        replay.record_controller_interrupt_request().unwrap();
+        draws(&mut replay, &shaded_codex(marker, ""));
+        ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+        assert_released(&replay, marker);
+
         // A prompt Codex reports `working` for still waits for a provider report.
         types(&mut replay, "Say hi.");
         draws(&mut replay, &shaded_codex(marker, "Say hi."));

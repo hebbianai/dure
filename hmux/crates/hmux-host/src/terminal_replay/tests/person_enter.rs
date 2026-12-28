@@ -44,12 +44,22 @@ pub(super) fn antigravity(line: &str) -> Vec<u8> {
     between_rules("> ", line, "")
 }
 
-/// Codex 0.178.0.
+/// Codex 0.178.0 (bold `›` between horizontal rules).
 fn codex(line: &str) -> Vec<u8> {
-    between_rules("› ", line, "Ask Codex to do anything")
+    let rule = "─".repeat(100);
+    let hint = if line.is_empty() {
+        "Ask Codex to do anything"
+    } else {
+        ""
+    };
+    format!(
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n\x1b[1m›\x1b[22m {line}\x1b[2m{hint}\x1b[0m\r\n{rule}\r\n  a-model\x1b[28;{}H",
+        3 + line.chars().count()
+    )
+    .into_bytes()
 }
 
-/// Codex with a `»` prompt marker between full-width rules.
+/// Codex with a bold `»` prompt marker (Ultra effort) between full-width rules.
 fn codex_guillemet_wide(columns: usize, line: &str) -> Vec<u8> {
     let rule = "─".repeat(columns);
     let hint = if line.is_empty() {
@@ -58,7 +68,7 @@ fn codex_guillemet_wide(columns: usize, line: &str) -> Vec<u8> {
         ""
     };
     format!(
-        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n» {line}\x1b[2m{hint}\x1b[0m\r\n{rule}\r\n  a-model\x1b[28;{}H",
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n\x1b[1m»\x1b[22m {line}\x1b[2m{hint}\x1b[0m\r\n{rule}\r\n  a-model\x1b[28;{}H",
         3 + line.chars().count()
     )
     .into_bytes()
@@ -66,6 +76,16 @@ fn codex_guillemet_wide(columns: usize, line: &str) -> Vec<u8> {
 
 fn codex_guillemet(line: &str) -> Vec<u8> {
     codex_guillemet_wide(100, line)
+}
+
+/// Codex 0.180.0's `CustomPromptView` (`/rename`, `/review` custom
+/// instructions): colored non-bold `›` in col 0, visible cursor in col 2,
+/// faint placeholder, and blank rows directly above and below.
+fn codex_custom_prompt_panel(title: &str, placeholder: &str) -> Vec<u8> {
+    format!(
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[24;1H  \x1b[1m{title}\x1b[22m\r\n\r\n\x1b[36m›\x1b[39m \x1b[2m{placeholder}\x1b[22m\r\n\r\n  \x1b[2menter submit · esc back\x1b[22m\x1b[26;3H"
+    )
+    .into_bytes()
 }
 
 /// Codex 0.180.0 shaded prompt: blank shaded padding rows above and below,
@@ -101,7 +121,7 @@ fn codex_top_rule_wide(columns: usize, line: &str) -> Vec<u8> {
         ""
     };
     format!(
-        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n› {line}\x1b[2m{hint}\x1b[0m\r\n\r\n  a-model · ~/project\x1b[28;{}H",
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n\x1b[1m›\x1b[22m {line}\x1b[2m{hint}\x1b[0m\r\n\r\n  a-model · ~/project\x1b[28;{}H",
         3 + line.chars().count()
     )
     .into_bytes()
@@ -1526,4 +1546,141 @@ fn a_shaded_ruleless_codex_prompt_clears_a_panel_enter_and_guards_real_turns() {
         "without program status, submit waits for provider report"
     );
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+}
+
+/// Codex 0.180.0's text-input panel (`CustomPromptView` for `/rename` and
+/// `/review` custom instructions) draws a non-bold `›`, visible cursor, faint
+/// placeholder, and blank rows above and below while still reporting `idle`.
+/// Both the Enter hold and the pending submit must stay held for longer than
+/// `LONG` while that panel is open, and clear once Escape returns the real
+/// bold Codex prompt (#5131).
+#[test]
+fn codex_custom_prompt_panel_holds_enter_and_submit_until_escape_returns_the_prompt() {
+    let resting_shaded = || {
+        let replay =
+            TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+        let (mut replay, _) = provider_ready(replay);
+        draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+        draws(&mut replay, &codex_shaded(""));
+        replay
+    };
+    let rename_panel = codex_custom_prompt_panel("Name thread", "Type a name and press Enter");
+    let review_custom_panel = codex_custom_prompt_panel(
+        "Custom review instructions",
+        "Type instructions and press Enter",
+    );
+    let review_list = "\x1b[H\x1b[2J  \x1b[1mSelect a review preset\x1b[22m\r\n\r\n  1. Review against a base branch\r\n\x1b[1m\x1b[36m› 4. Custom review instructions\x1b[0m\r\n\x1b[?25l".as_bytes();
+
+    // 1. `/rename` typed at the shaded prompt opens the text-input panel.
+    let mut replay = resting_shaded();
+    types(&mut replay, "/rename");
+    draws(&mut replay, &codex_shaded("/rename"));
+    presses_enter(&mut replay);
+    draws(&mut replay, &rename_panel);
+    let opened = Instant::now();
+    message_arrives(&mut replay, b"waiting msg", opened);
+    ticks_from(&mut replay, opened, LONG * 2);
+    assert!(holds(&replay), "/rename panel keeps Enter hold past LONG");
+    assert!(
+        replay.has_pending_controller_input(),
+        "/rename panel keeps submit pending past LONG"
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    let due = opened + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog))
+    );
+
+    // Escape closes `/rename` back to the real bold shaded prompt.
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, &codex_shaded(""));
+    ticks_from(&mut replay, due, TURNLESS_SUBMIT_SETTLE);
+    assert!(!holds(&replay), "Enter hold clears once /rename closes");
+    assert!(
+        !replay.has_pending_controller_input(),
+        "submit settles once /rename closes"
+    );
+    assert_eq!(published(&replay), NOTHING_HELD);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    // 2. `/review` typed at the shaded prompt opens the preset list, then
+    // Enter in that list opens custom review instructions.
+    let mut replay = resting_shaded();
+    types(&mut replay, "/review");
+    draws(&mut replay, &codex_shaded("/review"));
+    presses_enter(&mut replay);
+    draws(&mut replay, review_list);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay));
+    assert!(replay.has_pending_controller_input());
+
+    presses_uncounted_key(&mut replay);
+    presses_enter(&mut replay);
+    draws(&mut replay, &review_custom_panel);
+    let opened = Instant::now();
+    message_arrives(&mut replay, b"waiting msg", opened);
+    ticks_from(&mut replay, opened, LONG * 2);
+    assert!(
+        holds(&replay),
+        "/review custom panel keeps Enter hold past LONG"
+    );
+    assert!(
+        replay.has_pending_controller_input(),
+        "/review custom panel keeps submit pending past LONG"
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    let due = opened + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog))
+    );
+
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, &codex_shaded(""));
+    ticks_from(&mut replay, due, TURNLESS_SUBMIT_SETTLE);
+    assert!(
+        !holds(&replay),
+        "Enter hold clears once /review custom closes"
+    );
+    assert!(
+        !replay.has_pending_controller_input(),
+        "submit settles once /review custom closes"
+    );
+    assert_eq!(published(&replay), NOTHING_HELD);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    // 3. Enter directly inside a review list with no prior KnownPrompt opens
+    // custom review instructions, then Escape brings back the bold Ultra prompt.
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut replay, _) = provider_ready(replay);
+    draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+    draws(&mut replay, review_list);
+    presses_enter(&mut replay);
+    draws(&mut replay, &review_custom_panel);
+    let opened = Instant::now();
+    message_arrives(&mut replay, b"waiting msg", opened);
+    ticks_from(&mut replay, opened, LONG * 2);
+    assert!(holds(&replay), "list-opened panel keeps Enter hold");
+    assert!(
+        replay.has_pending_controller_input(),
+        "list-opened panel keeps submit pending"
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    let due = opened + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog))
+    );
+
+    replay.record_controller_interrupt_request().unwrap();
+    draws(&mut replay, &codex_guillemet(""));
+    ticks_from(&mut replay, due, TURNLESS_SUBMIT_SETTLE);
+    assert!(!holds(&replay));
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(published(&replay), NOTHING_HELD);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }

@@ -65,8 +65,12 @@ pub(super) const TURNLESS_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 pub(super) enum RowCell {
     /// Nothing drawn, or a space.
     Blank,
-    /// A character with any combining marks, and whether it is drawn faint.
-    Text { text: String, faint: bool },
+    /// A character with any combining marks, and whether it is drawn bold or faint.
+    Text {
+        text: String,
+        bold: bool,
+        faint: bool,
+    },
     /// The second column of the wide character before it.
     WideTail,
 }
@@ -370,7 +374,7 @@ impl CursorRow {
         matches!(indent, 0 | 2)
             && usize::from(self.column) == indent + 2
             && matches!(self.cells.get(indent..),
-                Some([RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..])
+                Some([RowCell::Text { text, faint: false, .. }, RowCell::Blank, RowCell::Blank, ..])
                     if matches!(text.as_str(), ">" | "*"))
             && self.stands_between_rules(indent)
     }
@@ -429,15 +433,23 @@ impl CursorRow {
     }
 
     /// An empty Codex prompt, recognizable even without a known `PromptFrame`
-    /// or surrounding horizontal rules: its marker (`›` or `»`) and a space,
-    /// the cursor immediately after them, a faint placeholder starting at the
-    /// cursor, and blank rows or full-width rules directly above and below. A
-    /// search field inside another panel has list rows below it instead.
+    /// or surrounding horizontal rules: its bold marker (`›`, or `»` for Ultra)
+    /// and a space, the cursor immediately after them, a faint placeholder
+    /// starting at the cursor, and blank rows or full-width rules directly
+    /// above and below. Codex's text-input panels (`CustomPromptView` for
+    /// `/rename` and `/review` custom instructions) draw a non-bold `›`, and
+    /// search fields inside pickers have list rows below them instead.
     pub(super) fn empty_prompt_with_placeholder(&self) -> Option<LineAnchor> {
         let separated =
             |row: &[RowCell]| row.iter().all(RowCell::is_blank) || drawn_rule(row).is_some();
-        let [RowCell::Text { text, faint: false }, RowCell::Blank] =
-            self.cells.get(..usize::from(self.column))?
+        let [
+            RowCell::Text {
+                text,
+                bold: true,
+                faint: false,
+            },
+            RowCell::Blank,
+        ] = self.cells.get(..usize::from(self.column))?
         else {
             return None;
         };
@@ -490,6 +502,7 @@ impl CursorRow {
                 RowCell::Text {
                     text: character,
                     faint: false,
+                    ..
                 } => text.push_str(character),
                 RowCell::Text { faint: true, .. } => return None,
                 RowCell::WideTail => {}
@@ -852,27 +865,31 @@ impl LineView {
 mod tests {
     use super::*;
 
-    /// One row of `width` columns from `drawn`, where `~` marks faint text
-    /// and `|` the cursor: `"> |~run tests"` is a prompt, the cursor, and a
-    /// faint suggestion after it.
+    /// One row of `width` columns from `drawn`, where `~` marks faint text,
+    /// `*` toggles bold text, and `|` marks the cursor: `"> |~run tests"` is a
+    /// prompt, the cursor, and a faint suggestion after it.
     fn cells(drawn: &str, width: usize) -> (Vec<RowCell>, Option<usize>) {
         let mut cells = Vec::new();
         let mut cursor = None;
+        let mut bold = false;
         let mut faint = false;
         for character in drawn.chars() {
             match character {
                 '|' => cursor = Some(cells.len()),
+                '*' => bold = !bold,
                 '~' => faint = true,
                 ' ' => cells.push(RowCell::Blank),
                 '你' => {
                     cells.push(RowCell::Text {
                         text: character.to_string(),
+                        bold,
                         faint,
                     });
                     cells.push(RowCell::WideTail);
                 }
                 character => cells.push(RowCell::Text {
                     text: character.to_string(),
+                    bold,
                     faint,
                 }),
             }
@@ -915,6 +932,7 @@ mod tests {
         let mut drawn = shown.clone();
         drawn.cells[2] = RowCell::Text {
             text: "r".into(),
+            bold: false,
             faint: false,
         };
         assert!(drawn.suggestion_follows_cursor());
@@ -944,6 +962,7 @@ mod tests {
         let mut mixed = row("> |~run tests", 40);
         mixed.cells[12] = RowCell::Text {
             text: "x".into(),
+            bold: false,
             faint: false,
         };
         assert_eq!(mixed.line_from(&anchor()), None);
@@ -1122,37 +1141,50 @@ mod tests {
         };
         let rule = "─".repeat(40);
         for marker in ["›", "»"] {
-            let line = format!("{marker} |~Ask Codex to do anything");
+            let bold_line = format!("*{marker}* |~Ask Codex to do anything");
             assert!(
-                with_rows(&line, &rule, &rule)
+                with_rows(&bold_line, &rule, &rule)
                     .empty_prompt_with_placeholder()
                     .is_some(),
-                "{marker} between rules"
+                "bold {marker} between rules"
             );
             assert!(
-                with_rows(&line, &rule, "")
+                with_rows(&bold_line, &rule, "")
                     .empty_prompt_with_placeholder()
                     .is_some(),
-                "{marker} top rule"
+                "bold {marker} top rule"
             );
             assert!(
-                with_rows(&line, "", "")
+                with_rows(&bold_line, "", "")
                     .empty_prompt_with_placeholder()
                     .is_some(),
-                "{marker} shaded blank rows"
+                "bold {marker} shaded blank rows"
+            );
+            // Non-bold markers (such as Codex CustomPromptView for /rename or
+            // /review custom instructions) must not match.
+            let plain_line = format!("{marker} |~Type instructions and press Enter");
+            assert_eq!(
+                with_rows(&plain_line, "", "").empty_prompt_with_placeholder(),
+                None,
+                "non-bold {marker} between blank rows"
+            );
+            assert_eq!(
+                with_rows(&plain_line, &rule, &rule).empty_prompt_with_placeholder(),
+                None,
+                "non-bold {marker} between rules"
             );
         }
         // Rejects other markers, non-empty lines, and search fields above list items.
         assert_eq!(
-            with_rows("> |~Search", "", "").empty_prompt_with_placeholder(),
+            with_rows("*>* |~Search", "", "").empty_prompt_with_placeholder(),
             None
         );
         assert_eq!(
-            with_rows("» hi|", &rule, &rule).empty_prompt_with_placeholder(),
+            with_rows("*»* hi|", &rule, &rule).empty_prompt_with_placeholder(),
             None
         );
         assert_eq!(
-            with_rows("» |~Search", "", "  1. Default").empty_prompt_with_placeholder(),
+            with_rows("*»* |~Search", "", "  1. Default").empty_prompt_with_placeholder(),
             None
         );
     }
