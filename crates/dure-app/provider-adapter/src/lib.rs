@@ -4,7 +4,6 @@
 //! resulting argv. Keeping the reviewed provider spellings here prevents
 //! spawn, recovery, and rehost paths from silently drifting apart.
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub mod claude_permission_mode;
@@ -196,9 +195,18 @@ impl PromptDelivery {
     }
 }
 
+/// Projected for the catalog parity test. Standalone backends carry their
+/// own English refusal, including on hosts without a JavaScript runtime.
+#[derive(Clone, Copy)]
+pub struct ProviderShutdown {
+    pub date: &'static str,
+    pub message: &'static str,
+}
+
 #[derive(Clone, Copy)]
 struct NativeProviderAdapter {
     provider_id: &'static str,
+    shutdown: Option<ProviderShutdown>,
     executable: &'static str,
     startup_arguments: &'static [&'static str],
     prompt_delivery: PromptDelivery,
@@ -223,6 +231,7 @@ struct NativeProviderAdapter {
 const ADAPTERS: &[NativeProviderAdapter] = &[
     NativeProviderAdapter {
         provider_id: "claude",
+        shutdown: None,
         executable: "claude",
         startup_arguments: &[],
         // A launch prompt on the command line is readable by anyone who can
@@ -245,6 +254,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "codex",
+        shutdown: None,
         executable: "codex",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
@@ -266,6 +276,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "kimi",
+        shutdown: None,
         executable: "kimi",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::ProviderEvent,
@@ -282,6 +293,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "gemini",
+        shutdown: None,
         executable: "gemini",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
@@ -298,6 +310,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "cursor",
+        shutdown: None,
         executable: "cursor-agent",
         startup_arguments: &["agent"],
         prompt_delivery: PromptDelivery::Positional,
@@ -314,6 +327,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "copilot",
+        shutdown: None,
         executable: "copilot",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--interactive")),
@@ -330,6 +344,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "opencode",
+        shutdown: None,
         executable: "opencode",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
@@ -346,6 +361,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "grok",
+        shutdown: None,
         executable: "grok",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
@@ -362,6 +378,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "pi",
+        shutdown: None,
         executable: "pi",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedWithoutHook,
@@ -378,6 +395,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "amp",
+        shutdown: None,
         executable: "amp",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Stdin,
@@ -394,6 +412,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "droid",
+        shutdown: None,
         executable: "droid",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
@@ -410,6 +429,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "auggie",
+        shutdown: None,
         executable: "auggie",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--instruction")),
@@ -426,6 +446,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "qwen-code",
+        shutdown: None,
         executable: "qwen",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::NamedWithoutHook(LaunchFlag::Always(
@@ -445,6 +466,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "cline",
+        shutdown: None,
         executable: "cline",
         startup_arguments: &["--tui"],
         prompt_delivery: PromptDelivery::FramedPositional,
@@ -461,6 +483,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "continue",
+        shutdown: None,
         executable: "cn",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
@@ -477,6 +500,10 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "codebuff",
+        shutdown: Some(ProviderShutdown {
+            date: "2026-12-01",
+            message: "Codebuff shut down on December 1, 2026. Choose another agent.",
+        }),
         executable: "codebuff",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FramedPositional,
@@ -493,6 +520,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "kilocode",
+        shutdown: None,
         executable: "kilo",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::FreshOnly("--prompt")),
@@ -509,6 +537,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "mistral-vibe",
+        shutdown: None,
         executable: "vibe",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
@@ -525,6 +554,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "antigravity",
+        shutdown: None,
         executable: "agy",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("--prompt-interactive")),
@@ -544,6 +574,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "openclaude",
+        shutdown: None,
         executable: "openclaude",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::StdinOrFramedPositional,
@@ -560,6 +591,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "oh-my-pi",
+        shutdown: None,
         executable: "omp",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::Positional,
@@ -576,6 +608,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "command-code",
+        shutdown: None,
         executable: "cmd",
         startup_arguments: &[],
         prompt_delivery: PromptDelivery::FreshFramedPositional,
@@ -592,6 +625,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "goose",
+        shutdown: None,
         executable: "goose",
         startup_arguments: &["run", "--interactive", "--text="],
         prompt_delivery: PromptDelivery::InstructionsOrText,
@@ -608,6 +642,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
     },
     NativeProviderAdapter {
         provider_id: "hermes",
+        shutdown: None,
         executable: "hermes",
         startup_arguments: &["chat", "--tui"],
         prompt_delivery: PromptDelivery::Named(LaunchFlag::Always("-q")),
@@ -650,19 +685,23 @@ impl<'a> NativeProviderConversationReference<'a> {
     }
 }
 
+pub fn provider_shutdowns() -> impl Iterator<Item = (&'static str, ProviderShutdown)> {
+    ADAPTERS
+        .iter()
+        .filter_map(|adapter| Some((adapter.provider_id, adapter.shutdown?)))
+}
+
 /// The catalog still identifies saved sessions, even when their provider
 /// can no longer start a process. Covers structured and native providers.
 pub fn provider_shutdown_message(id: &str) -> Option<&'static str> {
-    static ENDED: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-        serde_json::from_str(env!("DURE_PROVIDER_SHUTDOWNS")).expect("provider shutdowns")
-    });
-    ENDED.get(id).map(String::as_str)
+    provider_shutdowns()
+        .find_map(|(provider, shutdown)| (provider == id).then_some(shutdown.message))
 }
 
 static ACTIVE_ADAPTERS: LazyLock<Vec<&NativeProviderAdapter>> = LazyLock::new(|| {
     ADAPTERS
         .iter()
-        .filter(|adapter| provider_shutdown_message(adapter.provider_id).is_none())
+        .filter(|adapter| adapter.shutdown.is_none())
         .collect()
 });
 

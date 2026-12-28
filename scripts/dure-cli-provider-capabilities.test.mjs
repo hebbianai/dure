@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 import { PROVIDERS } from "../src/lib/agents/providerCatalog.ts";
-import { PROVIDERS as SHARED_PROVIDERS } from "../cli/lib/contracts/provider-catalog.mjs";
+import { PROVIDERS as SHARED_PROVIDERS, shutdownRefusal } from "../cli/lib/contracts/provider-catalog.mjs";
 import { projectProviderCapabilities } from "../cli/lib/provider-capabilities.mjs";
 import { formatScheduleCommand, occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { hostSignInCommand } from "../cli/lib/accounts-by-hand.mjs";
@@ -131,6 +131,14 @@ describe("read-only provider capability CLI", () => {
     });
     expect(projectProviderCapabilities(Object.fromEntries(Object.entries(catalog).reverse()))).toEqual(projected);
     expect(PROVIDERS).not.toHaveProperty("fixture-provider");
+  });
+
+  it("matches every shutdown date and refusal in the Rust adapter", () => {
+    const projection = new URL("../src/contracts/generated/providerShutdowns.json", import.meta.url);
+    const shutdowns = Object.entries(SHARED_PROVIDERS)
+      .filter(([, provider]) => provider.shutdownDate)
+      .map(([id, provider]) => [id, { date: provider.shutdownDate, message: shutdownRefusal(id).message }]);
+    expect(JSON.parse(fs.readFileSync(projection, "utf8"))).toEqual(Object.fromEntries(shutdowns));
   });
 
   it("checks the shared JavaScript catalog against its provider type declarations", () => {
