@@ -163,10 +163,13 @@ describe("SignInExpiryNotice", () => {
 							...testDureBackendRouteAuthority("box-1", "gen-remote", "box-1"),
 							target: {
 								source: "ssh" as const,
-								host: "box.example",
-								user: "dev",
-								port: 22,
+								hostId: "box-1",
 								appHostId: "host-box",
+								remote: {
+									host: "box.example",
+									user: "dev",
+									port: 22,
+								},
 							},
 						},
 						profiles: [
