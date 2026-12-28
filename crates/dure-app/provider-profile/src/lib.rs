@@ -1095,6 +1095,36 @@ pub fn resolve_account_profile_directory_at_app_root(
     Ok(account_directory)
 }
 
+/// Open agy interactively on the same private login as its sign-in.
+/// A standalone shell inherits the person's environment, so remove any
+/// credentials that would take precedence over the selected account.
+#[cfg(unix)]
+#[must_use]
+pub fn antigravity_setup_command(app_root: &Path, directory: &str) -> Option<String> {
+    let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+    let account =
+        resolve_account_profile_directory_at_app_root(agy.provider(), app_root, directory).ok()?;
+    agy.require_private_login(&account).ok()?;
+    if !agy.holds_login(&account).ok()? {
+        return None;
+    }
+    let policy = provider_credential_environment_policy_v1(agy.provider())?;
+    let mut words = vec!["env".to_string()];
+    for name in policy.selected_environment_removals() {
+        words.extend(["-u".to_string(), (*name).to_string()]);
+    }
+    words.extend(
+        agy.environment()
+            .iter()
+            .map(|(key, value)| format!("{key}={value}")),
+    );
+    words.push("agy".to_string());
+    for argument in agy.arguments(&account) {
+        words.push(argument.into_string().ok()?);
+    }
+    Some(dure_app::shell_words::join(words))
+}
+
 /// Read-only consumers that operate on one registered credential profile use
 /// the same trust boundary as managed launches. Keeping this wrapper here
 /// prevents usage probes from accepting an arbitrary renderer-supplied path.
@@ -2964,6 +2994,53 @@ command = "/unchanged/server"
             create_account_profile_directory("codex", absolute_home.to_str().unwrap(), "migrated",)
                 .is_ok()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_setup_uses_only_the_selected_private_account_and_no_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("someone's home");
+        std::fs::create_dir(&home).unwrap();
+        let profile =
+            create_account_profile_directory("antigravity", home.to_str().unwrap(), "work")
+                .unwrap();
+        let root = home.join(".dure");
+        let setup = |dir: &Path| antigravity_setup_command(&root, dir.to_str().unwrap());
+        assert!(setup(&home).is_none());
+        assert!(setup(&profile).is_none(), "signed out");
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        let [_, login] = agy.login_directories(&profile);
+        for suffix in ["", "-session"] {
+            std::fs::write(
+                login.join(format!("antigravity-oauth-token-unified{suffix}")),
+                "",
+            )
+            .unwrap();
+        }
+        agy.secure_login(&profile).unwrap();
+        let words = dure_app::shell_words::split(&setup(&profile).unwrap()).unwrap();
+        assert_eq!(words[0], "env");
+        assert!(
+            words
+                .windows(2)
+                .any(|pair| pair == ["-u", "GEMINI_API_KEY"])
+        );
+        assert_eq!(
+            &words[words.len() - 4..],
+            [
+                "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
+                "agy",
+                "--gemini_dir",
+                profile.join(".gemini").to_str().unwrap()
+            ]
+        );
+        std::fs::set_permissions(
+            login.join("antigravity-oauth-token-unified"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(setup(&profile).is_none());
     }
 
     #[cfg(unix)]

@@ -41,7 +41,9 @@ const calls = vi.hoisted(() => ({
 	launch: vi.fn<() => unknown>(),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
+	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
 }));
+vi.mock("@/lib/ipc/dureAgentRuntimeHold", () => ({ readAgentRuntimeHold: calls.hold }));
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
 	showErrorToast: calls.toast,
@@ -829,6 +831,85 @@ it.each(["refused", "failed", "pending"] as const)("tells the agent nothing whil
 	// A lost answer doesn't say that the model stayed.
 	expect(screen.queryByText(t("agents.chat.recovery.goOnWithModelUnconfirmed")) !== null).toBe(outcome === "failed");
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
+});
+
+it.each([
+	["agent_background_work", "this stop"],
+	["agent_input_pending", "this stop"],
+	// The agent worked since and stopped again: its backend tells it nothing.
+	["agent_background_work", "an earlier stop"],
+	["agent_input_pending", undefined],
+	[undefined, "this stop"],
+] as const)("says what holds the change of model, %s, and who tells the agent then, going on from %s (#4621)", async (reason, from) => {
+	const at = 14_030;
+	const model = "Gemini 4 Neon";
+	calls.hold.mockResolvedValue(reason);
+	groupLimit(2, {
+		pending: {
+			requestId: "change-1",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			...(from && { goesOnFrom: `epoch-1:${from === "this stop" ? `failed-${at}` : "failed-1"}` }),
+		},
+	});
+	stoppedAtGroup(at);
+	const until = t(
+		reason === undefined
+			? "agents.chat.recovery.goOnWithModelAfterRest"
+			: reason === "agent_input_pending"
+				? "agents.chat.recovery.goOnWithModelAfterInput"
+				: "agents.chat.recovery.goOnWithModelAfterWork",
+		{ model },
+	);
+	const then = t(
+		from !== "this stop"
+			? "agents.chat.recovery.goOnWithModelThenTell"
+			: reason === "agent_input_pending"
+				? "agents.chat.recovery.goOnWithModelThenToldIfCleared"
+				: "agents.chat.recovery.goOnWithModelThenTold",
+	);
+	expect(await screen.findByText(`${until} ${then}`)).toBeTruthy();
+	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	expect(calls.tell).not.toHaveBeenCalled();
+	render(<HubModelOffers />);
+	expect(useModelOffers.getState().chatty).toBeUndefined();
+});
+
+it("knows a Chat's stop in the wish its backend keeps (#4621)", async () => {
+	groupLimit(2, {
+		pending: {
+			requestId: "change-chat",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: "failed-kept",
+		},
+	});
+	const { page } = chatComposerSessionFixture("claude");
+	const latestFailure = { itemId: "failed-kept", createdAtMs: 14_034, reason: "usage_limit" as const, userInput: "Review the login" };
+	failed("usage_limit", { page: page && { ...page, latestFailure } }, groupedChat, true);
+	expect(await screen.findByText(t("agents.chat.recovery.goOnWithModelThenTold"), { exact: false })).toBeTruthy();
+});
+
+it("asks for the wish with its press, and leaves the telling to the backend that keeps the change (#4621)", async () => {
+	const switchSelection = vi.fn(async (..._asked: unknown[]) => ({ outcome: "pending" as const }));
+	groupLimit(2, { switchSelection: switchSelection as never });
+	stoppedAtGroup(14_032);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(switchSelection.mock.calls[0]?.[2]).toMatchObject({ goesOn: true });
+	expect(calls.tell).not.toHaveBeenCalled();
+});
+
+it("offers the press again once the change of model ended without applying (#4621)", async () => {
+	groupLimit(2, {
+		pending: {
+			requestId: "change-ended",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: "epoch-1:failed-14033",
+			error: "deadline_passed",
+		},
+	});
+	stoppedAtGroup(14_033);
+	expect(await screen.findByRole("button", { name: withNeon })).toBeTruthy();
 });
 
 it("offers the same in the Chat beside the card, and a press in either answers both (#4621)", async () => {

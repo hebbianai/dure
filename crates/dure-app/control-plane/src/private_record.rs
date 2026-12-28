@@ -280,7 +280,7 @@ pub(crate) fn replace(source: &Path, target: &Path) -> io::Result<()> {
     if !private_file(&Entry::at(source)?) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    fs::rename(source, target)
+    dure_private_files::replace_file(source, target)
 }
 
 /// Windows cannot lock a directory as an ordinary file. Keep a private file

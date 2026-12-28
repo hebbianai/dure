@@ -38,6 +38,29 @@ impl AgentRuntimeTransitionIntentV1 {
         });
         self
     }
+
+    /// This restart, continuing the turn its source stopped on at a limit
+    /// with another model of the same login, as its person asked (#4621).
+    /// Only that wish does so: a model picked for its own sake leaves the
+    /// Agent where it stopped. Nothing without another model, which would
+    /// stop at the same limit, such as on the way back from one that didn't
+    /// start. It also holds where they then chose not to wait for the work
+    /// that held the change.
+    #[must_use]
+    pub fn going_on_with_another_model(mut self, asked: Option<AgentTurnFailureReasonV1>) -> Self {
+        let goes_on = asked.filter(|reason| {
+            reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
+                && !self.moves_account()
+                && self.effective_launch_selection().model != self.source.model
+                && !matches!(
+                    self.source_stop_policy,
+                    AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
+                )
+                && self.workspace_move.is_none()
+        });
+        self.continues_turn_stopped_by = self.continues_turn_stopped_by.or(goes_on);
+        self
+    }
 }
 
 /// Refuses only a wrong shape, so a stored change stays readable whatever

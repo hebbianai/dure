@@ -1265,6 +1265,14 @@ mod tests {
     }
 
     #[test]
+    fn what_holds_a_waiting_change_is_asked_of_a_backend_that_keeps_one() {
+        assert_eq!(
+            operation_capability("agent_runtime.at_rest.inspect"),
+            Some("agent_runtime.transition.at_rest.v1")
+        );
+    }
+
+    #[test]
     fn agent_runtime_lifecycle_uses_its_exact_negotiated_capabilities() {
         for operation in [
             "agent_runtime.native_rehost.reconcile",

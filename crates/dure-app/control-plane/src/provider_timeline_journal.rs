@@ -16,6 +16,7 @@ struct Position {
     rows: BTreeSet<AgentTimelineItemIdV1>,
 }
 
+#[derive(Default)]
 pub(crate) struct HydratedTimeline {
     pub(crate) rows: Vec<AgentTimelineRowV1>,
     pub(crate) active_turn: Option<AgentTimelineActiveTurnV1>,

@@ -5,8 +5,6 @@
 // The control plane trusts owner-only Unix sockets, files and process groups
 // throughout. A port to another platform belongs behind the existing
 // platform adapters, not in fallbacks here.
-#[cfg(not(unix))]
-compile_error!("dure-control-plane builds only for Unix targets");
 
 mod account_sharing_log;
 mod account_usage;
@@ -91,6 +89,8 @@ pub mod claude_sdk_host_client;
 pub mod claude_sdk_host_supervisor;
 pub mod claude_structured_runtime;
 pub mod claude_timeline_bridge;
+#[cfg(windows)]
+pub mod cli_command;
 mod codex_app_server_protocol;
 pub mod codex_connection_driver;
 mod codex_connection_driver_protocol;
@@ -102,6 +102,7 @@ mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
 mod folder_questions;
+mod gateway;
 mod generation_lock;
 #[cfg(unix)]
 mod held_process;
@@ -129,10 +130,15 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
+#[cfg(windows)]
+mod managed_launch;
 mod managed_launch_left;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;
+pub use dure_agent_transcripts::person_home;
+#[cfg(windows)]
+pub use managed_launch::managed_launch;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_stop;
@@ -150,7 +156,6 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
-pub mod person_home;
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -218,8 +223,8 @@ mod workspace_git;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -268,9 +273,10 @@ use dure_app_sqlite::{
     SqliteDomainStore, orchestration_session_identity,
 };
 use dure_backend_client::FileState;
+use dure_backend_client::local_stream::{UncheckedStream, first_line};
 use dure_private_files::{
     Entry, NotOwnerOnly, assert_owner_directory, assert_owner_regular_file,
-    ensure_owner_subdirectory, open_without_following, owner_only,
+    ensure_owner_subdirectory, open_without_following,
 };
 use hmux_client::{
     ManagedRehostResolution, PermissionMode as HmuxPermissionMode,
@@ -279,8 +285,7 @@ use hmux_client::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
@@ -297,6 +302,7 @@ use control_plane_build_identity::{
     identity_api_version as control_plane_identity_api_version,
     identity_kind as control_plane_identity_kind, release_version as control_plane_release_version,
 };
+pub use gateway::gateway;
 pub use generation_lock::{AwaitGenerationStoppedOptions, await_generation_stopped};
 use hmux_session_inspection::{
     ExpectedHmuxSession, HmuxSessionInspection, HmuxSessionInspectionFailure,
@@ -426,6 +432,9 @@ pub enum ControlPlaneError {
     /// The gateway was sent to a backend generation that no longer runs
     /// there: another generation of that backend replaced it.
     BackendReplaced,
+    /// The backend and this command don't take each other on Windows, where
+    /// one runs as administrator and the other does not.
+    OtherRights,
     /// A generation runs under another process, which holds its lock: the
     /// one a serve was started for (#2119), or the source of a staged
     /// activation that has to have stopped (#1995).
@@ -440,6 +449,7 @@ impl ControlPlaneError {
     pub fn exit_status(&self) -> i32 {
         match self {
             Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+            Self::OtherRights => dure_app_protocol::BACKEND_GATEWAY_OTHER_RIGHTS_EXIT_STATUS_V1,
             Self::GenerationRunning => dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
             Self::Io(_) | Self::Invalid(_) | Self::Message(_) | Self::TransitionBusy => 1,
         }
@@ -454,6 +464,9 @@ impl std::fmt::Display for ControlPlaneError {
             Self::Message(message) => formatter.write_str(message),
             Self::BackendReplaced => {
                 formatter.write_str("gateway backend generation does not match")
+            }
+            Self::OtherRights => {
+                dure_backend_client::local_stream::PeerRefused::OtherRights.fmt(formatter)
             }
             Self::GenerationRunning => {
                 formatter.write_str("control-plane generation is already running")
@@ -1937,226 +1950,8 @@ fn read_shutdown_replacement_intent(
     Ok(intent)
 }
 
-fn assert_owner_socket(path: &Path) -> Result<(), ControlPlaneError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_socket() {
-        return Err(ControlPlaneError::Invalid(
-            "gateway endpoint must be a Unix socket",
-        ));
-    }
-    if !owner_only(&metadata) {
-        return Err(ControlPlaneError::Invalid(
-            "gateway endpoint must be owner-only",
-        ));
-    }
-    Ok(())
-}
-
-const GATEWAY_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-fn is_pipe_or_socket(fd: std::os::fd::RawFd) -> bool {
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
-        return false;
-    }
-    let mode = unsafe { stat.assume_init().st_mode } & libc::S_IFMT;
-    mode == libc::S_IFIFO || mode == libc::S_IFSOCK
-}
-
-fn output_reader_gone(fd: std::os::fd::RawFd) -> bool {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLOUT,
-        revents: 0,
-    };
-    let polled = unsafe { libc::poll(&mut pfd, 1, 0) };
-    polled > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
-}
-
-/// Resolves once `fd` (a pipe or Unix socket whose reader is the gateway's
-/// caller, such as `sshd`) has no reader left. Never resolves for other file
-/// descriptors such as regular files or `/dev/null`.
-async fn output_peer_closed(fd: std::os::fd::RawFd) {
-    if !is_pipe_or_socket(fd) {
-        std::future::pending::<()>().await;
-        return;
-    }
-    let mut interval = tokio::time::interval(GATEWAY_OUTPUT_POLL_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        interval.tick().await;
-        if output_reader_gone(fd) {
-            return;
-        }
-    }
-}
-
-#[cfg(test)]
-async fn relay_gateway<R, W>(
-    stream: UnixStream,
-    input: R,
-    output: W,
-) -> Result<(), ControlPlaneError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    relay_gateway_watching(stream, input, output, std::future::pending()).await
-}
-
-async fn relay_gateway_watching<R, W, F>(
-    stream: UnixStream,
-    mut input: R,
-    mut output: W,
-    output_closed: F,
-) -> Result<(), ControlPlaneError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    F: std::future::Future<Output = ()>,
-{
-    let (mut backend_read, mut backend_write) = stream.into_split();
-    let upload = async {
-        tokio::io::copy(&mut input, &mut backend_write).await?;
-        backend_write.shutdown().await
-    };
-    let download = async {
-        tokio::io::copy(&mut backend_read, &mut output).await?;
-        output.flush().await
-    };
-    tokio::pin!(upload);
-    tokio::pin!(download);
-    tokio::pin!(output_closed);
-    // The gateway relays bytes without reading the operation, so after the
-    // request is sent it waits as long as any operation's response may take.
-    let response_deadline =
-        request_execution::longest_response_deadline(REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
-            + REQUEST_IO_TIMEOUT;
-    let broken_pipe = || ControlPlaneError::Io(io::Error::from(io::ErrorKind::BrokenPipe));
-    tokio::select! {
-        biased;
-        downloaded = &mut download => downloaded?,
-        uploaded = &mut upload => {
-            uploaded?;
-            tokio::select! {
-                biased;
-                downloaded = timeout(response_deadline, &mut download) => {
-                    downloaded
-                        .map_err(|_| ControlPlaneError::Invalid("gateway response timed out"))??;
-                }
-                () = &mut output_closed => return Err(broken_pipe()),
-            }
-        }
-        () = &mut output_closed => return Err(broken_pipe()),
-    }
-    Ok(())
-}
-
-async fn gateway_with_io<R, W, F>(
-    options: GatewayOptions,
-    input: R,
-    output: W,
-    output_closed: F,
-) -> Result<(), ControlPlaneError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-    F: std::future::Future<Output = ()>,
-{
-    if !valid_generation(&options.expected_generation) {
-        return Err(ControlPlaneError::Invalid(
-            "gateway endpoint identity is invalid",
-        ));
-    }
-    let socket_parent = options
-        .socket_path
-        .parent()
-        .ok_or(ControlPlaneError::Invalid(
-            "gateway endpoint identity is invalid",
-        ))?;
-    let backend_root = backend_runtime_root::resolve_socket_parent(socket_parent)?;
-    let descriptor_path = backend_root.durable().join("control-plane.json");
-    let descriptor = read_descriptor(&descriptor_path)?
-        .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    // Another generation running at this root replaced the one the caller
-    // pinned, so the caller can pin the new one. Its own status says so.
-    if descriptor.generation != options.expected_generation {
-        return Err(ControlPlaneError::BackendReplaced);
-    }
-    if descriptor.socket_path != options.socket_path {
-        return Err(ControlPlaneError::Invalid(
-            "gateway backend socket does not match",
-        ));
-    }
-    assert_owner_socket(&options.socket_path)?;
-    let stream = UnixStream::connect(&options.socket_path).await?;
-    if peer_uid(&stream)? != unsafe { libc::geteuid() } {
-        return Err(ControlPlaneError::Invalid(
-            "gateway backend peer is not the current owner",
-        ));
-    }
-    let observed = read_descriptor(&descriptor_path)?
-        .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    // Replaced while the gateway connected: the same answer as before it did.
-    if observed.generation != options.expected_generation {
-        return Err(ControlPlaneError::BackendReplaced);
-    }
-    if observed != descriptor {
-        return Err(ControlPlaneError::Invalid(
-            "control-plane descriptor changed before gateway relay",
-        ));
-    }
-    relay_gateway_watching(stream, input, output, output_closed).await
-}
-
-pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
-    gateway_with_io(
-        options,
-        tokio::io::stdin(),
-        tokio::io::stdout(),
-        output_peer_closed(libc::STDOUT_FILENO),
-    )
-    .await
-}
-
 fn write_descriptor(path: &Path, descriptor: &ServiceDescriptor) -> Result<(), ControlPlaneError> {
     private_record::write(path, descriptor)
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut uid = 0;
-    let mut gid = 0;
-    let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-    if result == 0 {
-        Ok(uid)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            std::ptr::addr_of_mut!(credentials).cast(),
-            &mut length,
-        )
-    };
-    if result == 0 {
-        Ok(credentials.uid)
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 struct BackendRequestAuthority {
@@ -5425,100 +5220,44 @@ fn backend_request_response(
     response
 }
 
-/// Only the first request may carry a value. Read it into the guarded
-/// allocation without leaving a copy in the persistent reader. Keep any
-/// following requests on the socket for that reader.
-async fn first_line(stream: &mut UnixStream, line: &mut Vec<u8>) -> io::Result<usize> {
-    let mut peek = dure_backend_client::WipedBytes(vec![0; 8192]);
-    let limit = MAX_REQUEST_BYTES as usize + 1;
-    while line.len() < limit {
-        let size = peek.0.len().min(limit - line.len());
-        let n = stream
-            .async_io(tokio::io::Interest::READABLE, || {
-                // SAFETY: the stream holds the descriptor open, and size fits
-                // the writable slice for the duration of the nonblocking peek.
-                let got = unsafe {
-                    libc::recv(
-                        stream.as_raw_fd(),
-                        peek.0.as_mut_ptr().cast(),
-                        size,
-                        libc::MSG_PEEK | libc::MSG_DONTWAIT,
-                    )
-                };
-                usize::try_from(got).map_err(|_| io::Error::last_os_error())
-            })
-            .await?;
-        if n == 0 {
-            break;
-        }
-        let used = peek.0[..n]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(n, |i| i + 1);
-        let start = line.len();
-        line.resize(start + used, 0);
-        stream.read_exact(&mut line[start..]).await?;
-        if line.ends_with(b"\n") {
-            break;
-        }
-    }
-    Ok(line.len())
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn the_first_line_leaves_the_following_request_on_the_stream() {
-    let (mut writer, mut reader) = UnixStream::pair().unwrap();
-    // The first line alone can exceed the socket's send buffer on macOS.
-    let send = async {
-        let line = "x".repeat(8192);
-        writer
-            .write_all(format!("{line}\nnext\n").as_bytes())
-            .await
-            .unwrap();
-        writer.shutdown().await.unwrap();
-    };
-    let mut first = Vec::with_capacity(MAX_REQUEST_BYTES as usize + 1);
-    let ((), received) = tokio::join!(send, first_line(&mut reader, &mut first));
-    assert_eq!(received.unwrap(), 8193);
-    let mut next = String::new();
-    BufReader::new(reader).read_line(&mut next).await.unwrap();
-    assert_eq!(next, "next\n");
-}
-
-async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::Result<()> {
-    if peer_uid(&stream)? != unsafe { libc::geteuid() } {
-        return Ok(());
-    }
-    // Which process connected, and when it started: an agent's secret goes
-    // only to its own session (#2843).
-    let peer = phone_hub::personal_secret::peer_of(&stream);
+/// Answers one client. This is the only place where an accepted client becomes
+/// a stream, so nobody else's request is ever acted on.
+async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) -> io::Result<()> {
     use dure_backend_client::{Wiped, WipedBytes};
+    // Only the first request may carry a value: it is read into the guarded
+    // allocation, without a copy left in the reader of the ones after it.
+    let limit = MAX_REQUEST_BYTES as usize + 1;
+    let mut first = WipedBytes(Vec::with_capacity(limit));
+    let request = async {
+        let mut stream = stream.check().await?;
+        // Which process connected, and when it started: an agent's secret goes
+        // only to its own session (#2843).
+        let peer = phone_hub::personal_secret::peer_of(&stream);
+        first_line(&mut stream, &mut first.0, limit).await?;
+        io::Result::Ok((stream, peer))
+    };
+    let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
+        return Ok(());
+    };
+    let (stream, peer) = request?;
     let mut reader = BufReader::new(stream);
+    let mut first = Some(first);
     let mut persistent = false;
     loop {
-        let mut received = WipedBytes(Vec::with_capacity(if persistent {
-            0
-        } else {
-            MAX_REQUEST_BYTES as usize + 1
-        }));
+        let mut received = match first.take() {
+            Some(first) => first,
+            None => {
+                let mut next = WipedBytes(Vec::new());
+                let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
+                let read = bounded.read_until(b'\n', &mut next.0);
+                match timeout(PERSISTENT_IDLE_TIMEOUT, read).await {
+                    Err(_) => return Ok(()),
+                    Ok(read) => read?,
+                };
+                next
+            }
+        };
         let source = &mut received.0;
-        let read_timeout = if persistent {
-            PERSISTENT_IDLE_TIMEOUT
-        } else {
-            REQUEST_IO_TIMEOUT
-        };
-        let read = if persistent {
-            let mut bounded = (&mut reader).take(MAX_REQUEST_BYTES + 1);
-            timeout(read_timeout, bounded.read_until(b'\n', source)).await
-        } else {
-            timeout(read_timeout, first_line(reader.get_mut(), source)).await
-        };
-        match read {
-            Err(_) | Ok(Ok(0)) => return Ok(()),
-            Ok(Err(error)) => return Err(error),
-            Ok(Ok(_)) => {}
-        }
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
