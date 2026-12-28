@@ -73,6 +73,9 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/window/windows")>()),
 	openAgentSessionWindow: (...args: unknown[]) => mocks.open(...args),
 }));
+vi.mock("@/components/work/WorkCloudOffer", () => ({
+	WorkCloudOffer: ({ started }: { started: { requestId: string } }) => <p data-testid="cloud-offer">{started.requestId}</p>,
+}));
 vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/nextUpNavigation")>()),
@@ -1064,6 +1067,36 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(leftBox.getAttribute("aria-label")).not.toBe(
 			rightBox.getAttribute("aria-label"),
 		);
+	});
+});
+
+describe("the question whether a repository may use the cloud (#4429)", () => {
+	const started = (cloudOffer = true) => ({
+		requestId: "req-1", agentId: "solo", name: "Agent solo", profile: "local", conversation: "dm", seq: 0, place: "/app",
+		...(cloudOffer ? { cloudOffer: { provider: "codex" as const, body: {} } } : {}),
+	});
+	const show = (author: string) => {
+		const app = agent("solo", { worktreePath: "/app" });
+		render(
+			<TeamChannelsProvider source={directSource(app, "dm", { author })}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		return { line: document.querySelector('[data-slot="work-new-started"]'), question: screen.queryByTestId("cloud-offer") };
+	};
+
+	it("stands on its own after the agent's first message, until the person writes", () => {
+		useWorkNewStore.setState({ started: started() });
+		const answered = show("prn-d");
+		expect(answered.line).toBeNull();
+		expect(answered.question?.textContent).toBe("req-1");
+		cleanup();
+		expect(show("prn-me").question).toBeNull();
+	});
+
+	it("isn't there after a start that has nothing to ask", () => {
+		useWorkNewStore.setState({ started: started(false) });
+		expect(show("prn-d").question).toBeNull();
 	});
 });
 

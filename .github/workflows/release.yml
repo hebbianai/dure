@@ -871,7 +871,7 @@ jobs:
   # every step is bounded below the job timeout and cannot fail the job. Its
   # own wait for a Linux runner can delay the run's completion by that long.
   queue-wait:
-    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-sign, draft]
+    needs: [source, candidate, verification, host-preflight, version, build, launch, launch-report, linux-packages, linux-manifests, linux-sign, draft]
     if: always() && github.repository == 'hebbianai/dure'
     continue-on-error: true
     runs-on: ubuntu-24.04

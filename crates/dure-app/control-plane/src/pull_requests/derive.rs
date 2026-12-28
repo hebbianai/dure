@@ -202,6 +202,7 @@ mod tests {
             timeline_items: Default::default(),
             is_cross_repository: false,
             checks: None,
+            reviews: None,
         }
     }
 

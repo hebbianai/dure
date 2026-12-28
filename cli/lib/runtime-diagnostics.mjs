@@ -23,6 +23,7 @@ import { comparePackageVersions } from "./package-version.mjs";
 import { resolveChannelCommand, validAppIdentity } from "./dure-cli-channel-launcher.mjs";
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
 import { parsePaneRecoveryDiagnostics } from "./contracts/pane-recovery-diagnostics.mjs";
+import { parseDictationDiagnostics } from "./contracts/dictation-diagnostics.mjs";
 import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
 import { processExists } from "./process-exists.mjs";
 
@@ -511,6 +512,9 @@ export async function inspectAppRuntime({
     paneRecoveryDiagnostics: parsePaneRecoveryDiagnostics(diagnostics.body.paneRecoveryDiagnostics) ?? {
       schemaVersion: 1, state: "unavailable", events: [],
     },
+    dictationDiagnostics: parseDictationDiagnostics(diagnostics.body.dictationDiagnostics) ?? {
+      schemaVersion: 1, state: "unavailable", events: [],
+    },
     compatibility: {
       state: "available",
       mode: compatibility.mode,
@@ -708,6 +712,7 @@ export function formatDiagnosticReport(report) {
   const compatibility = report.app.compatibility;
   const webview = report.app.webviewDiagnostics;
   const paneRecovery = report.app.paneRecoveryDiagnostics;
+  const dictation = report.app.dictationDiagnostics;
   const checkLines = report.check
     ? [
         "check:",
@@ -748,6 +753,11 @@ export function formatDiagnosticReport(report) {
     `  retained_events: ${paneRecovery?.events.length ?? 0}`,
     ...(paneRecovery?.events.slice(-8).map((event) =>
       `  - ${event.agentId ?? "unidentified"}: ${event.stage} ${event.code} (count ${event.count}, last ${new Date(event.lastSeenMs).toISOString()})`) ?? []),
+    "dictation:",
+    `  state: ${dictation?.state ?? "unavailable"}`,
+    `  retained_events: ${dictation?.events.length ?? 0}`,
+    ...(dictation?.events.slice(-8).map((event) =>
+      `  - ${event.fault} (count ${event.count}, last ${new Date(event.lastSeenMs).toISOString()})`) ?? []),
     "hmux:",
     `  command: ${label(report.hmux.command)}`,
     `  version: ${label(report.hmux.version)}`,

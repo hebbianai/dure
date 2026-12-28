@@ -69,7 +69,8 @@ pub use cloud_push::{
     CloudPushGrant, allow_cloud_push, cloud_push_allowed, cloud_push_grants, take_back_cloud_push,
 };
 pub use cloud_use::{
-    CloudUseGrant, allow_cloud_use, cloud_use_allowed, cloud_use_grants, take_back_cloud_use,
+    CloudUseGrant, allow_cloud_use, cloud_use_allowed, cloud_use_answers, cloud_use_grants,
+    decline_cloud_use, take_back_cloud_use,
 };
 pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
 pub use trust_grants::{
