@@ -3411,29 +3411,48 @@ describe("dure run and spawn CLI", () => {
   });
 
   it.each([
-    ["without an outbox", [], true],
-    ["with --no-parent", ["--no-parent"], true],
-    ["on an older backend", ["--no-parent"], false],
-  ])("sends only the known agent origin across SSH %s", (_why, flags, accepts) => {
+    ["without an outbox", [], true, true],
+    ["with --no-parent", ["--no-parent"], true, true],
+    ["on an older backend", ["--no-parent"], false, true],
+    ["with a rejected ID", [], true, false],
+    ["with a rejected ID and --no-parent", ["--no-parent"], true, false],
+  ])("sends only the known agent origin across SSH %s", async (_why, flags, accepts, known) => {
     const root = temporaryRoot();
     const origin = "agent_spawn.started_by_agent.v1";
+    const { profile, socketPath } = managedLocalCatalog(root, ["client_link.v1"]);
     const remote = installRunRemoteFixture(root, accepts ? [origin] : []);
-    const result = runCli(root, ["run", "--project", "dure", "--provider", "codex", ...flags,
-      "--backend", "remote-a", "--json", prompt], {
-      HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery"), DURE_AGENT_ID: "agent-on-this-computer",
-      DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
+    const catalog = join(root, "backend-profiles.json");
+    const profiles = JSON.parse(readFileSync(catalog, "utf8"));
+    profiles.profiles.push({ ...profile, default: false });
+    writeFileSync(catalog, JSON.stringify(profiles));
+    const local = localBackendServer(profile, () => {
+      if (!known) throw new BackendTransportError("backend_transport_remote_error",
+        { details: { code: "client_link_agent_unknown", disposition: "terminal" } });
+      return { schemaVersion: 1, clientId: "computer-0123456789", agentId: "agent-on-this-computer" };
     });
+    let result;
+    await listen(local.server, socketPath);
+    try {
+      result = await runCliAsync(root, ["run", "--project", "dure", "--provider", "codex", ...flags,
+        "--backend", "remote-a", "--json", prompt], {
+        HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery"), DURE_AGENT_ID: "agent-on-this-computer",
+        DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
+      });
+    } finally {
+      await new Promise((resolve) => local.server.close(resolve));
+    }
     expect(result.status, result.stdout + result.stderr).toBe(0);
     const calls = JSON.parse(readFileSync(remote.log, "utf8")).map(({ request }) => request);
     expect(calls.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
     for (const { body, expected } of calls) {
-      expect(expected.requiredCapabilities.includes(origin)).toBe(accepts);
-      if (accepts) expect(body.startedByAgent).toBe(true);
+      expect(expected.requiredCapabilities.includes(origin)).toBe(accepts && known);
+      if (accepts && known) expect(body.startedByAgent).toBe(true);
       else expect(body).not.toHaveProperty("startedByAgent");
       expect(body.parentClient ?? body.parent ?? body.parentClaim ?? body.parentAgent).toBeUndefined();
       expect(JSON.stringify(body)).not.toContain("agent-on-this-computer");
     }
-    if (flags.includes("--no-parent")) expect(result.stderr).not.toContain("dure wait");
+    if (!known) expect(JSON.parse(result.stdout).conversation).toEqual({ conversation: "personal-start", seq: 1 });
+    if (!known || flags.includes("--no-parent")) expect(result.stderr).not.toContain("dure wait");
     else expect(result.stderr).toContain("dure wait");
   });
 

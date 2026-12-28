@@ -1,14 +1,27 @@
 // The Agent this process runs for, and the name it goes by: the one answer
 // behind `dure whoami` and the sender a `dure send` header names.
-import { recordedLocalBackend } from "./backend-query-context.mjs";
+import { recordedLocalBackend, requestWithin } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { identifyCaller } from "./client-introduction.mjs";
 import { agentsInSession } from "./client-registry.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { readAgentNames } from "./listed-agent-names.mjs";
-import { callerRun } from "./run-agent-selection.mjs";
+import { CLIENT_LINK_CAPABILITY } from "./profile-messages-command.mjs";
+import { callerRun, sessionAgentIds } from "./run-agent-selection.mjs";
 
 /** How long each backend read that names the caller may take. */
 const LOOKUP_DEADLINE_MS = 2500;
+
+// The backend can resolve a Session even after a move. A rejected claim
+// (null) must never be revived from a stale list or the other environment ID.
+async function confirmedCaller(claim, backend, requestBackend) {
+  if (!claim || !backend?.profile?.expected?.capabilities?.includes(CLIENT_LINK_CAPABILITY)) return undefined;
+  const client = await identifyCaller({ caller: claim }, {
+    backend: async () => backend, request: requestWithin({ deadlineMs: LOOKUP_DEADLINE_MS }, requestBackend),
+  });
+  if (client && claim.agentId && client.agentId !== claim.agentId) return null;
+  return client;
+}
 
 /** The Agents of the app's list this process may run for: the one a Chat
  * agent's tool shell names, or those in the Session it runs in. */
@@ -29,11 +42,9 @@ const recordedAgent = (run, session) => ({
 
 /** Applies the name the local backend keeps for each listed caller Agent, if
  * that backend is already running and answers within LOOKUP_DEADLINE_MS. */
-async function withCallerKeptNames(agents, { callerBackend, requestBackend }) {
+async function withCallerKeptNames(agents, backend, requestBackend) {
   const ids = agents.map((agent) => agent?.id).filter(Boolean);
-  if (ids.length === 0) return agents;
-  const backend = await callerBackend().catch(() => null);
-  if (!backend) return agents;
+  if (ids.length === 0 || !backend) return agents;
   const kept = await readAgentNames(backend, ids, { requestBackend, deadlineMs: LOOKUP_DEADLINE_MS });
   if (!kept?.names.size) return agents;
   return agents.map((agent) => (kept.names.has(agent.id) ? { ...agent, displayName: kept.names.get(agent.id) } : agent));
@@ -57,14 +68,16 @@ export async function callerAgent({ loadRegistry, environment = process.env,
   const sessionId = environment.HMUX_SESSION_ID;
   if (!claim && !sessionId) return { source: null, agents: [] };
   const source = claim?.agentId ? "caller_agent" : "session";
-  const listed = listedCallers(loadRegistry(), claim, sessionId);
-  if (listed.length) return { source, agents: await withCallerKeptNames(listed, { callerBackend, requestBackend }) };
-  if (!claim) return { source, agents: listed };
-  const backend = await callerBackend();
-  if (!backend) return { source, agents: [] };
+  const registry = loadRegistry();
+  const backend = await callerBackend().catch(() => null);
+  const client = await confirmedCaller(claim, backend, requestBackend);
+  if (client === null) return { source, agents: [] };
+  const listed = listedCallers(registry, client ?? claim, sessionId);
+  if (listed.length) return { source, agents: await withCallerKeptNames(listed, backend, requestBackend) };
+  if (!claim || !backend) return { source, agents: [] };
   const bounded = { ...backend, transportOptions: { ...backend.transportOptions, deadlineMs: LOOKUP_DEADLINE_MS } };
   try {
-    const run = await callerRun({ environment, backend: bounded, requestBackend });
+    const run = await callerRun({ environment, backend: bounded, requestBackend, callerId: client?.agentId });
     return { source, agents: run ? [recordedAgent(run, claim.session)] : [] };
   } catch (error) {
     if (typeof error?.code !== "string") throw error;
@@ -72,16 +85,40 @@ export async function callerAgent({ loadRegistry, environment = process.env,
   }
 }
 
-/** Whether this process runs inside an agent: a Chat agent's tool shell,
- * or a Session `callerAgent` finds an Agent in or can't say about. */
+/** A possible agent can safely keep a Run headless. Suppressing a person's
+ * first note needs positive evidence beyond an inherited Chat ID. */
 export async function isCallerAgent({
   loadRegistry,
   environment = process.env,
-  callerBackend,
+  callerBackend = recordedLocalBackend,
   requestBackend,
+  forStart = false,
+  askedForClient = false,
 } = {}) {
   const claim = callerClaim(environment);
-  if (!claim || claim.agentId) return Boolean(claim);
-  const caller = await callerAgent({ loadRegistry, environment, callerBackend, requestBackend });
-  return caller.agents.length > 0 || caller.unread !== undefined;
+  if (!claim) return false;
+  const backend = await callerBackend().catch(() => null);
+  if (!askedForClient) {
+    const client = await confirmedCaller(claim, backend, requestBackend);
+    if (client !== undefined) return Boolean(client);
+  }
+  const request = requestWithin({ deadlineMs: LOOKUP_DEADLINE_MS }, requestBackend);
+  const capabilities = backend?.profile?.expected?.capabilities ?? [];
+  if (claim.agentId) {
+    if (!capabilities.includes("agent_spawn.list")) return !forStart;
+    try {
+      return Boolean(await callerRun({ environment, backend, requestBackend: request }));
+    } catch (error) {
+      if (!error?.code) throw error;
+      return !forStart;
+    }
+  }
+  if (backend && !capabilities.includes(CLIENT_LINK_CAPABILITY)) {
+    const owners = await sessionAgentIds({ ...claim.session, backend, requestBackend: request }).catch(() => null);
+    if (owners) return owners.length === 1;
+  }
+  const registry = loadRegistry();
+  if (!forStart && agentsInSession(registry, claim.session.sessionId).length) return true;
+  return registry?.agents?.filter(({ runtimeBinding: binding }) => binding?.source === "local" &&
+    binding.sessionId === claim.session.sessionId && binding.workspaceId === claim.session.workspaceId).length === 1;
 }

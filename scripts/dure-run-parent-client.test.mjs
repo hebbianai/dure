@@ -6,6 +6,7 @@ import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { answerRoute, identifyCaller, introduceCaller, messagesFromBackend, recordRunParent } from "../cli/lib/client-introduction.mjs";
 import { resolveRunParentAcrossBackends } from "../cli/lib/run-parent.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 // A Run started on a remote backend by an agent of this computer records
 // that agent as its parent there, introduced through this computer's own
@@ -112,13 +113,54 @@ describe("dure run warns the caller before starting a worker it cannot hear from
   const terminal = { id: CLIENT.agentId, runtimeBinding: { source: "local", hostId: "local", ...SESSION } };
   const origin = "agent_spawn.started_by_agent.v1";
 
+  it.each([
+    ["with an outbox", {}, [CLIENT_OUTBOX_CAPABILITY]],
+    ["without an outbox", {}, []],
+    ["with --no-parent", { noParent: true }, [CLIENT_OUTBOX_CAPABILITY]],
+    ["on this computer", { kind: "local" }, ["agent_spawn.parent_claim.v1"]],
+  ])("never silences a person for a rejected inherited Chat ID %s", async (_why, options, capabilities) => {
+    const local = backend({ kind: "local", capabilities: [CLIENT_LINK_CAPABILITY] });
+    const requestBackend = vi.fn(async () => {
+      throw Object.assign(new Error("refused"), { details: { code: "client_link_agent_unknown" } });
+    });
+    const identify = vi.fn(async () => null);
+    const resolved = await resolveRunParentAcrossBackends({
+      environment: chat, registry: { state: "available", agents: [terminal] }, noParent: options.noParent,
+      backend: backend({ kind: options.kind, capabilities: [origin, ...capabilities] }),
+    }, { callerBackend: async () => local, requestBackend, identify });
+    expect(resolved).toEqual({ parent: undefined, source: "none" });
+    expect(identify.mock.calls.length + requestBackend.mock.calls.length).toBe(1);
+  });
+
+  it("does not take an inherited Chat ID or a cached name for proof when the backend is unavailable", async () => {
+    const resolved = await resolveRunParentAcrossBackends({
+      environment: chat, noParent: true, backend: backend({ capabilities: [origin] }),
+      registry: { state: "available", agents: [terminal] },
+    }, { callerBackend: async () => null });
+    expect(resolved).toEqual({ parent: undefined, source: "none" });
+  });
+
+  it("never confirms a Chat ID just because it matches a Run name on an older backend", async () => {
+    const local = sendBackend({ capabilities: ["agent_spawn.list"],
+      runs: [runOf({ agentId: "another-agent", name: CLIENT.agentId })] });
+    const resolved = await resolveRunParentAcrossBackends({
+      environment: chat, backend: backend({ capabilities: [origin] }),
+    }, { callerBackend: async () => local.backend, requestBackend: local.requestBackend });
+    expect(resolved).toEqual({ parent: undefined, source: "none" });
+    expect(local.operations()).toEqual(["agent_spawn.list"]);
+  });
+
   async function start({ environment = chat, agents = [], noParent, client = CLIENT, recorded = CLIENT, plannedClient,
     messages = true, kind, selector, workspaceId, capabilities = [CLIENT_OUTBOX_CAPABILITY] } = {}) {
     const target = backend({ kind, capabilities: ["agent_spawn.start.v1", ...capabilities] });
     const identify = vi.fn(async () => client ?? undefined);
+    // This computer still records the Chat Run when a client lookup fails.
+    const local = sendBackend({ capabilities: ["agent_spawn.list"],
+      runs: [runOf({ agentId: CLIENT.agentId, name: "lead" })] });
     const { parent, source, startedByAgent } = await resolveRunParentAcrossBackends({
       environment, backend: target, registry: { state: "available", agents }, noParent, selector, workspaceId,
-    }, { identify, callerBackend: async () => null });
+    }, { identify, callerBackend: async () => environment.DURE_AGENT_ID ? local.backend : null,
+      requestBackend: local.requestBackend });
     const order = [];
     const bodies = [];
     const required = [];
@@ -209,7 +251,7 @@ describe("dure run warns the caller before starting a worker it cannot hear from
     ["messages are off", { messages: false }, CLIENT],
     ["recording failed", { recorded: null }, CLIENT],
     ["the client changed", { recorded: { ...CLIENT, clientId: "computer-9876543210" } }, CLIENT],
-    ["the local backend cannot name a Chat agent", { client: null }],
+    ["the local backend knows the Chat Run but has no client", { client: null }],
     ["the terminal agent has no client", { environment: CALLER_ENV, agents: [terminal], client: null }],
     ["the server has no outbox", { capabilities: [] }],
   ])("keeps only a real client and gives a way to follow the worker when %s", async (_why, options, expected) => {

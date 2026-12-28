@@ -1,6 +1,6 @@
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { acceptsAgentOrigin } from "./agent-start-query.mjs";
-import { recordedLocalBackend, requestWithin } from "./backend-query-context.mjs";
+import { isCallerAgent } from "./caller-agent.mjs";
 import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -17,8 +17,6 @@ import {
 } from "./contracts/spawn-parent.mjs";
 import { identifyCaller, keepsClientOutbox } from "./client-introduction.mjs";
 import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
-import { CLIENT_LINK_CAPABILITY } from "./profile-messages-command.mjs";
-import { sessionAgentIds } from "./run-agent-selection.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 class RunParentError extends Error {
@@ -181,26 +179,6 @@ async function wholeParentSession(options, list = (keep) => sessionCensus(keep, 
   return { ...options, selector: pair.sessionId, workspaceId: pair.workspaceId };
 }
 
-// Even without a return route, ask the local backend the same question as
-// for a remote parent. It knows about moves the current bindings don't show.
-async function terminalAgent(session, { registry, callerBackend, requestBackend, askedForClient }) {
-  const local = await callerBackend();
-  const request = requestWithin({ deadlineMs: 2500 }, requestBackend);
-  if (local?.profile?.expected?.capabilities?.includes(CLIENT_LINK_CAPABILITY)) {
-    if (!askedForClient) {
-      const client = await identifyCaller({ caller: { session } }, { backend: async () => local, request });
-      if (client !== undefined) return Boolean(client);
-    }
-  } else if (local) {
-    const owners = await sessionAgentIds({ ...session, backend: local, requestBackend: request }).catch(() => null);
-    if (owners) return owners.length === 1;
-  }
-  // Only fall back to an exact listed binding if the backend couldn't
-  // answer. A stale list must never override a rejected claim.
-  return registry?.agents?.filter(({ runtimeBinding: binding }) => binding?.source === "local" &&
-    binding.sessionId === session.sessionId && binding.workspaceId === session.workspaceId).length === 1;
-}
-
 /**
  * The parent a new Run records, as resolveRunParent decides it, or, for a
  * Run on a remote backend that this computer's agents may reach
@@ -212,7 +190,7 @@ async function terminalAgent(session, { registry, callerBackend, requestBackend,
  * needs to hear when it has no link, but cannot stand in for the latter.
  */
 export async function resolveRunParentAcrossBackends(options, {
-  identify = identifyCaller, list, requestBackend, callerBackend = recordedLocalBackend,
+  identify = identifyCaller, list, requestBackend, callerBackend,
 } = {}) {
   const withSession = await wholeParentSession(options, list);
   const registry = withSession.noParent || withSession.backend?.error ||
@@ -228,16 +206,16 @@ export async function resolveRunParentAcrossBackends(options, {
   if (options.backend?.error) return resolved;
   const { backend, environment = process.env } = options;
   const acceptsOrigin = acceptsAgentOrigin(backend?.profile);
-  if ((resolved.parent || options.noParent) && !acceptsOrigin) return resolved;
+  if (!acceptsOrigin && (options.noParent || (resolved.parent && resolved.source !== "caller_agent"))) return resolved;
   // --parent can name someone else. Only the calling environment and this
   // computer's evidence about it say who placed the order.
   const caller = callerClaim(environment);
   const askForClient = !resolved.parent && !options.noParent && keepsClientOutbox(backend);
   const client = caller && askForClient && await identify({ caller });
+  const known = client || (client !== null && await isCallerAgent({ environment, callerBackend, requestBackend,
+    loadRegistry: () => registry, forStart: true, askedForClient: askForClient }));
+  if (!known) return resolved.source === "caller_agent" ? { parent: undefined, source: "none" } : resolved;
   const link = client ? { parent: client, source: "caller_client" } : resolved;
-  const known = client || caller?.agentId || (caller?.session && client !== null &&
-    await terminalAgent(caller.session, { registry, callerBackend, requestBackend, askedForClient: askForClient }));
-  if (!known) return link;
   return {
     ...link,
     ...(!link.parent && !options.noParent ? { source: "unlinked_agent" } : {}),
