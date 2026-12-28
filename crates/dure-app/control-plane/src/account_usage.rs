@@ -232,6 +232,7 @@ async fn read_catalog<R: AccountUsageReader>(
         .registered_folders(&provider)
         .await
         .ok()?;
+    crate::agent_spawn_preview::lookup::on_catalog(&state, &provider).await;
     Some(catalog_of::<R>(registered, person_home))
 }
 

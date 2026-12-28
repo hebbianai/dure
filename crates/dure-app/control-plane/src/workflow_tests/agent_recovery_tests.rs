@@ -2,6 +2,7 @@ mod chat_limits;
 mod parent_account;
 mod passing_fault;
 mod provider_choice;
+mod provider_lookup;
 mod quota_group;
 
 use super::*;

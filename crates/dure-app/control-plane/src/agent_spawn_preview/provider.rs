@@ -12,6 +12,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::provider_login_observation::ProviderLoginObservationV1;
 use crate::{BackendDispatchError, ServiceState, agent_spawn_api, provider_model_catalog};
 
+pub(crate) mod lookup;
 pub(crate) mod suggest;
 
 use suggest::Settings;
@@ -88,9 +89,16 @@ async fn select(
     if request.is_none() && Instant::now() >= deadline {
         return Err(BackendDispatchError::deadline_exceeded());
     }
-    let checks = candidates
-        .iter_mut()
-        .map(|(candidate, account)| check(state, candidate, account.as_ref(), now, deadline));
+    let checks = candidates.iter_mut().map(|(candidate, account)| {
+        check(
+            state,
+            candidate,
+            account.as_ref(),
+            now,
+            deadline,
+            request.is_none(),
+        )
+    });
     let results = together(checks, deadline).await;
     let mut rooms = Vec::new();
     let mut choices = Vec::new();
@@ -190,6 +198,7 @@ async fn check(
     account: Option<&ProviderRecoveryAccountV1>,
     now: i64,
     deadline: Instant,
+    suggestion: bool,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
     let provider = &candidate.provider_id;
     let profile = &candidate.execution_profile;
@@ -216,7 +225,11 @@ async fn check(
         .observe_profile_login(provider, profile, now)
         .await
         .ok_or_else(unconfirmed)?;
-    if login.signed_in == Some(false) {
+    if login.signed_in == Some(false) || login.signed_out.is_some() {
+        state
+            .credential_profiles
+            .lookup
+            .revoke(provider, profile, now);
         return Err(signed_out());
     }
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
@@ -236,7 +249,12 @@ async fn check(
     }
     let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
     let mut inconclusive = false;
-    let listing = if needs_catalog && provider.as_str() == "codex" {
+    let source = lookup::Source::new(state, provider, profile);
+    let listing = if suggestion {
+        let models = source.suggest(&login, now, needs_catalog).await?;
+        inconclusive = needs_catalog && models.is_none();
+        models
+    } else if needs_catalog && provider.as_str() == "codex" {
         let runtime = state
             .structured_runtimes
             .resolve(provider)
@@ -247,6 +265,10 @@ async fn check(
                 state.structured_runtimes.runtime_version(provider),
             )),
             Ok(Err(error)) if error.code == "codex_app_server_credential_unavailable" => {
+                state
+                    .credential_profiles
+                    .lookup
+                    .revoke(provider, profile, now);
                 return Err(signed_out());
             }
             Ok(Err(_)) => return Err(unconfirmed()),
@@ -256,36 +278,10 @@ async fn check(
             }
         }
     } else {
-        let sign_in = async {
-            match state
-                .credential_profiles
-                .launch_sign_in(provider, profile, now)
-                .await
-                .map_err(|_| unconfirmed())?
-            {
-                Some(true) => Ok(true),
-                Some(false) => Err(signed_out()),
-                None if provider.as_str() != "codex" => Ok(false),
-                None => {
-                    let Some(runtime) = state.structured_runtimes.resolve(provider) else {
-                        return Ok(false);
-                    };
-                    match runtime
-                        .confirm_login(provider, profile, super::LOGIN_PROBE)
-                        .await
-                    {
-                        Ok(confirmed) => Ok(confirmed),
-                        Err(error) if error.code == "codex_app_server_credential_unavailable" => {
-                            Err(signed_out())
-                        }
-                        _ => Err(unconfirmed()),
-                    }
-                }
-            }
-        };
+        let sign_in = source.probe(now);
         let listing = async {
             if needs_catalog {
-                catalog(state, candidate, account).await
+                source.catalog().await
             } else {
                 Ok(None)
             }
@@ -578,48 +574,6 @@ fn included_room(
     ))
 }
 
-async fn catalog(
-    state: &ServiceState,
-    request: &Candidate,
-    account: Option<&ProviderRecoveryAccountV1>,
-) -> Result<Option<Value>, Value> {
-    let mut body = json!({"schemaVersion":1,"providerId":request.provider_id});
-    if let Some(account) = account {
-        let profile = &account.profile;
-        let Ok(Some(registration)) = state
-            .store
-            .provider_credential_profile(&profile.provider_id, &profile.reference_id)
-            .await
-        else {
-            return Err(json!({"reason":"unconfirmed"}));
-        };
-        if registration.profile != *profile {
-            return Err(json!({"reason":"unconfirmed"}));
-        }
-        body["credentialProfile"] = json!({"referenceId":profile.reference_id,
-            "profileDirectoryName":registration.profile_directory_name.as_str()});
-    }
-    match provider_model_catalog::read(body, &state.structured_runtimes).await {
-        Ok(listing) => Ok(Some(listing)),
-        Err(error) if crate::provider_executable::provider_executable_missing(&error) => {
-            Err(json!({"reason":"not_installed"}))
-        }
-        Err(error)
-            if matches!(
-                error.code.as_str(),
-                "provider_catalog_credential_invalid"
-                    | "provider_catalog_home_unavailable"
-                    | "provider_catalog_request_invalid"
-            ) =>
-        {
-            Err(json!({"reason":"unconfirmed"}))
-        }
-        // The program failed to answer. Only a sole ordinary login can
-        // proceed without the listing, just as when the check times out.
-        Err(_) => Ok(None),
-    }
-}
-
 fn offers(catalog: &Value, model: Option<&str>, effort: Option<&str>, chat: bool) -> bool {
     catalog["models"]
         .as_array()
@@ -824,7 +778,7 @@ mod tests {
         };
         let reason = async |settings: Value| {
             let mut candidate = default_login("antigravity", settings);
-            check(&state, &mut candidate, None, 200, Instant::now())
+            check(&state, &mut candidate, None, 200, Instant::now(), false)
                 .await
                 .unwrap_err()
         };
@@ -850,7 +804,7 @@ mod tests {
             "codex",
             json!({"schemaVersion":1, "interactionPreference":"native_cli"}),
         );
-        let (room, notice) = check(&state, &mut candidate, None, 200, Instant::now())
+        let (room, notice) = check(&state, &mut candidate, None, 200, Instant::now(), false)
             .await
             .unwrap();
         assert!(room.reading.is_none());

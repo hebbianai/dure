@@ -1101,6 +1101,7 @@ pub struct ProviderCredentialProfileRegistry<S> {
     store: Arc<S>,
     launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     listed_sign_ins: ListedSignIns,
+    pub(crate) lookup: crate::agent_spawn_preview::lookup::Memory,
     sign_ins: ProviderSignIns,
 }
 
@@ -1145,6 +1146,7 @@ where
             store,
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
+            lookup: Default::default(),
         }
     }
 
@@ -2310,6 +2312,37 @@ where
         }))
     }
 
+    /// Observe the same credential stores as the account listing. Only
+    /// their presence and write times can enter the suggestion cache.
+    pub(crate) async fn suggestion_stamp(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<StoredLoginV1, ProviderCredentialProfileErrorV1> {
+        let resolved = self.inspect_launch_profile(provider, profile).await?;
+        if let (Some(invocation), Some(login)) = (
+            dure_app::provider_account_invocation_v1(provider.as_str()),
+            resolved.as_ref(),
+        ) {
+            let files = invocation
+                .login_files(login.directory())
+                .map_err(|_| ProviderCredentialProfileErrorV1::StaleGeneration)?;
+            return Ok(StoredLoginV1 {
+                present: invocation.holds_login(login.directory()).ok(),
+                written_at_ms: files
+                    .iter()
+                    .filter_map(|path| file_written_at_ms(path))
+                    .max(),
+                covers_every_store: true,
+            });
+        }
+        let environment = native_provider_state_environment(provider, resolved.as_ref())?;
+        Ok(self
+            .launch_preparer
+            .stored_login(provider, &environment)
+            .await)
+    }
+
     /// Check the launch environment without preparing or copying any profile.
     pub(crate) async fn launch_sign_in(
         &self,
@@ -2543,6 +2576,8 @@ where
         };
         // A check that found the login signed out needs no question.
         if login.signed_in == Some(false) {
+            self.lookup
+                .revoke(provider_id, &execution_profile, observed_at_ms);
             return Some(observation(&ListedSignIn::signed_out(login.signed_out)));
         }
         let Ok(environment) = native_provider_state_environment(provider_id, Some(&resolved))
@@ -2566,6 +2601,10 @@ where
             }
             None => ask(stored.await).await,
         };
+        if sign_in.signed_in == Some(false) {
+            self.lookup
+                .revoke(provider_id, &execution_profile, observed_at_ms);
+        }
         Some(observation(&sign_in))
     }
 
