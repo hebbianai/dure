@@ -104,8 +104,7 @@ impl From<HelloError> for HandshakeError {
 pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
-    pub shows_chat_diffs: bool,
-    pub shows_cloud_changes: bool,
+    pub takes: crate::agent_chat::PhoneTakes,
 }
 
 /// Read the greeting, before anything is known about who sent it. What its
@@ -132,8 +131,11 @@ pub fn authenticate(
     Ok(AuthenticatedHello {
         device,
         request: hello.request,
-        shows_chat_diffs: hello.shows_chat_diffs,
-        shows_cloud_changes: hello.shows_cloud_changes,
+        takes: crate::agent_chat::PhoneTakes {
+            chat_diffs: hello.shows_chat_diffs,
+            cloud_changes: hello.shows_cloud_changes,
+            chat_alerts: hello.answers_chat_alerts,
+        },
     })
 }
 

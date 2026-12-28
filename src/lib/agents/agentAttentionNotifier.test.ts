@@ -220,6 +220,32 @@ describe("phone push delivery", () => {
     ]);
   });
 
+  it("names only the current unmuted Chat permission with the same event id", () => {
+    const interactionSessionId = "chat-1";
+    const agent = { id: "agent-a", name: "Claude", projectId: "project-a", provider: "claude",
+      interactionProfile: { kind: "structured_protocol", backendProfileId: "local", interactionSessionId } };
+    mocks.storeState.agents = [agent];
+    const notify = (attentionId: string, kind: "approval" | "input" = "approval", session = interactionSessionId) => {
+      const activity = { agentId: agent.id, attention: kind === "approval" ? "approval_required" : "input_required",
+        interactionSessionId: session, attentionId };
+      mocks.storeState.structuredAgentRuntimeTiers = { local: { [agent.id]: activity } };
+      void notifyAgentEvent(agent.id, kind, "Private", { eventId: attentionId });
+    };
+    notify("ask");
+    notify("question", "input");
+    notify("other", "approval", "chat-2");
+    notify("bad/id");
+    notify("files");
+    mocks.storeState.agents = [{ ...agent, notificationsMuted: true }];
+    notify("muted");
+    expect(mocks.pushAgentNotification.mock.calls.map(([event]) => event)).toEqual([
+      { kind: "approval", eventId: "ask", sessionId: agent.id, chatApproval: { interactionSessionId, requestId: "ask" } },
+      { kind: "input", eventId: "question", sessionId: agent.id },
+      ...["other", "bad/id"].map((eventId) => ({ kind: "approval", eventId, sessionId: agent.id })),
+      { kind: "approval", eventId: "files", sessionId: agent.id, chatApproval: { interactionSessionId, requestId: "files" } },
+    ]);
+  });
+
   it("names the pending approval only where the alert's two answers are both offered", () => {
     const runtime = (choices: string[]) => ({
       terminalEpoch: "7",
