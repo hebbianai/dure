@@ -18,7 +18,7 @@ import type { Agent } from "@/types";
 
 /** The groups of the login that `limit` stopped, where one beside the used-up
  * one has room. */
-export function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | undefined {
+function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | undefined {
 	return limit?.groups?.withRoom.some((group) => group !== limit.model) ? limit.groups : undefined;
 }
 
@@ -53,7 +53,8 @@ function untoldText(model: string, notice: TeamNotice, again: boolean): string {
  * login, for an agent whose model's group reached its `limit` (#4621): the
  * model change its `launch` settings make, which keeps the conversation, then
  * `goOn`. Work's card and the agent's own Chat both offer it from here. None
- * while no group is known to have room, or once the agent was told. */
+ * while no group is known to have room, or once the agent was told. A change
+ * that already waits is said with or without room: it is still to come. */
 export function useGoOnWithModel({
 	agent,
 	limit,
@@ -73,12 +74,12 @@ export function useGoOnWithModel({
 	/** For a surface in another app: it stays right while this one is hidden. */
 	readonly unseen?: boolean;
 }): GoOnWithModel | undefined {
-	const groups = groupsWithRoom(limit);
-	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
 	const [failed, setFailed] = useState<{ stop: string; model: string; why: Failed }>();
 	// One that ended without applying waits for nothing: the press asks again.
 	// One asked for at another stop tells the agent nothing at this one.
 	const pending = launch?.pending?.error === undefined ? launch?.pending : undefined;
+	const groups = groupsWithRoom(limit) ?? (pending && limit?.groups);
+	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
 	const waitsAfter = useWaitReason(agent, groups && goOn ? pending?.requestId : undefined, unseen);
 	const shown = useRef(true);
 	useEffect(() => {

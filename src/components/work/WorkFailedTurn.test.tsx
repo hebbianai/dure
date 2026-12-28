@@ -888,6 +888,23 @@ it.each([
 	hidden.mockRestore();
 });
 
+it("still says a change of model waits once another agent used up the group it moves to (#4621)", async () => {
+	const at = 14_037;
+	calls.hold.mockResolvedValue("agent_background_work");
+	groupLimit(100, {
+		pending: {
+			requestId: "change-full",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: `epoch-1:failed-${at}`,
+		},
+	});
+	stoppedAtGroup(at);
+	expect(await screen.findByText(t("agents.chat.recovery.goOnWithModelAfterWork", { model: "Gemini 4 Neon" }), { exact: false })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.waits).toMatchObject({ after: "work", told: true }));
+});
+
 it("knows a Chat's stop in the wish its backend keeps (#4621)", async () => {
 	groupLimit(2, {
 		pending: {
