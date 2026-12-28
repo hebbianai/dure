@@ -113,9 +113,15 @@ function optionalString(value: unknown): string | null | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
-function parseProviderBytes(raw: unknown): ConversationProviderBytes | null {
-	const value = record(raw);
-	if (!value || typeof value.provider !== "string") return null;
+interface ByteCounts {
+	readonly totalBytes: number;
+	readonly fileCount: number;
+	readonly oldBytes: number;
+	readonly oldConversationCount: number;
+	readonly helperBytes: number;
+}
+
+function parseByteCounts(value: Record<string, unknown>): ByteCounts | null {
 	const totalBytes = nonNegativeInt(value.totalBytes);
 	const fileCount = nonNegativeInt(value.fileCount);
 	const oldBytes = nonNegativeInt(value.oldBytes);
@@ -132,13 +138,20 @@ function parseProviderBytes(raw: unknown): ConversationProviderBytes | null {
 		return null;
 	}
 	return {
-		provider: value.provider,
 		totalBytes,
 		fileCount,
 		oldBytes,
 		oldConversationCount,
 		helperBytes,
 	};
+}
+
+function parseProviderBytes(raw: unknown): ConversationProviderBytes | null {
+	const value = record(raw);
+	if (!value || typeof value.provider !== "string") return null;
+	const counts = parseByteCounts(value);
+	if (!counts) return null;
+	return { provider: value.provider, ...counts };
 }
 
 function parseProviders(raw: unknown): ConversationProviderBytes[] | null {
@@ -161,31 +174,13 @@ function parseProjectBytes(raw: unknown): ConversationProjectBytes | null {
 	) {
 		return null;
 	}
-	const totalBytes = nonNegativeInt(value.totalBytes);
-	const fileCount = nonNegativeInt(value.fileCount);
-	const oldBytes = nonNegativeInt(value.oldBytes);
-	const oldConversationCount = nonNegativeInt(value.oldConversationCount);
-	const helperBytes =
-		value.helperBytes === undefined ? 0 : nonNegativeInt(value.helperBytes);
+	const counts = parseByteCounts(value);
 	const providers = parseProviders(value.providers);
-	if (
-		totalBytes === null ||
-		fileCount === null ||
-		oldBytes === null ||
-		oldConversationCount === null ||
-		helperBytes === null ||
-		!providers
-	) {
-		return null;
-	}
+	if (!counts || !providers) return null;
 	return {
 		projectId: value.projectId,
 		displayName: value.displayName,
-		totalBytes,
-		fileCount,
-		oldBytes,
-		oldConversationCount,
-		helperBytes,
+		...counts,
 		providers,
 	};
 }
@@ -193,31 +188,10 @@ function parseProjectBytes(raw: unknown): ConversationProjectBytes | null {
 function parseOtherBytes(raw: unknown): ConversationOtherBytes | null {
 	const value = record(raw);
 	if (!value) return null;
-	const totalBytes = nonNegativeInt(value.totalBytes);
-	const fileCount = nonNegativeInt(value.fileCount);
-	const oldBytes = nonNegativeInt(value.oldBytes);
-	const oldConversationCount = nonNegativeInt(value.oldConversationCount);
-	const helperBytes =
-		value.helperBytes === undefined ? 0 : nonNegativeInt(value.helperBytes);
+	const counts = parseByteCounts(value);
 	const providers = parseProviders(value.providers);
-	if (
-		totalBytes === null ||
-		fileCount === null ||
-		oldBytes === null ||
-		oldConversationCount === null ||
-		helperBytes === null ||
-		!providers
-	) {
-		return null;
-	}
-	return {
-		totalBytes,
-		fileCount,
-		oldBytes,
-		oldConversationCount,
-		helperBytes,
-		providers,
-	};
+	if (!counts || !providers) return null;
+	return { ...counts, providers };
 }
 
 function parseSnapshot(raw: unknown): ConversationStorageSnapshot | null {
@@ -225,21 +199,12 @@ function parseSnapshot(raw: unknown): ConversationStorageSnapshot | null {
 	if (value?.schemaVersion !== 1) return null;
 	const measuredAtMs = nonNegativeInt(value.measuredAtMs);
 	const elapsedMs = nonNegativeInt(value.elapsedMs);
-	const totalBytes = nonNegativeInt(value.totalBytes);
-	const fileCount = nonNegativeInt(value.fileCount);
-	const oldBytes = nonNegativeInt(value.oldBytes);
-	const oldConversationCount = nonNegativeInt(value.oldConversationCount);
-	const helperBytes =
-		value.helperBytes === undefined ? 0 : nonNegativeInt(value.helperBytes);
+	const counts = parseByteCounts(value);
 	if (
 		typeof value.stoppedEarly !== "boolean" ||
 		measuredAtMs === null ||
 		elapsedMs === null ||
-		totalBytes === null ||
-		fileCount === null ||
-		oldBytes === null ||
-		oldConversationCount === null ||
-		helperBytes === null ||
+		!counts ||
 		!Array.isArray(value.projects)
 	) {
 		return null;
@@ -267,11 +232,7 @@ function parseSnapshot(raw: unknown): ConversationStorageSnapshot | null {
 		measuredAtMs,
 		stoppedEarly: value.stoppedEarly,
 		elapsedMs,
-		totalBytes,
-		fileCount,
-		oldBytes,
-		oldConversationCount,
-		helperBytes,
+		...counts,
 		projects,
 		other,
 		providersWithoutCleanup: rawNoCleanup as string[],

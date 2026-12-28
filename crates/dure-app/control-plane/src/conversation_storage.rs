@@ -17,7 +17,8 @@ use std::time::{Instant, UNIX_EPOCH};
 use dure_app_sqlite::ConversationStorageInventoryV1;
 use dure_provider_profile::conversation_sharing::conversation_is_open;
 use dure_provider_profile::transcript::{
-    TranscriptRoots, claude_project_key, pi_project_directory_name, transcript_name,
+    TranscriptRoots, account_profile_directories_in, claude_project_key, pi_project_directory_name,
+    transcript_plain_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,8 +36,6 @@ const MAX_PROJECT_MARKER_BYTES: u64 = 4096;
 const SNAPSHOT_FILE: &str = "conversation-storage-v1.json";
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
 const STOP_CHECK_INTERVAL: usize = 256;
-const MAX_ACCOUNT_ROOT_ENTRIES: usize = 256;
-const MAX_ACCOUNT_PROFILES: usize = 32;
 const MAX_SUBDIR_DEPTH: usize = 16;
 
 /// Where each provider keeps conversation files and retention settings on this
@@ -153,36 +152,27 @@ fn canonical_unique_dirs(candidates: impl IntoIterator<Item = PathBuf>) -> Vec<P
     out
 }
 
+fn owned_by_current_user(metadata: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid` has no preconditions and never fails.
+        metadata.uid() == unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
 fn account_profiles(account_roots: &[PathBuf], provider: &str) -> Vec<PathBuf> {
-    let prefix = format!("{provider}-");
     let mut seen = HashSet::new();
     let mut profiles = Vec::new();
     for root in account_roots {
-        let Ok(entries) = fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.flatten().take(MAX_ACCOUNT_ROOT_ENTRIES) {
-            if profiles.len() >= MAX_ACCOUNT_PROFILES {
-                return profiles;
-            }
-            if !entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(&prefix))
-            {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if !kind.is_dir() {
-                continue;
-            }
-            let Ok(canonical) = dunce::canonicalize(entry.path()) else {
-                continue;
-            };
-            if seen.insert(canonical.clone()) {
-                profiles.push(canonical);
+        for profile in account_profile_directories_in(root, provider, owned_by_current_user) {
+            if seen.insert(profile.clone()) {
+                profiles.push(profile);
             }
         }
     }
@@ -517,7 +507,7 @@ impl<'a, F: Fn() -> bool> WalkGuard<'a, F> {
             return true;
         }
         self.seen_entries += 1;
-        if self.seen_entries.is_multiple_of(STOP_CHECK_INTERVAL) && (self.stopped)() {
+        if self.seen_entries % STOP_CHECK_INTERVAL == 0 && (self.stopped)() {
             self.halted = true;
             return true;
         }
@@ -1078,7 +1068,8 @@ fn measure_codex<F: Fn() -> bool>(
                 if kind.is_dir() {
                     stack.push((entry.path(), depth + 1));
                 } else if kind.is_file()
-                    && let Some(name) = transcript_name(&entry.path())
+                    && let Some(raw_name) = entry.file_name().to_str()
+                    && let Some(name) = transcript_plain_name(raw_name)
                     && let Ok(metadata) = entry.metadata()
                 {
                     let id = codex_conversation_id(name, &known_ids);
@@ -1592,13 +1583,23 @@ mod tests {
             now_secs,
         );
 
-        // Codex: one tracked old conversation for `dure`, one external in `other`.
+        // Codex: one tracked old conversation for `dure` with both plain and
+        // `.jsonl.zst` copies on disk (both count toward disk space, grouped as
+        // one conversation bundle), plus one external in `other`.
         let codex_uuid = "019a0b1c-2d3e-7f40-8123-456789abcdef";
         write_dated_file(
             &home.join(format!(
                 ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{codex_uuid}.jsonl"
             )),
             16_384,
+            20,
+            now_secs,
+        );
+        write_dated_file(
+            &home.join(format!(
+                ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{codex_uuid}.jsonl.zst"
+            )),
+            8_192,
             20,
             now_secs,
         );
@@ -1664,9 +1665,12 @@ mod tests {
         assert_eq!(dure_row.providers.len(), 2);
         assert_eq!(dure_row.providers[0].provider, "claude");
         assert_eq!(dure_row.providers[1].provider, "codex");
-        // 5 files in dure Claude (conv-old, conv-old-wt, agent-h1, conv-protected, conv-recent) + 1 Codex.
+        // 5 files in dure Claude (conv-old, conv-old-wt, agent-h1, conv-protected, conv-recent)
+        // + 2 Codex files (plain `.jsonl` and compressed `.jsonl.zst` of the same conversation).
         // memory/MEMORY.md excluded!
-        assert_eq!(dure_row.file_count, 6);
+        assert_eq!(dure_row.file_count, 7);
+        assert_eq!(dure_row.providers[1].file_count, 2);
+        assert_eq!(dure_row.providers[1].old_conversation_count, 1);
         // Old conversations in dure: conv-old, conv-old-wt (with helper), and codex_uuid = 3.
         // conv-protected (30d old but protected) and conv-recent (3d old) are NOT old.
         assert_eq!(dure_row.old_conversation_count, 3);

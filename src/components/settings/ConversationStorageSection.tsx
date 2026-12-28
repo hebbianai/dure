@@ -12,7 +12,7 @@ import { useClockValue } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { RefreshButton } from "@/components/ui/refresh-button";
-import { listOf, t } from "@/lib/i18n";
+import { currentLang, listOf, t } from "@/lib/i18n";
 import type {
 	ConversationStorageReport,
 	ConversationStorageSnapshot,
@@ -51,7 +51,9 @@ function summaryText(
 				})
 			: t("settings.storage.conversations.summaryMany", {
 					size: formatSize(snapshot.totalBytes),
-					count: snapshot.fileCount,
+					count: new Intl.NumberFormat(currentLang()).format(
+						snapshot.fileCount,
+					),
 				}),
 	];
 	if (snapshot.oldBytes > 0) {

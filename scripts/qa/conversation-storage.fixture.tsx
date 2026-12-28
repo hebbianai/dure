@@ -4,14 +4,13 @@ import { createRoot } from "react-dom/client";
 import { ConversationStorageSection } from "@/components/settings/ConversationStorageSection";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import "@/index.css";
 
 const asked = new URLSearchParams(location.search).get("scene") ?? "many";
 const scene = asked.replace(/-ko$/, "");
 const lang = asked.endsWith("-ko") ? "ko" : "en";
-await ensureLangLoaded(lang);
-setLang(lang);
-document.documentElement.lang = lang;
+const authority = testDureBackendRouteAuthority("local", "one");
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -306,13 +305,10 @@ bridge.invoke = async (command, args = {}) => {
 		args.operation === "storage.conversations.inspect"
 	) {
 		return {
-			backend: { id: "local", generation: "qa-1" },
-			routeAuthority: {
-				kind: "local",
-				profileId: "local",
-				backendId: "local",
-				generation: "qa-1",
-			},
+			schemaVersion: 1,
+			routeAuthority: authority,
+			backendId: authority.backend.id,
+			backendGeneration: authority.backend.generation,
 			result: reportFor(scene),
 		};
 	}
@@ -331,5 +327,11 @@ function ConversationStorageFixture() {
 	);
 }
 
-const root = document.getElementById("root");
-if (root) createRoot(root).render(<ConversationStorageFixture />);
+async function render() {
+	await ensureLangLoaded(lang);
+	setLang(lang);
+	document.documentElement.lang = lang;
+	const root = document.getElementById("root");
+	if (root) createRoot(root).render(<ConversationStorageFixture />);
+}
+void render();

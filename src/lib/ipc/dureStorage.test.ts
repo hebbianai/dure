@@ -11,6 +11,7 @@ import {
 	inspectConversationStorage,
 	parseConversationStorageReport,
 } from "@/lib/ipc/dureStorage";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const VALID_REPORT = {
 	schemaVersion: 1,
@@ -74,14 +75,12 @@ const VALID_REPORT = {
 };
 
 function envelope(result: unknown) {
+	const routeAuthority = testDureBackendRouteAuthority("local", "gen-1");
 	return {
-		backend: { id: "local", generation: "gen-1" },
-		routeAuthority: {
-			kind: "local",
-			profileId: "local",
-			backendId: "local",
-			generation: "gen-1",
-		},
+		schemaVersion: 1,
+		routeAuthority,
+		backendId: routeAuthority.backend.id,
+		backendGeneration: routeAuthority.backend.generation,
 		result,
 	};
 }

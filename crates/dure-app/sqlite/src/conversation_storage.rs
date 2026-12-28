@@ -10,7 +10,9 @@ use dure_app::DomainStoreErrorV1;
 use sqlx::{AssertSqlSafe, Row};
 
 use crate::SqliteDomainStore;
+use crate::agent_recovery::UNFINISHED as UNFINISHED_RECOVERY;
 use crate::agent_runtime_close::EFFECTIVE_CLOSE;
+use crate::agent_runtime_transition::ACTIVE_TRANSITION;
 use crate::error::map_sqlx;
 
 /// Durable facts from the control-plane store used to attribute provider
@@ -79,20 +81,20 @@ impl SqliteDomainStore {
                 WHERE json_extract(removal_json, '$.completedAtMs') IS NOT NULL
             )
             UNION
-            -- Resting or mid-transition agents (non-terminal transition states)
+            -- Resting or mid-transition agents (canonical active transition predicate)
             SELECT agent_id
             FROM agent_runtime_transitions
-            WHERE state IN ('admitted', 'source_stopped', 'repair_required', 'target_started')
+            WHERE {ACTIVE_TRANSITION}
             UNION
             -- Unfinished compaction / handover
             SELECT agent_id
             FROM agent_context_actions
             WHERE active = 1
             UNION
-            -- Pending recovery
+            -- Unfinished recovery (canonical predicate: unstopped and not yet admitted/delivered)
             SELECT agent_id
             FROM agent_recoveries
-            WHERE json_extract(record_json, '$.stopped') IS NULL
+            WHERE {UNFINISHED_RECOVERY}
             UNION
             -- Pending at-rest runtime change
             SELECT agent_id
@@ -104,10 +106,10 @@ impl SqliteDomainStore {
             WHERE deleted_at_ms IS NULL
               AND json_extract(run_template_json, '$.agentPrompt.agentId') IS NOT NULL
             UNION
-            -- Active schedule occurrences targeting an existing agent
+            -- Pending schedule occurrences not yet started for an existing agent
             SELECT json_extract(run_template_json, '$.agentPrompt.agentId')
             FROM schedule_occurrences
-            WHERE state IN ('pending', 'started')
+            WHERE state = 'pending'
               AND json_extract(run_template_json, '$.agentPrompt.agentId') IS NOT NULL
             "#
         );
@@ -217,7 +219,7 @@ impl SqliteDomainStore {
 
         // Also protect any active transition/handover conversation whose agent
         // row may no longer be joined or whose provider came from the record.
-        let extra_protected = sqlx::query(
+        let extra_protected_sql = format!(
             r#"
             SELECT json_extract(t.record_json, '$.intent.source.providerId'),
                    COALESCE(
@@ -226,7 +228,7 @@ impl SqliteDomainStore {
                        json_extract(t.record_json, '$.intent.providerConversationRef')
                    )
             FROM agent_runtime_transitions AS t
-            WHERE t.state IN ('admitted', 'source_stopped', 'repair_required', 'target_started')
+            WHERE {ACTIVE_TRANSITION}
             UNION
             SELECT COALESCE(
                        json_extract(t.record_json, '$.intent.targetProviderId'),
@@ -241,7 +243,7 @@ impl SqliteDomainStore {
                        END
                    )
             FROM agent_runtime_transitions AS t
-            WHERE t.state IN ('admitted', 'source_stopped', 'repair_required', 'target_started')
+            WHERE {ACTIVE_TRANSITION}
             UNION
             SELECT COALESCE(s.provider_id, a.provider_id),
                    json_extract(ctx.record_json, '$.conversation')
@@ -249,11 +251,12 @@ impl SqliteDomainStore {
             JOIN agents AS a ON a.agent_id = ctx.agent_id
             LEFT JOIN agent_runtime_selections AS s ON s.agent_id = ctx.agent_id
             WHERE ctx.active = 1
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("conversation_storage_extra_protected", error))?;
+            "#
+        );
+        let extra_protected = sqlx::query(AssertSqlSafe(extra_protected_sql))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("conversation_storage_extra_protected", error))?;
         for row in extra_protected {
             let provider_id: Option<String> = row.get(0);
             let conversation_id: Option<String> = row.get(1);
@@ -274,9 +277,10 @@ impl SqliteDomainStore {
 mod tests {
     use dure_app::{
         AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRecordV1,
-        AgentRuntimeSelectionV1, DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
-        ScheduleAgentPromptV1, ScheduleIdV1, SchedulePutRequestV1, ScheduleTargetV1,
-        SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+        AgentRuntimeSelectionV1, AgentRuntimeTransitionStore, DomainStore, ProjectIdV1,
+        ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1, ScheduleAgentPromptV1,
+        ScheduleIdV1, SchedulePutRequestV1, ScheduleTargetV1, SessionBindingRecordV1,
+        WorkspaceIdV1, WorkspaceRecordV1,
     };
 
     use crate::SqliteDomainStore;
@@ -348,6 +352,9 @@ mod tests {
                 provider_id,
                 interaction_profile: AgentInteractionProfileV1::NativeCli,
                 execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
                 revision: 1,
                 selected_by_operation_id: None,
                 updated_at_ms: 10,
@@ -413,7 +420,7 @@ mod tests {
             .put_schedule(
                 &SchedulePutRequestV1 {
                     schema_version: 1,
-                    idempotency_key: dure_app::OperationIdV1::new("sched-put-1").unwrap(),
+                    idempotency_key: "sched-put-1".into(),
                     schedule_id: ScheduleIdV1::new("sched-1").unwrap(),
                     expected_revision: 0,
                     name: "Check in".into(),
@@ -441,6 +448,59 @@ mod tests {
              VALUES ('agent-handover', 'in-1', 50, 1, ?1)",
         )
         .bind(ctx_json)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // An ended agent with a finished (delivered) recovery and a finished
+        // ('started') occurrence of a deleted schedule must NOT stay protected.
+        seed_native_agent(&store, "agent-finished", "codex", "conv-finished").await;
+        mark_stopped(&store, "agent-finished", "codex", "conv-finished").await;
+        let finished_recovery = serde_json::json!({
+            "continuation": { "state": "delivered" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO agent_recoveries (attempt_id, agent_id, record_json) \
+             VALUES ('rec-done', 'agent-finished', ?1)",
+        )
+        .bind(finished_recovery)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        let deleted_template = serde_json::json!({
+            "agentPrompt": { "agentId": "agent-finished", "prompt": "Old check" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO schedules (schedule_id, schema_version, revision, name, enabled, expression, timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms) \
+             VALUES ('sched-del', 1, 1, 'Deleted', 0, '0 9 * * *', 'UTC', ?1, 10, 20, 25)",
+        )
+        .bind(&deleted_template)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, scheduled_for_ms, schema_version, schedule_revision, run_template_json, state, operation_id, created_at_ms, updated_at_ms) \
+             VALUES ('occ-done', 'sched-del', 60000, 1, 1, ?1, 'started', 'op-done', 15, 16)",
+        )
+        .bind(&deleted_template)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        // A pending occurrence protects its agent even if the schedule was deleted.
+        seed_native_agent(&store, "agent-pending-occ", "codex", "conv-pending-occ").await;
+        mark_stopped(&store, "agent-pending-occ", "codex", "conv-pending-occ").await;
+        let pending_template = serde_json::json!({
+            "agentPrompt": { "agentId": "agent-pending-occ", "prompt": "Queued" }
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, scheduled_for_ms, schema_version, schedule_revision, run_template_json, state, created_at_ms, updated_at_ms) \
+             VALUES ('occ-pending', 'sched-del', 120000, 1, 1, ?1, 'pending', 15, 16)",
+        )
+        .bind(&pending_template)
         .execute(&store.pool)
         .await
         .unwrap();
@@ -483,10 +543,21 @@ mod tests {
                 .contains(&("claude".into(), "conv-handover-old".into()))
         );
         assert!(
+            inventory
+                .protected_conversations
+                .contains(&("codex".into(), "conv-pending-occ".into()))
+        );
+        assert!(
             !inventory
                 .protected_conversations
                 .contains(&("codex".into(), "conv-ended".into())),
             "a stopped agent without rest, schedule, or handover is not protected"
+        );
+        assert!(
+            !inventory
+                .protected_conversations
+                .contains(&("codex".into(), "conv-finished".into())),
+            "a finished recovery and started occurrence of a deleted schedule do not protect an ended agent"
         );
     }
 }

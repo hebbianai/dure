@@ -26,13 +26,11 @@ use std::path::{Path, PathBuf};
 pub const MAX_ACCOUNT_ROOT_ENTRIES: usize = 256;
 pub const MAX_ACCOUNT_PROFILES: usize = 32;
 
-/// The provider's account profile directories a managed launch would accept:
-/// `<home>/.dure/accounts/<provider>-*`, each a real directory, as are the
-/// account root and the Dure root above it. `owned` says whether a directory
-/// belongs to the user asking; the caller supplies it because the effective
-/// user id is not something std reports.
-pub fn account_profile_directories(
-    home: &Path,
+/// The provider's account profile directories inside `account_root`:
+/// `<account_root>/<provider>-*`, each a real directory owned as `owned`
+/// accepts, and a direct child of the canonical `account_root`.
+pub fn account_profile_directories_in(
+    account_root: &Path,
     provider: &str,
     owned: impl Fn(&fs::Metadata) -> bool,
 ) -> Vec<PathBuf> {
@@ -42,12 +40,7 @@ pub fn account_profile_directories(
             .then(|| fs::canonicalize(path).ok())
             .flatten()
     };
-    let dure_root = home.join(".dure");
-    let account_root = dure_root.join("accounts");
-    if real_owned_directory(&dure_root).is_none() {
-        return Vec::new();
-    }
-    let Some(account_root) = real_owned_directory(&account_root) else {
+    let Some(account_root) = real_owned_directory(account_root) else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(&account_root) else {
@@ -67,6 +60,27 @@ pub fn account_profile_directories(
         .filter(|profile| profile.parent() == Some(account_root.as_path()))
         .take(MAX_ACCOUNT_PROFILES)
         .collect()
+}
+
+/// The provider's account profile directories a managed launch would accept:
+/// `<home>/.dure/accounts/<provider>-*`, each a real directory, as are the
+/// account root and the Dure root above it. `owned` says whether a directory
+/// belongs to the user asking; the caller supplies it because the effective
+/// user id is not something std reports.
+pub fn account_profile_directories(
+    home: &Path,
+    provider: &str,
+    owned: impl Fn(&fs::Metadata) -> bool,
+) -> Vec<PathBuf> {
+    let dure_root = home.join(".dure");
+    let dure_real = fs::symlink_metadata(&dure_root)
+        .is_ok_and(|metadata| metadata.is_dir() && owned(&metadata))
+        .then(|| fs::canonicalize(&dure_root).ok())
+        .flatten();
+    if dure_real.is_none() {
+        return Vec::new();
+    }
+    account_profile_directories_in(&dure_root.join("accounts"), provider, owned)
 }
 
 /// Read one exact conversation from the most recently written copy across the

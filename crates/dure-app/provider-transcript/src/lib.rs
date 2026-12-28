@@ -37,7 +37,8 @@ mod tools;
 mod transcript_file;
 pub use accounts::{
     CONVERSATION_NOT_FOUND, MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES,
-    account_profile_directories, newest_conversation_file, read_newest,
+    account_profile_directories, account_profile_directories_in, newest_conversation_file,
+    read_newest,
 };
 pub use antigravity::{AntigravityWorkInputs, antigravity_turn, find_antigravity_conversation};
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
@@ -63,6 +64,7 @@ pub use tools::{
 };
 pub use transcript_file::{
     MAX_WINDOWS_DECODED_BYTES, TranscriptWindows, bounded_windows, transcript_name,
+    transcript_plain_name,
 };
 use transcript_file::{Tail, TranscriptFile, seek_tail};
 

@@ -58,7 +58,7 @@ function report(
 			stoppedEarly: false,
 			elapsedMs: 1_200,
 			totalBytes: 45 * GIB,
-			fileCount: 320,
+			fileCount: 1_240,
 			oldBytes: 32 * GIB,
 			oldConversationCount: 18,
 			helperBytes: 12 * GIB,
@@ -134,7 +134,7 @@ describe("ConversationStorageSection", () => {
 
 		expect(
 			await screen.findByText(
-				"45 GB in 320 files · 32 GB from agents that ended more than 14 days ago · 12 GB in helpers",
+				"45 GB in 1,240 files · 32 GB from agents that ended more than 14 days ago · 12 GB in helpers",
 			),
 		).toBeTruthy();
 		expect(mocks.inspect).toHaveBeenCalledTimes(1);
@@ -195,7 +195,7 @@ describe("ConversationStorageSection", () => {
 		});
 		expect(
 			await screen.findByText(
-				"45 GB in 320 files · 32 GB from agents that ended more than 14 days ago · 12 GB in helpers",
+				"45 GB in 1,240 files · 32 GB from agents that ended more than 14 days ago · 12 GB in helpers",
 			),
 		).toBeTruthy();
 	});
