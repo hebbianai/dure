@@ -331,7 +331,7 @@ impl AgentInbox {
         state: &ServiceState,
         message: InboxMessage,
     ) -> Result<(), BackendDispatchError> {
-        self.deliver_with(state, message, false, None).await
+        self.deliver_with(state, message, false, None, None).await
     }
 
     /// An advisory notice is never a reason to start a turn. Use the
@@ -392,14 +392,15 @@ impl AgentInbox {
         }
     }
 
-    /// A delivery carries its receipt through a possible wake. Only
-    /// the terminal fallback needs it: the other inboxes persist the IDs.
+    /// Only a terminal without an inbox needs a typing receipt for Work
+    /// or a first prompt answer for a sender following a wake.
     pub(crate) async fn deliver_with(
         self,
         state: &ServiceState,
         message: InboxMessage,
         at_start: bool,
         typing: Option<Typing<'_>>,
+        prompt: Option<&mut FirstPrompt>,
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Session(session) => {
@@ -412,7 +413,7 @@ impl AgentInbox {
                 if !at_start && message.hearing == Hearing::NextTurn {
                     own_turn::admits(state, &session).await?;
                 }
-                type_message(state, session, message, at_start, typing).await
+                type_message(state, session, message, at_start, typing, prompt).await
             }
             Self::Conversation(binding) => {
                 give_input(
@@ -427,18 +428,6 @@ impl AgentInbox {
             }
             Self::Resting(resting) => wake_and_deliver(state, resting, message, typing).await,
         }
-    }
-
-    /// [`Self::deliver`] to an agent just started for this Message. A
-    /// terminal without an inbox takes no typed Message while its provider
-    /// starts, so its Host keeps this one as the agent's first prompt until
-    /// the provider can take it.
-    pub(crate) async fn deliver_at_start(
-        self,
-        state: &ServiceState,
-        message: InboxMessage,
-    ) -> Result<(), BackendDispatchError> {
-        self.deliver_with(state, message, true, None).await
     }
 
     /// [`Self::deliver`], then where the Message stands. Only a
@@ -504,7 +493,7 @@ fn wake_and_deliver<'a>(
         AgentInbox::of(state, &recipient)
             .await?
             .ok_or(RECIPIENT_UNAVAILABLE)?
-            .deliver_with(state, message, true, typing)
+            .deliver_with(state, message, true, typing, None)
             .await
     })
 }
@@ -613,7 +602,7 @@ pub(crate) async fn terminal_inbox(
 }
 
 /// What the Session's Host says of it now.
-async fn inspect(
+pub(crate) async fn inspect(
     state: &ServiceState,
     session: &AgentSpawnParentV1,
 ) -> Result<HmuxSessionInspection, BackendDispatchError> {
@@ -753,6 +742,7 @@ async fn type_message(
     message: InboxMessage,
     at_start: bool,
     typing: Option<Typing<'_>>,
+    prompt: Option<&mut FirstPrompt>,
 ) -> Result<(), BackendDispatchError> {
     let key = message.ids.input_id.clone();
     let claim = match state.typed_messages.claim(&key) {
@@ -781,12 +771,32 @@ async fn type_message(
         typing.record(state, true).await?;
     }
     let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
-        Ok(_) => TypingOutcome::Accepted,
+        Ok(_) => {
+            if let Some(prompt) = prompt {
+                *prompt = FirstPrompt::Written;
+            }
+            TypingOutcome::Accepted
+        }
         // The Host keeps this prompt and types it once the agent can take
         // one, or lets it go. One that can't say which has accepted it, as
         // before a Host could.
         Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => {
-            match held_prompt(state, &session).await {
+            let answer = prompt_host(state, &session)
+                .await
+                .map_or(FirstPrompt::Held, |host| {
+                    host.first_prompt(&session.terminal_epoch)
+                });
+            // A send belongs to its caller. Follow just the generation, never
+            // retain its text for the internal Message retry.
+            if let Some(prompt) = prompt {
+                *prompt = answer;
+                claim.keep(TypingOutcome::Accepted);
+                if answer != FirstPrompt::NotSaid {
+                    state.first_prompts.follow(session, HeldFor::Start);
+                }
+                return Ok(());
+            }
+            match answer {
                 FirstPrompt::NotSaid | FirstPrompt::Written => TypingOutcome::Accepted,
                 FirstPrompt::Held | FirstPrompt::LetGo(_) | FirstPrompt::Unknown => {
                     // Followed only once the claim is kept, which the
@@ -828,17 +838,30 @@ async fn type_message(
     Ok(())
 }
 
-/// What the Host that just took this prompt to hold says of it. One that did
-/// not answer is asked again as it is followed.
-async fn held_prompt(state: &ServiceState, session: &WorkflowSessionGenerationV1) -> FirstPrompt {
-    let asked = AgentSpawnParentV1 {
-        session_id: session.session_id.clone(),
-        workspace_id: session.workspace_id.clone(),
+/// Read this worker's own terminal. A failed read says nothing about an exit.
+pub(crate) async fn prompt_host(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<HmuxSessionInspection, BackendDispatchError> {
+    let fence = crate::HmuxStopFence {
+        runner_principal: session.runner_principal.clone(),
+        runner_instance: session.runner_instance.clone(),
+        channel_epoch: session.channel_epoch.clone(),
+        host_instance_id: session.host_instance_id.clone(),
+        terminal_epoch: session.terminal_epoch.clone(),
     };
-    match inspect(state, &asked).await {
-        Ok(host) => host.first_prompt(&session.terminal_epoch),
-        Err(_) => FirstPrompt::Held,
+    let host = crate::query_hmux_for_runtime_transition(
+        &state.hmux_identity,
+        &session.session_id,
+        &session.workspace_id,
+        &fence,
+    )
+    .await
+    .map_err(|e| BackendDispatchError::from(e.code()))?;
+    if host.provider_id != session.provider_id.as_str() {
+        return Err("hmux_descriptor_mismatch".into());
     }
+    Ok(host)
 }
 
 enum HeldAttempt {

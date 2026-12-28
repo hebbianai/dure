@@ -1,0 +1,334 @@
+{
+	"offsetHours": 9,
+	"nowMs": 1798435800000,
+	"languages": {
+		"en": {
+			"copy": {
+				"thisAccount": "This account",
+				"stoppedOne": "It stopped.",
+				"unknownReset": "{account} has reached its usage limit.",
+				"waitOne": "It waits until you give it work.",
+				"waitMany": "They wait until you give them work.",
+				"resumeOne": "It goes on when the limit resets.",
+				"resumeMany": "They go on when it resets.",
+				"mixedOne": "One has a message waiting and goes on at reset. The rest wait for work.",
+				"mixedMany": "{waiting} have messages waiting and go on at reset. The rest wait for work.",
+				"fiveHourLimit": "5-hour limit",
+				"weeklyLimit": "weekly limit",
+				"usageLimit": "usage limit",
+				"thisModel": "this model",
+				"modelLimited": "{selected} is at its {limit} for {scope} until {reset}.",
+				"accountLimited": "{selected} is at its {limit} until {reset}.",
+				"clock": {
+					"time": "{hour}:{minute} {dayPeriod}",
+					"weekdayTime": "{weekday} {hour}:{minute} {dayPeriod}",
+					"dateTime": "{month} {day}, {hour}:{minute} {dayPeriod}",
+					"am": "AM",
+					"pm": "PM",
+					"weekdays": [
+						"Sun",
+						"Mon",
+						"Tue",
+						"Wed",
+						"Thu",
+						"Fri",
+						"Sat"
+					],
+					"months": [
+						"Jan",
+						"Feb",
+						"Mar",
+						"Apr",
+						"May",
+						"Jun",
+						"Jul",
+						"Aug",
+						"Sep",
+						"Oct",
+						"Nov",
+						"Dec"
+					]
+				}
+			},
+			"moments": [
+				[
+					1798437900000,
+					"3:05 PM"
+				],
+				[
+					1798469940000,
+					"11:59 PM"
+				],
+				[
+					1798470000000,
+					"Tue 12:00 AM"
+				],
+				[
+					1798772400000,
+					"Fri 12:00 PM"
+				],
+				[
+					1798934820000,
+					"Sun 9:07 AM"
+				],
+				[
+					1798990200000,
+					"Jan 4, 12:30 AM"
+				]
+			],
+			"alerts": [
+				{
+					"count": 1,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"scope": {
+							"name": "Fable"
+						},
+						"resets_at_ms": 1798772400000,
+						"waiting": 0
+					},
+					"body": "It stopped. Work is at its weekly limit for Fable until Fri 12:00 PM. It waits until you give it work."
+				},
+				{
+					"count": 1,
+					"facts": {
+						"account": "Work",
+						"window": "5h",
+						"resets_at_ms": 1798437900000,
+						"waiting": 1
+					},
+					"body": "It stopped. Work is at its 5-hour limit until 3:05 PM. It goes on when the limit resets."
+				},
+				{
+					"count": 1,
+					"facts": {
+						"window": "weekly",
+						"scope": {},
+						"resets_at_ms": 1798990200000
+					},
+					"body": "It stopped. This account is at its weekly limit for this model until Jan 4, 12:30 AM."
+				},
+				{
+					"count": 1,
+					"facts": {
+						"account": "{limit}",
+						"window": "usage"
+					},
+					"body": "It stopped. {limit} has reached its usage limit."
+				},
+				{
+					"count": 2,
+					"facts": {
+						"window": "usage"
+					},
+					"body": "This account has reached its usage limit."
+				},
+				{
+					"count": 2,
+					"facts": {
+						"account": "{reset}",
+						"window": "usage",
+						"resets_at_ms": 1798437900000,
+						"waiting": 2
+					},
+					"body": "{reset} is at its usage limit until 3:05 PM. They go on when it resets."
+				},
+				{
+					"count": 5,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"resets_at_ms": 1798772400000,
+						"waiting": 0
+					},
+					"body": "Work is at its weekly limit until Fri 12:00 PM. They wait until you give them work."
+				},
+				{
+					"count": 5,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"resets_at_ms": 1798772400000,
+						"waiting": 1
+					},
+					"body": "Work is at its weekly limit until Fri 12:00 PM. One has a message waiting and goes on at reset. The rest wait for work."
+				},
+				{
+					"count": 5,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"resets_at_ms": 1798772400000,
+						"waiting": 2
+					},
+					"body": "Work is at its weekly limit until Fri 12:00 PM. 2 have messages waiting and go on at reset. The rest wait for work."
+				}
+			]
+		},
+		"ko": {
+			"copy": {
+				"thisAccount": "이",
+				"stoppedOne": "작업이 멈췄습니다.",
+				"unknownReset": "{account} 계정이 사용 한도에 도달했습니다.",
+				"waitOne": "새 작업을 줄 때까지 기다립니다.",
+				"waitMany": "모두 새 작업을 줄 때까지 기다립니다.",
+				"resumeOne": "한도가 초기화되면 작업을 이어갑니다.",
+				"resumeMany": "한도가 초기화되면 모두 작업을 이어갑니다.",
+				"mixedOne": "대기 중인 메시지가 있는 에이전트 1개는 한도가 초기화되면 작업을 이어갑니다. 나머지는 새 작업을 기다립니다.",
+				"mixedMany": "대기 중인 메시지가 있는 에이전트 {waiting}개는 한도가 초기화되면 작업을 이어갑니다. 나머지는 새 작업을 기다립니다.",
+				"fiveHourLimit": "5시간 한도",
+				"weeklyLimit": "주간 한도",
+				"usageLimit": "사용 한도",
+				"thisModel": "이 모델",
+				"modelLimited": "{selected} 계정이 {scope}의 {limit}에 도달했습니다. {reset}에 초기화됩니다.",
+				"accountLimited": "{selected} 계정이 {limit}에 도달했습니다. {reset}에 초기화됩니다.",
+				"clock": {
+					"time": "{dayPeriod} {hour}:{minute}",
+					"weekdayTime": "({weekday}) {dayPeriod} {hour}:{minute}",
+					"dateTime": "{month} {day}일 {dayPeriod} {hour}:{minute}",
+					"am": "오전",
+					"pm": "오후",
+					"weekdays": [
+						"일",
+						"월",
+						"화",
+						"수",
+						"목",
+						"금",
+						"토"
+					],
+					"months": [
+						"1월",
+						"2월",
+						"3월",
+						"4월",
+						"5월",
+						"6월",
+						"7월",
+						"8월",
+						"9월",
+						"10월",
+						"11월",
+						"12월"
+					]
+				}
+			},
+			"moments": [
+				[
+					1798437900000,
+					"오후 3:05"
+				],
+				[
+					1798469940000,
+					"오후 11:59"
+				],
+				[
+					1798470000000,
+					"(화) 오전 12:00"
+				],
+				[
+					1798772400000,
+					"(금) 오후 12:00"
+				],
+				[
+					1798934820000,
+					"(일) 오전 9:07"
+				],
+				[
+					1798990200000,
+					"1월 4일 오전 12:30"
+				]
+			],
+			"alerts": [
+				{
+					"count": 1,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"scope": {
+							"name": "Fable"
+						},
+						"resets_at_ms": 1798772400000,
+						"waiting": 0
+					},
+					"body": "작업이 멈췄습니다. Work 계정이 Fable의 주간 한도에 도달했습니다. (금) 오후 12:00에 초기화됩니다. 새 작업을 줄 때까지 기다립니다."
+				},
+				{
+					"count": 1,
+					"facts": {
+						"account": "Work",
+						"window": "5h",
+						"resets_at_ms": 1798437900000,
+						"waiting": 1
+					},
+					"body": "작업이 멈췄습니다. Work 계정이 5시간 한도에 도달했습니다. 오후 3:05에 초기화됩니다. 한도가 초기화되면 작업을 이어갑니다."
+				},
+				{
+					"count": 1,
+					"facts": {
+						"window": "weekly",
+						"scope": {},
+						"resets_at_ms": 1798990200000
+					},
+					"body": "작업이 멈췄습니다. 이 계정이 이 모델의 주간 한도에 도달했습니다. 1월 4일 오전 12:30에 초기화됩니다."
+				},
+				{
+					"count": 1,
+					"facts": {
+						"account": "{limit}",
+						"window": "usage"
+					},
+					"body": "작업이 멈췄습니다. {limit} 계정이 사용 한도에 도달했습니다."
+				},
+				{
+					"count": 2,
+					"facts": {
+						"window": "usage"
+					},
+					"body": "이 계정이 사용 한도에 도달했습니다."
+				},
+				{
+					"count": 2,
+					"facts": {
+						"account": "{reset}",
+						"window": "usage",
+						"resets_at_ms": 1798437900000,
+						"waiting": 2
+					},
+					"body": "{reset} 계정이 사용 한도에 도달했습니다. 오후 3:05에 초기화됩니다. 한도가 초기화되면 모두 작업을 이어갑니다."
+				},
+				{
+					"count": 5,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"resets_at_ms": 1798772400000,
+						"waiting": 0
+					},
+					"body": "Work 계정이 주간 한도에 도달했습니다. (금) 오후 12:00에 초기화됩니다. 모두 새 작업을 줄 때까지 기다립니다."
+				},
+				{
+					"count": 5,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"resets_at_ms": 1798772400000,
+						"waiting": 1
+					},
+					"body": "Work 계정이 주간 한도에 도달했습니다. (금) 오후 12:00에 초기화됩니다. 대기 중인 메시지가 있는 에이전트 1개는 한도가 초기화되면 작업을 이어갑니다. 나머지는 새 작업을 기다립니다."
+				},
+				{
+					"count": 5,
+					"facts": {
+						"account": "Work",
+						"window": "weekly",
+						"resets_at_ms": 1798772400000,
+						"waiting": 2
+					},
+					"body": "Work 계정이 주간 한도에 도달했습니다. (금) 오후 12:00에 초기화됩니다. 대기 중인 메시지가 있는 에이전트 2개는 한도가 초기화되면 작업을 이어갑니다. 나머지는 새 작업을 기다립니다."
+				}
+			]
+		}
+	}
+}
