@@ -1,3 +1,4 @@
+use super::left_message::PasteEditor;
 use super::line_reading::{LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::turnless_submit::SubmitWaitEnd;
@@ -19,9 +20,19 @@ use crate::local_protocol::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ProviderStart {
     Unreported,
-    AwaitingEditor,
+    AwaitingEditor(Instant),
     Ready,
 }
+
+/// The editor can flash before folder trust. Allow two one-second editor
+/// settling intervals after both SessionStart and a finished nonblank
+/// screen. A question, queue or draft has no such time limit.
+const GEMINI_START_GRACE: Duration = Duration::from_secs(2);
+
+/// With hooks disabled we have no report to start the shorter grace.
+/// Count only from a finished, nonblank screen. Process startup alone
+/// can take longer than this under load, with no editor to take a brief.
+const GEMINI_SILENT_START_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentRuntimeObservation {
@@ -1177,6 +1188,7 @@ impl TerminalReplay {
     pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
         self.has_unsubmitted_controller_draft()
             || self.sent_message_untaken(now)
+            || self.editor_holds_input()
             || self.keys_held_for_person_at(now)
     }
 
@@ -1186,18 +1198,29 @@ impl TerminalReplay {
     pub fn input_reserved_within(&self, scope: DraftGuardScope) -> bool {
         let now = Instant::now();
         match scope {
-            DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            // --ignore-draft may join a draft only where the same write's
+            // Enter submits both. Gemini and OpenClaude need an empty line
+            // for recovery. Qwen accepts short messages, while a collapsed
+            // paste still requires its own empty editor before the first byte.
+            DraftGuardScope::OverDraft
+                if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen)) =>
+            {
+                self.keys_held_for_person_at(now)
+            }
+            DraftGuardScope::Whole | DraftGuardScope::OverDraft => {
+                self.input_reserved_for_person_at(now)
+            }
             // The key is for the last message itself, so it doesn't wait until
             // the program has taken that.
             DraftGuardScope::QueuedPrompt => {
                 self.has_unsubmitted_controller_draft()
+                    || self.editor_holds_input()
                     || self.keys_held_for_person_at(now)
                     || !self.queued_line_cleared(now)
                     || self.pending_controller_input
                         != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
                     || !self.working_prompt()
             }
-            DraftGuardScope::OverDraft => self.keys_held_for_person_at(now),
         }
     }
 
@@ -1611,6 +1634,16 @@ impl TerminalReplay {
         read: ProgramStatusRead,
         person_override: Option<bool>,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_written_submit(write, read, person_override, None)
+    }
+
+    pub(crate) fn record_written_submit(
+        &mut self,
+        write: SubmitWrite,
+        read: ProgramStatusRead,
+        person_override: Option<bool>,
+        text: Option<&str>,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let (submitted, write) = match write {
@@ -1644,7 +1677,11 @@ impl TerminalReplay {
         }
         let pressed_at = self.enter_reached_line(write);
         self.record_turn_origin_submit(write, submitted, person_override);
-        self.follow_sent_message(write, pressed_at.as_ref());
+        self.follow_sent_message(
+            write,
+            pressed_at.as_ref(),
+            text.filter(|_| person_override != Some(true)),
+        );
         if self.submits_a_persons_line(write) {
             self.person_line_past_start(Instant::now());
         }
@@ -1825,6 +1862,7 @@ impl TerminalReplay {
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
+        self.forget_taken_message(Instant::now());
         self.turn_origin_acknowledge(acknowledgement);
     }
 
@@ -1853,7 +1891,9 @@ impl TerminalReplay {
         let held_before = self.held_agent_prompts.holds_any();
         if shows_start && self.provider_start != ProviderStart::Ready {
             if !reports_turn && self.startup_editor_pending() {
-                self.provider_start = ProviderStart::AwaitingEditor;
+                if self.provider_start == ProviderStart::Unreported {
+                    self.provider_start = ProviderStart::AwaitingEditor(Instant::now());
+                }
             } else {
                 self.finish_provider_start(reports_turn);
             }
@@ -1878,21 +1918,66 @@ impl TerminalReplay {
         held_before && !self.held_agent_prompts.holds_any()
     }
 
-    /// The hook may run before folder trust is answered or after the editor
-    /// appears. Require that editor again when the writer takes the keys.
+    /// SessionStart may precede the editor. Only the launch brief waits for
+    /// a first look at it. Ordinary input waits solely on evidence of a hold.
     pub(super) fn startup_editor_pending(&self) -> bool {
+        if self
+            .paste_editor()
+            .is_some_and(PasteEditor::waits_for_startup_editor)
+        {
+            return self.provider_start != ProviderStart::Ready
+                && (self.synchronized_update.is_open()
+                    || !self.line_view.gemini_editor_settled(Instant::now())
+                    || self.editor_holds_input());
+        }
         self.provider_conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-            && (self.synchronized_update.is_open()
-                || !self.terminal.cursor_visible()
-                || !self
-                    .cursor_row()
-                    .is_ok_and(|row| row.at_framed_prompt_start()))
+            && !self.at_empty_qwen_editor()
     }
 
-    pub(super) fn follow_startup_editor(&mut self) {
-        if self.provider_start == ProviderStart::AwaitingEditor && !self.startup_editor_pending() {
+    pub(super) fn follow_startup_editor(&mut self, now: Instant) {
+        if self.provider_start != ProviderStart::Ready
+            && self
+                .paste_editor()
+                .is_some_and(PasteEditor::waits_for_startup_editor)
+        {
+            if self.synchronized_update.is_open() {
+                return;
+            }
+            let empty = self.at_available_gemini_editor();
+            let settled = self.line_view.observe_gemini_start(empty, now);
+            let drawn = !self.screen_contents().trim().is_empty();
+            let overdue = match self.provider_start {
+                ProviderStart::Unreported => {
+                    self.start_held()
+                        && self.line_view.gemini_drawn.seen_for(
+                            drawn,
+                            GEMINI_SILENT_START_GRACE,
+                            now,
+                        )
+                }
+                ProviderStart::AwaitingEditor(reported) => {
+                    self.line_view
+                        .gemini_drawn
+                        .seen_for(drawn, GEMINI_START_GRACE, now)
+                        && now.saturating_duration_since(reported) >= GEMINI_START_GRACE
+                }
+                ProviderStart::Ready => false,
+            };
+            if (settled || (!empty && overdue))
+                && !self.editor_holds_input()
+                && !self.has_open_provider_prompt()
+                && !self.terminal_dialog_open()
+            {
+                self.start_hold.end();
+                self.finish_provider_start(false);
+            }
+            return;
+        }
+        if matches!(self.provider_start, ProviderStart::AwaitingEditor(_))
+            && !self.startup_editor_pending()
+        {
             self.finish_provider_start(false);
         }
     }

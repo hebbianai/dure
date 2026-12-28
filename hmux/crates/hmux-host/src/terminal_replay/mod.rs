@@ -67,6 +67,7 @@ pub use execution_location::ExecutionLocationObservation;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
+pub use left_message::DeferredPaste;
 pub use process_load::ProcessLoadObservation;
 pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{
@@ -1256,7 +1257,7 @@ impl TerminalReplay {
             self.line_view.program_drew();
         }
         self.read_sent_message_line(received_at);
-        self.follow_startup_editor();
+        self.follow_startup_editor(received_at);
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
         let agent_runtime_state = if program_status.records_changed {
@@ -1544,7 +1545,9 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open() || self.start_held(),
+            dialog_open: self.terminal_dialog_open()
+                || self.start_held()
+                || self.editor_holds_input(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: unix_ms_now(),
         }
@@ -1645,6 +1648,9 @@ impl TerminalReplay {
     /// The admission of a prompt that no input of the person's holds back:
     /// it goes to the conversation and the provider state the Host knows.
     fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
+        if target.started_by_report() && self.startup_editor_pending() {
+            return AgentPromptAdmission::Pending;
+        }
         if self.provider_conversation_identity.is_none() {
             if let AgentPromptTarget::ProcessObservedFreshAgent {
                 expected_provider_id,
@@ -1672,12 +1678,24 @@ impl TerminalReplay {
             // Its fenced readiness report can admit fresh input without
             // claiming that a resumable conversation already exists.
             return match (target, self.agent_runtime_state.as_ref()) {
-                (AgentPromptTarget::FreshAgent, Some(runtime)) => runtime_agent_prompt_admission(
-                    target,
-                    runtime,
-                    AgentRuntimeStateSource::ProviderEvent,
-                    self.terminal_prompt_facts(),
-                ),
+                (AgentPromptTarget::FreshAgent, Some(runtime)) => {
+                    // With Gemini hooks disabled, a settled launch and a
+                    // matching running process can admit the one fresh brief.
+                    let source = if self.provider_start == ProviderStart::Ready
+                        && self.current_agent_provider() == Some(AgentProvider::Gemini)
+                        && runtime.source == AgentRuntimeStateSource::ProcessLifecycle
+                    {
+                        AgentRuntimeStateSource::ProcessLifecycle
+                    } else {
+                        AgentRuntimeStateSource::ProviderEvent
+                    };
+                    runtime_agent_prompt_admission(
+                        target,
+                        runtime,
+                        source,
+                        self.terminal_prompt_facts(),
+                    )
+                }
                 _ => target.unresolved_authority(),
             };
         };
@@ -1701,9 +1719,6 @@ impl TerminalReplay {
         let Some(runtime) = self.agent_runtime_state.as_ref() else {
             return target.unresolved_authority();
         };
-        if target.started_by_report() && self.startup_editor_pending() {
-            return AgentPromptAdmission::Pending;
-        }
         runtime_agent_prompt_admission(
             target,
             runtime,
@@ -2200,6 +2215,12 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
+        if self
+            .paste_editor()
+            .is_some_and(left_message::PasteEditor::waits_for_startup_editor)
+        {
+            self.follow_startup_editor(now);
+        }
         self.settle_sent_message(now);
         if let Some(projection) = self.hold_left_message(now)? {
             return Ok(Some(projection));

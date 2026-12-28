@@ -1,6 +1,6 @@
 //! A sender's message that its Enter left on the line (#4487).
 //!
-//! A sender's text and Enter reach the program in one write, but the program
+//! A sender's text and Enter usually reach the program together, but it
 //! may drop the Enter. Claude Code 2.1.358 reads the picture files a pasted
 //! text names on lines of their own before it puts the text on its line
 //! (`[Image #1] [Pasted text #2 +4 lines]`), and drops an Enter that arrives
@@ -18,6 +18,15 @@
 //! own, unless only the terminal keeps it from doing so, as a Windows ConPTY
 //! does Claude Code (`ProgramStatusAdapter::silenced`, #4750), and a line
 //! whose prompt no rule closes, which the Host cannot tell from other text.
+//!
+//! Gemini CLI 0.74.1 has no such status. Its identity and its exact editor
+//! showing the submitted text or its single-paste label together take its
+//! place (#5026). Both require a known empty editor before the write.
+//! An empty editor with a queued message still holds senders: Gemini
+//! would combine two into one request. OpenClaude drops the Enter during
+//! paste handling. Qwen Code instead submits a literal placeholder when
+//! the Enter precedes the paste map. In that case the same editor check
+//! gates the original transaction's final byte (`HostEnter::Deferred`).
 //!
 //! The line is read as the program draws, and only once a frame is complete
 //! (`synchronized_update`): half of one would show neither the message nor an
@@ -50,13 +59,23 @@ use std::time::{Duration, Instant};
 
 use super::agent_runtime::SubmitWrite;
 use super::held_prompts::AgentPromptKey;
-use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting};
-use super::{TerminalReplay, TerminalReplayError, unix_ms_now};
-use crate::local_protocol::{AgentRuntimeStateProjection, ProgramStatusState};
+use super::line_reading::{
+    Editor, LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting,
+};
+use super::{AgentProvider, TerminalReplay, TerminalReplayError, unix_ms_now};
+use crate::local_protocol::{
+    AgentRuntimeAttention, AgentRuntimeStateProjection, ProgramStatusState,
+};
 
 /// How long the message must have stood at the prompt before the Host takes
 /// its Enter for one the program dropped.
 pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
+
+/// Gemini drops the same-write Enter even for ordinary text. In a PTY the
+/// complete redraw took 5–33 ms (457–471 ms with the reader stopped for
+/// 450 ms). Count from that frame, allowing five of Gemini's 30 ms newline
+/// windows. An Enter then cleared the editor in 5–23 ms in both runs.
+const GEMINI_SETTLE: Duration = Duration::from_millis(150);
 
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
@@ -74,8 +93,12 @@ pub(super) const UNSEEN_MESSAGE_HOLD: Duration = Duration::from_secs(3);
 const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 
 /// The last message a sender submitted, until the program has taken it.
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SentMessage {
+    /// Only the text to compare, discarded as soon as the Enter is spent.
+    expected: Option<ExpectedPaste>,
+    /// A finished frame hid the editor, possibly before even the first
+    /// draw. Its absence is not the unseen-message timeout.
+    paused: bool,
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
     /// What its prompt showed in the last complete frame drawn since, if that
@@ -89,7 +112,8 @@ pub(super) struct SentMessage {
     /// Whether the last one said that the program still reads what the message
     /// pasted.
     reading: bool,
-    /// When it reached the program with its Enter, if that sent any text.
+    /// When text reached the program. Identifies the one writer still
+    /// responsible for submitting a deferred paste.
     sent_at: Option<Instant>,
     /// How often the program had reported itself busy by then, unless it was
     /// busy: work, or a turn, that follows is then this message's.
@@ -105,6 +129,11 @@ pub(super) struct SentMessage {
 enum HostEnter {
     /// Not written: the message may still need it.
     Unwritten,
+    /// The original writer still owes the submit. The periodic writer
+    /// must never race it or complete a cancelled transaction.
+    /// A failed turn can already be standing when the original prompt
+    /// is admitted. Only that same failure may remain through its Enter.
+    Deferred { admitted_error: Option<u64> },
     /// Claimed, and on its way. One refused at the writer is due again a
     /// while later: once written, it is `Spent`.
     Claimed { at: Instant },
@@ -115,7 +144,145 @@ enum HostEnter {
     Spent,
 }
 
+/// Editors whose own redraw can prove which message an Enter would send.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PasteEditor {
+    Gemini,
+    OpenClaude,
+    Qwen,
+}
+
+pub(super) enum ExpectedPaste {
+    Exact(Box<str>),
+    OpenClaudeLabel { breaks: usize },
+}
+
+/// Only the label crosses the gap between planning and writing a large paste.
+pub struct DeferredPaste(Box<str>);
+
+impl PasteEditor {
+    fn settle(self) -> Duration {
+        match self {
+            Self::Gemini => GEMINI_SETTLE,
+            // 0.32–0.40 finish the 100 ms paste timer before drawing the
+            // text (115–288 ms in a Linux PTY). Allow another full window.
+            Self::OpenClaude => Duration::from_millis(150),
+            // 0.24 and 0.33 expanded the paste even 25 ms after the label
+            // appeared. Give the React paste map four such intervals.
+            Self::Qwen => Duration::from_millis(100),
+        }
+    }
+
+    fn expected(self, text: &str, rows: u16) -> Option<ExpectedPaste> {
+        if text.trim_start().starts_with('/') {
+            return None;
+        }
+        let pairs = text.matches("\r\n").count();
+        let breaks = text.matches(['\r', '\n']).count() - pairs;
+        let units = text.encode_utf16().count() - pairs;
+        let expected = match self {
+            // Gemini 0.74.1 counts lines before UTF-16 units. Only an
+            // empty editor is eligible, so a duplicate " #2" cannot match.
+            Self::Gemini if breaks >= 5 => format!("[Pasted Text: {} lines]", breaks + 1),
+            Self::Gemini if units > 500 => format!("[Pasted Text: {units} chars]"),
+            // OpenClaude counts line breaks, not lines. Its counter starts
+            // above references in history and advances for images too.
+            Self::OpenClaude
+                if units > 800 || rows < 10 || breaks > usize::from((rows - 10).min(2)) =>
+            {
+                return Some(ExpectedPaste::OpenClaudeLabel { breaks });
+            }
+            // Qwen takes a short message in the original write. A collapsed
+            // paste is followed only by the writer that reserved it below.
+            Self::Qwen => return None,
+            _ => text.replace("\r\n", "\n").replace('\r', "\n"),
+        };
+        Some(ExpectedPaste::Exact(expected.into_boxed_str()))
+    }
+
+    fn deferred(self, text: &str) -> Option<DeferredPaste> {
+        if self != Self::Qwen {
+            return None;
+        }
+        // Qwen Code 0.24.0 and 0.33.1 use [...content].length and
+        // content.split("\n").length. The label always counts code points.
+        let chars = text.chars().count();
+        (chars > 1000 || text.split('\n').count() > 10)
+            .then(|| DeferredPaste(format!("[Pasted Content {chars} chars]").into_boxed_str()))
+    }
+
+    /// Only Gemini needs the launch editor's separate startup grace.
+    pub(super) fn waits_for_startup_editor(self) -> bool {
+        self == Self::Gemini
+    }
+
+    pub(super) fn queued(self, replay: &TerminalReplay) -> bool {
+        self == Self::Gemini && replay.gemini_queued()
+    }
+}
+
+impl SentMessage {
+    fn spend_enter(&mut self) {
+        self.enter = HostEnter::Spent;
+        self.expected = None;
+    }
+}
+
 impl TerminalReplay {
+    pub(super) fn paste_editor(&self) -> Option<PasteEditor> {
+        let provider = match &self.provider_conversation_identity {
+            Some(identity) => AgentProvider::from_id(&identity.provider_id),
+            None => self
+                .current_agent_provider()
+                .or_else(|| self.start_hold.provider()),
+        };
+        match provider? {
+            AgentProvider::Gemini => Some(PasteEditor::Gemini),
+            AgentProvider::Openclaude => Some(PasteEditor::OpenClaude),
+            AgentProvider::QwenCode => Some(PasteEditor::Qwen),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
+        self.paste_editor()?.deferred(text)
+    }
+
+    /// Reserve the empty line at the first byte. No submit, turn or
+    /// acknowledgement is recorded until the writer actually writes Enter.
+    pub(crate) fn record_deferred_paste(&mut self, paste: DeferredPaste) -> Option<Instant> {
+        self.record_controller_write();
+        if self.has_unsubmitted_controller_draft() {
+            return None;
+        }
+        self.follow_sent_message(SubmitWrite::Admitted, None, None);
+        let sent = self.sent_message.as_mut()?;
+        sent.enter = HostEnter::Deferred {
+            admitted_error: self
+                .agent_runtime_state
+                .as_ref()
+                .filter(|state| state.attention == AgentRuntimeAttention::Error)
+                .map(|state| state.revision),
+        };
+        sent.expected = Some(ExpectedPaste::Exact(paste.0));
+        sent.sent_at
+    }
+
+    /// Some(false) waits for another frame. None ends the original write
+    /// with only its paste delivered. A later writer cannot inherit its Enter.
+    pub(crate) fn deferred_enter(&mut self, id: Instant, now: Instant) -> Option<bool> {
+        let sent = self.sent_message.as_mut()?;
+        if !matches!(sent.enter, HostEnter::Deferred { .. }) || sent.sent_at != Some(id) {
+            return None;
+        }
+        if now.saturating_duration_since(id) >= LEFT_MESSAGE_WAITS {
+            sent.spend_enter();
+            return None;
+        }
+        let since = sent.stands_since;
+        Some(self.message_settled(now, since) && self.left_message_takes_enter())
+    }
+
     /// Follows the message a sender's `write` submitted at `typed_at`. The
     /// Host's own Enter goes on with the message it was for; an Enter of the
     /// person's ends what the Host follows.
@@ -123,7 +290,30 @@ impl TerminalReplay {
         &mut self,
         write: SubmitWrite,
         typed_at: Option<&LineAnchor>,
+        text: Option<&str>,
     ) {
+        // An answer goes to the dialog. The Host's own Enter also keeps
+        // following the original rows until the editor clears or changes them.
+        let provider = self.paste_editor();
+        if provider.is_some()
+            && let Some(sent) = &mut self.sent_message
+        {
+            if sent.paused
+                && matches!(
+                    write,
+                    SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText
+                )
+            {
+                return;
+            }
+            if write == SubmitWrite::Resubmit
+                || (matches!(sent.enter, HostEnter::Deferred { .. })
+                    && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief))
+            {
+                sent.spend_enter();
+                return;
+            }
+        }
         // An Enter alone on an empty line sends nothing to wait for. A message
         // the program still reads may yet need the Host's Enter.
         let sends_text =
@@ -142,7 +332,22 @@ impl TerminalReplay {
                 return;
             }
         };
+        // Never infer a prompt from an unfamiliar UI or an existing draft.
+        if let Some(editor) = provider
+            && write != SubmitWrite::Resubmit
+            && (!matches!(editor.read(self), Some(Editor::Empty)) || editor.queued(self))
+        {
+            return;
+        }
+        let expected = text
+            .filter(|_| {
+                matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief)
+                    && !self.has_unsubmitted_controller_draft()
+            })
+            .and_then(|text| provider?.expected(text, self.terminal.size().0));
         self.sent_message = Some(SentMessage {
+            expected,
+            paused: false,
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
@@ -152,21 +357,25 @@ impl TerminalReplay {
             sent_at: sends_text.then(Instant::now),
             busy_reports_while_free: (self.program_state() != Some(ProgramStatusState::Working))
                 .then(|| self.program_status.busy_reports()),
-            awaits_report: self.provider_reports_turns(),
+            // OpenClaude draws the paste only after its timer. A Stop
+            // before that frame belongs to the preceding turn.
+            awaits_report: self.provider_reports_turns()
+                && provider != Some(PasteEditor::OpenClaude),
             empty_looks: SteadyLooks::default(),
             enter,
         });
     }
 
-    /// A key reached the program: the Host writes no Enter for the message. At
-    /// a prompt that shows empty, or only a hint, the text that follows is the
-    /// person's, not the message, so the Host stops following it. So is a
-    /// queued message that key brings back to edit.
+    /// A key reaching the editor spends the Host's Enter. When the last
+    /// complete frame hid the editor, the dialog took the key instead.
+    /// A key over an empty prompt can recall a queued message for editing.
     pub(super) fn leave_sent_message_to_person(&mut self) {
         self.sent_message
             .take_if(|sent| matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint)));
-        if let Some(sent) = &mut self.sent_message {
-            sent.enter = HostEnter::Spent;
+        if let Some(sent) = &mut self.sent_message
+            && !sent.paused
+        {
+            sent.spend_enter();
         }
     }
 
@@ -179,21 +388,60 @@ impl TerminalReplay {
         let Some(sent) = &self.sent_message else {
             return;
         };
-        let line = self.cursor_row().ok().and_then(|row| {
-            self.line_view
-                .message_line(&row, sent.typed_at.as_ref(), |above| {
-                    self.terminal.row_cells(above).ok()
-                })
-        });
+        let provider = self.paste_editor();
+        let mut label = None;
+        let line = if let Some(provider) = provider {
+            provider.read(self).map(|editor| {
+                let line = editor.line(sent.expected.as_ref());
+                if matches!(line, MessageLine::Text { .. })
+                    && matches!(sent.expected, Some(ExpectedPaste::OpenClaudeLabel { .. }))
+                {
+                    label = editor.matched_label();
+                }
+                line
+            })
+        } else {
+            self.cursor_row().ok().and_then(|row| {
+                self.line_view
+                    .message_line(&row, sent.typed_at.as_ref(), |above| {
+                        self.terminal.row_cells(above).ok()
+                    })
+            })
+        };
+        // Ink can finish a clear and a transcript frame before restoring
+        // the editor. A missing line interrupts the settle interval and
+        // revokes a claim, but tells us nothing about the submitted text.
         let reading = matches!(line, Some(MessageLine::Empty | MessageLine::Hint))
-            && !sent.shown
-            && self.pasting_below_prompt();
+            && if let Some(provider) = provider {
+                provider.queued(self)
+            } else {
+                !sent.shown && self.pasting_below_prompt()
+            };
         if let Some(sent) = &mut self.sent_message {
+            if let Some(label) = label {
+                sent.expected = Some(ExpectedPaste::Exact(label));
+            }
+            sent.paused = provider.is_some() && line.is_none();
+            if provider.is_some() && (sent.line != line || reading) {
+                sent.stands_since = None;
+                if line == Some(MessageLine::Different)
+                    || (line == Some(MessageLine::Empty) && (sent.shown || reading))
+                {
+                    sent.spend_enter();
+                } else if matches!(sent.enter, HostEnter::Claimed { .. }) {
+                    sent.enter = HostEnter::Unwritten;
+                }
+            }
             sent.line = line;
             sent.reading = reading;
-            sent.shown |= matches!(line, Some(MessageLine::Text { .. }));
+            sent.shown |= matches!(
+                line,
+                Some(MessageLine::Text { .. } | MessageLine::Different)
+            );
             sent.stands_since = match line {
-                Some(MessageLine::Text { .. }) => sent.stands_since.or(Some(now)),
+                Some(MessageLine::Text { .. } | MessageLine::Different) => {
+                    sent.stands_since.or(Some(now))
+                }
                 Some(MessageLine::Empty | MessageLine::Hint) | None => None,
             };
         }
@@ -211,10 +459,32 @@ impl TerminalReplay {
         })
     }
 
+    /// A report may acknowledge the message even before its first draw.
+    /// While the editor is hidden, a report can be about the dialog.
+    /// An empty editor, a different draft or a key at the editor ends the wait.
+    pub(super) fn forget_taken_message(&mut self, now: Instant) {
+        if self
+            .sent_message
+            .as_ref()
+            .is_some_and(|sent| sent.expected.is_some() && !sent.shown && !sent.paused)
+            && !self.sent_message_untaken(now)
+        {
+            self.sent_message = None;
+        }
+    }
+
     /// Stops following a message whose prompt has shown empty long enough,
     /// looking once per periodic tick.
     pub(super) fn settle_sent_message(&mut self, now: Instant) {
+        self.forget_taken_message(now);
         if let Some(sent) = &mut self.sent_message {
+            if sent.expected.is_some()
+                && sent
+                    .stands_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= LEFT_MESSAGE_WAITS)
+            {
+                sent.spend_enter();
+            }
             let empty = sent.line == Some(MessageLine::Empty) && !sent.reading;
             if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
                 self.sent_message = None;
@@ -234,6 +504,13 @@ impl TerminalReplay {
     /// shown yet that it took it.
     pub(super) fn sent_message_untaken(&self, now: Instant) -> bool {
         self.sent_message.as_ref().is_some_and(|sent| {
+            if matches!(sent.enter, HostEnter::Deferred { .. })
+                && sent
+                    .sent_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < LEFT_MESSAGE_WAITS)
+            {
+                return true;
+            }
             let taken_up = sent.busy_reports_while_free.is_some_and(|reports| {
                 reports != self.program_status.busy_reports()
                     || (sent.awaits_report
@@ -250,7 +527,8 @@ impl TerminalReplay {
                     && sent.sent_at.is_some_and(|sent_at| {
                         now.saturating_duration_since(sent_at) < UNSEEN_MESSAGE_HOLD
                     })
-                    && self.line_view.shows_messages(sent.typed_at.as_ref()))
+                    && (self.paste_editor().is_some()
+                        || self.line_view.shows_messages(sent.typed_at.as_ref())))
         })
     }
 
@@ -292,16 +570,23 @@ impl TerminalReplay {
         self.hold_agent_prompt_at(message.into(), unix_ms_now(), now)
     }
 
-    /// Claims the Host's own Enter for a message left on the line, if it is
-    /// due.
+    fn message_settled(&self, now: Instant, since: Option<Instant>) -> bool {
+        let wait = self
+            .paste_editor()
+            .map_or(LEFT_MESSAGE_SETTLE, PasteEditor::settle);
+        since.is_some_and(|since| now.saturating_duration_since(since) >= wait)
+    }
+
+    /// Claims the Host's own Enter for a message left on the line, if due.
     pub(super) fn claim_left_message(&mut self, now: Instant) -> bool {
-        let settled = |since: Instant| now.saturating_duration_since(since) >= LEFT_MESSAGE_SETTLE;
         let due = self.sent_message.as_ref().is_some_and(|sent| {
-            sent.stands_since.is_some_and(settled)
+            self.message_settled(now, sent.stands_since)
                 && match sent.enter {
                     HostEnter::Unwritten => true,
-                    HostEnter::Claimed { at } => settled(at),
-                    HostEnter::Queued { .. } | HostEnter::Spent => false,
+                    HostEnter::Claimed { at } => self.message_settled(now, Some(at)),
+                    HostEnter::Deferred { .. } | HostEnter::Queued { .. } | HostEnter::Spent => {
+                        false
+                    }
                 }
         }) && self.left_message_takes_enter();
         if let Some(sent) = self.sent_message.as_mut().filter(|_| due) {
@@ -320,11 +605,23 @@ impl TerminalReplay {
 
     /// Whether an Enter written now would submit the message and nothing else.
     fn left_message_takes_enter(&self) -> bool {
-        self.program_speaks_status()
-            && self.enter_reaches_agents_line()
-            && self
-                .sent_message
-                .as_ref()
-                .is_some_and(|sent| sent.line == Some(MessageLine::Text { command: false }))
+        let Some(sent) = &self.sent_message else {
+            return false;
+        };
+        let message = Some(MessageLine::Text { command: false });
+        let admitted_error = match sent.enter {
+            HostEnter::Deferred { admitted_error } => admitted_error,
+            _ => None,
+        };
+        sent.line == message
+            && self.enter_reaches_agents_line(admitted_error)
+            && if let Some(provider) = self.paste_editor() {
+                provider
+                    .read(self)
+                    .map(|editor| editor.line(sent.expected.as_ref()))
+                    == message
+            } else {
+                sent.expected.is_none() && self.program_speaks_status()
+            }
     }
 }
