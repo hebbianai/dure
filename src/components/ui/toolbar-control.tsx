@@ -17,13 +17,23 @@ const TOOLTIP_OPEN_DELAY_MS = 100;
  * Tailwind's container scale (sm 24rem → 3xl 48rem) — static literals, since
  * arbitrary values would not be generated. */
 export type ToolbarControlReveal = 0 | 1 | 2 | 3 | 4 | 5;
-const DETAIL_REVEAL: Record<ToolbarControlReveal, string> = {
+export const DETAIL_REVEAL: Record<ToolbarControlReveal, string> = {
 	0: "@max-sm/agent-panel-toolbar:hidden @max-sm/chat:hidden",
 	1: "@max-md/agent-panel-toolbar:hidden @max-md/chat:hidden",
 	2: "@max-lg/agent-panel-toolbar:hidden @max-lg/chat:hidden",
 	3: "@max-xl/agent-panel-toolbar:hidden @max-xl/chat:hidden",
 	4: "@max-2xl/agent-panel-toolbar:hidden @max-2xl/chat:hidden",
 	5: "@max-3xl/agent-panel-toolbar:hidden @max-3xl/chat:hidden",
+};
+/** Inverse of `DETAIL_REVEAL`: shown only while a control at the same reveal
+ * step has folded its label away to an icon-only pill. */
+export const DETAIL_FOLDED: Record<ToolbarControlReveal, string> = {
+	0: "hidden @max-sm/agent-panel-toolbar:inline @max-sm/chat:inline",
+	1: "hidden @max-md/agent-panel-toolbar:inline @max-md/chat:inline",
+	2: "hidden @max-lg/agent-panel-toolbar:inline @max-lg/chat:inline",
+	3: "hidden @max-xl/agent-panel-toolbar:inline @max-xl/chat:inline",
+	4: "hidden @max-2xl/agent-panel-toolbar:inline @max-2xl/chat:inline",
+	5: "hidden @max-3xl/agent-panel-toolbar:inline @max-3xl/chat:inline",
 };
 
 function composeHandlers<E extends React.SyntheticEvent>(

@@ -670,6 +670,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "Autorisez les applications de bureau à utiliser le micro dans Paramètres › Confidentialité et sécurité › Microphone.",
 	"agents.chat.dictation.failure.unsupported": "Le processeur de cet ordinateur est trop ancien pour convertir la voix en texte.",
 	"agents.chat.dictation.failure.download": "Le modèle vocal n'a pas pu être téléchargé. Vérifiez la connexion et réessayez.",
+	"agents.chat.dictation.failure.downloadInProgress": "Un autre modèle vocal est déjà en cours de téléchargement.",
 	"agents.chat.dictation.failure.corrupt": "Le fichier téléchargé n'était pas le modèle vocal ; il a été supprimé. Réessayez.",
 	"agents.chat.dictation.failure.modelGone": "Le modèle vocal de cet ordinateur était absent ou endommagé : ce que vous avez dit n'a pas pu être converti en texte. Appuyez sur le micro pour le télécharger à nouveau.",
 	"agents.chat.dictation.failure.reading": "Votre voix n'a pas pu être convertie en texte. Réessayez.",

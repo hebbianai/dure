@@ -1,6 +1,7 @@
 //! Chat with an agent that speaks the Agent Client Protocol (#1925), today
-//! Antigravity's `agy acp`, behind the `acp-connection-driver` that Hmux owns
-//! and that keeps the agent running across backend restarts.
+//! Antigravity's `agy acp` and OpenCode's `opencode acp`, behind the
+//! `acp-connection-driver` that Hmux owns and that keeps the agent running
+//! across backend restarts.
 //!
 //! The agent keeps the conversation. An attach opens it (`session/new`) or
 //! loads it again (`session/load`), and a Dure turn is one `session/prompt`,
@@ -133,8 +134,11 @@ where
     // An attach that only stops the agent gives it nothing.
     let tools = async {
         match login {
-            AttachLogin::Serves { .. } => DureTools::installed(binding.provider_id.as_str()).await,
-            AttachLogin::StopsOnly { .. } => None,
+            // The CLI names no server for another agent.
+            AttachLogin::Serves { .. } if binding.provider_id.as_str() == "antigravity" => {
+                DureTools::installed("antigravity").await
+            }
+            AttachLogin::Serves { .. } | AttachLogin::StopsOnly { .. } => None,
         }
     };
     attach_inner(binding, endpoint, cwd, login, settings, service, tools)
@@ -204,7 +208,7 @@ where
             (session, opened, 0)
         }
     };
-    let reported = apply_settings(&client, &session, &opened, settings).await?;
+    let (reported, options) = apply_settings(&client, &session, &opened, settings).await?;
     let journal = ProviderTimelineJournal::new(Arc::clone(&service), binding).await?;
     let existing = journal.existing_rows().await?;
     let active = existing.active_turn.as_ref();
@@ -254,26 +258,30 @@ where
     let mut projected = 0;
     {
         let mut state = bridge.state.lock().await;
+        let (places, replay): (Vec<u64>, Vec<&Value>) = handed
+            .early
+            .iter()
+            .filter(|event| event.sequence <= replayed_through && event.method == "session/update")
+            .map(|event| (event.sequence, &event.params))
+            .unzip();
         if active.is_none() {
-            let replay = handed.early.iter().filter(|event| {
-                event.sequence <= replayed_through && event.method == "session/update"
-            });
-            let replay = replay.map(|event| &event.params);
             let rows = history::missing_rows(
                 &session,
                 &binding.timeline_epoch,
-                replay,
+                replay.iter().copied(),
                 &existing,
                 now_ms()?,
             )?;
             bridge.journal.append_once(rows).await?;
         }
         // Only a turn that reached the agent ran while nobody listened.
-        let newest = if matches!(receipt, Some(Receipt::Pending | Receipt::Answered(_))) {
-            newest_turn(&handed.early, &session, replayed_through)
-        } else {
-            u64::MAX
+        let newest = match receipt {
+            Some(Receipt::Pending | Receipt::Answered(_)) => {
+                history::newest_turn(&session, replay.iter().copied(), &existing)
+            }
+            Some(Receipt::Missing) | None => None,
         };
+        let newest = newest.map_or(u64::MAX, |newest| places[newest]);
         for event in handed.early {
             projected = event.sequence;
             let replayed = event.sequence <= replayed_through;
@@ -321,18 +329,28 @@ where
     }
     bridge.journal.settle_history().await?;
     bridge.journal.start_session().await?;
-    let initialized = item(
-        &session,
-        &format!("initialized:{}", binding.runtime.runtime_generation),
-        None,
-        AgentTimelineItemBodyV1::ProviderEvidence {
-            namespace: format!("provider.{}", binding.provider_id.as_str()),
-            kind: "provider_session_initialized".into(),
-            value: reported,
-        },
-        now_ms()?,
-    )?;
+    let evidence = |name: &str, kind: &str, value| {
+        item(
+            &session,
+            &format!("{name}:{}", binding.runtime.runtime_generation),
+            None,
+            AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: format!("provider.{}", binding.provider_id.as_str()),
+                kind: kind.into(),
+                value,
+            },
+            now_ms()?,
+        )
+    };
+    let initialized = evidence("initialized", "provider_session_initialized", reported)?;
     bridge.journal.append_once(vec![initialized]).await?;
+    // Dure lists agy's thinking levels itself.
+    if binding.provider_id.as_str() == "opencode"
+        && let Some(catalog) = catalog(&options)
+    {
+        let row = evidence("catalog", "provider_catalog", catalog)?;
+        let _ = bridge.journal.append_once(vec![row]).await;
+    }
     if let Some(turn) = active {
         match receipt {
             Some(Receipt::Answered(answer)) => bridge.end_turn(&turn, answer).await?,
@@ -364,11 +382,23 @@ async fn apply_settings(
     session: &str,
     opened: &Value,
     settings: &ProviderTurnSettings,
-) -> Result<Value, Error> {
+) -> Result<(Value, Value), Error> {
+    let mut options = opened["configOptions"].clone();
     let mut mode = opened
         .pointer("/modes/currentModeId")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // OpenCode lists its modes as an option, without one per permission mode:
+    // its driver answers what the person allowed. A conversation a terminal
+    // left planning would refuse to edit in Chat.
+    if mode.is_none()
+        && set_option(client, session, &mut options, "mode", None)
+            .await
+            .as_deref()
+            == Some("plan")
+    {
+        set_option(client, session, &mut options, "mode", Some("build")).await;
+    }
     let chosen = match settings.permission_mode {
         ProviderPermissionModeV1::Plan => Some("plan"),
         ProviderPermissionModeV1::Default => Some("default"),
@@ -376,7 +406,7 @@ async fn apply_settings(
         // The launch's own flag skips every approval.
         ProviderPermissionModeV1::SkipPermissions => None,
     };
-    if let Some(chosen) = chosen {
+    if let Some(chosen) = chosen.filter(|_| mode.is_some()) {
         if mode.as_deref() != Some(chosen)
             && client
                 .request(
@@ -401,25 +431,57 @@ async fn apply_settings(
             ));
         }
     }
-    // agy names models as Dure does in its `model` option; its model IDs
-    // carry a thinking level.
+    // Both name models as Dure does in their `model` option. An OpenCode
+    // model brings its own thinking levels, so the model is set first.
     let model = settings.model.as_ref().map(|model| model.as_str());
-    let model = set_option(client, session, opened, "model", model).await;
+    let model = set_option(client, session, &mut options, "model", model).await;
     let effort = settings.effort.as_ref().map(|effort| effort.as_str());
-    let effort = set_option(client, session, opened, "thought_level", effort).await;
-    Ok(json!({"model": model, "permissionMode": mode, "effort": effort}))
+    let effort = set_option(client, session, &mut options, "thought_level", effort).await;
+    let reported = json!({"model": model, "permissionMode": mode, "effort": effort});
+    Ok((reported, options))
 }
 
-/// Sets `session`'s option of `category`, which `opened` lists, to `wanted`,
-/// and returns its value then. The agent refuses a value it doesn't list.
+/// The models that OpenCode's session `options` list, as `provider_catalog`
+/// has them. They tell the thinking levels of the current model alone.
+fn catalog(options: &Value) -> Option<Value> {
+    let of = |category: &str| {
+        let mut options = options.as_array()?.iter();
+        options.find(|option| option["category"] == category)
+    };
+    let models = of("model")?;
+    let efforts = of("thought_level").and_then(|option| option["options"].as_array());
+    let efforts: Vec<_> = efforts
+        .into_iter()
+        .flatten()
+        .map(|effort| &effort["value"])
+        .filter(|effort| *effort != "default")
+        .collect();
+    let listed = models["options"].as_array()?.iter().map(|model| {
+        let name = model["name"].as_str().unwrap_or_default();
+        let current = model["value"] == models["currentValue"];
+        let efforts = if current { &efforts[..] } else { &[] };
+        json!({
+            "value": model["value"],
+            // The provider, which the value names too, comes first.
+            "displayName": name.split_once('/').map_or(name, |(_, name)| name),
+            "supportsEffort": !efforts.is_empty(),
+            "supportedEffortLevels": efforts,
+        })
+    });
+    Some(json!({"models": listed.collect::<Vec<_>>()}))
+}
+
+/// Sets `session`'s option of `category` to `wanted`, and returns its value
+/// then. The agent refuses a value it doesn't list. `options` are the
+/// session's, and become those the agent lists after the change.
 async fn set_option(
     client: &JsonRpcSocketClient,
     session: &str,
-    opened: &Value,
+    options: &mut Value,
     category: &str,
     wanted: Option<&str>,
 ) -> Option<String> {
-    let option = opened["configOptions"]
+    let option = options
         .as_array()?
         .iter()
         .find(|option| option["category"] == category)?;
@@ -429,7 +491,12 @@ async fn set_option(
     };
     let set = json!({"sessionId": session, "configId": option["id"], "value": wanted});
     match client.request("session/set_config_option", set).await {
-        Ok(_) => Some(wanted.to_owned()),
+        Ok(mut answer) => {
+            if answer["configOptions"].is_array() {
+                *options = answer["configOptions"].take();
+            }
+            Some(wanted.to_owned())
+        }
         Err(_) => current,
     }
 }
@@ -449,11 +516,12 @@ async fn prompt_status(
     })
 }
 
-/// How a turn whose prompt never reached the agent ends.
+/// How a turn ends whose prompt the running agent doesn't know: it never got
+/// there, or an agent that is gone had it.
 fn lost() -> JsonRpcSocketClientError {
     JsonRpcSocketClientError {
         code: "prompt_lost".into(),
-        detail: "The agent never received this message. Send it again.".into(),
+        detail: "The agent stopped before it answered this message. Send it again.".into(),
     }
 }
 
@@ -473,22 +541,6 @@ fn receipt_answer(answer: &Value) -> Result<Value, JsonRpcSocketClientError> {
             .unwrap_or("The agent ended the turn with an error.")
             .into(),
     })
-}
-
-/// The sequence of the replay's newest prompt to `session`: the start of the
-/// turn the agent may have gone on with while nobody listened.
-fn newest_turn(events: &[JsonRpcSocketIncomingV1], session: &str, through: u64) -> u64 {
-    events
-        .iter()
-        .filter(|event| {
-            event.sequence <= through
-                && event.method == "session/update"
-                && event.params["sessionId"] == session
-                && event.params["update"]["sessionUpdate"] == "user_message_chunk"
-        })
-        .map(|event| event.sequence)
-        .max()
-        .unwrap_or(u64::MAX)
 }
 
 fn agent_error(error: JsonRpcSocketClientError) -> Error {
@@ -638,7 +690,23 @@ where
             return Ok(());
         }
         let at = now_ms()?;
+        // OpenCode ends a turn that is stopped while it waits to ask the model
+        // again as if it had finished.
+        let answer = match answer {
+            Ok(result)
+                if state.stopping
+                    && self.binding.provider_id.as_str() == "opencode"
+                    && result["stopReason"] == "end_turn" =>
+            {
+                Ok(json!({"stopReason": "cancelled"}))
+            }
+            answer => answer,
+        };
         let finished = matches!(&answer, Ok(result) if result["stopReason"] == "end_turn");
+        if finished && self.binding.provider_id.as_str() == "opencode" {
+            let ended = state.projection.end_tools(turn, at)?;
+            self.apply(ended).await?;
+        }
         let (changes, failure) = state.projection.end_turn(finished, at)?;
         self.apply(changes).await?;
         // What the agent asked in the turn ends with it, in words when the

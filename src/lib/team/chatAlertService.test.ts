@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { CatchUpPorts } from "@/lib/team/chatAlertCatchUp";
 
-const { startChatAlertCatchUp } = vi.hoisted(() => ({
-	startChatAlertCatchUp: vi.fn(() => () => {}),
+const { startChatAlertCatchUp, notifyPrefs } = vi.hoisted(() => ({
+	startChatAlertCatchUp: vi.fn((_ports: CatchUpPorts) => () => {}),
+	notifyPrefs: vi.fn(() => ({ enabled: true, teamMessages: true, agentMessage: true })),
 }));
 vi.mock("@/lib/team/chatAlertCatchUp", () => ({ startChatAlertCatchUp }));
 vi.mock("@/lib/team/chatViews", () => ({
@@ -12,7 +14,7 @@ vi.mock("@/lib/workspace/window/alertingWindow", () => ({
 	isAlertingWindow: async () => true,
 }));
 vi.mock("@/lib/settings/notify", () => ({
-	notifyPrefs: () => ({ enabled: true, teamMessages: true }),
+	notifyPrefs,
 	systemNotify: vi.fn(async () => ({})),
 }));
 
@@ -33,6 +35,16 @@ const paused = createPausedTeamClient({ workspaces: vi.fn() });
 
 describe("installChatAlerts", () => {
 	beforeEach(() => startChatAlertCatchUp.mockClear());
+
+	it("follows teamMessages independently of agent messages", () => {
+		const stop = installChatAlerts(store, client);
+		const { wanted } = startChatAlertCatchUp.mock.calls[0][0];
+		notifyPrefs.mockReturnValueOnce({ enabled: true, teamMessages: false, agentMessage: true });
+		expect(wanted()).toBe(false);
+		notifyPrefs.mockReturnValueOnce({ enabled: true, teamMessages: true, agentMessage: false });
+		expect(wanted()).toBe(true);
+		stop();
+	});
 
 	it("alerts nothing while team chat is off, and once it is on again only marks at first", () => {
 		installChatAlerts(store, client)();

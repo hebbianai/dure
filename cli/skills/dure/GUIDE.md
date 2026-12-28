@@ -153,8 +153,9 @@ dure schedule list
 dure schedule runs
 ```
 
-The backend runs it, with the app closed too. The first form starts a new agent
-each time, the second writes to one that exists. → schedules
+The backend keeps it and starts its runs, with the app closed too unless they
+run in a terminal. The first form starts a new agent each time, the second
+writes to one that exists. → schedules
 
 ## Other computers
 
