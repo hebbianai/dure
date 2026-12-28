@@ -2,14 +2,10 @@
 //! attachments or approval requests are forwarded. Text is untrusted data.
 
 use super::{response, Error, Saved, Service};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
-#[derive(Serialize)]
-pub(in crate::mail) struct Thread {
-    pub id: String,
-    pub subject: String,
-}
+pub(in crate::mail) use dure_app::app_sign_in::relay::Thread;
 
 pub(in crate::mail) fn get_thread(saved: &[u8], thread_id: &str) -> Result<String, Error> {
     Service::open()?.get_thread(saved, thread_id)

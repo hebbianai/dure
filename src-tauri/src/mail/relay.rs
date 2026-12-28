@@ -3,7 +3,7 @@
 
 use crate::dure_backend_transport::{alone::backend_program, app_root};
 pub(super) use dure_app::app_sign_in::relay::Grant;
-use dure_app::app_sign_in::relay::{Action, Answer, Query, Snapshot, Thread, CAPABILITY, REGISTER};
+use dure_app::app_sign_in::relay::{Action, Answer, Query, Snapshot, CAPABILITY, REGISTER};
 use dure_backend_client::{
     local_stream::LocalStream, parse_response, read_bounded_line, request_id, selected_profile,
     serialize_request_alone, verify_local_backend_peer, RuntimeConfig, SelectedProfile, WipedBytes,
@@ -145,17 +145,7 @@ fn answer(app: &AppHandle, query: Query) -> Answer {
     let project = &query.project_id;
     match query.action {
         Action::Read(thread) => super::get_thread(app, id, project, &thread).map(Answer::Text),
-        Action::Search(text) => super::search_threads(app, id, project, &text).map(|threads| {
-            Answer::Threads(
-                threads
-                    .into_iter()
-                    .map(|item| Thread {
-                        id: item.id,
-                        subject: item.subject,
-                    })
-                    .collect(),
-            )
-        }),
+        Action::Search(text) => super::search_threads(app, id, project, &text).map(Answer::Threads),
     }
     .unwrap_or(Answer::Unavailable)
 }
