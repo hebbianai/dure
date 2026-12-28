@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::DomainStoreErrorV1;
+use crate::{AgentIdV1, DomainStoreErrorV1};
 
 pub const WORK_CLAIM_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_WORK_CLAIM_PATHS_V1: usize = 32;
@@ -79,11 +79,32 @@ impl WorkClaimV1 {
     }
 }
 
+/// Only an absent field uses historical terminal bindings. An explicit
+/// null means the backend could not place the process, even if the claim
+/// supplied another agent's exact session and workspace.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum WorkClaimAgentV1 {
+    Verified(AgentIdV1),
+    Unattributed,
+    #[default]
+    #[serde(skip)]
+    Session,
+}
+
+impl WorkClaimAgentV1 {
+    fn by_session(&self) -> bool {
+        matches!(self, Self::Session)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkClaimRecordV1 {
     pub schema_version: u16,
     pub claim: WorkClaimV1,
+    #[serde(default, skip_serializing_if = "WorkClaimAgentV1::by_session")]
+    pub agent_id: WorkClaimAgentV1,
     pub claimed_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -340,8 +361,27 @@ mod tests {
         WorkClaimRecordV1 {
             schema_version: WORK_CLAIM_SCHEMA_VERSION_V1,
             claim,
+            agent_id: WorkClaimAgentV1::Session,
             claimed_at_ms: 1,
             updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn work_claim_records_distinguish_a_proven_agent_from_no_proof_and_old_rows() {
+        let old = serde_json::to_value(held(claim("holder"))).unwrap();
+        assert!(old.get("agentId").is_none());
+        for agent in [
+            None,
+            Some(serde_json::Value::Null),
+            Some(serde_json::json!("chat")),
+        ] {
+            let mut row = old.clone();
+            if let Some(agent) = agent {
+                row["agentId"] = agent;
+            }
+            let record: WorkClaimRecordV1 = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(serde_json::to_value(record).unwrap(), row);
         }
     }
 

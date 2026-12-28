@@ -74,6 +74,16 @@ describe("dure run --issue", () => {
     ], "91")).toEqual([{ agentId: "agent-kept", name: "kept", idle: true }]);
   });
 
+  it("uses the backend's agent across moves and never guesses after a failed process check", async () => {
+    const list = scope([row("chat"), row("other")]);
+    const reported = held("other", { sessionId: "session-other", workspaceId: "workspace-other" });
+    expect(await issueOwners(list, [{ ...reported, agentId: "agent-chat" }], "91"))
+      .toEqual([{ agentId: "agent-chat", name: "chat", idle: true }]);
+    expect(await issueOwners(list, [
+      { ...reported, agentId: "agent-gone" }, { ...reported, agentId: null },
+    ], "91")).toEqual([]);
+  });
+
   it("omits the caller by agent or session identity, keeping the other owner", async () => {
     const list = scope([row("lead"), row("other")]);
     for (const environment of [{ DURE_AGENT_ID: "agent-lead" }, { HMUX_SESSION_ID: "session-lead" }]) {

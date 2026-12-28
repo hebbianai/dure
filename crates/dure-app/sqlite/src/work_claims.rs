@@ -1,6 +1,6 @@
 use dure_app::{
     DomainStoreErrorV1, MAX_WORK_CLAIMS_LISTED_V1, WORK_CLAIM_SCHEMA_VERSION_V1,
-    WorkClaimPutReceiptV1, WorkClaimPutRequestV1, WorkClaimRecordV1, WorkClaimV1,
+    WorkClaimAgentV1, WorkClaimPutReceiptV1, WorkClaimPutRequestV1, WorkClaimRecordV1,
     work_claim_overlaps,
 };
 use sqlx::SqliteConnection;
@@ -42,39 +42,44 @@ async fn repository_claims_on(
     .collect()
 }
 
-// Only an exact session and workspace with one recorded agent can link
-// a stored row to a different holder.
-const CLAIM_AGENT: &str = "(SELECT min(history.agent_id)
+// A process check, including a failed one, takes precedence over any
+// session IDs supplied by the client. Old rows use the exact pair as before.
+const CLAIM_AGENT: &str = "CASE WHEN json_type(c.record_json,'$.agentId') IS NULL THEN
+    (SELECT min(history.agent_id)
     FROM agent_runtime_session_history history
     WHERE history.session_id = json_extract(c.record_json,'$.claim.sessionId')
       AND history.runtime_workspace_id = json_extract(c.record_json,'$.claim.workspaceId')
-    HAVING count(*) = 1)";
+    HAVING count(*) = 1)
+    ELSE json_extract(c.record_json,'$.agentId') END";
 
 /// A release has only a holder. If that session has not written a row yet,
 /// it must identify one agent across all workspaces. An existing row with
 /// missing IDs, like a named claim, never falls back to its holder's name.
-async fn other_session_claims_on(
+async fn other_agent_claims_on(
     connection: &mut SqliteConnection,
     repository: &str,
     holder: &str,
-    claim: Option<&WorkClaimV1>,
+    record: Option<&WorkClaimRecordV1>,
     dry_run: bool,
 ) -> Result<Vec<WorkClaimRecordV1>, DomainStoreErrorV1> {
-    let (session, workspace) = if let Some(claim) = claim {
-        let (Some(session), Some(workspace)) =
-            (claim.session_id.as_deref(), claim.workspace_id.as_deref())
-        else {
-            return Ok(Vec::new());
-        };
-        (session, Some(workspace))
-    } else {
-        (holder, None)
+    let (agent, session, workspace) = match record.map(|row| (&row.agent_id, &row.claim)) {
+        Some((WorkClaimAgentV1::Verified(id), _)) => (Some(id.as_str()), None, None),
+        Some((WorkClaimAgentV1::Unattributed, _)) => return Ok(Vec::new()),
+        Some((WorkClaimAgentV1::Session, claim)) => {
+            let (Some(session), Some(workspace)) =
+                (claim.session_id.as_deref(), claim.workspace_id.as_deref())
+            else {
+                return Ok(Vec::new());
+            };
+            (None, Some(session), Some(workspace))
+        }
+        None => (None, Some(holder), None),
     };
     let matching = format!(
         "FROM work_claims AS c WHERE c.repository=?1 AND c.holder<>?2
-        AND {CLAIM_AGENT} = (SELECT min(agent_id) FROM agent_runtime_session_history
+        AND {CLAIM_AGENT} = coalesce(?5, (SELECT min(agent_id) FROM agent_runtime_session_history
             WHERE session_id=?3 AND (?4 IS NULL OR runtime_workspace_id=?4)
-            HAVING count(DISTINCT agent_id)=1)"
+            HAVING count(DISTINCT agent_id)=1))"
     );
     let query = if dry_run {
         format!("SELECT record_json {matching}")
@@ -86,6 +91,7 @@ async fn other_session_claims_on(
         .bind(holder)
         .bind(session)
         .bind(workspace)
+        .bind(agent)
         .fetch_all(&mut *connection)
         .await
         .map_err(|e| map_sqlx("work_claims_of_agent", e))?
@@ -173,6 +179,7 @@ impl SqliteDomainStore {
         &self,
         request: &WorkClaimPutRequestV1,
         observed_at_ms: i64,
+        agent_id: WorkClaimAgentV1,
     ) -> Result<WorkClaimPutReceiptV1, DomainStoreErrorV1> {
         request.validate()?;
         if observed_at_ms < 0 {
@@ -188,11 +195,18 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("put_work_claim", error))?;
         begin_immediate(&mut connection, "put_work_claim").await?;
         let result = async {
-            let previous = other_session_claims_on(
+            let mut claim = WorkClaimRecordV1 {
+                schema_version: WORK_CLAIM_SCHEMA_VERSION_V1,
+                claim: request.claim.clone(),
+                agent_id,
+                claimed_at_ms: observed_at_ms,
+                updated_at_ms: observed_at_ms,
+            };
+            let previous = other_agent_claims_on(
                 &mut connection,
                 &request.claim.repository,
                 &request.claim.holder,
-                Some(&request.claim),
+                Some(&claim),
                 request.dry_run,
             )
             .await?;
@@ -203,17 +217,13 @@ impl SqliteDomainStore {
                     previous.iter().map(|old| &old.claim.holder).collect();
                 held.retain(|row| !replaced.contains(&row.claim.holder));
             }
-            let current = held
+            if let Some(current) = held
                 .iter()
-                .find(|record| record.claim.holder == request.claim.holder);
-            let claim = WorkClaimRecordV1 {
-                schema_version: WORK_CLAIM_SCHEMA_VERSION_V1,
-                claim: request.claim.clone(),
-                claimed_at_ms: current.map_or(observed_at_ms, |record| record.claimed_at_ms),
-                updated_at_ms: current.map_or(observed_at_ms, |record| {
-                    observed_at_ms.max(record.updated_at_ms)
-                }),
-            };
+                .find(|record| record.claim.holder == request.claim.holder)
+            {
+                claim.claimed_at_ms = current.claimed_at_ms;
+                claim.updated_at_ms = observed_at_ms.max(current.updated_at_ms);
+            }
             let overlaps = work_claim_overlaps(&request.claim, &held);
             if !request.dry_run {
                 sqlx::query(
@@ -287,14 +297,9 @@ impl SqliteDomainStore {
             .as_deref()
             .map(decode)
             .transpose()?;
-            let previous = other_session_claims_on(
-                &mut connection,
-                repository,
-                holder,
-                current.as_ref().map(|row| &row.claim),
-                false,
-            )
-            .await?;
+            let previous =
+                other_agent_claims_on(&mut connection, repository, holder, current.as_ref(), false)
+                    .await?;
             Ok(current.or_else(|| previous.into_iter().max_by_key(|row| row.updated_at_ms)))
         }
         .await;
@@ -304,7 +309,10 @@ impl SqliteDomainStore {
 
 #[cfg(test)]
 mod tests {
-    use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStore, WorkClaimOverlapReasonV1};
+    use dure_app::WorkClaimAgentV1::Session;
+    use dure_app::{
+        CURRENT_STORE_SCHEMA_VERSION, DomainStore, WorkClaimOverlapReasonV1, WorkClaimV1,
+    };
     use tempfile::TempDir;
 
     use crate::SqliteDomainStore;
@@ -313,6 +321,11 @@ mod tests {
 
     #[tokio::test]
     async fn branch_claims_find_one_historical_session_by_index_with_or_without_statistics() {
+        check_branch_claim_index(false).await;
+        check_branch_claim_index(true).await;
+    }
+
+    async fn check_branch_claim_index(mixed: bool) {
         use sqlx::Row;
         let root = TempDir::new().unwrap();
         let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
@@ -331,6 +344,17 @@ mod tests {
                 'branch',agent_id),'claimedAtMs',1,'updatedAtMs',1) FROM agent_runtime_session_history LIMIT 300"
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        if mixed {
+            // Keep half the rows in the old format. The rest have only a proven agent.
+            sqlx::query(
+                "UPDATE work_claims SET record_json = json_remove(
+                    json_set(record_json,'$.agentId',json_extract(record_json,'$.claim.branch')),
+                    '$.claim.sessionId','$.claim.workspaceId') WHERE rowid % 2 = 0",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
         }
         for analyzed in [false, true] {
             if analyzed {
@@ -407,11 +431,11 @@ mod tests {
         }
         // Old rows can coexist, including ones recorded before attribution.
         for id in ["one", "two", "shared", "unknown", "other"] {
-            store.put_work_claim(&session(id), 1).await.unwrap();
+            store.put_work_claim(&session(id), 1, Session).await.unwrap();
         }
         let mut elsewhere = session("one");
         elsewhere.claim.repository = "/other/.git".into();
-        store.put_work_claim(&elsewhere, 1).await.unwrap();
+        store.put_work_claim(&elsewhere, 1, Session).await.unwrap();
         sqlx::query(
             "INSERT INTO agent_runtime_session_history VALUES
             ('one','work','a',1),('two','work','a',1),('new','work','a',1),
@@ -421,6 +445,56 @@ mod tests {
         .await
         .unwrap();
         (root, store)
+    }
+
+    #[tokio::test]
+    async fn mixed_claims_choose_one_newest_row_and_release_only_its_agent() {
+        let (_root, store) = rebound_claims().await;
+        let repo = "/work/repo/.git";
+        // A legacy terminal row and a newer Chat row of A already coexist.
+        // The Chat reported B's session. Neither it nor an unplaced caller
+        // can use those fields to claim B's branch or clear B's rows.
+        sqlx::query(
+            "UPDATE work_claims SET record_json=json_set(record_json,'$.claim.branch',holder)
+             WHERE repository=?1 AND holder IN ('one','other')",
+        )
+        .bind(repo)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        for (holder, agent) in [("chat", Some("a")), ("outside", None)] {
+            sqlx::query(
+                "INSERT INTO work_claims SELECT repository, ?1, json_set(record_json,
+                    '$.agentId',?2,'$.claim.holder',?1,'$.claim.branch',?1,'$.updatedAtMs',2)
+                 FROM work_claims WHERE holder='other'",
+            )
+            .bind(holder)
+            .bind(agent)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        }
+        let candidates = store.branch_claim_candidates(0, None).await.unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|(run, _)| (run.agent_id.as_str(), run.branch.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "chat"), ("b", "other")]
+        );
+        store.release_work_claim(repo, "outside").await.unwrap();
+        store.release_work_claim(repo, "chat").await.unwrap();
+        assert_eq!(
+            store
+                .work_claims(Some(repo))
+                .await
+                .unwrap()
+                .0
+                .iter()
+                .map(|row| row.claim.holder.as_str())
+                .collect::<Vec<_>>(),
+            ["other", "shared", "unknown"]
+        );
     }
 
     #[tokio::test]
@@ -456,15 +530,15 @@ mod tests {
         let (_root, store) = rebound_claims().await;
         let repo = "/work/repo/.git";
         for id in ["unknown", "shared"] {
-            store.put_work_claim(&session(id), 2).await.unwrap();
+            store.put_work_claim(&session(id), 2, Session).await.unwrap();
             assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 5);
             store.release_work_claim(repo, id).await.unwrap().unwrap();
             assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 4);
-            store.put_work_claim(&session(id), 3).await.unwrap();
+            store.put_work_claim(&session(id), 3, Session).await.unwrap();
         }
         let mut next = session("new");
         next.dry_run = true;
-        let checked = store.put_work_claim(&next, 4).await.unwrap();
+        let checked = store.put_work_claim(&next, 4, Session).await.unwrap();
         assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 5);
         assert_eq!(
             checked
@@ -475,7 +549,7 @@ mod tests {
             ["other", "shared", "unknown"]
         );
         next.dry_run = false;
-        let recorded = store.put_work_claim(&next, 5).await.unwrap();
+        let recorded = store.put_work_claim(&next, 5, Session).await.unwrap();
         assert_eq!(recorded.overlaps, checked.overlaps);
         assert_eq!(store.work_claims(Some(repo)).await.unwrap().0.len(), 4);
         assert_eq!(
@@ -497,7 +571,7 @@ mod tests {
             .unwrap();
 
         let first = store
-            .put_work_claim(&request("engine-1", "2", &["Sources/Engine/**"]), 10)
+            .put_work_claim(&request("engine-1", "2", &["Sources/Engine/**"]), 10, Session)
             .await
             .unwrap();
         assert!(first.recorded);
@@ -506,7 +580,7 @@ mod tests {
 
         let mut check = request("engine-2", "3", &["Sources/Engine/Core"]);
         check.dry_run = true;
-        let checked = store.put_work_claim(&check, 20).await.unwrap();
+        let checked = store.put_work_claim(&check, 20, Session).await.unwrap();
         assert!(!checked.recorded);
         assert_eq!(checked.overlaps.len(), 1);
         assert_eq!(checked.overlaps[0].held, first.claim);
@@ -517,7 +591,7 @@ mod tests {
         assert_eq!(store.work_claims(None).await.unwrap().0.len(), 1);
 
         let second = store
-            .put_work_claim(&request("engine-2", "2", &["Sources/UI/**"]), 30)
+            .put_work_claim(&request("engine-2", "2", &["Sources/UI/**"]), 30, Session)
             .await
             .unwrap();
         assert_eq!(
@@ -527,7 +601,7 @@ mod tests {
 
         // The same holder replaces its claim and keeps when it first claimed.
         let replaced = store
-            .put_work_claim(&request("engine-1", "4", &["Docs/**"]), 25)
+            .put_work_claim(&request("engine-1", "4", &["Docs/**"]), 25, Session)
             .await
             .unwrap();
         assert!(replaced.overlaps.is_empty());
@@ -536,7 +610,7 @@ mod tests {
 
         let mut elsewhere = request("engine-1", "2", &["Sources/Engine/**"]);
         elsewhere.claim.repository = "/work/other/.git".into();
-        store.put_work_claim(&elsewhere, 40).await.unwrap();
+        store.put_work_claim(&elsewhere, 40, Session).await.unwrap();
 
         let (all, complete) = store.work_claims(None).await.unwrap();
         assert!(complete);
@@ -596,7 +670,7 @@ mod tests {
         let mut empty = request("engine-1", "2", &[]);
         empty.claim.issue = None;
         assert!(matches!(
-            store.put_work_claim(&empty, 1).await,
+            store.put_work_claim(&empty, 1, Session).await,
             Err(DomainStoreErrorV1::InvalidRecord { field: "claim", .. })
         ));
         assert!(store.work_claims(None).await.unwrap().0.is_empty());
@@ -623,7 +697,7 @@ mod tests {
             CURRENT_STORE_SCHEMA_VERSION
         );
         migrated
-            .put_work_claim(&request("engine-1", "2", &["src/**"]), 1)
+            .put_work_claim(&request("engine-1", "2", &["src/**"]), 1, Session)
             .await
             .unwrap();
         assert_eq!(migrated.work_claims(None).await.unwrap().0.len(), 1);

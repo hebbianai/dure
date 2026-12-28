@@ -64,10 +64,14 @@ export async function issueOwners(scope, claims, issue) {
   const result = await roster(scope);
   if (!result) return [];
   const owners = new Map();
-  for (const { claim } of matching) {
-    const matches = result.agents.filter((a) => claim.sessionId
-      ? a.sessionId === claim.sessionId && (!claim.workspaceId || a.workspaceId === claim.workspaceId)
-      : a.id === claim.holder || (result.complete && a.name === claim.holder));
+  for (const { claim, agentId } of matching) {
+    const matches = result.agents.filter((a) => {
+      if (agentId !== undefined) return a.id === agentId;
+      if (claim.sessionId) {
+        return a.sessionId === claim.sessionId && (!claim.workspaceId || a.workspaceId === claim.workspaceId);
+      }
+      return a.id === claim.holder || (result.complete && a.name === claim.holder);
+    });
     if (matches.length !== 1 || isCaller(matches[0], scope.environment)) continue;
     const [{ id, name, idle }] = matches;
     owners.set(id, { agentId: id, name: label(name) || id, idle });
