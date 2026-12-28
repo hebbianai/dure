@@ -366,16 +366,16 @@ async fn started_providers(arguments: &Path, count: usize) -> String {
 async fn shutdown_refuses_an_exact_resume_before_launch() {
     let (_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let _repository = register_resume_project(&state).await;
-    let mut request = resume_request("resume-shutdown");
-    request["providerId"] = json!("codebuff");
-    let failure = crate::agent_spawn_preview::preview_agent_spawn_at(
-        &state,
-        &authority(&state),
-        &request,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let mut wire = orchestration_backend_request(&state, "resume-shutdown", "", Value::Null);
+    wire.operation = "agent_spawn.preview".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.preview.v2".into()];
+    wire.body = resume_request("resume-shutdown");
+    wire.body["providerId"] = json!("codebuff");
+    let failure = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(
+        failure.details.unwrap()["reasonCode"],
+        "provider_service_ended"
+    );
     assert_eq!(
         failure.message,
         "Codebuff shut down on December 1, 2026. Choose another agent."

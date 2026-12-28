@@ -19,7 +19,10 @@ import {
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
-import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	isDureDomainIdV1,
+	isDureProviderConversationRefV1,
+} from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord as record } from "@/lib/payloadGuards";
 import { isGitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { HmuxManagedStopFenceV1, Provider } from "@/types";

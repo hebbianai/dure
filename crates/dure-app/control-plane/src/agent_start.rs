@@ -399,10 +399,7 @@ pub(crate) async fn start(
     {
         Ok(planned) => planned,
         Err(error) if error.details.is_some() => return Err(error),
-        Err(error) => {
-            let code = error.message;
-            return Err(crate::agent_spawn_preview_failure(state, &preview, code).await);
-        }
+        Err(error) => return Err(crate::agent_spawn_preview_failure(state, &preview, error).await),
     };
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;

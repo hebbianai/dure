@@ -1,5 +1,4 @@
 import { isActiveProvider } from "@/lib/agents/providerCatalog";
-import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { askServerSignIn } from "@/components/agents/ServerSignInQuestion";
 import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
@@ -53,7 +52,6 @@ export function resumeEndedAgent(
 	agent: Agent,
 	panelId = `agent:${agent.id}`,
 ): Promise<unknown> {
-	requireActiveProvider(agent.provider);
 	if (managedAgentAwaitsFirstStart(agent))
 		return startAgentFirstSessionInPane(agent.id, panelId);
 	const chat = chatProfileOf(agent);

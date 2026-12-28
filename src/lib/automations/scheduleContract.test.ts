@@ -6,6 +6,7 @@ import {
 	occurrenceStatus,
 	parseOccurrence,
 	parseSchedule,
+	SCHEDULE_PROVIDERS,
 	saysWhyNotStarted,
 	scheduleDraft,
 	scheduleErrorMessage,
@@ -257,6 +258,14 @@ describe("schedule contracts", () => {
 		expect(said({ launchState: "failed", errorCode: "agent_spawn_folder_not_trusted" })).toBe(
 			t("automations.folderNotTrusted"),
 		);
+	});
+	it("defaults new schedules to Claude regardless of menu order", () => {
+		SCHEDULE_PROVIDERS.reverse();
+		try {
+			expect(newScheduleDraft().runTemplate.providerId).toBe("claude");
+		} finally {
+			SCHEDULE_PROVIDERS.reverse();
+		}
 	});
 	it("leaves new schedules on provider permission defaults and preserves explicit overrides", () => {
 		const draft = newScheduleDraft();

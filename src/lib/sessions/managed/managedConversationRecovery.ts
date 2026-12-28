@@ -1,4 +1,3 @@
-import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { refreshAfterFailedRehost } from "@/lib/agents/terminalLaunchPresentation";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import type { ManagedCreateDiagnostics } from "@/lib/hmux/managed/managedRefreshTiming";
@@ -36,7 +35,6 @@ export async function recoverManagedConversationPane(
 	const agent = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === agentId);
-	if (agent) requireActiveProvider(agent.provider);
 	const key = JSON.stringify([
 		agentId,
 		agent && agentRuntimePaneActionOwnerKey(agent),

@@ -260,12 +260,7 @@ export function providerFreshManagedCmd(
 	provider: Provider,
 	permissionMode: "default" | "bypass_approvals",
 ): string {
-	requireActiveProvider(provider);
-	return applyPermissionFlag(
-		provider,
-		applyManagedLaunchPolicy(provider, spec(provider).cmd),
-		permissionMode === "bypass_approvals",
-	);
+	return providerRunCmd(provider, { skipPermissions: permissionMode === "bypass_approvals" });
 }
 
 /** 원격(SSH) 실행 명령 — 플래그 반영 + account를 주면 원격 계정 디렉터리에서 실행한다.

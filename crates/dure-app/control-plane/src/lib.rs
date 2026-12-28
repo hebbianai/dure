@@ -2512,8 +2512,15 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
 async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
-    code: String,
+    error: BackendDispatchError,
 ) -> BackendDispatchError {
+    if error.code == "agent_spawn_provider_unavailable"
+        && let Some(details) = &error.details
+        && details["reasonCode"] == "provider_service_ended"
+    {
+        return error;
+    }
+    let code = error.message;
     if code == provider_credential_profile::FIRST_SETUP_OPEN {
         let profile = serde_json::from_value(body["executionProfile"].clone())
             .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
@@ -4817,10 +4824,7 @@ async fn dispatch_authorized(
             .await
             {
                 Ok(value) => Ok(value),
-                Err(error) if error.details.is_some() => Err(error),
-                Err(error) => {
-                    Err(agent_spawn_preview_failure(state, &request.body, error.message).await)
-                }
+                Err(error) => Err(agent_spawn_preview_failure(state, &request.body, error).await),
             }
         }
         "agent_spawn.apply" => {

@@ -1,4 +1,3 @@
-import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
@@ -106,7 +105,6 @@ export async function advanceRemoteManagedAgentRuntime(
 	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
 		throw new Error("agent is not bound to a remote managed Hmux runtime");
 	}
-	requireActiveProvider(agent.provider);
 	useStore.getState().setAgentActivity(agent.id, "connecting");
 	const conversationId = agent.conversationId?.trim();
 	if (agent.conversationId !== undefined && !conversationId) {

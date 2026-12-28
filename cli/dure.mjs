@@ -27,7 +27,7 @@ import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, requestedRunProvider, runParentProblem, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -1771,20 +1771,18 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 async function cmdRun(opts, { legacySpawn = false } = {}) {
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
-  const requestedProviderId = legacySpawn
-    ? opts.provider || opts.agent || undefined
-    : opts.provider || undefined;
+  const { requestedProviderId, refusal } = requestedRunProvider(opts, legacySpawn);
+  if (refusal && !opts.json) fail(refusal.message, 2);
+  if (refusal) return writeCliActionError(refusal.message, opts, "dure.agent-spawn/v1", "dure.run.error", refusal.code);
+  if (legacySpawn && opts.reuse) {
+    return cmdLegacySpawnReuse(
+      opts,
+      prompt,
+      positionalPrompt,
+      requestedProviderId,
+    );
+  }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
-  const { shutdownRefusal } = await import("./lib/contracts/provider-catalog.mjs");
-  const ended = shutdownRefusal(providerId);
-  if (ended) {
-    if (opts.json) return writeCliActionError(ended.message, opts, "dure.agent-spawn/v1", "dure.run.error", ended.code);
-    fail(ended.message, 2);
-  }
-  if (legacySpawn) {
-    process.stderr.write("dure spawn is deprecated. Use dure run, which uses the same backend Run.\n");
-    if (opts.reuse) return cmdLegacySpawnReuse(opts, prompt, positionalPrompt, requestedProviderId);
-  }
   const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
   const problem = cloudRunProblem(providerId, opts);
   if (problem) fail(problem, 2);
@@ -3860,7 +3858,12 @@ async function main() {
   }
   if (cmd === "run") return await cmdRun(opts);
   if (plannedSpawn) return await cmdAgentSpawn(opts.rest[0], opts);
-  if (cmd === "spawn") return await cmdRun(opts, { legacySpawn: true });
+  if (cmd === "spawn") {
+    process.stderr.write(
+      "dure spawn is deprecated. Use dure run, which uses the same backend Run.\n",
+    );
+    return await cmdRun(opts, { legacySpawn: true });
+  }
   if (cmd === "workflow") return await cmdWorkflow(opts.rest[0], opts);
   if (cmd === "spaces") return await cmdSpaces(opts);
   if (cmd === "workspace") return await cmdWorkspace(opts);

@@ -16,6 +16,7 @@ export class ProviderPreflightError extends Error {
 }
 
 export function providerExecutable(provider: Provider): string {
+	requireActiveProvider(provider);
 	const executable = PROVIDERS[provider].cmd.trim().split(/\s+/, 1)[0];
 	if (!executable)
 		throw new Error(`Provider ${provider} has no executable command`);
@@ -29,7 +30,6 @@ export async function requireProjectProvider(
 	provider: Provider,
 	options: { terminalEnv?: TerminalEnvironment; includeVersion?: boolean } = {},
 ): Promise<ProviderPreflight | undefined> {
-	requireActiveProvider(provider);
 	if (project.kind !== "local") return undefined;
 	const notHere = cannotRunHere(provider, { hostId: null });
 	if (notHere) throw new Error(notHere);

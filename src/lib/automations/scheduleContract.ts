@@ -522,7 +522,7 @@ export function newScheduleDraft(): Extract<
 		timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
 		runTemplate: {
 			projectId: "",
-			providerId: SCHEDULE_PROVIDERS[0],
+			providerId: "claude",
 			prompt: "",
 		},
 	};

@@ -1,4 +1,3 @@
-import { requireActiveProvider } from "@/lib/agents/startStepFailure";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
 import {
@@ -239,7 +238,6 @@ export async function preflightManagedAgentRecovery(
 	if (!managedConversationId(agent)) {
 		throw new ManagedRecoveryRefusedError("conversation_identity_required");
 	}
-	requireActiveProvider(agent.provider);
 	if (!providerSupportsExplicitResume(agent.provider)) {
 		throw new ManagedRecoveryRefusedError("explicit_resume_unsupported");
 	}

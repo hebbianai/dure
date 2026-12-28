@@ -180,7 +180,9 @@ it.each([
   const { run, runtimeCalls } = fixture(false);
   const result = run(args);
   expect(result.status).toBe(2);
-  expect(JSON.parse(result.stderr).error).toEqual({
+  const warning = "dure spawn is deprecated. Use dure run, which uses the same backend Run.\n";
+  if (args[0] === "spawn") expect(result.stderr.startsWith(warning)).toBe(true);
+  expect(JSON.parse(args[0] === "spawn" ? result.stderr.slice(warning.length) : result.stderr).error).toEqual({
     code: "provider_service_ended",
     message: "Codebuff shut down on December 1, 2026. Choose another agent.",
   });

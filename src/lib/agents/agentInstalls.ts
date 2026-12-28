@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import { runShell } from "@/lib/ipc/process";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
-import { ACTIVE_PROVIDER_IDS, providersForInterfaceMode } from "@/lib/agents/providerCatalog";
+import { ACTIVE_PROVIDER_IDS } from "@/lib/agents/providers";
+import { providersForInterfaceMode } from "@/lib/agents/providerCatalog";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { homeDir, providerPreflight } from "@/lib/ipc";
 import {

@@ -57,6 +57,21 @@ async fn unregistered_spawn_path_requires_explicit_project_registration() {
 }
 
 #[tokio::test]
+async fn preview_projects_other_detailed_failures_from_the_message_as_before() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let body = json!({"providerId": "claude"});
+    let message = "agent_spawn_provider_preflight_failed:provider_executable_unavailable";
+    let detailed = BackendDispatchError::terminal(message)
+        .with_details(json!({"reasonCode": "provider_executable_unavailable"}));
+    let original = agent_spawn_preview_failure(&state, &body, message.into()).await;
+    let projected = agent_spawn_preview_failure(&state, &body, detailed).await;
+    assert_eq!(
+        backend_error_body(projected).to_string(),
+        backend_error_body(original).to_string()
+    );
+}
+
+#[tokio::test]
 async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     // A host where no Dure app published the managed integration.
@@ -668,7 +683,8 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
             &request,
             preview_agent_spawn(&state, &authority, &request)
                 .await
-                .unwrap_err(),
+                .unwrap_err()
+                .into(),
         )
         .await;
         assert_eq!(blocked.code, "credential_overlay_wrong_type");
