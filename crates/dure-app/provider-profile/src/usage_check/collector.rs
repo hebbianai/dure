@@ -665,6 +665,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// stopped during the round: the other host reads the rest, and the
     /// round stands for no check.
     pub async fn refresh_unless_within(&self, within: Duration) -> Option<Round> {
+        let deferred = self.checks_here.subscribe();
         if !self.checks_here() {
             return None;
         }
@@ -683,7 +684,6 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         }
         // An error from here on asks for a check of its own.
         let asked = self.error_unread.swap(false, Ordering::Relaxed);
-        let deferred = self.checks_here.subscribe();
         let round = self.collect().await;
         // A round this host stopped checking in may lack accounts, also when
         // it checks here again by now: its error still asks.
