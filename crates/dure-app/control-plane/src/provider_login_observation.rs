@@ -634,6 +634,14 @@ pub(crate) fn observe(
                 signed_out: signed_out_detail,
             }
         }
+        // The shared reader returns Grok usage only for the default login.
+        // A plan reading alone does not confirm a launch login.
+        "grok" => ProviderLoginObservationV1 {
+            signed_in: signed_out,
+            signed_out: reading.usage.signed_out,
+            usage: reading.usage,
+            ..ProviderLoginObservationV1::default()
+        },
         // Only Dure accounts are checked: the person's own agy login is in
         // their keychain, which the app never has agy use.
         "antigravity" => location

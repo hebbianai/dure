@@ -33,6 +33,8 @@ import { displayName, type LimitNotice, validLimit } from "@/lib/ipc/dureAgentNo
 import { asRecord, nonEmptyString, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
+	type RegisteredLoginUsage,
+	parseLoginUsage,
 	registeredLoginReadings,
 } from "@/lib/usage/registeredLoginUsage";
 
@@ -89,6 +91,7 @@ export interface RecoverySettingsSnapshot {
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
 	/** The default login has no credential generation. */
+	defaultLoginUsage?: RegisteredLoginUsage;
 	defaultFirstSetupOpen?: boolean;
 	/** What people call each login, by credential generation (#2659); null
 	 * from a backend that keeps no names. The backend owns them: the app, the
@@ -233,6 +236,7 @@ export function createAccountRecoveryClient(
 					? null
 					: ownConversations(response.result.ownConversations, providerId);
 			const names = loginNames(response.result.names);
+			const defaultLoginUsage = parseLoginUsage(response.result.defaultLoginUsage);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
@@ -249,6 +253,7 @@ export function createAccountRecoveryClient(
 				agentRan,
 				ownConversations: own,
 				logins: registeredLoginReadings(response.result),
+				...(defaultLoginUsage && { defaultLoginUsage }),
 				...(typeof response.result.defaultFirstSetupOpen === "boolean"
 					? { defaultFirstSetupOpen: response.result.defaultFirstSetupOpen }
 					: {}),

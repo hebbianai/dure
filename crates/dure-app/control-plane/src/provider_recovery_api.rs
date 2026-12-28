@@ -242,6 +242,19 @@ pub(crate) async fn invoke(
             });
             if request.observe_logins {
                 // The default login has no registered credential generation.
+                if request.provider_id.as_str() == "grok"
+                    && let Some(login) = state
+                        .credential_profiles
+                        .observe_profile_login(
+                            &request.provider_id,
+                            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+                            now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                        )
+                        .await
+                    && !login.usage.is_unknown()
+                {
+                    result["defaultLoginUsage"] = json!(login.usage);
+                }
                 if let Some(open) = state
                     .credential_profiles
                     .first_setup_at(&request.provider_id, None)

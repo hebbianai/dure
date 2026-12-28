@@ -216,7 +216,8 @@
       "linux": [
         "account_usage.collect.claude.v1",
         "account_usage.collect.codex.v1",
-        "account_usage.collect.antigravity.v1"
+        "account_usage.collect.antigravity.v1",
+        "account_usage.collect.grok.v1"
       ]
     }
   }

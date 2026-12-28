@@ -681,6 +681,7 @@ mod tests {
             "claudeAccountSnapshots",
             "codexAccountSnapshots",
             "antigravityAccountSnapshots",
+            "grokAccountSnapshots",
         ] {
             assert!(wire.get(key).is_none(), "{key}");
         }
@@ -956,6 +957,7 @@ mod tests {
 
     /// What the backend says when it checks its Dure home's Claude accounts.
     const COLLECTS_CLAUDE: &str = "account_usage.collect.claude.v1";
+    const COLLECTS_GROK: &str = "account_usage.collect.grok.v1";
 
     /// Whether the app checks each provider's accounts beside `local`.
     fn checked_beside(local: Option<&BackendProfile>) -> [bool; 4] {
@@ -1009,6 +1011,32 @@ mod tests {
             collector.shared.antigravity.checks_here(),
             collector.shared.grok.checks_here(),
         ]
+    }
+
+    #[tokio::test]
+    async fn only_a_local_linux_backend_takes_over_the_apps_grok_check() {
+        assert_eq!(collect_capability::<GrokUsage>(), COLLECTS_GROK);
+        let root = tempfile::tempdir().unwrap();
+        let collector = collector_in(root.path());
+        let linux = [COLLECTS_GROK, REFRESHES_NOW, OLDER];
+        collector.check_beside(Some(&local_backend(&linux)));
+        assert_eq!(checks_here(&collector), [true, true, true, false]);
+        let refreshed = collector
+            .refresh(UsageRefreshProvider::Grok, |body| async move {
+                assert_eq!(body, json!({"schemaVersion": 1, "provider": "grok"}));
+                Some(json!({"schemaVersion": 1, "round": "read"}))
+            })
+            .await;
+        assert_eq!(refreshed, Some(UsageRefreshOutcome::Checked));
+
+        let mut remote = dure_backend_client::test_support::remote_profile("build", true);
+        remote["expected"]["capabilities"] = json!(linux);
+        collector.check_beside(Some(&serde_json::from_value(remote).unwrap()));
+        assert!(collector.shared.grok.checks_here());
+
+        let macos = local_backend(&[REFRESHES_NOW, OLDER]);
+        collector.check_beside(Some(&macos));
+        assert!(collector.shared.grok.checks_here());
     }
 
     /// Polls `following` until `until` holds, for at most ten seconds.
