@@ -216,6 +216,35 @@ describe("bundled Claude structured runtime", () => {
     );
   });
 
+  // The CLI starts an older backend again where it is installed, which may be
+  // a release that came with another Node.
+  it.skipIf(WINDOWS)("runs a bundle made for another Node on the Node it carries", () => {
+    const root = temporaryRoot();
+    const bundle = writeBundle(root);
+    const appRoot = path.join(root, "dure");
+    fs.mkdirSync(appRoot, { mode: 0o700 });
+    const manifestPath = path.join(bundle.driverRoot, "package.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, engines: { node: "24.1.2" } }));
+    const node = path.join(bundle.cliRoot, "node");
+    const resolve = () =>
+      resolveBundledClaudeStructuredRuntime({ appRoot, cliScriptPath: bundle.cliScriptPath });
+    const mismatch = expect.objectContaining({ reason: "node_version_mismatch" });
+
+    expect(resolve).toThrow(mismatch);
+    fs.writeFileSync(node, "another Node", { mode: 0o755 });
+    expect(resolve().nodeBin).toBe(fs.realpathSync(node));
+    // One that others can change is refused, with what is wrong with it.
+    fs.chmodSync(node, 0o775);
+    expect(resolve).toThrow(
+      expect.objectContaining({ reason: "node_invalid", fault: "writable_by_others" }),
+    );
+    // A bundle that was built with the wrong Node is still refused by its own.
+    fs.rmSync(node);
+    fs.symlinkSync(process.execPath, node);
+    expect(resolve).toThrow(mismatch);
+  });
+
   it.skipIf(WINDOWS)("rejects a provider executable replaced by a symlink", () => {
     const root = temporaryRoot();
     const bundle = writeBundle(root);

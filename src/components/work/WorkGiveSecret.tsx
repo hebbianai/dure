@@ -1,6 +1,7 @@
 import { KeyRound } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FormField } from "@/components/common/FormField";
+import { KeptAsker, keptFailed } from "@/components/team/KeptValues";
 import { SecretLifetime } from "@/components/team/SecretLifetime";
 import { SecretForm } from "@/components/team/SecretForm";
 import { TeamInlineNotice, TeamNoticeText } from "@/components/team/TeamNotice";
@@ -11,25 +12,32 @@ import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { secretLabelProblem } from "@/lib/team/askCard";
-import type { SecretOffer, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import type { GivenSecret, KeptChoices, SecretOffer, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { CLOCK } from "@/lib/ui/clockMoment";
 import { formatMoment } from "@/lib/ui/moment";
 import { settle } from "@/lib/team/teamNotices";
 
 type Preview = TeamOutcome<SecretOffer>;
+type Opening = Promise<{ preview: Preview; kept?: KeptChoices }>;
 
 /** A check belongs to one opening. Closing or switching conversation discards it. */
-export function WorkGiveSecret({ prepare, refresh }: {
+export function WorkGiveSecret({ prepare, kept, refresh }: {
 	prepare: () => Promise<Preview>;
+	/** What is kept for the agent's project; absent where nothing can be. */
+	kept?: () => Promise<KeptChoices>;
 	refresh: () => void;
 }) {
-	const [check, setCheck] = useState<Promise<Preview>>();
+	const [check, setCheck] = useState<Opening>();
+	const open = async () => {
+		const [preview, choices] = await Promise.all([settle(prepare), kept?.().catch(() => undefined)]);
+		return { preview, kept: choices };
+	};
 	return (
 		<>
-			<IconButton title={t("team.secret.sendFirst")} onClick={() => setCheck(settle(prepare))}>
+			<IconButton title={t("team.secret.sendFirst")} onClick={() => setCheck(open())}>
 				<KeyRound aria-hidden="true" />
 			</IconButton>
-			{check && <GiveSecretDialog check={check} close={() => setCheck(undefined)} refresh={refresh} />}
+			{check && <GiveSecretDialog check={check} readKept={kept} close={() => setCheck(undefined)} refresh={refresh} />}
 		</>
 	);
 }
@@ -44,23 +52,36 @@ function giveUntil(deadline?: number) {
 	</>;
 }
 
-function GiveSecretDialog({ check, close, refresh }: {
-	check: Promise<Preview>;
+function GiveSecretDialog({ check, readKept, close, refresh }: {
+	check: Opening;
+	readKept?: () => Promise<KeptChoices>;
 	close: () => void;
 	refresh: () => void;
 }) {
 	const [preview, setPreview] = useState<Preview>();
+	const [kept, setKept] = useState<KeptChoices>();
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const label = useRef<HTMLInputElement>(null);
 	const [problem, setProblem] = useState<ReturnType<typeof secretLabelProblem>>("empty");
 	useEffect(() => {
 		let current = true;
-		void check.then((answer) => { if (current) setPreview(answer); });
+		void check.then((answer) => {
+			if (!current) return;
+			setPreview(answer.preview);
+			setKept(answer.kept);
+		});
 		return () => { current = false; };
 	}, [check]);
 	const card = preview && !preview.taken && preview.notice.card;
-	const give = async (value: string, deadline?: number) => {
+	// The label the agent sees starts as the kept value's, for the person to change.
+	const chosen = useCallback((name: string | undefined) => {
+		if (!name || !label.current) return;
+		label.current.value = name;
+		setProblem(undefined);
+	}, []);
+	const give = async (secret: GivenSecret, deadline?: number) => {
+		const value = typeof secret === "string" ? secret : "value" in secret ? secret.value : undefined;
 		const name = label.current?.value.trim() ?? "";
 		if (!preview?.taken || busy || secretLabelProblem(name)) return;
 		if (name === value) {
@@ -70,15 +91,22 @@ function GiveSecretDialog({ check, close, refresh }: {
 			return;
 		}
 		setBusy(true);
-		const outcome = await settle(() => preview.give(name, value, deadline));
+		const outcome = await settle(() => preview.give(name, secret, deadline));
 		refresh();
 		setBusy(false);
-		if (outcome.taken) close();
+		if (keptFailed(outcome)) {
+			void readKept?.().then(setKept, () => {});
+			return outcome;
+		}
+		// Given and not kept: the dialog stays to say so.
+		if (outcome.taken && outcome.notice) setPreview({ taken: false, notice: outcome.notice });
+		else if (outcome.taken) close();
 		else if (outcome.notice.reason === "unavailable") setPreview({ taken: false, notice: { reason: "secret.unknown" } });
 		else setPreview(outcome);
 	};
 	const fields = (ready: boolean, deadline?: number) => (
 		<>
+			{preview?.taken && <KeptAsker agent={preview.agent} choices={kept} />}
 			<FormField label={t("team.secret.visibleLabel")} error={problem === "long" ? t("team.secret.labelLong") : undefined}>
 				<Input
 					ref={label}
@@ -92,7 +120,8 @@ function GiveSecretDialog({ check, close, refresh }: {
 			</FormField>
 			<SecretForm label={t("team.secret.value")} off={busy} ready={!problem && ready}
 				giveText={ready && deadline === undefined ? undefined : giveUntil(deadline)}
-				give={(value) => give(value, deadline)} cancel={close} cancelText={t("common.cancel")} />
+				kept={kept} keepAs={() => label.current?.value ?? ""} onChosen={chosen}
+				give={(secret) => give(secret, deadline)} cancel={close} cancelText={t("common.cancel")} />
 			{notice && <TeamInlineNotice notice={notice} />}
 		</>
 	);

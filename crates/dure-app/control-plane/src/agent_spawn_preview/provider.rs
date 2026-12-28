@@ -373,10 +373,20 @@ async fn allowed_logins(
     provider: &ProviderIdV1,
 ) -> Result<Vec<(AgentExecutionProfileV1, Option<ProviderRecoveryAccountV1>)>, String> {
     use crate::agent_spawn_support::store_error;
-    // The Grok catalog and usage reader cannot confirm which login a
-    // launch would use. Even a saved selection must stay out of the pool,
-    // before the single-login exception or any probes.
-    if provider.as_str() == "grok" {
+    // A supported sign-in check may time out. A service without a check
+    // must never enter the pool, even under the single-login rule.
+    let system_login = matches!(provider.as_str(), "claude" | "codex");
+    let account_check = dure_app::provider_account_invocation_v1(provider.as_str())
+        .zip(dure_app::provider_credential_environment_policy_v1(
+            provider.as_str(),
+        ))
+        .is_some_and(|(invocation, environment)| {
+            !invocation.status_arguments().is_empty()
+                && environment
+                    .state_roots()
+                    .contains(&invocation.state_variable())
+        });
+    if !system_login && !account_check {
         return Ok(Vec::new());
     }
     let policy = state
@@ -400,8 +410,8 @@ async fn allowed_logins(
         .into_iter()
         .find(|s| s.app_channel == channel);
     let Some(selected) = selected else {
-        // Only these adapters can check the provider's own system login.
-        return Ok(if matches!(provider.as_str(), "claude" | "codex") {
+        // The invocation can check only a selected profile.
+        return Ok(if system_login {
             vec![(AgentExecutionProfileV1::ProviderDefault, None)]
         } else {
             Vec::new()
@@ -647,14 +657,25 @@ mod tests {
 
     /// The fixture's own home, where no check may run a provider program.
     async fn without_programs() -> (tempfile::TempDir, ServiceState) {
+        fixture(None).await
+    }
+
+    async fn fixture(
+        installed: Option<&'static [&'static str]>,
+    ) -> (tempfile::TempDir, ServiceState) {
         use crate::provider_credential_profile::{
             ProviderCredentialLaunchFailureV1, ProviderCredentialProfileLaunchPreparer,
             ProviderCredentialProfileRegistry,
         };
         use std::sync::Arc;
 
-        struct NoProgram(std::path::PathBuf);
+        struct NoProgram(std::path::PathBuf, Option<&'static [&'static str]>);
         impl ProviderCredentialProfileLaunchPreparer for NoProgram {
+            fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+                self.1
+                    .is_some_and(|installed| !installed.contains(&provider.as_str()))
+            }
+
             fn platform_home(&self) -> Option<&std::path::Path> {
                 Some(&self.0)
             }
@@ -672,10 +693,15 @@ mod tests {
 
             fn login_signed_in<'a>(
                 &'a self,
-                _: &'a ProviderIdV1,
+                provider: &'a ProviderIdV1,
                 _: &'a hmux_client::ProviderStateEnvironment,
                 _: i64,
             ) -> std::pin::Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+                if self.1.is_some() {
+                    return Box::pin(
+                        async move { (provider.as_str() == "claude").then_some(true) },
+                    );
+                }
                 panic!("an expired check must not probe the login")
             }
         }
@@ -685,7 +711,7 @@ mod tests {
             Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
                 root.path().to_path_buf(),
                 state.store.clone(),
-                Arc::new(NoProgram(root.path().to_path_buf())),
+                Arc::new(NoProgram(root.path().to_path_buf(), installed)),
             ));
         (root, state)
     }
@@ -695,6 +721,92 @@ mod tests {
             provider_id: ProviderIdV1::new(provider).unwrap(),
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
             settings: serde_json::from_value(settings).unwrap(),
+        }
+    }
+
+    async fn select_fixture_account(
+        root: &std::path::Path,
+        state: &ServiceState,
+        provider: &str,
+    ) -> AgentExecutionProfileV1 {
+        use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
+        use std::os::unix::fs::DirBuilderExt;
+
+        let directory = format!("{provider}-one");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root.join("accounts").join(&directory))
+            .unwrap();
+        let profile = state
+            .credential_profiles
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: provider.into(),
+                reference_id: "one".into(),
+                profile_directory_name: directory,
+            })
+            .await
+            .unwrap();
+        state
+            .store
+            .put_app_selected_accounts(&dure_app::AppSelectedAccountsV1 {
+                schema_version: 1,
+                app_channel: crate::provider_extension::app_channel().unwrap(),
+                accounts: [(profile.provider_id, profile.reference_id.clone())].into(),
+            })
+            .await
+            .unwrap();
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id,
+            credential_generation: Some(profile.credential_generation),
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_choice_account_invocation_needs_a_selected_profile() {
+        let (root, state) = without_programs().await;
+        let provider = ProviderIdV1::new("antigravity").unwrap();
+        assert!(allowed_logins(&state, &provider).await.unwrap().is_empty());
+        let selected = select_fixture_account(root.path(), &state, "antigravity").await;
+        let logins = allowed_logins(&state, &provider).await.unwrap();
+        assert_eq!(logins.len(), 1);
+        assert_eq!(logins[0].0, selected);
+        assert!(logins[0].1.is_some());
+    }
+
+    #[tokio::test]
+    async fn provider_choice_skips_a_registered_kimi_login_even_alone_in_terminal() {
+        const CASES: [&[&str]; 2] = [&["kimi"], &["kimi", "claude"]];
+        for installed in CASES {
+            let (root, mut state) = fixture(Some(installed)).await;
+            state.agent_providers = std::sync::Arc::new(
+                crate::provider_extension::test_local_agent_provider_registry(),
+            );
+            let profile = select_fixture_account(root.path(), &state, "kimi").await;
+            let mut manual = default_login(
+                "kimi",
+                json!({"schemaVersion":1, "interactionPreference":"native_cli"}),
+            );
+            manual.execution_profile = profile;
+            assert!(supported(&state, &manual));
+            let choice = select(&state, manual.settings, None, Instant::now() + CHECK_TIME).await;
+            if installed.len() == 1 {
+                let error = choice.map(|(_, notice)| notice).unwrap_err();
+                assert_eq!(error.code, NO_ROOM);
+                assert!(
+                    error.details.unwrap()["logins"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|login| login["reason"] == "not_installed")
+                );
+            } else {
+                // A service with no check cannot block the only other login.
+                let (selected, notice) = choice.unwrap();
+                assert_eq!(selected.provider_id.as_str(), "claude");
+                assert_eq!(notice["reason"], "only_login");
+            }
         }
     }
 

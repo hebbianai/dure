@@ -914,9 +914,13 @@ export function createClaudeAgentSdkQueryFactory({
 		};
 		// A result that does not end the turn leaves it open for a later
 		// answer; what was said before that result is not the turn's answer.
-		const awaitLaterAnswer = (turn) => {
+		// The turn goes on after a result. Its event names the messages that
+		// result answers: Work shows each answer only to who sent them.
+		const awaitLaterAnswer = (turn, failed) => {
 			turn.finalAssistantTextBlock = null;
 			turn.lastAssistantError = undefined;
+			const answered = turn.prompts.answered();
+			return answered.length > 0 ? { answered, failed } : {};
 		};
 		const rejectActiveTurn = (error) => {
 			if (!activeTurn) return;
@@ -1481,12 +1485,13 @@ export function createClaudeAgentSdkQueryFactory({
 			// Claude answers that prompt in a later turn, so the turn stays open
 			// for it. A prompt that reaches Claude while a tool boundary is still
 			// ahead is folded in, and the result that names it answers the turn.
+			let earlierAnswer = {};
 			if (
 				message.type === "result" &&
 				activeTurn &&
 				!activeTurn.prompts.answeredBy(message.user_message_uuid)
 			) {
-				awaitLaterAnswer(activeTurn);
+				earlierAnswer = awaitLaterAnswer(activeTurn, resultFailed(message));
 			} else if (message.type === "result" && activeTurn) {
 				const turn = activeTurn;
 				// A turn Claude began by itself also ends at a result that names
@@ -1537,8 +1542,11 @@ export function createClaudeAgentSdkQueryFactory({
 					// boundary is answered in a turn Claude runs right after this
 					// result. It was sent into this turn, so the turn stays open
 					// for that answer and this result is provider evidence.
-					awaitLaterAnswer(turn);
-					emit("provider_event", { subtype: summary.subtype, type: "result" });
+					emit("provider_event", {
+						...awaitLaterAnswer(turn, summary.isError),
+						subtype: summary.subtype,
+						type: "result",
+					});
 					return;
 				}
 				setCompacting(false);
@@ -1566,6 +1574,7 @@ export function createClaudeAgentSdkQueryFactory({
 				return;
 			}
 			emit("provider_event", {
+				...earlierAnswer,
 				subtype:
 					message.subtype === undefined
 						? null
