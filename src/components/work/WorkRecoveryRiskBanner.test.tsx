@@ -14,7 +14,8 @@ import { useBackendRecoverySummary } from "@/components/settings/useBackendRecov
 import { type BackendRecoveryReport, installAgentRecoveryWaitRuntime, mergeRecoveryWaits, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { publishRecoverySettings, refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
-import { setLang } from "@/lib/i18n";
+import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { RecoverySettingsSnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { useStore } from "@/store";
@@ -41,6 +42,7 @@ vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 			mocks.put(backendId, body, authority),
 	}),
 }));
+vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 vi.mock("@/lib/ipc/dureAgentResting", () => ({ readRestingAgents: async () => undefined }));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	listDureBackendProfiles: mocks.profiles,
@@ -204,6 +206,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	useWorkConversationStore.setState(useWorkConversationStore.getInitialState(), true);
 	vi.useRealTimers();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useStore.setState(initial, true);
@@ -310,7 +313,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		mocks.get.mockResolvedValue(oneLogin());
 		render(<WorkRecoveryRiskBanner />);
 		const line = await screen.findByText(/1 agent will continue/);
-		expect(line.textContent).toContain(clockTimeLabel(at, "en"));
+		expect(line.textContent).toBe(`Work server · Codex (Primary) — 1 agent will continue at ${clockTimeLabel(at, "en")}.`);
 		expect(line.textContent).not.toContain("Lead");
 		expect(document.querySelector(".text-status-warn")).toBeNull();
 		expect(screen.getAllByRole("button")).toEqual([screen.getByRole("button", { name: "Close" })]);
@@ -328,14 +331,73 @@ describe("WorkRecoveryRiskBanner", () => {
 		mocks.get.mockResolvedValue(oneLogin(true, 100, null));
 		render(<WorkRecoveryRiskBanner />);
 		const line = await screen.findByText(/2 agents will continue/);
-		expect(line.textContent).toContain(`starting at ${clockTimeLabel(first, "en")}`);
-		const warning = screen.getByText(/1 agent stopped at the limit/);
-		expect(warning.textContent).toBe("Work server · Codex (Primary) — 1 agent stopped at the limit (Lead C).");
+		expect(line.textContent).toBe(`2 agents will continue, starting at ${clockTimeLabel(first, "en")}.`);
+		const warning = screen.getByText(/Lead C stopped at the limit/);
+		expect(warning.textContent).toBe("Work server · Codex (Primary) — Lead C stopped at the limit. No restart is planned yet.");
 		expect(warning.textContent).not.toMatch(/Lead [AB]/);
 		expect(screen.queryByText(/Configure|without automatic recovery/)).toBeNull();
 		act(() => useStore.setState(({ agents }) => ({ agents: agents.slice(0, 2) })));
 		expect(screen.queryByText(/stopped/)).toBeNull();
-		expect(screen.getByText(/2 agents will continue/)).toBeTruthy();
+		expect(screen.getByText(/2 agents will continue/).textContent)
+			.toBe(`Work server · Codex (Primary) — 2 agents will continue, starting at ${clockTimeLabel(first, "en")}.`);
+		expect(screen.queryByRole("button", { name: /Open/ })).toBeNull();
+	});
+
+	it("opens the stopped agent in Work on the right server when another has the same ID", async () => {
+		seedRemoteAgents();
+		const [agent] = useStore.getState().agents;
+		useStore.setState({ agents: [{
+			...agent, name: "Other", interactionProfile: { ...agent.interactionProfile!, backendProfileId: "other" },
+		}, agent] });
+		publish(stopped("agent-1"), report());
+		mocks.get.mockResolvedValue(oneLogin());
+		render(<WorkRecoveryRiskBanner />);
+		fireEvent.click(await screen.findByRole("button", { name: "Open Lead A" }));
+		await waitFor(() => expect(useWorkConversationStore.getState().selected).toBe(`${serverId}\nagent-1`));
+		expect(mocks.move).not.toHaveBeenCalled();
+		expect(mocks.put).not.toHaveBeenCalled();
+	});
+
+	it("names only the first three stops, counts the rest and opens the first one named", async () => {
+		seedRemoteAgents();
+		const [agent] = useStore.getState().agents;
+		const agents = ["Wren", "Finch", "Sparrow", "Starling", "Robin"].map((name, i) => ({
+			...agent, id: `bird-${i}`, name,
+		}));
+		useStore.setState({ agents });
+		useAgentAttention.setState({
+			displayStates: Object.fromEntries(agents.map(({ id }) => [id, "limit" as const])),
+		});
+		publish({
+			...report(),
+			covers: new Map(agents.map(({ id }) => [id, "codex-one"])),
+			settledLimits: new Set(agents.map(({ id }) => id)),
+		});
+		mocks.get.mockResolvedValue(oneLogin());
+		render(<WorkRecoveryRiskBanner />);
+		expect((await screen.findByText(/stopped at the limit/)).textContent)
+			.toBe("Work server · Codex (Primary) — Wren, Finch, Sparrow +2 stopped at the limit. No restart is planned yet.");
+		fireEvent.click(screen.getByRole("button", { name: "Open Wren" }));
+		await waitFor(() => expect(useWorkConversationStore.getState().selected).toBe(`${serverId}\nbird-0`));
+	});
+
+	it.each(["하늘", "나비", "Wren"])("uses a fixed Korean subject for %s and names the login once", async (name) => {
+		await ensureLangLoaded("ko");
+		setLang("ko");
+		seedRemoteAgents();
+		useStore.setState(({ agents }) => ({ agents: agents.map((a, i) => i === 2 ? { ...a, name } : a) }));
+		const at = Date.now() + 3900000;
+		publish(stopped("agent-3", at, at + 600000));
+		mocks.get.mockResolvedValue(oneLogin());
+		render(<WorkRecoveryRiskBanner />);
+		const time = clockTimeLabel(at, "ko");
+		const login = "Work server · Codex(Primary) — ";
+		expect((await screen.findByText(/한도에 도달해/)).textContent)
+			.toBe(`${login}${name} 에이전트가 한도에 도달해 멈췄습니다. 다시 시작할 예정은 아직 없습니다.`);
+		expect(screen.getByRole("button", { name: `${name} 열기` })).toBeTruthy();
+		expect(screen.getByText(`에이전트 2개가 ${time}부터 이어서 작업합니다.`)).toBeTruthy();
+		act(() => publish(report(at)));
+		expect(screen.getByText(`${login}에이전트 1개가 ${time}에 이어서 작업합니다.`)).toBeTruthy();
 	});
 
 	it.each(["off", "unlisted"])("keeps the configuration warning for %s recovery", async (reason) => {
@@ -527,8 +589,9 @@ describe("WorkRecoveryRiskBanner", () => {
 			await act(async () => finish());
 			expect(screen.queryByRole("status")).toBeNull();
 			await act(async () => refreshAgentRecovery(serverId));
-			expect(screen.getByText(/2 agents stopped at the limit/).textContent)
-				.toBe("Work server · Codex (Primary) — 2 agents stopped at the limit (Lead A, Lead B).");
+			expect(screen.getByText(/Lead A and Lead B stopped at the limit/).textContent)
+				.toBe("Work server · Codex (Primary) — Lead A and Lead B stopped at the limit. No restart is planned yet.");
+			expect(screen.getByRole("button", { name: "Open Lead A" })).toBeTruthy();
 
 			act(() => useAgentAttention.setState({ displayStates: {} }));
 			expect(screen.queryByRole("status")).toBeNull();
@@ -565,7 +628,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		act(() => publish(report(at)));
 		expect(screen.getByText(/1 agent will continue/)).toBeTruthy();
 		act(() => publish(mixed));
-		expect(screen.getByText(/1 agent stopped at the limit/)).toBeTruthy();
+		expect(screen.getByText(/Lead C stopped at the limit/)).toBeTruthy();
 	});
 
 	it("forgets a dismissal once a successful read shows the stop ended", async () => {
@@ -577,7 +640,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		act(() => publish(report()));
 		expect(screen.queryByRole("status")).toBeNull();
 		act(() => publish(stopped("agent-1")));
-		expect(screen.getByText(/1 agent stopped at the limit/)).toBeTruthy();
+		expect(screen.getByText(/Lead A stopped at the limit/)).toBeTruthy();
 	});
 
 	it("keeps a login closed when another server joins Work", async () => {
@@ -633,7 +696,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		close();
 		act(() => publish(stopped("agent-3", at + 60000, at + 120000)));
 		expect(screen.getByText(/2 agents will continue/)).toBeTruthy();
-		expect(screen.getByText(/1 agent stopped at the limit/)).toBeTruthy();
+		expect(screen.getByText(/Lead C stopped at the limit/)).toBeTruthy();
 		close();
 		act(() => publish(stopped("agent-3", at + 60000, at + 120000)));
 		expect(screen.queryByRole("status")).toBeNull();
@@ -649,7 +712,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		snapshot.policy = { ...snapshot.policy!, continueAfterReset: false };
 		mocks.get.mockResolvedValue(snapshot);
 		render(<WorkRecoveryRiskBanner />);
-		expect(await screen.findByText(/1 agent stopped at the limit/)).toBeTruthy();
+		expect(await screen.findByText(/Lead A stopped at the limit/)).toBeTruthy();
 		act(() => useStore.setState(({ agents }) => ({
 			agents: agents.map((agent) => agent.id !== "agent-1" ? agent : {
 				...agent, executionProfile: { kind: "provider_default" as const },

@@ -8,21 +8,22 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { useWorkRecoveryRisks } from "@/components/work/useWorkRecoveryRisks";
 import type { AccountRecoveryRisk } from "@/lib/agents/accountRecoveryOverview";
-import { currentLang, t } from "@/lib/i18n";
+import { currentLang, listOf, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import { fmtReset } from "@/lib/usage/usageMeter";
+import { openAgentInWork } from "@/lib/work/openWorkConversation";
 import { type Agent, PROVIDERS } from "@/types";
 
 const MAX_NAMED_AGENTS = 3;
 
-function formatAgents(agents: readonly Agent[]): string {
+function formatAgents(agents: readonly Agent[], style: "summary" | "subject" = "summary"): string {
 	const shown = agents
 		.slice(0, MAX_NAMED_AGENTS)
-		.map((agent) => agent.name)
-		.join(", ");
-	const remaining = agents.length - MAX_NAMED_AGENTS;
-	return remaining > 0 ? `${shown} +${remaining}` : shown;
+		.map((agent) => agent.name);
+	const remaining = agents.length - shown.length;
+	if (remaining > 0) return `${shown.join(", ")} +${remaining}`;
+	return style === "subject" ? listOf(shown) : shown.join(", ");
 }
 
 export function WorkRecoveryRiskBanner() {
@@ -107,31 +108,38 @@ function ProactiveBanner() {
 
 function LoginRecovery({ risk, onClose }: { risk: AccountRecoveryRisk; onClose: () => void }) {
 	const { agents, planned } = risk;
-	const login = {
+	const first = agents[0];
+	const forLogin = (message: string) => t("work.recoveryRisk.forLogin", {
 		server: risk.backendName,
 		provider: PROVIDERS[risk.provider].label,
 		login: risk.loginName,
-	};
+		message,
+	});
+	const plan = planned.length > 0 && t(
+		planned.length === 1 ? "work.recoveryRisk.plannedOne" : "work.recoveryRisk.plannedMany",
+		{ count: planned.length, time: clockTimeLabel(planned[0].atMs, currentLang()) },
+	);
 	return (
 		<Banner>
 			<div className="flex min-w-0 items-center gap-2">
-				<div className="flex min-w-0 flex-1 flex-col gap-1">
-					{agents.length > 0 && (
-						<div className="flex min-w-0 items-center gap-2">
-							<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-warn" />
-							<span className="min-w-0 text-foreground [overflow-wrap:anywhere]">
-								{t(agents.length === 1 ? "work.recoveryRisk.stoppedOne" : "work.recoveryRisk.stoppedMany", {
-									...login, count: agents.length, names: formatAgents(agents),
-								})}
-							</span>
+				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+					<div className="flex min-w-0 flex-auto basis-72 items-start gap-2">
+						{first && <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-status-warn" />}
+						<div className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]">
+							{first && (
+								<p className="text-foreground">
+									{forLogin(t(agents.length === 1 ? "work.recoveryRisk.stoppedOne" : "work.recoveryRisk.stoppedMany", {
+										names: formatAgents(agents, "subject"),
+									}))}
+								</p>
+							)}
+							{plan && <p className="text-muted-foreground">{first ? plan : forLogin(plan)}</p>}
 						</div>
-					)}
-					{planned.length > 0 && (
-						<p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
-							{t(planned.length === 1 ? "work.recoveryRisk.plannedOne" : "work.recoveryRisk.plannedMany", {
-								...login, count: planned.length, time: clockTimeLabel(planned[0].atMs, currentLang()),
-							})}
-						</p>
+					</div>
+					{first && (
+						<Button size="xs" variant="outline" wrap onClick={() => void openAgentInWork(first)}>
+							{t("work.recoveryRisk.openAgent", { name: first.name })}
+						</Button>
 					)}
 				</div>
 				<IconButton title={t("common.close")} showTooltip={false} onClick={onClose}>
