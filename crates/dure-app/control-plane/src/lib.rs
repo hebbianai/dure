@@ -4705,6 +4705,12 @@ async fn dispatch_authorized(
         agent_start::CLOUD_ENVIRONMENTS => {
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
         }
+        agent_start::CLOUD_CHOICE => {
+            boxed_operation(|| agent_start::cloud_choice(state, &request.body)).await
+        }
+        agent_start::CLOUD_OFFER => {
+            boxed_operation(|| agent_start::cloud_offer(state, &request.body)).await
+        }
         agent_start::CHOOSE_PLACE => {
             boxed_operation(|| agent_start::choose_place(state, &request.body)).await
         }

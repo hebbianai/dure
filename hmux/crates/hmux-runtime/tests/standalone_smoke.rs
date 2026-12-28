@@ -2871,6 +2871,7 @@ fn old_terminal_surface_gets_typed_oversize_failure_without_losing_the_provider(
                     capability_token: ready.capability_token,
                     authorization_proof_reference: None,
                     initial_snapshot_profile: None,
+                    input_actor: None,
                 }),
             },
         )
@@ -5071,6 +5072,7 @@ fn incomplete_structured_terminal_hellos_are_rejected_before_attach() {
                         capability_token: ready.capability_token.clone(),
                         authorization_proof_reference: None,
                         initial_snapshot_profile: None,
+                        input_actor: None,
                     }),
                 },
             )
@@ -5111,6 +5113,7 @@ fn incomplete_structured_terminal_hellos_are_rejected_before_attach() {
                         capability_token: ready.capability_token.clone(),
                         authorization_proof_reference: None,
                         initial_snapshot_profile: None,
+                        input_actor: None,
                     }),
                 },
             )

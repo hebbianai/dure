@@ -196,6 +196,26 @@ mod tests {
     }
 
     #[test]
+    fn non_regenerable_ignored_files_keep_the_checkout() {
+        let repository = Repository::new("main");
+        std::fs::write(repository.root.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+        git(&repository.root, &["add", ".gitignore"]);
+        git(&repository.root, &["commit", "-m", "ignore"]);
+        git(&repository.checkout, &["merge", "--ff-only", "main"]);
+        std::fs::create_dir_all(repository.checkout.join("node_modules/pkg")).unwrap();
+        std::fs::write(repository.checkout.join("node_modules/pkg/a.js"), "ok\n").unwrap();
+        assert!(
+            repository.disposable(),
+            "regenerable packages alone keep it disposable"
+        );
+        std::fs::write(repository.checkout.join(".env"), "KEY=val\n").unwrap();
+        assert!(
+            !repository.disposable(),
+            "an ignored .env file keeps the checkout"
+        );
+    }
+
+    #[test]
     fn a_commit_keeps_the_checkout_until_the_default_branch_has_it() {
         let repository = Repository::new("main");
         repository.commit_in_checkout();

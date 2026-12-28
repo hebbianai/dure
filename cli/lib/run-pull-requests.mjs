@@ -76,8 +76,24 @@ export function pullRequestObservationLines(notices, nowMs) {
   });
 }
 
+/** What `dure runs --help` says about following. */
+export const FOLLOW_PR_HELP = `Follow-pr shows the agent's branch and open pull requests. It is off by default.
+On the agent's own branch, turn it on to tell the agent about failed checks and
+reviews by people who can push to the repository. Dure skips reviews by the
+pull request author and the GitHub account Dure uses. It includes failures
+and requests for changes that still stand. Use show to check other reviews
+yourself. Bot reviews appear there and never wake the agent.
+Messages wait for the next turn and wake a resting agent.
+Off or the end of the watch cancels waiting messages.
+Show says what was sent, what waits and when a person is needed (run.followChecks
+in --json). The message grants no permissions.`;
+
 export const FOLLOW_CHECKS = "agent_runtime.follow_checks.v1";
 const NO_BRANCH = "agent_follow_checks_no_branch";
+
+export function supportsReviews(backend) {
+  return backend.profile.expected?.capabilities?.includes("agent_runtime.follow_reviews.v1") === true;
+}
 
 export async function requestFollowChecks({ backend, requestBackend, agentId, choice }) {
   const error = backendCapabilityUnsupported(backend, FOLLOW_CHECKS, "tell an agent about failed checks");
@@ -98,15 +114,18 @@ export async function requestFollowChecks({ backend, requestBackend, agentId, ch
       (choice && result.followChecks !== (choice === "on"))) {
     return { error: { code: "runs_response_invalid", message: "The backend did not confirm the follow-checks setting." } };
   }
-  return { followChecks: result.followChecks };
+  const reviewsSupported = supportsReviews(backend);
+  return { followChecks: result.followChecks, reviewsSupported };
 }
 
-export function formatFollowChecks({ run, followChecks }, name) {
+export function formatFollowChecks({ run, followChecks, reviewsSupported }, name) {
   const open = pullRequestsOf(run).filter((pr) => ["opened", "reopened"].includes(stateOf(pr)));
   const links = open.map((pr) => `#${pr.number} (${pr.url})`).join(", ");
   const branch = run?.followChecks?.branch;
   const where = branch && branch !== "(detached)" ? `branch ${branch}` : "no branch of its own";
-  return `${name}: follow checks ${followChecks ? "on" : "off"}, ${where}, ${links || "no open pull request"}`;
+  const what = reviewsSupported ? "checks and reviews" : "checks";
+  const limit = reviewsSupported ? "" : ". This backend follows checks only.";
+  return `${name}: follow ${what} ${followChecks ? "on" : "off"}, ${where}, ${links || "no open pull request"}${limit}`;
 }
 
 const DELIVERY = Object.freeze({
@@ -122,9 +141,22 @@ const DELIVERY = Object.freeze({
   cancelled: "cancelled by a person",
 });
 
-export function followChecksLine({ followChecks }) {
+export function followChecksLine({ followChecks }, reviewsSupported) {
   if (followChecks?.enabled !== true) return [];
   const last = followChecks.lastFailure;
   const known = Number.isSafeInteger(last?.number) && typeof last.headCommit === "string" && Object.hasOwn(DELIVERY, last.state);
-  return [known ? `Follow checks on, #${last.number} on ${last.headCommit.slice(0, 7)}, ${DELIVERY[last.state]}` : "Follow checks on"];
+  const label = reviewsSupported ? "Follow checks and reviews on" : "Follow checks on";
+  const lines = [known ? `${label}, #${last.number} on ${last.headCommit.slice(0, 7)}, ${DELIVERY[last.state]}` : label];
+  const review = followChecks.lastReview;
+  if (Number.isSafeInteger(review?.number) && Object.hasOwn(DELIVERY, review.state)) {
+    const words = review.state === "withdrawn" ? "no longer waiting" : DELIVERY[review.state];
+    lines.push(`Review on #${review.number}, ${words}`);
+  }
+  for (const link of followChecks.outsideReviews ?? []) {
+    lines.push(`Review without confirmed push access, for a person to check: ${link}`);
+  }
+  for (const link of followChecks.botReviews ?? []) {
+    lines.push(`Bot review, for a person to check: ${link}`);
+  }
+  return lines;
 }

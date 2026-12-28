@@ -47,6 +47,7 @@ pub(crate) fn hello() -> Vec<u8> {
         capability_token: "fixture".into(),
         authorization_proof_reference: None,
         initial_snapshot_profile: None,
+        input_actor: None,
     }))
 }
 
@@ -292,4 +293,33 @@ fn future_protobuf_fields_pass_through_byte_for_byte_and_eof_retires() {
     .unwrap();
     assert_eq!(input, output);
     assert!(registry.snapshot().observations.is_empty());
+}
+
+#[test]
+fn local_terminal_attach_marks_device_quiet_until_closed() {
+    let registry = Arc::new(TerminalWidths::default());
+    let notices = Arc::new(crate::notice::NoticeStore::default());
+    let observer = registry.connect_with_activity(
+        Route::local(),
+        Some((Arc::clone(&notices), "phone-a".to_string())),
+    );
+    observer.observe(Direction::Upstream, &hello());
+    assert!(
+        notices
+            .activity()
+            .quiet_devices(&fence().session_id, 100)
+            .is_empty()
+    );
+    observer.observe(Direction::Downstream, &ack(fence(), true));
+    assert_eq!(
+        notices.activity().quiet_devices(&fence().session_id, 100),
+        vec!["phone-a"]
+    );
+    observer.close();
+    assert!(
+        notices
+            .activity()
+            .quiet_devices(&fence().session_id, 100)
+            .is_empty()
+    );
 }

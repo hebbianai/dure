@@ -2,7 +2,8 @@
 
 use super::{
     GitCheckoutInstanceError, GitCheckoutPhysicalRemovalError, ValidatedGitCheckoutInstance,
-    path_string, remove_git_checkout_instance_at_classified, reobserve_git_checkout_instance_at,
+    path_string, remove_git_checkout_instance_at_classified,
+    remove_git_checkout_instance_with_ignored_classified, reobserve_git_checkout_instance_at,
 };
 use dure_app_protocol::{
     GIT_CHECKOUT_SCHEMA_VERSION_V1, GIT_CHECKOUT_USE_SCHEMA_VERSION_V1,

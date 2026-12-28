@@ -45,7 +45,7 @@ use crate::child_result_delivery::ChildParent;
 use crate::first_prompt::{FirstPrompt, HeldFor};
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::phone_hub::personal_route::{Typing as WorkTyping, TypingAttempt};
-use crate::pull_requests::follow::Failure;
+use crate::pull_requests::follow::Delivery;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
@@ -699,10 +699,12 @@ async fn open_message(
 /// A sender that must remember the final Host call across restarts.
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
-    Checks(&'a Failure),
+    PullRequest(&'a Delivery),
     Context {
         before: &'a dure_app_sqlite::ContextAction,
         after: &'a dure_app_sqlite::ContextAction,
+        /// The only conversation it may be typed into.
+        conversation: Option<&'a str>,
     },
 }
 
@@ -714,10 +716,10 @@ impl Typing<'_> {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Work(work) => work.record(sending).await,
-            Self::Checks(f) => f.typing(state, sending).await,
+            Self::PullRequest(f) => f.typing(state, sending).await,
             // As with Work, commit the claim immediately before typing and
             // restore it only on a definite refusal.
-            Self::Context { before, after } => state
+            Self::Context { before, after, .. } => state
                 .store
                 .keep_context_action(if sending { after } else { before }, None)
                 .await
@@ -767,6 +769,17 @@ async fn type_message(
             .await
             .map_err(BackendDispatchError::from)?
     };
+    // The Host checks the conversation the request names as it writes.
+    if let Some(Typing::Context {
+        conversation: Some(only),
+        ..
+    }) = &typing
+        && !matches!(&request.intent, WorkflowPromptDeliveryIntentV1::AgentMessage {
+            provider_conversation_id, ..
+        } if provider_conversation_id == only)
+    {
+        return Err(RECIPIENT_UNAVAILABLE.into());
+    }
     if let Some(typing) = &typing {
         typing.record(state, true).await?;
     }
@@ -803,17 +816,18 @@ async fn type_message(
                     // answer changes.
                     claim.keep(TypingOutcome::Held);
                     let sender = match typing {
+                        // Its row says what became of it, and only the person
+                        // sends it again.
+                        Some(Typing::Context { .. }) => return Ok(()),
                         Some(Typing::Work(work)) => HeldFor::Note(HeldNote {
                             key,
                             attempt: HeldAttempt::Work(work.attempt()),
                         }),
-                        Some(Typing::Checks(f)) => HeldFor::Note(HeldNote {
+                        Some(Typing::PullRequest(f)) => HeldFor::Note(HeldNote {
                             key,
-                            attempt: HeldAttempt::Checks(f.clone()),
+                            attempt: HeldAttempt::PullRequest(f.clone()),
                         }),
-                        Some(Typing::Context { .. }) | None => {
-                            HeldFor::Message(Box::new(HeldMessage(message)))
-                        }
+                        None => HeldFor::Message(Box::new(HeldMessage(message))),
                     };
                     state.first_prompts.follow(session, sender);
                     return Ok(());
@@ -866,7 +880,7 @@ pub(crate) async fn prompt_host(
 
 enum HeldAttempt {
     Work(TypingAttempt),
-    Checks(Failure),
+    PullRequest(Delivery),
 }
 
 /// A tracked message the Host holds as the agent's first prompt.
@@ -899,7 +913,7 @@ impl HeldNote {
         if arrived {
             match self.attempt {
                 HeldAttempt::Work(work) => work.arrived(state).await,
-                HeldAttempt::Checks(f) => {
+                HeldAttempt::PullRequest(f) => {
                     let _ = f.record(state, "told").await;
                 }
             }
