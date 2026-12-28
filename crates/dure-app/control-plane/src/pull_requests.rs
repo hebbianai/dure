@@ -126,6 +126,7 @@ async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Durat
         Ok(now_ms) => {
             let exists = |path: &str| Path::new(path).is_dir();
             let io = PassIo {
+                reviews: Some(state),
                 store: state.store.as_ref(),
                 forge: state.pull_requests.forge.as_ref(),
                 observations: &state.pull_requests.observations,
@@ -150,6 +151,7 @@ async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Durat
 
 /// What a wake reads from and writes to.
 pub(super) struct PassIo<'a> {
+    pub(super) reviews: Option<&'a ServiceState>,
     pub(super) store: &'a dyn PullRequestStore,
     pub(super) forge: &'a dyn PullRequestForge,
     pub(super) observations: &'a PullRequestObservations,
@@ -363,6 +365,11 @@ impl PullRequestObserver {
             .collect();
         let mut query =
             HeadPullRequestQuery::new(asked.iter().map(|watched| watched.branch.as_str()));
+        if let Some(state) = io.reviews
+            && state.store.observes_reviews().await.unwrap_or(false)
+        {
+            query = query.with_revision();
+        }
         for branch in &asked {
             if branch
                 .runs
@@ -428,6 +435,9 @@ impl PullRequestObserver {
                 );
                 // Even a failed write must invalidate an obsolete head.
                 let recorded = recorded?;
+                if let Some(state) = io.reviews {
+                    review::automatic::observed(state, &events, &answer.branches).await;
+                }
                 // An expired Run may already own an opening in the store.
                 // Keep this Run's lifecycle evidence for the watch, but only
                 // update checks when the store accepted a change.

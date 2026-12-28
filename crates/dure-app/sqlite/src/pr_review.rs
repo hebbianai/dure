@@ -9,6 +9,15 @@ use dure_app::{AgentIdV1, DomainStoreErrorV1 as Error, PullRequestEventV1};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
+pub(crate) const CREATE_READERS: &str = r#"
+CREATE TABLE IF NOT EXISTS project_readers (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    reader TEXT NOT NULL,
+    name TEXT NOT NULL,
+    backend TEXT
+)
+"#;
+
 pub(crate) const CREATE_QUESTIONS: &str = r#"
 CREATE TABLE IF NOT EXISTS pull_request_questions (
     slot INTEGER PRIMARY KEY,
@@ -48,6 +57,8 @@ pub struct Details {
     pub base: String,
     pub asked: i64,
     pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub reason: Option<String>,
     pub answered: Option<i64>,
     pub previous: Option<String>,
@@ -94,6 +105,7 @@ impl Review {
                 base,
                 asked,
                 backend: None,
+                project: None,
                 reason: None,
                 answered: None,
                 previous: None,
@@ -104,8 +116,8 @@ impl Review {
 
     fn read(row: &SqliteRow) -> Result<Self, Error> {
         Ok(Self {
-            id: row.get("request_id"),
-            revision: row.get("revision"),
+            id: row.get::<Option<i64>, _>("request_id").unwrap_or_default(),
+            revision: row.get::<Option<i64>, _>("revision").unwrap_or_default(),
             opening: row.get("opening"),
             head: row.get("head"),
             reader: AgentIdV1::new(row.get::<String, _>("reader"))
@@ -143,7 +155,103 @@ async fn version(db: &mut SqliteConnection, opening: &str) -> Result<i64, Error>
     .map_err(failed)
 }
 
+pub struct ProjectReader {
+    pub id: AgentIdV1,
+    pub name: String,
+    pub backend: Option<String>,
+}
+
 impl SqliteDomainStore {
+    pub async fn observes_reviews(&self) -> Result<bool, Error> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_readers) OR EXISTS(
+            SELECT 1 FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
+            WHERE q.state='waiting' AND json_extract(q.review_json,'$.project') IS NOT NULL AND m.delivery<>'cancelled')")
+            .fetch_one(&self.pool).await.map_err(failed)
+    }
+
+    pub async fn set_project_reader(
+        &self,
+        project: &str,
+        reader: Option<&ProjectReader>,
+    ) -> Result<(), Error> {
+        if let Some(reader) = reader {
+            sqlx::query("INSERT INTO project_readers(project_id,reader,name,backend) VALUES(?,?,?,?)
+                ON CONFLICT(project_id) DO UPDATE SET reader=excluded.reader,name=excluded.name,backend=excluded.backend")
+                .bind(project).bind(reader.id.as_str()).bind(&reader.name).bind(&reader.backend)
+                .execute(&self.pool).await.map_err(failed)?;
+        } else {
+            sqlx::query("DELETE FROM project_readers WHERE project_id=?")
+                .bind(project)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    pub async fn project_reader(&self, project: &str) -> Result<Option<ProjectReader>, Error> {
+        sqlx::query("SELECT reader,name,backend FROM project_readers WHERE project_id=?")
+            .bind(project)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?
+            .map(|row| {
+                Ok(ProjectReader {
+                    id: AgentIdV1::new(row.get::<String, _>("reader"))
+                        .map_err(|e| corrupt_identifier("reader", e))?,
+                    name: row.get("name"),
+                    backend: row.get("backend"),
+                })
+            })
+            .transpose()
+    }
+
+    /// Use the saved opening even when a later Run has taken over its branch.
+    pub async fn review_opening(&self, opening: &str) -> Result<Option<PullRequestEventV1>, Error> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT event_json FROM pull_request_events WHERE event_id=? AND kind='pr.opened'",
+        )
+        .bind(opening)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?
+        .map(|s| serde_json::from_str(&s).map_err(|e| serialization(WRITE, e)))
+        .transpose()
+    }
+
+    /// A new head frees the reader even if the new head isn't ready, or
+    /// changes only unowned files and will never need a question.
+    pub async fn retire_review(&self, opening: &str, head: &str) -> Result<(), Error> {
+        sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled'
+            WHERE state IN ('waiting','notice','blocked') AND slot IN (SELECT slot FROM pull_request_questions WHERE opening=? AND head<>?
+            AND state='waiting' AND (revision IS NULL OR json_extract(review_json,'$.project') IS NOT NULL))
+            AND delivery<>'cancelled'")
+            .bind(opening).bind(head).execute(&self.pool).await.map_err(failed)?;
+        Ok(())
+    }
+
+    /// Reserve only the opening/head slot for the author's explanation.
+    /// Without a request ID or revision there is nothing to answer. A
+    /// subsequent manual request can still use the slot.
+    pub async fn explain_review(&self, q: &Review, reason: &str) -> Result<(), Error> {
+        let mut db = self.pool.acquire().await.map_err(failed)?;
+        begin_immediate(&mut db, WRITE).await?;
+        let result=async {
+            let slot:Option<i64>=sqlx::query_scalar("INSERT INTO pull_request_questions(opening,head,reader,state,review_json)
+                SELECT ?,?,?,'waiting',? WHERE EXISTS(SELECT 1 FROM project_readers WHERE project_id=? AND reader=?) ON CONFLICT(opening,head) DO NOTHING RETURNING slot")
+                .bind(&q.opening).bind(&q.head).bind(q.reader.as_str())
+                .bind(serde_json::to_string(&q.details).map_err(|e|serialization(WRITE,e))?)
+                .bind(&q.details.project).bind(q.reader.as_str())
+                .fetch_optional(&mut *db).await.map_err(failed)?;
+            if let Some(slot)=slot {
+                sqlx::query("INSERT INTO pull_request_review_messages(slot,state,speaker,reason) VALUES (?,'blocked',?,?)")
+                    .bind(slot).bind(q.reader.as_str()).bind(reason).execute(&mut *db).await.map_err(failed)?;
+            }
+            Ok(())
+        }.await;
+        finish_transaction(&mut db, WRITE, result).await
+    }
+
     pub async fn review_agent_present(&self, agent: &AgentIdV1) -> Result<bool, Error> {
         sqlx::query_scalar(crate::agent_runtime_removal::PRESENT_AGENT)
             .bind(agent.as_str())
@@ -214,6 +322,13 @@ impl SqliteDomainStore {
             "SELECT q.*,m.delivery,m.id AS message_id,m.state AS decision,m.reason,m.speaker
             FROM pull_request_review_messages m JOIN pull_request_questions q ON q.slot=m.slot
             WHERE m.delivery IN ('waiting','retry') AND m.due_ms<=?
+            AND (m.state<>'waiting' OR json_extract(q.review_json,'$.project') IS NULL OR NOT EXISTS (
+                SELECT 1 FROM pull_request_questions older JOIN pull_request_review_messages prior ON prior.id=older.revision
+                WHERE older.reader=q.reader AND older.state='waiting' AND older.revision<m.id
+                AND json_extract(older.review_json,'$.project') IS NOT NULL AND prior.delivery<>'cancelled'))
+            AND (m.state<>'notice' OR EXISTS (
+                SELECT 1 FROM pull_request_review_messages asked
+                WHERE asked.id=q.request_id AND asked.delivery='told'))
             AND (m.state='waiting' OR NOT EXISTS (
                 SELECT 1 FROM pull_request_review_messages earlier
                 WHERE earlier.slot=m.slot AND earlier.id<m.id AND earlier.state<>'waiting'
@@ -275,6 +390,17 @@ async fn save(
 ) -> Result<Option<Review>, Error> {
     let old = current(db, &q.opening, &q.head).await?;
     let asking = q.id == 0;
+    if asking && let Some(project) = &q.details.project {
+        let reader: Option<String> =
+            sqlx::query_scalar("SELECT reader FROM project_readers WHERE project_id=?")
+                .bind(project)
+                .fetch_optional(&mut *db)
+                .await
+                .map_err(failed)?;
+        if old.is_some() || reader.as_deref() != Some(q.reader.as_str()) {
+            return Ok(None);
+        }
+    }
     let mut request = None;
     if let Some(prev) = old.as_ref() {
         if !asking
@@ -312,7 +438,7 @@ async fn save(
     // Keep earlier decisions queued. Only questions become obsolete.
     sqlx::query(
         "UPDATE pull_request_review_messages SET delivery='cancelled'
-        WHERE state='waiting' AND delivery IN ('waiting','retry','uncertain')
+        WHERE state IN ('waiting','notice','blocked') AND delivery IN ('waiting','retry','uncertain')
         AND slot IN (SELECT slot FROM pull_request_questions WHERE opening=?)",
     )
     .bind(&q.opening)
@@ -340,5 +466,15 @@ async fn save(
         .execute(&mut *db)
         .await
         .map_err(failed)?;
+    if asking && q.state == "waiting" && q.details.project.is_some() {
+        sqlx::query(
+            "INSERT INTO pull_request_review_messages(slot,state,speaker) VALUES (?,'notice',?)",
+        )
+        .bind(slot)
+        .bind(q.reader.as_str())
+        .execute(&mut *db)
+        .await
+        .map_err(failed)?;
+    }
     current(db, &q.opening, &q.head).await
 }

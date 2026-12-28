@@ -29,6 +29,7 @@ mod background;
 mod build_output_reclaim;
 #[cfg(all(test, unix))]
 mod checkout_fixture;
+mod codeowners;
 mod disk_usage;
 mod disposable;
 mod review;
@@ -57,7 +58,7 @@ pub use reclaim::{
     GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome,
     GitCheckoutReclaimScan, reclaim_checkout, scan_reclaimable_checkouts,
 };
-pub use review::clean_review_merge;
+pub use review::{changes_owned_file, clean_review_merge, review_paths};
 pub use storage::{
     GitCheckoutListing, GitCheckoutReclaimReason, GitCheckoutStorage, GitCheckoutStorageEntry,
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,

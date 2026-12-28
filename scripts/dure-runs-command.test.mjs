@@ -7249,3 +7249,52 @@ describe("one reader for an observed pull request", () => {
     expect(retry.text).toContain("again");
   });
 });
+
+describe("the project reader", () => {
+  async function command(reader, reply, capabilities = ["projects.reader"]) {
+    const { collectProjectCommand, formatProjectCommand, projectCommandExitCode } = await import("../cli/lib/project-client.mjs");
+    const f = fixture();
+    f.entry.name = "Finch";
+    f.backend.profile.default = true;
+    f.backend.profile.expected = { capabilities };
+    const sent = [];
+    const requestBackend = async (profile, request) => {
+      if (request.operation !== "projects.reader") return f.requestBackend(profile, request);
+      sent.push(request);
+      if (reply instanceof Error) throw reply;
+      return { backend: { id: "local", generation: "one", protocol: { major: 1, minor: 0 }, capabilities },
+        result: { schemaVersion: 1, projectId: "app", readerId: f.entry.agentId, reader: "Finch", ended: false,
+          paths: ["/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"], ...reply } };
+    };
+    const report = await collectProjectCommand({ ...f, action: "reader", projectId: "app", reader, requestBackend });
+    return { text: formatProjectCommand(report), code: projectCommandExitCode(report), sent, id: f.entry.agentId };
+  }
+  it("resolves the whole agent ID, shows every path and distinguishes off from show", async () => {
+    const set = await command("Finch");
+    expect(set.sent).toEqual([{ operation: "projects.reader", requiredCapabilities: ["projects.reader"],
+      body: { schemaVersion: 1, projectId: "app", readerId: set.id } }]);
+    expect(set.code).toBe(0);
+    expect(set.text.split("\n")).toEqual(["Finch", "/db/", "*.rs", "/docs/", "/ci/", "*.sql", "payments/"]);
+    const show = await command(undefined, { ended: true });
+    expect(show.sent[0].body).toEqual({ schemaVersion: 1, projectId: "app" });
+    expect(show.text).toContain("Finch has ended. Choose another reader.");
+    const off = await command("--off", { readerId: null, reader: null, paths: ["all files (no CODEOWNERS)"] });
+    expect(off.sent[0].body).toEqual({ schemaVersion: 1, projectId: "app", off: true });
+    expect(off.text).toBe("Off\nall files (no CODEOWNERS)");
+  });
+  it("explains a missing capability before selecting an agent or after a stale profile", async () => {
+    const old = await command("Finch", {}, ["agent_runtime.pr_review.v1"]);
+    expect(old.sent).toEqual([]);
+    expect(old.code).toBe(2);
+    expect(old.text).toBe("This Dure backend can't set a project reader yet. Update it.");
+    const missing = Object.assign(new Error("missing"), { code: "backend_transport_capability_missing" });
+    expect((await command(undefined, missing)).text).toBe(old.text);
+  });
+  it("prints the refusal and rejects partial settings", async () => {
+    const message = "Finch has ended. Choose another reader.";
+    const refused = await command("Finch", { state: "refused", message });
+    expect(refused.text).toBe(message);
+    expect(refused.code).toBe(2);
+    expect((await command(undefined, { paths: null })).code).toBe(2);
+  });
+});

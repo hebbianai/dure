@@ -2258,6 +2258,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pr_review::CREATE_QUESTIONS,
     crate::pr_review::CREATE_MESSAGES,
     crate::pr_review::PENDING,
+    crate::pr_review::CREATE_READERS,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4407,6 +4408,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pr_review::PENDING,
                     ],
                     "migrate_v117_to_v118",
+                )
+                .await?;
+            }
+            118 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    118,
+                    119,
+                    &[crate::pr_review::CREATE_READERS],
+                    "migrate_v118_to_v119",
                 )
                 .await?;
             }

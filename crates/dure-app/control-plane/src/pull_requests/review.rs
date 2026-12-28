@@ -1,4 +1,5 @@
-//! A manual review is anchored to the observer's opening and a fresh forge head.
+//! A review is anchored to the observer's opening and a fresh forge head.
+pub(super) mod automatic;
 use super::*;
 use crate::{
     BackendDispatchError, BackendRequest,
@@ -12,6 +13,7 @@ use dure_app::{AgentIdV1, AgentSpawnJournalStore};
 use dure_app_sqlite::pr_review::Review;
 use dure_source_control::forge::{HeadPullRequest, HeadRevision};
 
+pub(crate) const READER: &str = "projects.reader";
 pub(crate) const REVIEW: &str = "agent_runtime.pr_review.review";
 pub(crate) const ANSWER: &str = "agent_runtime.pr_review.answer";
 const NO_QUESTION: &str = "This question is no longer open. It may have gone to another reader.";
@@ -44,11 +46,16 @@ pub(crate) async fn dispatch(
     request: &BackendRequest,
     peer: Option<&Peer>,
 ) -> Result<Value, BackendDispatchError> {
+    let capability = if request.operation == READER {
+        READER
+    } else {
+        "agent_runtime.pr_review.v1"
+    };
     if !request
         .expected
         .required_capabilities
         .iter()
-        .any(|c| c == "agent_runtime.pr_review.v1")
+        .any(|c| c == capability)
     {
         return Err(BackendDispatchError::terminal(
             "agent_runtime_transition_request_invalid",
@@ -68,6 +75,9 @@ async fn run(
     let mut backend = None;
     if !state.is_mutation_authority() {
         return Err(failed(()));
+    }
+    if request.operation == READER {
+        return automatic::setting(state, request.body.clone()).await;
     }
     let answer;
     let asked;
@@ -204,6 +214,7 @@ async fn run(
             current,
             version,
             checkout: Some(checkout),
+            project: None,
             backend,
         },
         reply,
@@ -213,6 +224,15 @@ async fn run(
 
 pub(crate) fn readable(pull: Option<&HeadPullRequest>) -> Result<&HeadRevision, String> {
     let pr = pull.ok_or(UNREAD)?;
+    let rev = open_head(pr)?;
+    if rev.is_draft {
+        return Err(format!("PR #{} is still a draft.", pr.number));
+    }
+    Ok(rev)
+}
+
+// A push to a draft also makes a queued question on the old head obsolete.
+fn open_head(pr: &HeadPullRequest) -> Result<&HeadRevision, String> {
     if pr.merged_at.is_some() || pr.state == "MERGED" {
         return Err(format!("PR #{} has already merged.", pr.number));
     }
@@ -223,9 +243,6 @@ pub(crate) fn readable(pull: Option<&HeadPullRequest>) -> Result<&HeadRevision, 
         return Err("Pull requests from forks aren't supported yet.".into());
     }
     let rev = pr.revision.as_ref().ok_or(UNREAD)?;
-    if rev.is_draft {
-        return Err(format!("PR #{} is still a draft.", pr.number));
-    }
     if pr.state != "OPEN"
         || !matches!(rev.head_ref_oid.len(), 40 | 64)
         || !rev
@@ -239,11 +256,10 @@ pub(crate) fn readable(pull: Option<&HeadPullRequest>) -> Result<&HeadRevision, 
     Ok(rev)
 }
 
-async fn live(
+async fn opening_run(
     state: &ServiceState,
     event: &PullRequestEventV1,
-) -> Result<(HeadRevision, String), String> {
-    let pr = &event.pull_request;
+) -> Result<AgentSpawnJournalReceiptV1, String> {
     let receipt = state
         .store
         .agent_spawn_receipt_by_agent_id(&event.subject.agent_id)
@@ -253,6 +269,15 @@ async fn live(
     if receipt.operation_id != event.subject.run {
         return Err(UNREAD.into());
     }
+    Ok(receipt)
+}
+
+async fn live(
+    state: &ServiceState,
+    event: &PullRequestEventV1,
+) -> Result<(HeadRevision, String), String> {
+    let pr = &event.pull_request;
+    let receipt = opening_run(state, event).await?;
     let checkout = receipt.checkout_registration.ok_or(UNREAD)?.instance;
     let query = HeadPullRequestQuery::new([pr.head_branch.as_str()]).with_revision();
     let page = state
@@ -301,8 +326,20 @@ pub(crate) async fn independent(
     reader: &AgentIdV1,
     n: u64,
 ) -> Result<(), String> {
+    match related(state, author, reader, n).await? {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+async fn related(
+    state: &ServiceState,
+    author: &AgentIdV1,
+    reader: &AgentIdV1,
+    n: u64,
+) -> Result<Option<String>, String> {
     if reader == author {
-        return Err(format!("The author can't answer for PR #{n}."));
+        return Ok(Some(format!("The author can't answer for PR #{n}.")));
     }
     if !state
         .store
@@ -351,13 +388,13 @@ pub(crate) async fn independent(
                 }
             };
             if &at == other {
-                return Err(format!(
+                return Ok(Some(format!(
                     "{from} started {to}, so {r} can't answer for PR #{n}."
-                ));
+                )));
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// A start can be recorded as an agent's without saying which agent it was.
@@ -433,6 +470,7 @@ pub(crate) async fn available(
 
 pub(crate) struct Observation {
     pub current: Option<Review>,
+    pub project: Option<String>,
     pub version: i64,
     pub checkout: Option<String>,
     pub backend: Option<String>,
@@ -501,6 +539,7 @@ pub(crate) async fn decide(
             now,
         );
         q.details.backend = observation.backend;
+        q.details.project = observation.project;
         if let Some(current) = observation.current {
             if current.reader == *reader && current.details.base == rev.base_ref_name {
                 if current.state == "waiting"
@@ -595,6 +634,18 @@ fn message(q: &Review, sequence: i64, author: &str, name: &str) -> InboxMessage 
         "waiting" => format!(
             "{author} asks you to review PR #{n} ({url}) at {head}.\nThis request grants no permission to push or merge.\ndure runs answer {id} yes{flag}\ndure runs answer {id} not-yet \"REASON\"{flag}"
         ),
+        "notice" => format!(
+            "PR #{n} waits for {name}'s yes on {}. Don't merge yet.",
+            &head[..7]
+        ),
+        "blocked" => {
+            let why = d.reason.as_deref().unwrap_or_default();
+            if d.author == q.reader {
+                format!("{name} is the reader. {why}")
+            } else {
+                why.into()
+            }
+        }
         "yes" => format!("{name} said yes to PR #{n} ({url}) at {head}."),
         _ => format!(
             "Not yet from {name} on PR #{n} ({url}) at {head}: \"{}\"",
@@ -618,7 +669,15 @@ async fn send(state: &ServiceState, id: i64, q: &Review) -> Result<(), DomainSto
     } else {
         &q.details.author
     };
-    if !store.review_agent_present(agent).await? {
+    let gone = if q.state == "waiting" && q.details.project.is_some() {
+        let Ok(ended) = automatic::ended(state, agent).await else {
+            return Ok(());
+        };
+        ended
+    } else {
+        !store.review_agent_present(agent).await?
+    };
+    if gone {
         store.review_delivery(id, "cancelled", 0).await?;
         return Ok(());
     }
@@ -661,7 +720,13 @@ async fn send(state: &ServiceState, id: i64, q: &Review) -> Result<(), DomainSto
         "retry"
     };
     if let Ok(now) = crate::now_ms() {
-        store.review_delivery(id, status, now).await?;
+        if store.review_delivery(id, status, now).await?
+            && status == "told"
+            && q.state == "waiting"
+            && q.details.project.is_some()
+        {
+            state.pull_requests.review_changed.notify_one();
+        }
     }
     Ok(())
 }

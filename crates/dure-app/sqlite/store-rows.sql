@@ -480,3 +480,6 @@ INSERT INTO pull_request_questions (slot, opening, head, request_id, revision, r
 VALUES (1, 'pull_request_events.event_id', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 'agent-2', 'not-yet', '{"author":"agent-1","number":12,"url":"https://github.com/example/app/pull/12","base":"main","asked":20,"backend":"work","reason":"Please check the release build.","answered":21,"previous":null,"proof":null}');
 INSERT INTO pull_request_review_messages (id, slot, state, speaker, reason, delivery, attempts, due_ms)
 VALUES (1, 1, 'not-yet', 'agent-2', 'Please check the release build.', 'retry', 1, 10);
+
+-- step 118 -> 119
+INSERT INTO project_readers (project_id, reader, name, backend) VALUES ('example', 'agent-2', 'Finch', 'work');
