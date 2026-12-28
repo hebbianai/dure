@@ -167,15 +167,18 @@ impl SqliteDomainStore {
         current(&mut db, opening, head).await
     }
 
+    /// The reader's newest answer against this base, if that is a yes. A
+    /// later "not yet" on any commit ends every earlier yes.
     pub async fn latest_yes(
         &self,
         opening: &str,
         reader: &AgentIdV1,
         base: &str,
     ) -> Result<Option<Review>, Error> {
-        sqlx::query("SELECT q.*,m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
-            WHERE q.opening=? AND q.reader=? AND q.state='yes' AND json_extract(q.review_json,'$.base')=? ORDER BY q.revision DESC LIMIT 1")
-            .bind(opening).bind(reader.as_str()).bind(base).fetch_optional(&self.pool).await.map_err(failed)?.as_ref().map(Review::read).transpose()
+        let newest = sqlx::query("SELECT q.*,m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision
+            WHERE q.opening=? AND q.reader=? AND q.state<>'waiting' AND json_extract(q.review_json,'$.base')=? ORDER BY q.revision DESC LIMIT 1")
+            .bind(opening).bind(reader.as_str()).bind(base).fetch_optional(&self.pool).await.map_err(failed)?.as_ref().map(Review::read).transpose()?;
+        Ok(newest.filter(|q| q.state == "yes"))
     }
 
     // No transaction spans a forge request, Git or an inbox call. Compare the

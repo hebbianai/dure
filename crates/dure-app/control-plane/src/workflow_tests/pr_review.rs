@@ -780,6 +780,27 @@ async fn pr_review_decide_carries_the_last_yes_through_a_real_merge_but_never_a_
             .await
             .unwrap();
             assert_eq!(changed["state"], "not-yet");
+
+            // Back at the approved commit, another clean merge would carry
+            // its yes again. The reader's later "not yet" ends it.
+            git(&["reset", "-q", "--hard", &q.head]);
+            git(&["checkout", "-q", "main"]);
+            rev.base_ref_oid = commit("c", "newer upstream");
+            git(&["checkout", "-q", "topic"]);
+            git(&["merge", "--no-edit", "main"]);
+            rev.head_ref_oid = git(&["rev-parse", "HEAD"]);
+            let again = decide(
+                &state,
+                &event,
+                &reader,
+                &rev,
+                Some(dir.path().display().to_string()),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(again["state"], "waiting");
+            assert!(!again["proof"].is_object());
         }
     }
 }
