@@ -3290,7 +3290,10 @@ async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
             unconfirmed.push(message);
         }
     }
-    queue_input(&state, &binding, "and the tests?").await;
+    // The cut replaced the runtime: the message is sent on the one of now.
+    let current = state.store.agent_interaction_for_agent(&binding.agent_id);
+    let current = current.await.unwrap().unwrap();
+    queue_input(&state, &current, "and the tests?").await;
     let sent = eventually(async || {
         step().await;
         !runtime.commands.inputs.lock().unwrap().is_empty()
