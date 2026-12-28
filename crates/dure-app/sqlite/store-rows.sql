@@ -466,7 +466,11 @@ VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-
 INSERT INTO pull_request_review_starts (agent_id, since_ms) VALUES ('agents.agent_id', 1700000000000);
 
 -- step 113 -> 114
-UPDATE agent_spawn_events SET started_by_agent = 1 WHERE sequence = 1;
+INSERT INTO agent_hand_offs (agent_id, request_key, fingerprint, conversation_key, episode_start_ms, reserved_at_ms, reuse_id, recipient, summary, completed_at_ms, reporters_pending)
+VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, 'agent-2', 'agent-2', 'Review the tests', 100, 'agent-3');
 
 -- step 114 -> 115
+UPDATE agent_spawn_events SET started_by_agent = 1 WHERE sequence = 1;
+
+-- step 115 -> 116
 UPDATE agent_runtime_transition_requests SET restart_outcomes_json = '{"drop":[{"pid":42,"start_time":12,"stopped":"sleep"}]}' WHERE idempotency_key = 'at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0';
