@@ -2406,6 +2406,7 @@ pub fn run() {
             mail::mail_project,
             mail::mail_reconnect,
             mail::mail_disconnect,
+            mail::mail_retry,
             hub::kept_values::kept_values,
             hub::kept_values::kept_value_give,
             hub::team_commands::hub_team_create,

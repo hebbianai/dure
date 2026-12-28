@@ -64,7 +64,9 @@ pub(super) struct Account {
     pub needs_sign_in: bool,
     pub temporary: bool,
     pub removing: bool,
-    revoked: bool,
+    pub revoked: bool,
+    #[serde(skip)]
+    pub unsaved: bool,
 }
 
 impl Account {
@@ -90,12 +92,16 @@ pub(super) struct Index {
 }
 
 pub(super) trait Vault: SignInStore<Token = Zeroizing<Vec<u8>>> {
+    fn temporary_only(&self) -> bool;
     fn index(&self, slot: bool) -> Result<Option<Index>>;
     fn add_index(&self, slot: bool, index: &Index) -> Result<()>;
     fn clear_index(&self, slot: bool) -> Result<()>;
 }
 
 impl Vault for SystemSignIns {
+    fn temporary_only(&self) -> bool {
+        self.store().is_err()
+    }
     fn index(&self, slot: bool) -> Result<Option<Index>> {
         match self
             .store()
@@ -105,7 +111,7 @@ impl Vault for SystemSignIns {
                 .map(Some)
                 .map_err(|_| STORAGE),
             Err(StoreError::Missing) => Ok(None),
-            Err(StoreError::Unavailable) => Err("unavailable"),
+
             Err(_) => Err(STORAGE),
         }
     }
@@ -142,11 +148,14 @@ fn random_id() -> Result<ConnectionId> {
 
 impl<S: Vault> Accounts<S> {
     pub fn open(store: S) -> Result<Self> {
-        let slots = [store.index(false), store.index(true)];
-        let available = !matches!(slots, [Err("unavailable"), Err("unavailable")]);
+        // A locked store is not an empty one. Never cache a failed read.
+        let available = !store.temporary_only();
         let mut current = Index::default();
         if available {
-            for (slot, found) in slots.into_iter().enumerate() {
+            for (slot, found) in [store.index(false), store.index(true)]
+                .into_iter()
+                .enumerate()
+            {
                 if let Some(index) = found? {
                     if index.generation % 2 != slot as u64 || index.generation == 0 {
                         return Err(STORAGE);
@@ -163,7 +172,6 @@ impl<S: Vault> Accounts<S> {
                 if row.credential.load(&store)?.is_none() {
                     row.projects.clear();
                     row.removing = true;
-                    row.revoked = true;
                 }
             }
             // A crash after add but before cleanup may leave both slots.
@@ -226,7 +234,10 @@ impl<S: Vault> Accounts<S> {
                 retired,
             };
             let slot = generation % 2 == 1;
-            self.store.clear_index(slot)?;
+            // Never delete an unknown item occupying the next slot.
+            if self.store.index(slot)?.is_some() {
+                return Err(STORAGE);
+            }
             self.store.add_index(slot, &index)?;
             self.current.generation = generation;
             if generation > 1 {
@@ -274,6 +285,7 @@ impl<S: Vault> Accounts<S> {
                 temporary: false,
                 removing: false,
                 revoked: false,
+                unsaved: false,
             }
         };
         if row.label().len() > 512
@@ -283,11 +295,14 @@ impl<S: Vault> Accounts<S> {
             return Err("invalid_client");
         }
         let sign_in = if self.available {
+            // Publish the cleanup obligation before creating the item.
+            // If the process stops now the next open discards any orphan.
+            self.commit(self.rows().to_vec(), true, Some(credential.clone()))?;
             SignIn::connect(&self.store, key.clone(), auth.token).map_err(|_| STORAGE)?
         } else {
             SignIn::until_quit(key.clone(), auth.token).map_err(|_| STORAGE)?
         };
-        row.credential = credential;
+        row.credential = credential.clone();
         row.temporary = sign_in.retention() == Retention::UntilQuit;
         row.needs_sign_in = false;
         if row.temporary && old.as_ref().is_some_and(|a| !a.temporary) {
@@ -301,7 +316,10 @@ impl<S: Vault> Accounts<S> {
             .filter(|a| !a.temporary)
             .map(|a| a.credential.clone());
         if let Err(error) = self.commit(rows, saved, retire) {
-            let _ = sign_in.disconnect(&self.store);
+            if sign_in.disconnect(&self.store).is_err() {
+                // Keep the pending cleanup in future commits as well.
+                self.current.retired.push(credential);
+            }
             return Err(error);
         }
         if !saved {
@@ -321,8 +339,30 @@ impl<S: Vault> Accounts<S> {
         self.commit(rows, saved, None)
     }
 
+    // Revocations apply immediately, including when the index cannot be
+    // written. The caller publishes this revision before retrying storage.
+    pub fn restrict(&mut self, id: &ConnectionId, change: impl FnOnce(&mut Account)) -> Result<()> {
+        let row = self
+            .current
+            .accounts
+            .iter_mut()
+            .find(|row| &row.id == id)
+            .ok_or(STORAGE)?;
+        change(row);
+        row.unsaved = !row.temporary;
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn save_restrictions(&mut self, id: &ConnectionId) -> Result<()> {
+        if self.find(id)?.unsaved {
+            self.edit(id, |row| row.unsaved = false)?;
+        }
+        Ok(())
+    }
+
     pub fn begin_removal(&mut self, id: &ConnectionId) -> Result<()> {
-        self.edit(id, |row| {
+        self.restrict(id, |row| {
             row.projects.clear();
             row.removing = true;
         })
@@ -330,7 +370,7 @@ impl<S: Vault> Accounts<S> {
 
     pub fn revocation(&self, id: &ConnectionId) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let row = self.find(id)?;
-        if !row.removing {
+        if !row.removing || row.unsaved {
             return Err(STORAGE);
         }
         if row.revoked {
@@ -343,7 +383,7 @@ impl<S: Vault> Accounts<S> {
     // is no credential left to revoke. No network call holds the lock.
     pub fn finish_removal(&mut self, id: &ConnectionId) -> Result<()> {
         let row = self.find(id)?.clone();
-        if !row.removing {
+        if !row.removing || row.unsaved {
             return Err(STORAGE);
         }
         if !row.revoked {

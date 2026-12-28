@@ -6,6 +6,7 @@ struct Fixture {
     tokens: RefCell<BTreeMap<ConnectionId, Zeroizing<Vec<u8>>>>,
     slots: [RefCell<Option<Vec<u8>>>; 2],
     unavailable: bool,
+    locked: bool,
     refuse_remove: Cell<bool>,
     refuse_write: Cell<bool>,
 }
@@ -38,8 +39,12 @@ impl SignInStore for Fixture {
 }
 
 impl Vault for Fixture {
+    fn temporary_only(&self) -> bool {
+        self.unavailable
+    }
+
     fn index(&self, slot: bool) -> Result<Option<Index>> {
-        if self.unavailable {
+        if self.locked {
             return Err("unavailable");
         }
         Ok(self.slots[slot as usize]
@@ -126,6 +131,7 @@ fn a_restart_and_a_renewal_preserve_only_the_selected_mailbox_and_projects() {
 fn disconnect_ends_access_before_revocation_and_retries_only_unfinished_steps() {
     let (mut book, id) = granted();
     book.begin_removal(&id).unwrap();
+    book.save_restrictions(&id).unwrap();
     assert!(!book.find(&id).unwrap().active());
     assert_eq!(
         &**book.revocation(&id).unwrap().unwrap(),
@@ -188,11 +194,11 @@ fn a_failed_grant_does_not_publish_the_project_or_replace_the_old_index() {
 #[test]
 fn a_foreign_higher_generation_cannot_claim_a_credential_by_its_public_name() {
     let (book, _) = granted();
-    let mut index = book.store.index(false).unwrap().unwrap();
+    let mut index = book.store.index(true).unwrap().unwrap();
     index.generation += 1;
     index.accounts[0].credential.binding = [0; 32];
     index.accounts[0].projects.insert(project("other"));
-    book.store.add_index(true, &index).unwrap();
+    book.store.add_index(false, &index).unwrap();
     assert!(Accounts::open(book.store).is_err());
 }
 
@@ -203,6 +209,73 @@ fn a_missing_item_does_not_block_finishing_the_disconnect() {
     let mut book = Accounts::open(book.store).unwrap();
     assert!(book.find(&id).unwrap().removing);
     assert!(book.revocation(&id).unwrap().is_none());
+    book.finish_removal(&id).unwrap();
+    assert!(book.rows().is_empty());
+}
+
+#[test]
+fn a_locked_index_is_not_an_empty_set_of_saved_accounts() {
+    let (book, _) = granted();
+    let mut store = book.store;
+    store.locked = true;
+    assert!(Accounts::open(store).is_err());
+}
+
+#[test]
+fn pending_cleanup_survives_a_stop_after_save_and_failed_rollback() {
+    let mut book = Accounts::open(Fixture::default()).unwrap();
+    let key = random_id().unwrap();
+    let bytes = b"credential-value";
+    book.commit(Vec::new(), true, Some(Credential::new(key.clone(), bytes)))
+        .unwrap();
+    book.store.save(&key, bytes).unwrap();
+    book.store.refuse_remove.set(true);
+    let book = Accounts::open(book.store).unwrap();
+    assert_eq!(book.current.retired.len(), 1);
+    book.store.refuse_remove.set(false);
+    let book = Accounts::open(book.store).unwrap();
+    assert!(book.store.tokens.borrow().is_empty());
+    assert!(book.rows().is_empty());
+}
+
+#[test]
+fn removing_a_project_ends_access_even_when_the_next_slot_is_occupied() {
+    let (mut book, id) = granted();
+    let slot = book.current.generation % 2 == 0;
+    book.store.add_index(slot, &Index::default()).unwrap();
+    book.restrict(&id, |a| a.projects.clear()).unwrap();
+    assert!(book.save_restrictions(&id).is_err());
+    assert!(book.find(&id).unwrap().unsaved);
+    assert!(!book.find(&id).unwrap().active());
+    assert!(book.store.index(slot).unwrap().is_some());
+    book.store.clear_index(slot).unwrap();
+    book.save_restrictions(&id).unwrap();
+    assert!(!Accounts::open(book.store)
+        .unwrap()
+        .find(&id)
+        .unwrap()
+        .active());
+}
+
+#[test]
+fn disconnect_ends_access_before_the_store_is_writable_and_before_revocation() {
+    let (mut book, id) = granted();
+    book.store.refuse_write.set(true);
+    book.begin_removal(&id).unwrap();
+    assert!(book.save_restrictions(&id).is_err());
+    assert!(book.find(&id).unwrap().unsaved);
+    assert!(!book.find(&id).unwrap().active());
+    assert!(book.revocation(&id).is_err());
+    book.store.refuse_write.set(false);
+    book.save_restrictions(&id).unwrap();
+    assert!(book.revocation(&id).unwrap().is_some());
+    // The provider revoked it but the local write failed. On reopen,
+    // retry the service call and accept its invalid_token answer.
+    book.store.refuse_write.set(true);
+    assert!(book.finish_removal(&id).is_err());
+    let mut book = Accounts::open(book.store).unwrap();
+    assert!(book.revocation(&id).unwrap().is_some());
+    book.store.refuse_write.set(false);
     book.finish_removal(&id).unwrap();
     assert!(book.rows().is_empty());
 }

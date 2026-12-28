@@ -8,6 +8,7 @@ mod relay;
 use crate::app_sign_in::SystemSignIns;
 use accounts::{Accounts, Result, STORAGE};
 use dure_app::app_sign_in::ConnectionId;
+use relay::Answer;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Webview};
@@ -74,34 +75,37 @@ fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
 
 // The service call never holds the state lock. A grant or session change
 // during the call discards even a successful result.
-fn read<T>(
+fn read(
     app: &AppHandle,
     id: &ConnectionId,
     project: &relay::Project,
-    call: impl FnOnce(&[u8]) -> std::result::Result<T, oauth::Error>,
-) -> Option<T> {
-    let (revision, token) = with_accounts(app, |book| {
+    call: impl FnOnce(&[u8]) -> std::result::Result<Answer, oauth::Error>,
+) -> Answer {
+    let Ok((revision, token)) = with_accounts(app, |book| {
         let row = book.find(id)?;
         if !row.active() || !row.projects.contains(project) {
             return Err("unavailable");
         }
         Ok((book.revision, book.token(id)?))
-    })
-    .ok()?;
+    }) else {
+        return Answer::Unavailable;
+    };
     let answer = call(&token);
     with_accounts(app, |book| {
         if revision != book.revision {
             return Err("unavailable");
         }
-        if matches!(
-            answer,
-            Err(oauth::Error::Reconnect | oauth::Error::WrongAccount)
-        ) {
-            book.edit(id, |a| a.needs_sign_in = true)?;
-        }
-        answer.map_err(reason)
+        Ok(match answer {
+            Ok(response) => response,
+            Err(oauth::Error::Reconnect | oauth::Error::WrongAccount) => {
+                book.edit(id, |a| a.needs_sign_in = true)?;
+                Answer::Unavailable
+            }
+            Err(oauth::Error::TooLong) => Answer::TooLong,
+            Err(_) => Answer::Retry,
+        })
     })
-    .ok()
+    .unwrap_or(Answer::Unavailable)
 }
 
 fn get_thread(
@@ -109,8 +113,10 @@ fn get_thread(
     id: &ConnectionId,
     project: &relay::Project,
     thread: &str,
-) -> Option<String> {
-    read(app, id, project, |token| oauth::get_thread(token, thread))
+) -> Answer {
+    read(app, id, project, |token| {
+        oauth::get_thread(token, thread).map(Answer::Messages)
+    })
 }
 
 fn search_threads(
@@ -118,9 +124,9 @@ fn search_threads(
     id: &ConnectionId,
     project: &relay::Project,
     query: &str,
-) -> Option<Vec<oauth::Thread>> {
+) -> Answer {
     read(app, id, project, |token| {
-        oauth::search_threads(token, query)
+        oauth::search_threads(token, query).map(Answer::Threads)
     })
 }
 
@@ -128,6 +134,7 @@ fn reason(error: oauth::Error) -> &'static str {
     match error {
         oauth::Error::Cancelled => "cancelled",
         oauth::Error::InvalidClient => "invalid_client",
+        oauth::Error::TooLong => "too_long",
         oauth::Error::Timeout => "timeout",
         oauth::Error::SignIn => "sign_in",
         oauth::Error::WrongAccount => "wrong_account",
@@ -150,10 +157,11 @@ async fn settings(
         return Err("unavailable");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        match action(&app) {
+        let missing = match action(&app) {
             Err("cancelled") => return Ok(Value::Null),
-            other => other?,
-        }
+            Err("missing_sign_in") => true,
+            other => { other?; false },
+        };
         with_accounts(&app, |book| {
             let connections: Vec<_> = book
                 .rows()
@@ -162,11 +170,11 @@ async fn settings(
                     json!({
                         "id": row.id, "name": row.name, "address": row.address,
                         "projects": row.projects, "temporary": row.temporary,
-                        "needsSignIn": row.needs_sign_in, "removing": row.removing
+                        "needsSignIn": row.needs_sign_in, "removing": row.removing, "unsaved": row.unsaved
                     })
                 })
                 .collect();
-            Ok(json!({"connections":connections}))
+            Ok(json!({"connections":connections,"missingSignIn":missing}))
         })
     })
     .await
@@ -227,17 +235,24 @@ pub(crate) async fn mail_project(
     }
     settings(app, webview, move |app| {
         with_accounts(app, |book| {
-            if book.find(&id)?.removing {
+            let row = book.find(&id)?;
+            if row.removing || row.unsaved {
                 return Err(STORAGE);
             }
-            book.edit(&id, |row| {
-                if allow {
+            if allow {
+                book.edit(&id, |row| {
                     row.projects.insert(project);
-                } else {
+                })
+            } else {
+                book.restrict(&id, |row| {
                     row.projects.remove(&project);
-                }
-            })
-        })
+                })
+            }
+        })?;
+        if !allow {
+            let _ = with_accounts(app, |book| book.save_restrictions(&id));
+        }
+        Ok(())
     })
     .await
 }
@@ -269,14 +284,41 @@ pub(crate) async fn mail_disconnect(
 ) -> Result<Value> {
     settings(app, webview, move |app| {
         with_accounts(app, |book| book.begin_removal(&id))?;
-        // Leave an explicit retry row after either a service or store failure.
-        let token = with_accounts(app, |book| book.revocation(&id));
-        if matches!(token, Ok(None))
-            || matches!(&token, Ok(Some(bytes)) if oauth::revoke(bytes).is_ok())
-        {
-            let _ = with_accounts(app, |book| book.finish_removal(&id));
-        }
-        Ok(())
+        persist_restriction(app, &id)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn mail_retry(
+    app: AppHandle,
+    webview: Webview,
+    id: ConnectionId,
+) -> Result<Value> {
+    settings(app, webview, move |app| persist_restriction(app, &id)).await
+}
+
+// Keep a retry row on an inconclusive service or storage failure. The
+// account is already disabled, so a slow service never blocks other reads.
+fn persist_restriction(app: &AppHandle, id: &ConnectionId) -> Result<()> {
+    let ready = with_accounts(app, |book| {
+        book.save_restrictions(id)?;
+        let row = book.find(id)?;
+        if !row.removing {
+            return Ok(None);
+        }
+        Ok(Some((row.revoked, book.revocation(id)?)))
+    });
+    let Ok(Some((revoked, token))) = ready else {
+        return Ok(());
+    };
+    let missing = !revoked && token.is_none();
+    if token.is_some_and(|bytes| oauth::revoke(&bytes).is_err()) {
+        return Ok(());
+    }
+    let _ = with_accounts(app, |book| book.finish_removal(id));
+    if missing {
+        return Err("missing_sign_in");
+    }
+    Ok(())
 }
