@@ -167,6 +167,17 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		);
 	};
 
+	it("says that an agent with another model wasn't told to go on, and nothing beside another card (#4621)", () => {
+		const goOnUntold = true;
+		const words = t("talk.goOnUntold");
+		const line = card("waiting", { goOnUntold });
+		expect(line?.querySelector("[role=status]")?.textContent).toBe(words);
+		expect(line?.querySelector("button")).toBeNull();
+		expect(card("waiting", {})).toBeUndefined();
+		expect(card("error", { goOnUntold })?.textContent).not.toContain(words);
+		expect(card("waiting", { goOnUntold, recoveryFault: { cause: "overloaded" } })?.textContent).not.toContain(words);
+	});
+
 	it("says why it was cut off and when it goes on, and asks nothing", () => {
 		const line = card("waiting", { recoveryFault: { cause: "overloaded" }, continuesAtMs: now + 60_000 });
 		expect(line?.textContent).toMatch(/^The provider was overloaded\. Continues at .+\.$/);
@@ -586,6 +597,27 @@ describe("a failed turn in the conversation (#4290)", () => {
 		vi.useRealTimers();
 	});
 
+	it.each([
+		["work", true, "AfterWork", "ThenTold"],
+		["input", true, "AfterInput", "ThenToldIfCleared"],
+		["input", false, "AfterInput", "ThenTell"],
+		["a_later_word", false, "AfterRest", "ThenTell"],
+	])("says what a change of model waits for, %s, and who tells the agent then, told %s (#4621)", (after, told, until, then) => {
+		const waits = { group: "Claude and GPT models", name: "Gemini 4 Neon", after, ...(told && { told }) };
+		const { card } = draw(agent("errs", "error", { presentation: { limitResetsAtMs: Date.now() + 3_600_000, modelChangeWaits: waits } as never }));
+		if (!card) throw new Error("no card");
+		const switchAccount = vi.fn();
+		const node = renderTalkAsk(card, {}, { open, openTerminal, switchAccount: () => switchAccount, modelOffer: () => undefined });
+		const says = [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent);
+		expect(says[0]).toBe(t("agents.chat.turnFailure.groupLimit", { model: waits.group }));
+		expect(says[1]).toContain("Resets ");
+		expect(says[2]).toBe(`${t(`agents.chat.recovery.goOnWithModel${until}`, { model: waits.name })} ${t(`agents.chat.recovery.goOnWithModel${then}`)}`);
+		const buttons = [...(node?.querySelectorAll("button") ?? [])];
+		expect(buttons.map((each) => each.textContent)).toEqual([t("account.action"), t("chat.openTerminal")]);
+		// Nothing is asked of the person, so neither stands out.
+		expect(node?.querySelector(".needs-you__action--primary")).toBeNull();
+	});
+
 	it("adds Dure's own words on a cloud's failure", () => {
 		const detail = { key: "work.cloud.signIn", vars: { name: "Codex Cloud", provider: "Codex", version: "1" } };
 		const { says } = draw(chatAgent(), { ...lost, copy: "agents.chat.turnFailure.providerError", detail, recoveries: [] });
@@ -606,6 +638,14 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(refused.button?.textContent).toBe(t("chat.retry"));
 		// It may have gone, so a second one is the person's to decide there.
 		expect(failed("agentChat.uncertain").button?.textContent).toBe(t("talk.openChat"));
+	});
+
+	it("says what to do about a message nobody confirmed, not in a failure's colour (#4817)", () => {
+		const unsure: AgentChatLastFailure = { ...lost, copy: "work.conversations.deliveryUnconfirmed", detail: null, unconfirmed: true, recoveries: [] };
+		const { node, says } = draw(chatAgent(), unsure);
+		expect(says).toBe(t("ipc.agentConversation.deliveryUnconfirmed"));
+		expect(node?.classList).toContain("talk-ask--unconfirmed");
+		expect(node?.classList).not.toContain("talk-ask--failed");
 	});
 
 	it("stays for an agent that rests after it", () => {

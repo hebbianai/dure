@@ -260,6 +260,27 @@ impl InputAdmission {
         }))
     }
 
+    /// Explicit person-origin override for a submit given the connection's
+    /// [`InputActor`], or `None` to derive origin from [`SubmitWrite`].
+    /// Unknown future actor words (`InputActor::Other`) are treated as
+    /// non-person.
+    pub(crate) fn submit_person_override(
+        &self,
+        actor: Option<hmux_host::local_protocol::InputActor>,
+    ) -> Option<bool> {
+        use hmux_host::local_protocol::InputActor;
+        match (self, actor) {
+            (
+                Self::Ordinary | Self::DraftResolution { .. },
+                Some(InputActor::Automated | InputActor::Other),
+            ) => Some(false),
+            (Self::AgentPrompt(prompt), Some(InputActor::Person)) if !prompt.target.is_fresh() => {
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
     /// The write an accepted Enter of this input arrived in, as far as the
     /// Host can tell. Ordinary input is unguarded: a person typing in an
     /// attached terminal, but also `hmux send-keys` and a `dure send` or
@@ -829,7 +850,7 @@ pub(crate) use prepared::{InputStep, PreparedInput};
 /// Applies one input with a writer that completes synchronously, as the
 /// Windows Host does. Unix advances the same transaction in nonblocking steps
 /// without retaining Host state while waiting.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) fn apply_input_transaction(
     host: &mut SessionHost,
     fence: &SessionFence,
@@ -839,7 +860,32 @@ pub(crate) fn apply_input_transaction(
     admission: InputAdmission,
     write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
 ) -> Result<InputTransaction, InputTransactionFailure> {
-    let prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
+    apply_input_transaction_with_actor(
+        host,
+        fence,
+        scanner,
+        input,
+        input_effect,
+        admission,
+        None,
+        write,
+    )
+}
+
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_input_transaction_with_actor(
+    host: &mut SessionHost,
+    fence: &SessionFence,
+    scanner: &mut SubmitScanner,
+    input: PtyInput<'_>,
+    input_effect: ControllerInputEffect,
+    admission: InputAdmission,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
+    write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
+) -> Result<InputTransaction, InputTransactionFailure> {
+    let prepared = PreparedInput::new(host, fence, input, input_effect, admission)?
+        .with_input_actor(input_actor);
     complete_synchronously(
         prepared,
         host,

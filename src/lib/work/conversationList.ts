@@ -58,7 +58,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	direct?: D;
 	/** Something waits for the person: words not read yet, a question still
 	 * open, a question or approval in the agent's own dialog, or a message
-	 * of theirs of which nobody knows whether the agent has it (#4301). */
+	 * of theirs of which nobody knows whether the agent has it (#4301),
+	 * unless that agent is stopped (`unconfirmedWaits`). */
 	waits: boolean;
 	/** Its agent has not started: the person's message waits for another try
 	 * (#3532), or the start for their answer about its folder (#3460). Never
@@ -206,7 +207,12 @@ export function findWorkConversations<A extends ListAgent, D extends ListDirect>
 	return every.filter((each) => {
 		const { name, project, messagesSearched } = wordsOf(each);
 		const party = each.direct?.with.find((one) => one.kind === "agent");
-		return matchesSpacesQuery(normalized, [name, project, party?.name, messagesSearched ? undefined : each.direct?.newest.text]);
+		return matchesSpacesQuery(normalized, [
+			workRowName(each, name || undefined),
+			project,
+			party?.name,
+			messagesSearched ? undefined : each.direct?.newest.text,
+		]);
 	});
 }
 
@@ -251,6 +257,28 @@ function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?
 	);
 }
 
+/** What the list knows of an agent's session from the state the app shows
+ * of it. */
+export function sessionOfState(state: AgentDisplayState | undefined): ListAgent["session"] {
+	return state === "exited" ? "ended" : !state || state === "unknown" ? "unreached" : "live";
+}
+
+/** Nobody knows whether the agent has a message of the person's (#4301), and
+ * its row waits for them over it: on top, counted, and not to be hidden. A
+ * stopped agent takes nothing until someone resumes it, so its row only says
+ * so, in its place, and waits like the others once the agent runs again. One
+ * that exited by itself waits for the person over that (`needsPerson`). One
+ * at rest is not stopped, also where its computer doesn't answer and its
+ * session reads as ended. Nor is one that no agent of the list is paired
+ * with: nobody knows that it stopped. */
+export function unconfirmedWaits(
+	agent: Pick<ListAgent, "session" | "restingSince"> | undefined,
+	direct: TeamRecentConversation | undefined,
+): boolean {
+	const stopped = agent?.session === "ended" && agent.restingSince === undefined;
+	return direct !== undefined && readerMessageUnconfirmed(direct) && !stopped;
+}
+
 function row<A extends ListAgent, D extends ListDirect>(
 	key: string,
 	agent: A | undefined,
@@ -258,7 +286,7 @@ function row<A extends ListAgent, D extends ListDirect>(
 	startWaits = false,
 ): WorkConversationRow<A, D> {
 	const waits = startWaits || agent?.needsPerson === true
-		|| (direct !== undefined && (waitsForPerson(direct) || readerMessageUnconfirmed(direct)));
+		|| (direct !== undefined && waitsForPerson(direct)) || unconfirmedWaits(agent, direct);
 	const atMs = direct?.newest.atMs;
 	return {
 		key,

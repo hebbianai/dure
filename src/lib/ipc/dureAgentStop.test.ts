@@ -119,4 +119,53 @@ describe("Dure Agent stop client", () => {
 			}),
 		);
 	});
+
+	it("sends caller on dispatch.stop.apply and falls back on an older backend without the capability", async () => {
+		const invokeCommand = vi
+			.fn()
+			.mockResolvedValueOnce(envelope(result("planned", 1)))
+			.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+				message: "unsupported",
+				details: { capability: "agent_runtime.stop.caller.v1" },
+			})
+			.mockResolvedValueOnce(envelope(result("workspace_preserved", 3)));
+		const client = createDureAgentStopClient({
+			profileId: "local",
+			invokeCommand,
+		});
+
+		const observed = await client.status("spawn-1");
+		if (!observed.receipt) throw new Error("expected planned receipt");
+		const applied = await client.apply(
+			observed.receipt,
+			observed.routeAuthority,
+			{ caller: { agentId: "agent-lead" } },
+		);
+
+		expect(applied.status).toBe("workspace_preserved");
+		expect(invokeCommand).toHaveBeenNthCalledWith(
+			2,
+			"dure_backend_request",
+			expect.objectContaining({
+				operation: "dispatch.stop.apply",
+				body: expect.objectContaining({
+					caller: { agentId: "agent-lead" },
+				}),
+			}),
+		);
+		expect(invokeCommand).toHaveBeenNthCalledWith(
+			3,
+			"dure_backend_request",
+			expect.objectContaining({
+				operation: "dispatch.stop.apply",
+				body: {
+					schemaVersion: 1,
+					operationId: "stop-1",
+					planToken,
+					expectedJournalRevision: 1,
+				},
+			}),
+		);
+	});
 });

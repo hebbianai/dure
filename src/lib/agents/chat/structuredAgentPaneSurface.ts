@@ -71,6 +71,8 @@ interface StructuredAgentPaneRecoveryV1 {
 	readonly goOnWithModel?: {
 		readonly name: string;
 		readonly moving: boolean;
+		/** It changes later, and after what. */
+		readonly waits?: string;
 		readonly failed?: string;
 	};
 	/** Why the person's press didn't move the agent, in words, and where to.
@@ -83,11 +85,12 @@ interface StructuredAgentPaneRecoveryV1 {
 	} | null;
 }
 
-/** Why recovery keeps a conversation on its own account, and that
- * account's name. */
+/** Why recovery keeps a conversation on its own account, that account's name,
+ * and an optional one-line detail naming refused targets or group accounts. */
 export interface StructuredAgentPaneRecoveryHeld {
 	readonly reason: RecoveryHold;
 	readonly account: string;
+	readonly detail?: string;
 }
 
 /** One side of a move: the account's name and its organization's, null
@@ -333,9 +336,10 @@ function goOnWithModel(value: unknown): boolean {
 	const offer = record(value);
 	return (
 		!!offer &&
-		hasOnlyKeys(offer, ["name", "moving", "failed"]) &&
+		hasOnlyKeys(offer, ["name", "moving", "waits", "failed"]) &&
 		identifier(offer.name) &&
 		typeof offer.moving === "boolean" &&
+		(offer.waits === undefined || boundedText(offer.waits)) &&
 		(offer.failed === undefined || boundedText(offer.failed))
 	);
 }
@@ -427,12 +431,23 @@ function parseHeld(
 ): StructuredAgentPaneRecoveryV1["held"] | undefined {
 	if (value === null) return null;
 	const held = record(value);
-	return held &&
-		hasOnlyKeys(held, ["reason", "account"]) &&
-		isRecoveryHold(held.reason) &&
-		identifier(held.account)
-		? { reason: held.reason, account: held.account }
-		: undefined;
+	if (
+		!held ||
+		!hasOnlyKeys(held, ["reason", "account", "detail"]) ||
+		!isRecoveryHold(held.reason) ||
+		!identifier(held.account)
+	)
+		return;
+	if (
+		held.detail !== undefined &&
+		!(typeof held.detail === "string" && held.detail.length > 0 && held.detail.length <= TEXT_LIMIT)
+	)
+		return;
+	return {
+		reason: held.reason,
+		account: held.account,
+		...(typeof held.detail === "string" ? { detail: held.detail } : {}),
+	};
 }
 
 function oneOf<T extends string>(

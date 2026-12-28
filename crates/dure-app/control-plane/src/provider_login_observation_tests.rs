@@ -1,8 +1,9 @@
 use super::*;
 use dure_provider_profile::login_usage::{
     ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK, CODEX_USAGE_CHECK,
-    GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1, OtherUsageWindowV1, ResetUsageWindowV1,
-    ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1, UsageSourceV1, UsageWindowV1,
+    GROK_NOT_SIGNED_IN, GROK_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
+    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
+    UsageSourceV1, UsageWindowV1,
 };
 use serde_json::json;
 
@@ -710,6 +711,8 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
             login.usage.weekly.map(|window| window.used_percent),
             Some(100.0)
         );
+        // Paid usage is no room for a start that Dure sends to the cloud.
+        assert!(!login.has_included_room(15.0), "{id}");
         // A model's own weekly window is not the account's limit.
         assert!(login.exhausted_for_model(Some("fable")), "{id}");
     }
@@ -731,6 +734,7 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         Some((Some(60.0), (NOW_S - 60) * 1000))
     );
     assert_eq!(room.limit_resets_at_ms(), Some(reset_ms));
+    assert!(room.has_included_room(15.0));
     // An active session's newer statusLine reading wins, and the check's
     // extra usage still covers its full window.
     let line = observe_as("acc-line");
@@ -985,9 +989,11 @@ fn a_window_read_before_it_started_is_unknown_one_length_after_the_reading() {
 fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let captured = NOW_S - 60;
     let login = RegisteredLoginObservationV1 {
+        first_setup_open: None,
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
         signed_out: None,
+        login_expires_at_ms: None,
         confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
@@ -1075,13 +1081,75 @@ fn claude_auth_status_treats_a_logged_out_or_expired_login_as_signed_out() {
         status(json!({"loggedIn": true, "loginExpiresAt": at(NOW_S + 3600)})),
         Some(true)
     );
+    assert_eq!(
+        claude_auth_status_detail(
+            &serde_json::to_vec(&json!({"loggedIn": true, "loginExpiresAt": at(NOW_S + 3600)}))
+                .unwrap(),
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: Some((NOW_S + 3600) * 1000),
+        })
+    );
+    assert_eq!(
+        claude_auth_status_detail(br#"{"loggedIn":true}"#, NOW_MS),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: None,
+        })
+    );
     assert_eq!(status(json!({"loggedIn": true})), Some(true));
+    assert_eq!(
+        claude_auth_status_detail(
+            br#"{"loggedIn":true,"loginExpiresAt":"not a date"}"#,
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: None,
+        })
+    );
     assert_eq!(
         status(json!({"loggedIn": true, "loginExpiresAt": "not a date"})),
         Some(true)
     );
     assert_eq!(status(json!({"authMethod": "none"})), None);
     assert_eq!(claude_auth_status(b"Not logged in", NOW_MS), None);
+}
+
+#[test]
+fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
+    let profile = dure_app::ProviderCredentialProfileV1 {
+        schema_version: 1,
+        provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+        reference_id: "acc-work".into(),
+        credential_generation: "credential-v2-work".into(),
+    };
+    let mut login = RegisteredLoginObservationV1 {
+        first_setup_open: None,
+        credential_generation: "credential-v2-work".into(),
+        signed_in: Some(true),
+        signed_out: None,
+        login_expires_at_ms: Some((NOW_S + 86_400) * 1000),
+        confirmed: true,
+        renewed_at_ms: Some((NOW_S - 60) * 1000),
+        usage: None,
+        organization: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&login).unwrap()["loginExpiresAtMs"],
+        json!((NOW_S + 86_400) * 1000)
+    );
+    login.apply_signed_out_report(&ProviderRecoverySignedOutV1 {
+        profile,
+        signed_out_at_ms: NOW_MS,
+    });
+    assert_eq!(login.signed_in, Some(false));
+    assert_eq!(login.login_expires_at_ms, None);
+    assert!(
+        serde_json::to_value(&login)
+            .unwrap()
+            .get("loginExpiresAtMs")
+            .is_none()
+    );
 }
 
 /// Recovery matches a used-up model by the name its provider gives,
@@ -1751,4 +1819,53 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         ..ProviderLoginObservationV1::default()
     };
     assert_eq!(undated.used_up_group(Some("gemini-4-neon"), NOW_MS), None);
+}
+
+#[test]
+fn grok_reads_the_default_plan_and_clears_signed_out_after_a_newer_login_file() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    let observe_default = || {
+        observe(
+            "grok",
+            &ProviderLoginLocationV1 {
+                application_home: &application_home,
+                platform_home: home,
+                profile_directory: None,
+                reference_ids: &[],
+            },
+            NOW_MS,
+        )
+    };
+    write(
+        &application_home.join(GROK_USAGE_CHECK),
+        &json!({
+            "schemaVersion": 1,
+            "snapshots": [{
+                "credentialId": null,
+                "capturedAt": null,
+                "attemptedAt": NOW_S - 10,
+                "error": GROK_NOT_SIGNED_IN,
+                "signedOut": {"since": NOW_S - 60, "lastSeen": "notSignedIn"},
+            }],
+        }),
+    );
+    let missing = observe_default();
+    assert_eq!(missing.signed_in, Some(false));
+    assert!(missing.signed_out.is_some());
+
+    // A login file older than the failed check does not clear the sign-out.
+    let auth = home.join(".grok/auth.json");
+    write(&auth, &json!({"accessToken": "old"}));
+    written_at(&auth, NOW_S - 60);
+    let stale = observe_default();
+    assert_eq!(stale.signed_in, Some(false));
+    assert_eq!(stale.signed_out, missing.signed_out);
+
+    // A login file written after the failed check clears cached sign-out state.
+    written_at(&auth, NOW_S - 5);
+    let signed_in_since = observe_default();
+    assert_eq!(signed_in_since.signed_in, None);
+    assert_eq!(signed_in_since.signed_out, None);
 }

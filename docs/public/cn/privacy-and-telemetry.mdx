@@ -68,7 +68,7 @@ iPhone 和 Android 版 Dure 应用不发送使用数据。它没有分析工具�
 
 ## 云端代理
 
-如果你在 **Codex Cloud** 或 **Claude 云端** 中启动代理，该仓库的代码会在对应提供商的云端运行，而不是在这台电脑上运行。只有在你主动选择云端运行或将其交由代理执行时才会发生这种情况；本地和 SSH 代理不会自行迁移到云端。
+如果你在 **Codex Cloud** 或 **Claude 云端** 中启动代理，该仓库的代码会在对应提供商的云端运行，而不是在这台电脑上运行。只有在你主动选择云端运行、将其交由代理执行，或在桌面应用中为仓库开启**始终如此**时才会发生这种情况。开启后，该仓库中适合云端的新任务会在所列的云端运行，代理启动的任务也包括在内。在你开启之前它是关闭的，可在**设置 → 代理**中关闭。已在运行的本地和 SSH 代理不会自行迁移到云端。
 
 对于 Claude 云端会话，在 [claude.ai/customize/connectors](https://claude.ai/customize/connectors) 断开 GitHub 连接会删除云端会话使用的 GitHub 凭据，在重新连接之前，云端会话将失去对 GitHub 的访问权限（参见 [Claude Code 云端设置文档](https://code.claude.com/docs/en/web-quickstart#remove-the-web-setup-token)）。
 

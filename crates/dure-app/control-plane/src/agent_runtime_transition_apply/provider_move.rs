@@ -2,6 +2,7 @@
 //! conversation on one of that provider's logins, and stays the same Agent.
 
 use super::*;
+use dure_app::{ProviderCredentialProfileStore as _, ProviderRecoveryStore as _};
 
 /// The target's launch selection for a move `body` asks of `source`, or a
 /// refusal of a move this backend can't make, and of one the organization
@@ -52,6 +53,33 @@ pub(super) async fn admit(
         ));
     }
     let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
+    let read_refused = |error: dure_app::DomainStoreErrorV1| {
+        crate::BackendDispatchError::retry_same(
+            &store_error(error),
+            "Could not read the recovery policy or registered accounts to check the group \
+             boundary. Nothing was stopped or changed.",
+        )
+    };
+    let source_policy = state
+        .store
+        .provider_recovery_policy(&source.provider_id)
+        .await
+        .map_err(read_refused)?;
+    let source_registered = state
+        .store
+        .provider_credential_profiles(&source.provider_id)
+        .await
+        .map_err(read_refused)?;
+    let target_policy = state
+        .store
+        .provider_recovery_policy(target_provider)
+        .await
+        .map_err(read_refused)?;
+    let target_registered = state
+        .store
+        .provider_credential_profiles(target_provider)
+        .await
+        .map_err(read_refused)?;
     let source_organization = state
         .credential_profiles
         .observe_organization(
@@ -64,15 +92,49 @@ pub(super) async fn admit(
         .credential_profiles
         .observe_organization(target_provider, target_execution_profile, observed_at_ms)
         .await;
-    if !dure_app::organizations_share(source_organization.as_ref(), target_organization.as_ref()) {
-        return Err(crate::BackendDispatchError::terminal(
-            "agent_runtime_transition_request_invalid",
-        )
-        .with_message(
-            "Work moves to another provider only between personal logins: never from \
+    match dure_app::cross_provider_move_boundary(
+        source_policy.as_ref(),
+        &source_registered,
+        dure_app::ProviderRecoveryLoginV1 {
+            login: &source.execution_profile,
+            organization: source_organization.as_ref(),
+        },
+        target_policy.as_ref(),
+        &target_registered,
+        dure_app::ProviderRecoveryLoginV1 {
+            login: target_execution_profile,
+            organization: target_organization.as_ref(),
+        },
+    ) {
+        dure_app::RecoveryMoveBoundaryV1::Allowed => {}
+        dure_app::RecoveryMoveBoundaryV1::OutsideGroup => {
+            let source_name = crate::agent_recovery::display_account_name(
+                state,
+                &source.provider_id,
+                &source.execution_profile,
+            )
+            .await;
+            let target_name = crate::agent_recovery::display_account_name(
+                state,
+                target_provider,
+                target_execution_profile,
+            )
+            .await;
+            return Err(crate::BackendDispatchError::terminal(
+                "agent_runtime_transition_request_invalid",
+            )
+            .with_message(&dure_app::outside_group_refusal(&target_name, &source_name)));
+        }
+        dure_app::RecoveryMoveBoundaryV1::OtherOrganization => {
+            return Err(crate::BackendDispatchError::terminal(
+                "agent_runtime_transition_request_invalid",
+            )
+            .with_message(
+                "Work moves to another provider only between personal logins: never from \
                      a company login to a personal one or to another company, and providers \
                      name a company differently. Nothing was stopped or changed.",
-        ));
+            ));
+        }
     }
     launch_selection(
         &state.agent_providers,

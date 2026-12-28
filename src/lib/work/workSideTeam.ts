@@ -32,7 +32,7 @@ export interface TeamAgentFact {
 	/** The request's own words when waiting for the person. */
 	readonly waitingWords?: string;
 	/** Nobody knows whether it has the person's message (#4301): it waits, as
-	 * its row in Work's list does. */
+	 * its row in Work's list does, unless it is stopped. */
 	readonly unconfirmed?: true;
 	/** Newest message or activity timestamp. */
 	readonly atMs?: number;
@@ -51,6 +51,7 @@ interface TeamJobPlace {
 interface TeamJobPullRequest {
 	readonly number: number;
 	readonly state: "open" | "closed" | "merged";
+	readonly checksFailed?: true;
 	readonly url?: string;
 }
 
@@ -62,8 +63,8 @@ export interface TeamJobRow {
 	/** Second line: the waiting request's own words, or the claim's note when
 	 * `gh` had no answer for an issue claim. */
 	readonly subtitle?: string;
-	/** It waits with no request's words: nobody knows whether an agent of it
-	 * has the person's message (#4301), and its second line says that. */
+	/** Nobody knows whether the agent its row opens has the person's message
+	 * (#4301), and its second line, with no other words, says that. */
 	readonly unconfirmed?: true;
 	/** Issue number when this job is linked to a GitHub issue. */
 	readonly issueNumber?: number;
@@ -147,9 +148,16 @@ export function matchClaimsByAgent(
 	return matched;
 }
 
-/** Distinct issue numbers grouped by repository (for one `gh` call per repo)
- * and distinct `(repoPath, branch)` lookups needed for the managed agents'
- * claims. */
+interface TeamBranchTarget {
+	repoPath: string;
+	branch: string;
+	repository: string;
+	profile: string;
+	id: string;
+}
+
+/** The cache shares each branch lookup. Keep every claiming agent because
+ * only the Run that opened the pull request can supply its checks. */
 export function collectTeamGithubTargets(
 	claimsByAgent: ReadonlyMap<string, WorkClaimRecordV1>,
 	agents: readonly TeamAgentFact[],
@@ -158,14 +166,10 @@ export function collectTeamGithubTargets(
 		readonly repoPath: string;
 		readonly numbers: readonly number[];
 	}[];
-	readonly branches: readonly {
-		readonly repoPath: string;
-		readonly branch: string;
-	}[];
+	readonly branches: readonly TeamBranchTarget[];
 } {
 	const issuesByRepoMap = new Map<string, Set<number>>();
-	const branchSeen = new Set<string>();
-	const branches: { repoPath: string; branch: string }[] = [];
+	const branches: TeamBranchTarget[] = [];
 
 	for (const agent of agents) {
 		if (!agent.localRepoPath) continue;
@@ -181,14 +185,13 @@ export function collectTeamGithubTargets(
 			set.add(number);
 		}
 		if (record.claim.branch) {
-			const key = `${agent.localRepoPath}\0${record.claim.branch}`;
-			if (!branchSeen.has(key)) {
-				branchSeen.add(key);
-				branches.push({
-					repoPath: agent.localRepoPath,
-					branch: record.claim.branch,
-				});
-			}
+			branches.push({
+				repoPath: agent.localRepoPath,
+				branch: record.claim.branch,
+				repository: record.claim.repository,
+				profile: agent.profile,
+				id: agent.id,
+			});
 		}
 	}
 
@@ -230,9 +233,11 @@ function representativeAgent(agents: readonly TeamAgentFact[]): TeamAgentFact {
 	return (
 		// The one whose words the row says, so the row opens that agent.
 		agents.find((agent) => agent.waits && agent.waitingWords) ??
+		agents.find((agent) => agent.waits && agent.unconfirmed) ??
 		agents.find((agent) => agent.waits) ??
 		agents.find((agent) => agent.displayState === "working") ??
 		agents.find((agent) => agent.displayState !== "exited") ??
+		agents.find((agent) => agent.unconfirmed) ??
 		agents[0]
 	);
 }
@@ -298,11 +303,13 @@ export function buildWorkTeamJobs({
 	agents,
 	claims,
 	github,
+	failedChecks,
 	nowMs,
 }: {
 	agents: readonly TeamAgentFact[];
 	claims: readonly WorkClaimRecordV1[];
 	github: TeamGithubLookup;
+	failedChecks?: ReadonlySet<string>;
 	nowMs: number;
 }): TeamJobsView {
 	const claimsByAgent = matchClaimsByAgent(claims, agents);
@@ -364,21 +371,26 @@ export function buildWorkTeamJobs({
 			const pr = github.pullRequest(agent.localRepoPath, record.claim.branch);
 			if (pr && !prSeen.has(pr.number)) {
 				prSeen.add(pr.number);
+				const { url } = pr;
+				// Without a forge summary we cannot distinguish a push that started no checks.
+				const failed = pr.state === "open" && pr.checks?.failed !== 0 && url && failedChecks?.has(url);
 				pullRequests.push({
 					number: pr.number,
 					state: pr.state,
-					...(pr.url ? { url: pr.url } : {}),
+					...(url ? { url } : {}),
+					...(failed ? { checksFailed: true } : {}),
 				});
 			}
 		}
 
 		// Never guessed: only a closed issue, or an ended agent with no active claim,
 		// marks a job as finished. A merged PR or resting agent does not. Nor is a
-		// job finished while nobody knows whether an agent of it has the person's
-		// message (#4301): its row in Work's list stays out of Finished too.
-		const lost = groupAgents.some((agent) => agent.unconfirmed);
+		// job finished while an agent of it waits and nobody knows whether it has
+		// the person's message (#4301): its row in Work's list waits on top too.
+		// A stopped agent's row there keeps its place, and so does its job here.
 		const isFinished =
-			!lost && (issueSummary?.closed === true || (!hasClaim && allEnded));
+			!groupAgents.some((agent) => agent.unconfirmed && agent.waits) &&
+			(issueSummary?.closed === true || (!hasClaim && allEnded));
 
 		if (
 			isFinished &&
@@ -401,7 +413,7 @@ export function buildWorkTeamJobs({
 				title = issueSummary.title;
 			} else {
 				title = group.rawIssue;
-				if (!waits && claimNote) subtitle = claimNote;
+				if (!waits && !primary.unconfirmed && claimNote) subtitle = claimNote;
 			}
 		} else if (claimNote) {
 			title = claimNote;
@@ -414,7 +426,7 @@ export function buildWorkTeamJobs({
 			const waitingWords = groupAgents.find((agent) => agent.waits && agent.waitingWords)?.waitingWords;
 			if (waitingWords) subtitle = waitingWords;
 		}
-		const unconfirmed = waits && !subtitle && lost;
+		const unconfirmed = !subtitle && primary.unconfirmed === true;
 
 		const bucket: TeamJobRow["bucket"] = isFinished
 			? "finished"

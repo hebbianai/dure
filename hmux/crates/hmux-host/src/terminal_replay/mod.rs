@@ -36,6 +36,7 @@ mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
 mod terminal_history_transfer;
+mod turn_origin;
 mod turnless_submit;
 mod unreported_end;
 mod view_projection;
@@ -119,6 +120,9 @@ struct PendingTurnCompletion {
     counts_turn: bool,
     /// Whether prompts queued behind the turn hold the end (`queued_turn`).
     hold: queued_turn::TurnEndHold,
+    /// Snapshotted when `!queued` so Turn 2 submits and retirements cannot
+    /// collide with Turn 1's origin. `None` while a queued turn runs on.
+    turn_by_person: Option<bool>,
 }
 
 /// How a provider report reaches the fold.
@@ -130,13 +134,30 @@ enum ReportArrival {
     /// A turn's end whose wait to settle passed. A completion counts its turn
     /// unless a prompt was submitted over that turn
     /// (`submitted_over_completed_turn`).
-    Settled { counts_turn: bool },
+    Settled {
+        counts_turn: bool,
+        turn_by_person: Option<bool>,
+    },
 }
 
 impl ReportArrival {
     /// Whether `report` arriving this way counts a completed turn.
     fn counts_turn(self, report: &AgentStateReportObservation) -> bool {
-        report.turn_completed && self != Self::Settled { counts_turn: false }
+        report.turn_completed
+            && !matches!(
+                self,
+                Self::Settled {
+                    counts_turn: false,
+                    ..
+                }
+            )
+    }
+
+    fn settled_turn_by_person(self) -> Option<bool> {
+        match self {
+            Self::Delivered => None,
+            Self::Settled { turn_by_person, .. } => turn_by_person,
+        }
     }
 }
 
@@ -616,6 +637,9 @@ pub struct TerminalReplay {
     /// `working`, so the turn's end waits for the one that runs it
     /// (`queued_turn`).
     prompts_queued: bool,
+    /// Tracks whether the active and most recently completed turns were
+    /// submitted solely by the person at an interactive terminal (#3242).
+    turn_origin: turn_origin::TurnOrigin,
     /// The turns a report began; see `completes_unannounced_turn`.
     begun_turns: causal_reports::RecentTurns,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
@@ -1050,6 +1074,7 @@ impl TerminalReplay {
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
+            turn_origin: Default::default(),
             begun_turns: Default::default(),
             provider_conversation_identity: None,
             conversation_identity_sequence: None,
@@ -1657,7 +1682,7 @@ impl TerminalReplay {
             };
         };
         let reported = identity.source == ProviderConversationIdentitySource::ProviderEvent;
-        if !reported && !self.rests_before_its_first_report(target) {
+        if !reported && !self.takes_a_prompt_before_its_first_report(target) {
             return target.unresolved_authority();
         }
         if target
@@ -1701,9 +1726,14 @@ impl TerminalReplay {
     /// conversation, only the provider's report says which
     /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
     /// report.
-    fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        !target.is_fresh()
-            && !self.launch_conversation_in_doubt
+    fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
+        !target.is_fresh() && self.rests_before_its_first_report()
+    }
+
+    /// Whether the program says that it rests at its prompt while the provider
+    /// has reported nothing since it started, and nothing was submitted there.
+    pub(super) fn rests_before_its_first_report(&self) -> bool {
+        !self.launch_conversation_in_doubt
             && matches!(
                 self.program_state(),
                 Some(ProgramStatusState::Idle | ProgramStatusState::Done)
@@ -2036,6 +2066,7 @@ impl TerminalReplay {
                 asked,
                 arrival.counts_turn(&report) || (delivered && self.finishes_held_turn(&report)),
                 acknowledges_input,
+                arrival.settled_turn_by_person(),
                 now,
             )
             .inspect_err(|_| {
@@ -2328,6 +2359,7 @@ impl TerminalReplay {
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
         let previous_prompt_unread = self.prompt_unread;
         let previous_prompts_queued = self.prompts_queued;
+        let previous_turn_origin = self.turn_origin;
         let previous_begun_turns = self.begun_turns.clone();
         let previous_sign_in_confirmation = self.sign_in_confirmation;
         // A newer report may retire a pending completion before its fallible
@@ -2376,6 +2408,7 @@ impl TerminalReplay {
             self.submitted_over_turn = previous_submitted_over_turn;
             self.prompt_unread = previous_prompt_unread;
             self.prompts_queued = previous_prompts_queued;
+            self.turn_origin = previous_turn_origin;
             self.begun_turns = previous_begun_turns;
             self.sign_in_confirmation = previous_sign_in_confirmation;
             self.provider_conversation_identity = previous_conversation_identity;
@@ -2396,6 +2429,8 @@ impl TerminalReplay {
         queued: bool,
         now: Instant,
     ) {
+        let turn_by_person =
+            (counts_turn && !queued).then(|| self.turn_origin.take_for_completion());
         self.pending_turn_completion = Some(PendingTurnCompletion {
             expires_at: turn_end_settles_at(now),
             state_revision: self
@@ -2408,6 +2443,7 @@ impl TerminalReplay {
             },
             counts_turn,
             hold: queued_turn::TurnEndHold::of(queued),
+            turn_by_person,
         });
     }
 
@@ -2450,6 +2486,7 @@ impl TerminalReplay {
             now,
             ReportArrival::Settled {
                 counts_turn: pending.counts_turn,
+                turn_by_person: pending.turn_by_person,
             },
         )? {
             AgentStateReportFold::Applied(projection) => Ok(Some(*projection)),
@@ -2492,6 +2529,7 @@ impl TerminalReplay {
             AskedRequest::Continued,
             turn_completed,
             acknowledges_input,
+            None,
             now,
         )
     }
@@ -2506,6 +2544,7 @@ impl TerminalReplay {
         asked: AskedRequest,
         turn_completed: bool,
         acknowledges_input: bool,
+        settled_turn_by_person: Option<bool>,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let progress = self.agent_progress.projection(&observation);
@@ -2589,11 +2628,27 @@ impl TerminalReplay {
             .as_ref()
             .map_or(0, |current| current.turn_completed_count)
             .saturating_add(u64::from(turn_completed));
+        let was_foreground_working =
+            turn_origin::is_foreground_working(self.agent_runtime_state.as_ref());
         let agent_started = observation.lifecycle == AgentRuntimeLifecycle::Running
             && self
                 .agent_runtime_state
                 .as_ref()
                 .is_none_or(|current| current.lifecycle != AgentRuntimeLifecycle::Running);
+        let restarted_from_exit = agent_started
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited);
+        if restarted_from_exit {
+            self.turn_origin.clear_current();
+        }
+        let last_turn_by_person = self.turn_origin.observe(
+            was_foreground_working,
+            &observation,
+            turn_completed,
+            settled_turn_by_person,
+        ) && turn_completed_count > 0;
         self.person_enter_follows(&observation, turn_completed, acknowledges_input);
         self.release_unheld_prompts();
         // A program's status describes the agent that reported it, as the
@@ -2603,12 +2658,9 @@ impl TerminalReplay {
             self.line_view.agent_exited();
             self.sent_message = None;
             self.forget_queued_prompts();
+            self.turn_origin.clear_current();
         } else if agent_started {
-            if self
-                .agent_runtime_state
-                .as_ref()
-                .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited)
-            {
+            if restarted_from_exit {
                 self.forget_exited_agents_brief();
             }
             self.program_status
@@ -2629,6 +2681,7 @@ impl TerminalReplay {
             attention_id,
             source: observation.source,
             turn_completed_count,
+            last_turn_by_person,
             program_status: self.program_status_projection(observation.lifecycle),
             background_work: observation.background_work,
             scheduled_only: observation.scheduled_only,

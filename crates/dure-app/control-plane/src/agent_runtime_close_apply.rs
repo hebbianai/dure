@@ -3,9 +3,10 @@ use dure_app::{
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1,
     AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
     AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore, DomainStoreErrorV1,
-    OperationIdV1,
+    AgentRuntimeTransitionStore, AgentSpawnParentClientV1, AgentTimelineStore, DomainStore,
+    DomainStoreErrorV1, OperationIdV1, validate_client_outbox_client_id,
 };
+use dure_app_sqlite::StopRequester;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,7 @@ use super::{
     structured_provider_runtime_error,
 };
 use crate::agent_runtime_stop_boundary::{SourceStopFailure, log_kept, source_retained};
+use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::managed_rehost_recovery::settle_restart_before_stop;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -22,6 +24,54 @@ use crate::managed_rehost_recovery::settle_restart_before_stop;
 pub(super) struct AgentRuntimeStopBodyV1 {
     pub schema_version: u16,
     pub agent_id: dure_app::AgentIdV1,
+}
+
+/// Validates the optional stop caller fields (`caller` or `callerClient`, never
+/// both). Shared by `agent_runtime.stop`, `agent_runtime.remove` and
+/// `dispatch.stop.apply`.
+pub(super) fn validate_stop_caller(
+    caller: Option<&CallerAgentClaimV1>,
+    caller_client: Option<&AgentSpawnParentClientV1>,
+) -> Result<(), ()> {
+    if caller.is_some() && caller_client.is_some() {
+        return Err(());
+    }
+    if let Some(claim) = caller
+        && !claim.is_valid()
+    {
+        return Err(());
+    }
+    if let Some(client) = caller_client
+        && validate_client_outbox_client_id("callerClient.clientId", &client.client_id).is_err()
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+/// Resolves a validated stop caller claim to the local or remote requester
+/// stored beside `resting_turn_json` (#4626).
+pub(super) async fn resolve_stop_requester(
+    state: &ServiceState,
+    caller: Option<&CallerAgentClaimV1>,
+    caller_client: Option<&AgentSpawnParentClientV1>,
+) -> Option<StopRequester> {
+    if let Some(claim) = caller {
+        if let Some(agent_id) = claim.agent(state).await {
+            return Some(StopRequester::Agent { agent_id });
+        }
+        return claim
+            .session
+            .as_ref()
+            .map(|session| StopRequester::Session {
+                session_id: session.session_id.clone(),
+                workspace_id: session.workspace_id.clone(),
+            });
+    }
+    caller_client.map(|client| StopRequester::Client {
+        client_id: client.client_id.clone(),
+        agent_id: client.agent_id.clone(),
+    })
 }
 
 pub(super) enum CloseDriveOutcome {
@@ -35,11 +85,24 @@ pub(super) async fn apply(
     attempt_id: &str,
     body: AgentRuntimeStopBodyV1,
 ) -> Result<Value, BackendDispatchError> {
-    if body.schema_version != AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1 {
+    apply_by(state, attempt_id, body, None, None).await
+}
+
+pub(super) async fn apply_by(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeStopBodyV1,
+    caller: Option<CallerAgentClaimV1>,
+    caller_client: Option<AgentSpawnParentClientV1>,
+) -> Result<Value, BackendDispatchError> {
+    if body.schema_version != AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1
+        || validate_stop_caller(caller.as_ref(), caller_client.as_ref()).is_err()
+    {
         return Err(terminal("agent_runtime_stop_request_invalid"));
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    let close = load_or_admit(state, attempt_id, &body).await?;
+    let stopped_by = resolve_stop_requester(state, caller.as_ref(), caller_client.as_ref()).await;
+    let close = load_or_admit(state, attempt_id, &body, stopped_by.as_ref()).await?;
     state.agent_runtime_recovery_wake.notify_one();
     match drive_locked(state, &close).await? {
         CloseDriveOutcome::Stopped => Ok(stopped_receipt()),
@@ -247,6 +310,12 @@ async fn advance_close(
             .agent_conversation_runtimes
             .forget_reattach_failure(&binding.interaction_session_id);
     }
+    // A terminal Agent's Host stops with it. Of a first message that Host
+    // held, the Work list says from now on that nobody knows more: open
+    // lists and pages read again.
+    if stopped {
+        state.phone_hub.personal_progress.invalidate();
+    }
     crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;
     Ok(advanced)
 }
@@ -273,11 +342,12 @@ async fn load_or_admit(
     state: &ServiceState,
     attempt_id: &str,
     body: &AgentRuntimeStopBodyV1,
+    stopped_by: Option<&StopRequester>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
     let intent = prepare_close_intent(state, attempt_id, body).await?;
     state
         .store
-        .admit_agent_runtime_close(&intent)
+        .admit_agent_runtime_close_by(&intent, stopped_by)
         .await
         .map_err(store_error)
 }

@@ -78,6 +78,10 @@ enum Ending {
     /// The turn stopped at the account's limit, so a move to another account
     /// goes at once instead of waiting for the person (#3246).
     Limit(AgentTurnFailure),
+    /// A fault that passes cut the turn off, so that recovery goes on with it
+    /// (#4529). It ends once the Host was `told` and other work followed: said
+    /// again after that, it would read as a new one.
+    CutOff { told: bool },
 }
 
 impl Ending {
@@ -86,7 +90,20 @@ impl Ending {
             Some(AgentTurnFailureReasonV1::AuthenticationFailed) => Self::SignedOut,
             Some(AgentTurnFailureReasonV1::UsageLimit) => Self::Limit(AgentTurnFailure::UsageLimit),
             Some(AgentTurnFailureReasonV1::RateLimit) => Self::Limit(AgentTurnFailure::RateLimit),
+            Some(AgentTurnFailureReasonV1::ProviderError)
+                if crate::codex_timeline_bridge::passing_failure_cause(turn).is_some() =>
+            {
+                Self::CutOff { told: false }
+            }
             _ => Self::Plain,
+        }
+    }
+
+    fn failed(waiting: AgentStateReport, failure: AgentTurnFailure) -> AgentStateReport {
+        AgentStateReport {
+            attention: AgentRuntimeAttention::Error,
+            turn_failure: Some(failure),
+            ..waiting
         }
     }
 
@@ -98,11 +115,8 @@ impl Ending {
                 startup_gate: Some(AgentStartupGate::Login),
                 ..waiting
             },
-            Self::Limit(failure) => AgentStateReport {
-                attention: AgentRuntimeAttention::Error,
-                turn_failure: Some(failure),
-                ..waiting
-            },
+            Self::Limit(failure) => Self::failed(waiting, failure),
+            Self::CutOff { .. } => Self::failed(waiting, AgentTurnFailure::ProviderError),
         }
     }
 }
@@ -141,6 +155,20 @@ impl Lifecycle {
             && (report.activity == AgentRuntimeActivity::Waiting || self.has_active_turn())
         {
             self.hook_review = HookReview::Over;
+        }
+        if let Some(Turn::Ended(_, ending @ Ending::CutOff { .. })) = &mut self.turn
+            && !report.identity_only
+        {
+            if report.turn_failure.is_some() {
+                *ending = Ending::CutOff { told: true };
+            } else if matches!(ending, Ending::CutOff { told: true }) {
+                *ending = Ending::Plain;
+                if let Some(previous) = &mut self.own_report {
+                    previous.attention = AgentRuntimeAttention::None;
+                    previous.turn_failure = None;
+                }
+            }
+            return;
         }
         let Some(Turn::Successful { id, completion }) = &mut self.turn else {
             return;

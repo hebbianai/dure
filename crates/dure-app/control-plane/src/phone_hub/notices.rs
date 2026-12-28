@@ -50,12 +50,12 @@ use std::time::{Duration, Instant, SystemTime};
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
 use dure_backend_client::local_stream::LocalStream;
 use dure_hub_protocol::notice::{
-    HubNoticeAnswer, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
+    HubNoticeAnswer, LimitFacts, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
     check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
-use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
+use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, Pace, SenderBudgets};
 use dure_team::ask::Question;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
 use dure_team::decision::check_project;
@@ -69,6 +69,7 @@ use tokio::io::{AsyncReadExt, BufReader};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
+use super::notice_record::NoticeRecord;
 use super::personal_direct::{Keeping, KeptAt, keep_notice};
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
@@ -96,6 +97,16 @@ const MAX_SUBSCRIBERS: usize = 8;
 /// The notices a subscriber may fall behind; past them it is sent none and
 /// not waited for.
 const QUEUE: usize = 8;
+/// An alert of the answer to what the person typed at an agent (#3242). An
+/// app that knows it shows none while the person looks at that agent.
+const ANSWER_NOTICE_PREFIX: &str = "t.";
+/// The answers of one agent that alert: as many as a person asks for in a
+/// busy hour, then one every 20 minutes, should something else be asking.
+const ANSWER_PACE: Pace = Pace {
+    burst: 30,
+    refill: Duration::from_secs(20 * 60),
+    hourly: 30,
+};
 /// How long a notice waits for the apps it told.
 const RECEIPT_WAIT: Duration = Duration::from_secs(3);
 /// Total backend time budget for a kept agent notice before cutting the
@@ -137,7 +148,13 @@ pub(crate) fn offered() -> bool {
 /// Everything the backend keeps of notices, in memory but for the day's count.
 pub(crate) struct Notices {
     on: bool,
-    pub(super) limits_path: PathBuf,
+    /// The answers already alerted, across restarts.
+    pub(crate) record: NoticeRecord,
+    /// The limit notices sent, across restarts.
+    pub(super) limits: NoticeRecord,
+    /// How often each agent's answers alert. Apart from what the agent may
+    /// send itself.
+    answers: Mutex<SenderBudgets>,
     admission: Arc<Mutex<Admission>>,
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
@@ -359,6 +376,13 @@ struct Origin {
     /// The source feed's limit count, when the notice covers a group.
     #[serde(default)]
     limit_count: Option<u16>,
+    /// What a limit notice's text says, for the phone's own words. Any this
+    /// build can't read leave the text alone.
+    #[serde(
+        default,
+        deserialize_with = "dure_hub_protocol::notice::readable_limit_facts"
+    )]
+    limit_facts: Option<LimitFacts>,
     /// This computer's phones that have the notice from that server's own
     /// phone hub, by device id (#2247). None is sent it again.
     #[serde(default)]
@@ -568,7 +592,9 @@ impl Notices {
     pub(crate) fn new(dure_home: &Path, on: bool) -> Self {
         Self {
             on,
-            limits_path: dure_home.join("limit-notices.json"),
+            record: NoticeRecord::answers(dure_home),
+            limits: NoticeRecord::limits(dure_home),
+            answers: Mutex::new(SenderBudgets::new(ANSWER_PACE)),
             admission: Arc::new(Mutex::new(Admission {
                 senders: SenderBudgets::default(),
                 hub: SenderBudgets::new(HUB_PACE),
@@ -1845,6 +1871,62 @@ pub(super) async fn announce_limit(
     desktop.status != "not_sent" || phone == PhonePart::Queued
 }
 
+/// How long a phone push for an answer alert waits so an open phone chat
+/// screen can re-read the conversation and silence itself.
+const ANSWER_PHONE_WAIT: Duration = Duration::from_secs(2);
+
+/// Context for an answer alert (#3242).
+#[derive(Clone, Copy)]
+struct AnswerAlert {
+    finished_at_ms: i64,
+    from_phone: bool,
+}
+
+/// Alerts once with the beginning of an answer the person typed for, under
+/// the turn's `id`. It spends [`ANSWER_PACE`] alone, and only once an app or a
+/// phone took it. It is not kept: the answer is in the agent.
+pub(super) async fn alert_answer(
+    state: &ServiceState,
+    sender: Sender,
+    id: &str,
+    text: String,
+    finished_at_ms: i64,
+    from_phone: bool,
+) {
+    let agent = sender.agent_id.clone();
+    let budgets = || {
+        let budgets = &state.phone_hub.notices.answers;
+        budgets.lock().unwrap_or_else(PoisonError::into_inner)
+    };
+    if !budgets().wait(agent.as_str(), Instant::now()).is_zero() {
+        return;
+    }
+    let event = FeedEvent {
+        limit: None,
+        id: format!("{ANSWER_NOTICE_PREFIX}{}", &id[..32]),
+        text,
+        sender: Some(sender),
+        kept: None,
+        summary_count: None,
+    };
+    let (desktop, phone) = alert_within_answer(
+        state,
+        event,
+        None,
+        RECEIPT_WAIT,
+        Some(AnswerAlert {
+            finished_at_ms,
+            from_phone,
+        }),
+    )
+    .await;
+    // An app that has not answered may have shown it.
+    let shown = ["shown", "unconfirmed"].contains(&desktop.status.as_str());
+    if shown || phone == PhonePart::Queued {
+        let _ = budgets().spend(agent.as_str(), Instant::now());
+    }
+}
+
 /// Admit, tell the apps, hand the phones their part and answer.
 async fn send(
     state: &ServiceState,
@@ -1903,12 +1985,36 @@ async fn alert_within(
     relayed: Option<&Origin>,
     desktop_wait: Duration,
 ) -> (DesktopReceipt, PhonePart) {
+    alert_within_answer(state, event, relayed, desktop_wait, None).await
+}
+
+async fn alert_within_answer(
+    state: &ServiceState,
+    event: FeedEvent,
+    relayed: Option<&Origin>,
+    desktop_wait: Duration,
+    answer: Option<AnswerAlert>,
+) -> (DesktopReceipt, PhonePart) {
     let notices = &state.phone_hub.notices;
     let sender = event.sender.as_ref();
     // A relayed notice is told to no app: the one that relayed it shows it.
     let told = match relayed {
         Some(_) => None,
         None => notices.tell(&event),
+    };
+    // The person who looks at the agent on the desktop reads a desktop-prompted
+    // answer there, so no phone rings for it. When a prompt of the turn came
+    // from a phone, desktop visibility does not silence the phones (#3242).
+    let (told, answered) = if let Some(answer) = answer
+        && relayed.is_none()
+    {
+        let desktop = notices.desktop_within(told, desktop_wait).await;
+        if !answer.from_phone && desktop.reason.as_deref() == Some("visible") {
+            return (desktop, PhonePart::NotSent("visible"));
+        }
+        (None, Some(desktop))
+    } else {
+        (told, None)
     };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
         id: &event.id,
@@ -1924,6 +2030,10 @@ async fn alert_within(
             || event.limit.as_ref().and_then(|limit| limit.group_count()),
             |origin| origin.limit_count,
         ),
+        limit_facts: relayed.map_or_else(
+            || event.limit.as_ref().and_then(|limit| limit.phone_facts()),
+            |origin| origin.limit_facts.clone(),
+        ),
         server: relayed.map(|origin| origin.server.as_str()),
         key: match relayed {
             Some(origin) => origin.key.as_deref(),
@@ -1932,10 +2042,12 @@ async fn alert_within(
         sender,
         told_by_host: relayed.map_or(&[], |origin| &origin.told_by_host),
         unless_read: event.kept.as_ref().filter(|_| told.is_some()),
+        answer_finished_at_ms: answer.map(|answer| answer.finished_at_ms),
     });
-    let desktop = match relayed {
-        Some(_) => DesktopReceipt::not_sent("relayed"),
-        None => notices.desktop_within(told, desktop_wait).await,
+    let desktop = match (relayed, answered) {
+        (Some(_), _) => DesktopReceipt::not_sent("relayed"),
+        (None, Some(desktop)) => desktop,
+        (None, None) => notices.desktop_within(told, desktop_wait).await,
     };
     (desktop, phone)
 }
@@ -1984,6 +2096,7 @@ pub(crate) struct PhoneNotice<'a> {
     pub(crate) text: Option<&'a str>,
     pub(crate) summary_count: Option<u32>,
     pub(crate) limit_count: Option<u16>,
+    pub(crate) limit_facts: Option<LimitFacts>,
     pub(crate) server: Option<&'a str>,
     /// The key the phone lists the sender under. None for a command.
     pub(crate) key: Option<&'a str>,
@@ -1993,6 +2106,10 @@ pub(crate) struct PhoneNotice<'a> {
     /// Where an agent's message a desktop was told of is kept: its push
     /// waits for a desktop to read it ([`super::held_pushes`]).
     pub(crate) unless_read: Option<&'a KeptAt>,
+    /// When an answer alert's turn finished (UTC ms): wait briefly for open
+    /// phones to re-read the conversation and leave out any phone that read it
+    /// after this time or holds the agent's terminal open.
+    pub(crate) answer_finished_at_ms: Option<i64>,
 }
 
 impl PhoneHubService {
@@ -2044,7 +2161,7 @@ impl PhoneHubService {
                 );
                 answer.summary_count = notice.summary_count;
                 answer.limit_count = notice.limit_count;
-                Some(answer)
+                Some(answer.with_limit_facts(notice.limit_facts))
             }
             // Its server took no secret out of a command's words.
             (None, Some(server), Some(text)) => Some(HubNoticeAnswer::from_server_command(
@@ -2069,12 +2186,29 @@ impl PhoneHubService {
             }),
             occasion: Occasion::Notice(named.then_some(notice_id)),
         };
-        let told_by_host = notice.told_by_host.to_vec();
+        let mut told_by_host = notice.told_by_host.to_vec();
+        let phone_readers = notice
+            .answer_finished_at_ms
+            .zip(notice.key.map(str::to_string))
+            .map(|(finished_at_ms, agent_key)| {
+                (
+                    Arc::clone(&self.notices.store),
+                    agent_key,
+                    finished_at_ms,
+                    self.notices.phone_wait().min(ANSWER_PHONE_WAIT),
+                )
+            });
         tokio::spawn(async move {
             if let Some(unread) = held
                 && !unread.await
             {
                 return;
+            }
+            if let Some((store, agent_key, finished_at_ms, wait)) = phone_readers {
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+                told_by_host.extend(store.activity().quiet_devices(&agent_key, finished_at_ms));
             }
             raise(alerting, alert, told_by_host).await;
         });

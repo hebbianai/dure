@@ -2589,6 +2589,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: false,
         },
     )?;
     if let Some(start) = provider_start::expected(
@@ -5300,6 +5301,7 @@ fn serve_client(
             managed_authorization_grant,
             terminal_viewport_projection,
             terminal_input_intents,
+            input_actor: hello.input_actor,
             agent_prompt: managed_agent_prompt_selection,
             process_observed_agent_prompt,
             agent_prompt_while_working,
@@ -5360,6 +5362,7 @@ struct ClientPermissions {
     managed_authorization_grant: bool,
     terminal_viewport_projection: bool,
     terminal_input_intents: bool,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
@@ -5435,6 +5438,7 @@ fn client_read_loop(
                     IngressPermissions {
                         viewport: permissions.terminal_viewport_projection,
                         input: permissions.terminal_input_intents,
+                        input_actor: permissions.input_actor,
                         agent_prompt: permissions.agent_prompt,
                         process_observed_agent_prompt: permissions.process_observed_agent_prompt,
                         agent_prompt_while_working: permissions.agent_prompt_while_working,
@@ -5451,6 +5455,7 @@ fn client_read_loop(
                         record_id,
                         record,
                         admission,
+                        input_actor,
                     } => {
                         let _agent_prompt_publication = if admission.agent_prompt().is_some() {
                             Some(state.agent_prompt_admission.begin_publication()?)
@@ -5463,6 +5468,7 @@ fn client_read_loop(
                             record_id,
                             &record,
                             admission,
+                            input_actor,
                             &mut || reader.peer_closed(),
                         )?;
                         let release_resize_frame = matches!(
@@ -5561,6 +5567,7 @@ fn client_read_loop(
                     PtyInput::Bytes(&input.bytes),
                     ControllerInputEffect::DraftCapable,
                     InputAdmission::Ordinary,
+                    permissions.input_actor,
                     permissions
                         .owns_control
                         .then_some(input.controller_generation),
@@ -6652,6 +6659,7 @@ mod tests {
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -6709,6 +6717,7 @@ mod tests {
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 0,
+                last_turn_by_person: false,
                 program_status: None,
                 background_work: false,
                 scheduled_only: false,

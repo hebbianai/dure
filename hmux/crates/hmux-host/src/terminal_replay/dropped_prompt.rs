@@ -103,6 +103,7 @@ impl TerminalReplay {
                 .ok_or(TerminalReplayError::StateRevisionExhausted)?,
             observed_through_output_seq: self.output_seq,
             turn_completed_count: current.turn_completed_count,
+            last_turn_by_person: current.last_turn_by_person,
             program_status: self.program_status_projection(stop.lifecycle),
             held_prompts: self.held_prompts_projection(stop.lifecycle, now),
             fresh_prompt: self.fresh_prompt_projection(stop.lifecycle),
@@ -112,6 +113,7 @@ impl TerminalReplay {
         self.working_deadline = None;
         // No turn ran for an Escape to interrupt.
         self.interrupt_requested = false;
+        self.turn_origin.clear_current();
         let published = self.publish_agent_runtime_state(now);
         self.keys_since_raised = keys;
         Ok(published)

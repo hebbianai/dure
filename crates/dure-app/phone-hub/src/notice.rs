@@ -244,6 +244,8 @@ struct Kept {
 pub struct NoticeStore {
     /// The oldest first.
     kept: std::sync::Mutex<VecDeque<Kept>>,
+    /// Ephemeral phone reads, open terminals, and phone prompts observed on this hub.
+    activity: crate::phone_activity::PhoneActivity,
 }
 
 /// Its `Debug` counts the notices: their texts stay out of logs.
@@ -257,6 +259,11 @@ impl std::fmt::Debug for NoticeStore {
 }
 
 impl NoticeStore {
+    /// Ephemeral phone reads, open terminals, and phone prompts on this hub.
+    pub fn activity(&self) -> &crate::phone_activity::PhoneActivity {
+        &self.activity
+    }
+
     fn kept(&self) -> std::sync::MutexGuard<'_, VecDeque<Kept>> {
         self.kept
             .lock()

@@ -5,10 +5,11 @@
 
 use super::*;
 use dure_app::{
-    AGENT_RUNTIME_AT_REST_MAX_WAIT_MS, AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1,
-    AgentRuntimeAtRestEndKindV1 as Kind, AgentRuntimeAtRestEndV1, AgentRuntimeAtRestPutV1,
-    AgentRuntimeAtRestRowV1 as Row, AgentRuntimeAtRestStore, AgentRuntimeRequestOutcomeV1,
-    ProviderPermissionModeV1, agent_runtime_at_rest_change_id,
+    AGENT_RUNTIME_AT_REST_MAX_WAIT_MS, AgentInteractionBindingV1, AgentRuntimeAtRestChangeV1,
+    AgentRuntimeAtRestChoiceV1, AgentRuntimeAtRestEndKindV1 as Kind, AgentRuntimeAtRestEndV1,
+    AgentRuntimeAtRestPutV1, AgentRuntimeAtRestRowV1 as Row, AgentRuntimeAtRestStore,
+    AgentRuntimeRequestOutcomeV1, AgentTurnFailureReasonV1, ProviderPermissionModeV1,
+    agent_runtime_at_rest_change_id,
 };
 
 use super::admission::TargetActivation;
@@ -31,6 +32,9 @@ pub(super) struct AtRest {
     /// account this request names too, that the accounts share the
     /// conversation's folder.
     agreed: bool,
+    /// The limit its Agent still stands at, which the change that applies
+    /// itself tells it to go on from (#4621).
+    goes_on: Option<AgentTurnFailureReasonV1>,
 }
 
 impl AtRest {
@@ -45,6 +49,7 @@ impl AtRest {
             end: Some(AgentRuntimeAtRestEndV1 { change_id, kind }),
             fingerprint: None,
             agreed: false,
+            goes_on: None,
         }
     }
 
@@ -63,9 +68,15 @@ impl AtRest {
             .await
             .map_err(store_error)?;
         let now = clock_at_least(0)?;
+        let goes_on = match &row {
+            // Boxed, as it reads the Host: every apply holds this frame.
+            Some(row) => Box::pin(goes_on_with(state, row, body, now)).await?,
+            None => None,
+        };
         Ok(row
             .map(|row| Self {
                 agreed: agreed_for(&row, body, now),
+                goes_on,
                 ..Self::of(Kind::Immediate, Some(row.change_id().to_owned()))
             })
             .filter(|ends| ends.end.as_ref().is_some_and(|end| end.validate().is_ok()))
@@ -74,6 +85,11 @@ impl AtRest {
 
     pub(super) fn mark(&self) -> Option<&AgentRuntimeAtRestEndV1> {
         self.end.as_ref()
+    }
+
+    /// The limit the Agent is told to go on from, with another model.
+    pub(super) fn goes_on(&self) -> Option<AgentTurnFailureReasonV1> {
+        self.goes_on
     }
 
     /// What a replay of the request for `body` must match.
@@ -125,6 +141,66 @@ fn agreed_for(row: &Row, body: &AgentRuntimeTransitionApplyBodyV1, now_ms: i64) 
                 .as_ref()
                 .is_some_and(|target| pick.id.as_deref() == target.reference_id())
         })
+}
+
+/// The limit `body` tells its Agent to go on from, when it applies at once
+/// what `row` holds: the change its person asked that with, with the same
+/// model, while the Agent still stands at that stop. Another model is
+/// another choice, and ends the wish.
+async fn goes_on_with(
+    state: &ServiceState,
+    row: &Row,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    now_ms: i64,
+) -> Result<Option<AgentTurnFailureReasonV1>, String> {
+    let Some(from) = wish_kept_by(row, body, now_ms) else {
+        return Ok(None);
+    };
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?
+    else {
+        return Ok(None);
+    };
+    Ok(still_stands(state, &selection, &authority, Some(from)).await)
+}
+
+/// The stop the change `row` holds goes on from, where `body` replaces that
+/// change and keeps its model: a pick beside it, or a part taken back. It
+/// stays that stop, whatever the Agent stands at by now.
+fn wish_kept_by<'a>(
+    row: &'a Row,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    now_ms: i64,
+) -> Option<&'a str> {
+    let Row::Change(held) = row else {
+        return None;
+    };
+    let model = held.choice.model.as_ref()?;
+    let keeps_model = body
+        .target_launch_selection
+        .as_ref()
+        .is_some_and(|launch| launch.model == model.id);
+    held.goes_on_from
+        .as_deref()
+        .filter(|_| keeps_model && held.waits_at(now_ms))
+}
+
+/// The limit an Agent is told to go on from, while it still stands at `from`,
+/// the stop its person saw. The stop's ID says so, also once the limit itself
+/// was reset.
+async fn still_stands(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+    from: Option<&str>,
+) -> Option<AgentTurnFailureReasonV1> {
+    let from = from?;
+    standing_stop(state, source, authority)
+        .await
+        .filter(|stop| stop.id == from)
+        .map(|_| AgentTurnFailureReasonV1::UsageLimit)
 }
 
 /// What a change waits on: a running turn, work the turn left, a question or
@@ -225,6 +301,11 @@ pub(crate) struct AgentRuntimeAtRestProjectionV1 {
     choice: AgentRuntimeAtRestChoiceV1,
     asked_at_ms: i64,
     deadline_ms: i64,
+    /// The stop its Agent is told to go on from once the change applied, if
+    /// it still stands there. A client that shows another stop knows by it
+    /// that the Agent is told nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goes_on_from: Option<String>,
     /// Why the change ended without applying. A change without one waits.
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<String>,
@@ -238,6 +319,7 @@ impl AgentRuntimeAtRestProjectionV1 {
             choice: change.choice.clone(),
             asked_at_ms: change.asked_at_ms,
             deadline_ms: change.deadline_ms,
+            goes_on_from: change.goes_on_from.clone(),
             cause: change.cause_at(now_ms).map(str::to_owned),
         }
     }
@@ -276,6 +358,12 @@ pub(super) async fn projected(
 /// says them (#2961). It only reads: it asks for no change, so it never ends
 /// work and never starts an Agent. Without a reason nothing it can name holds
 /// the change: none waits, the Agent rests or has ended, or can't be read.
+///
+/// Where a restart may end the background work of a terminal Agent now,
+/// `backgroundProcesses` names the processes such a restart stops when it
+/// carries them back as `stopProcesses` (#4681), also where no change waits.
+/// It is left out when there are none, or they can't be told. Beside it,
+/// `moreBackgroundProcesses` counts those it doesn't stop, if any.
 pub(crate) async fn holding(
     state: &ServiceState,
     body: AgentRuntimeInspectBodyV1,
@@ -291,6 +379,18 @@ pub(crate) async fn holding(
         )
     };
     let now = clock_at_least(0)?;
+    let terminal = match &observed {
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+            selection,
+            authority,
+        } => match &**authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                Some((selection.clone(), authority.clone()))
+            }
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+        },
+        _ => None,
+    };
     // The session is asked without the lock: a try at its Agent's rest
     // finds the lock free.
     let refusal = match (change, observed) {
@@ -305,7 +405,22 @@ pub(crate) async fn holding(
     };
     let mut answer =
         serde_json::json!({ "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 });
-    if let Some(refusal) = refusal.filter(|refusal| waits_on(refusal_reason(refusal))) {
+    let refusal = refusal.filter(|refusal| waits_on(refusal_reason(refusal)));
+    let ends_no_work = refusal
+        .as_ref()
+        .is_some_and(|refusal| refusal_reason(refusal) != AgentBusyReason::BackgroundWork.code());
+    if let Some((source, authority)) = terminal.filter(|_| !ends_no_work) {
+        let (named, more) = background_processes(state, &source, &authority).await;
+        if !named.is_empty()
+            && let Ok(named) = serde_json::to_value(named)
+        {
+            answer["backgroundProcesses"] = named;
+            if more > 0 {
+                answer["moreBackgroundProcesses"] = more.into();
+            }
+        }
+    }
+    if let Some(refusal) = refusal {
         answer["reasonCode"] = refusal_reason(&refusal).into();
         if let Some(work) = refusal
             .details
@@ -316,6 +431,23 @@ pub(crate) async fn holding(
         }
     }
     Ok(answer)
+}
+
+/// The processes a restart of `source` that ends its background work would
+/// stop, while it would be admitted (`stopBackgroundWork`).
+async fn background_processes(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+) -> (Vec<left_work::NamedProcessV1>, usize) {
+    let Ok(inspection) = inspect_native_source(state, source, authority).await else {
+        return Default::default();
+    };
+    let admitted = inspection.is_stop_boundary() || inspection.is_settled_with_background_work();
+    match inspection.live_provider_process().filter(|_| admitted) {
+        Some(provider) => left_work::named(state, provider).await,
+        None => Default::default(),
+    }
 }
 
 /// The busy refusal `change` would get from `source` now, if any.
@@ -369,6 +501,64 @@ struct AskedV1 {
     /// How long the change may wait: a day when left out, never more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     within_ms: Option<i64>,
+    /// Once the change applied, the Agent is told to go on from the limit it
+    /// stands at now (#4621). A request that keeps the model of the change it
+    /// replaces keeps that change's wish without it. A backend that takes the
+    /// field declares `agent_runtime.transition.at_rest.goes_on.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    goes_on: bool,
+}
+
+/// The stop an Agent stands at, by its source's own ID for it. A stop after
+/// more work has another one.
+struct Stop {
+    id: String,
+    at_limit: bool,
+}
+
+/// The stop `source` stands at now. `None` when it works, rests after a turn
+/// that ended well, or can't be read.
+async fn standing_stop(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+) -> Option<Stop> {
+    match authority {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            let host = inspect_native_source(state, source, authority).await.ok()?;
+            host.last_turn_failure()?;
+            let shown = host.agent_runtime_state.as_ref()?;
+            let now = clock_at_least(0).ok()?;
+            // It also knows the limit of a provider that names no reason.
+            let limit = crate::limit_stop::terminal_reading(
+                state,
+                source,
+                &host.terminal_epoch,
+                shown,
+                now,
+            )
+            .await
+            .ok()?;
+            Some(Stop {
+                id: format!("{}:{}", host.terminal_epoch, shown.attention_id()?),
+                at_limit: limit.is_some(),
+            })
+        }
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            chat_stop(state, binding).await
+        }
+    }
+}
+
+async fn chat_stop(state: &ServiceState, binding: &AgentInteractionBindingV1) -> Option<Stop> {
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, binding, 1)
+        .await
+        .ok()??;
+    let failure = page.latest_failure?;
+    Some(Stop {
+        id: failure.item_id.as_str().to_owned(),
+        at_limit: crate::limit_stop::is_limit(failure.reason),
+    })
 }
 
 /// The answer to a request whose change waits. It is sent only to a request
@@ -487,10 +677,19 @@ pub(crate) async fn ask(
         .await
         .map_err(store_error)?;
     let asked_at = clock_at_least(0)?;
+    let goes_on = match &row {
+        Some(row) => Box::pin(goes_on_with(state, row, &body, asked_at)).await?,
+        None => None,
+    };
+    let kept_wish = row
+        .as_ref()
+        .and_then(|row| wish_kept_by(row, &body, asked_at))
+        .map(str::to_owned);
     let at_rest = AtRest {
         agreed: row
             .as_ref()
             .is_some_and(|row| agreed_for(row, &body, asked_at)),
+        goes_on,
         ..at_rest
     };
     let (held, unread) = match row {
@@ -503,6 +702,13 @@ pub(crate) async fn ask(
     }
     let agent_id = body.agent_id.clone();
     let shares_conversations = at_rest.shares_conversations(&body);
+    // Read before the try, which may stop its source.
+    let goes_on_from = if asked.goes_on {
+        Box::pin(limit_stood_at(state, &agent_id)).await?
+    } else {
+        kept_wish
+    };
+    let asked_launch = body.target_launch_selection.clone();
     let kept = match apply_marked(
         state,
         attempt_id,
@@ -533,7 +739,7 @@ pub(crate) async fn ask(
         }
         Ok(Applied::Kept(kept)) => *kept,
         Ok(Applied::TargetRefused(error)) => return Err(error),
-        Err(error) => match kept_by_its_stop(state, &idempotency_key, error).await? {
+        Err(error) => match kept_by_its_stop(state, &idempotency_key, asked_launch, error).await? {
             Ok(kept) => kept,
             Err(error) => return Err(error),
         },
@@ -546,6 +752,8 @@ pub(crate) async fn ask(
                 agent_id: agent_id.clone(),
                 change_id,
                 asked_revision: kept.source.revision,
+                // A Chat its Agent moves into holds no stop to go on from.
+                goes_on_from: goes_on_from.filter(|_| kept.choice.interaction_profile.is_none()),
                 choice: kept.choice,
                 shares_conversations,
                 asked_at_ms: now,
@@ -592,11 +800,32 @@ pub(crate) async fn ask(
     Ok(waiting(&change, &reason_code, background_work))
 }
 
+/// The limit stop `agent_id` stands at, by its ID.
+async fn limit_stood_at(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Option<String>, String> {
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = crate::agent_runtime_projection::read_locked(state, agent_id).await?
+    else {
+        return Ok(None);
+    };
+    Ok(standing_stop(state, &selection, &authority)
+        .await
+        .filter(|stop| stop.at_limit)
+        .map(|stop| stop.id))
+}
+
 /// The source a stop kept busy, from the journal the request admitted while
-/// its Agent seemed at rest: the second busy answer a change waits after.
+/// its Agent seemed at rest: the second busy answer a change waits after. It
+/// chose the model and effort of `asked_launch`, or none: the journal of a move
+/// into Chat can name the ones its conversation last ran on (#1925).
 async fn kept_by_its_stop(
     state: &ServiceState,
     idempotency_key: &str,
+    asked_launch: Option<AgentRuntimeLaunchSelectionV1>,
     error: crate::BackendDispatchError,
 ) -> Result<Result<KeptSource, crate::BackendDispatchError>, String> {
     if !crate::agent_runtime_stop_boundary::retained_reason(&error).is_some_and(waits_on) {
@@ -621,12 +850,15 @@ async fn kept_by_its_stop(
     Ok(match waitable {
         Some(journal) => {
             let intent = journal.intent;
+            let launch = asked_launch.unwrap_or_else(|| {
+                AgentRuntimeAtRestChoiceV1::default().launch_over(&intent.source)
+            });
             Ok(KeptSource {
                 choice: AgentRuntimeAtRestChoiceV1::between(
                     &intent.source,
                     intent.target_interaction_profile,
                     &intent.target_execution_profile,
-                    &intent.effective_launch_selection(),
+                    &launch,
                 ),
                 source: intent.source,
                 refusal: error,
@@ -820,7 +1052,9 @@ async fn look_locked(
         Err(cause) => return end(state, &change, &cause).await,
     };
     let in_terminal = without_the_move(&source, &change, &body);
-    let mut tried = request(state, &change, body).await;
+    let from = change.goes_on_from.as_deref();
+    let goes_on = Box::pin(still_stands(state, &source, &authority, from)).await;
+    let mut tried = request(state, &change, body, goes_on).await;
     // Prompts scheduled for later hold the move into Chat where a terminal's
     // change goes ahead, also at its account's limit. They hold the move,
     // and only the move: what else the change chose is asked for in the
@@ -834,7 +1068,7 @@ async fn look_locked(
             && refusal_reason(refusal) == AgentBusyReason::BackgroundWork.code());
     let mut in_part = false;
     if holds_the_move && let Some(body) = in_terminal {
-        tried = request(state, &change, body).await;
+        tried = request(state, &change, body, goes_on).await;
         in_part = true;
     }
     match tried {
@@ -876,6 +1110,7 @@ async fn request(
     state: &ServiceState,
     change: &AgentRuntimeAtRestChangeV1,
     body: AgentRuntimeTransitionApplyBodyV1,
+    goes_on: Option<AgentTurnFailureReasonV1>,
 ) -> Result<Applied, crate::BackendDispatchError> {
     let attempt_id = format!("{}:{}", change.change_id, change.tries);
     Box::pin(apply_marked(
@@ -883,7 +1118,10 @@ async fn request(
         &attempt_id,
         body,
         TargetActivation::AtRest,
-        &AtRest::of(Kind::Applies, Some(change.change_id.clone())),
+        &AtRest {
+            goes_on,
+            ..AtRest::of(Kind::Applies, Some(change.change_id.clone()))
+        },
     ))
     .await
 }
@@ -1016,7 +1254,10 @@ async fn body_over(
         share_conversations: change.shares_conversations,
         target_execution_profile,
         target_provider_id: None,
-        target_launch_selection: Some(change.choice.launch_over(source)),
+        // Without a model or effort of its choice, the Agent keeps what it
+        // last ran on, as in a change that doesn't wait.
+        target_launch_selection: (change.choice.model.is_some() || change.choice.effort.is_some())
+            .then(|| change.choice.launch_over(source)),
     })
 }
 
@@ -1175,11 +1416,8 @@ async fn go_back(
         share_conversations: false,
         target_execution_profile: None,
         target_provider_id: None,
-        target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
-            model: source.model.clone(),
-            effort: source.effort.clone(),
-            permission_mode: None,
-        }),
+        // Its terminal starts with what the conversation last ran on.
+        target_launch_selection: None,
     };
     let attempt_id = format!("{}:{}:back", change.change_id, change.tries);
     if let Err(error) = Box::pin(apply_marked(
@@ -1221,6 +1459,7 @@ mod tests {
                 ..AgentRuntimeAtRestChoiceV1::default()
             },
             shares_conversations: agreed,
+            goes_on_from: None,
             asked_at_ms: ASKED_AT,
             deadline_ms: ASKED_AT + AGENT_RUNTIME_AT_REST_MAX_WAIT_MS,
             cause: None,

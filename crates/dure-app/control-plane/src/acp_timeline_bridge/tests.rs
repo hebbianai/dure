@@ -8,8 +8,10 @@ use tokio::time::timeout;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
+use crate::provider_timeline_journal::HydratedTimeline;
 use crate::timeline_bridge_test_support::{
-    ConversationService, conversation_fixture, newest_page, outlive_the_first_receipt, turn_ends,
+    ConversationService, conversation_fixture, conversation_with_reference, newest_page,
+    outlive_the_first_receipt, turn_ends,
 };
 
 const SESSION: &str = "acp-session-1";
@@ -55,6 +57,7 @@ impl Agent {
         }
         let result = match method {
             "initialize" => json!({"protocolVersion": 1}),
+            "session/new" => session,
             "session/load" => {
                 let mut out = self.replay.iter().map(update).collect::<Vec<_>>();
                 out.push(json!({"jsonrpc": "2.0", "id": id, "result": session}));
@@ -324,6 +327,7 @@ async fn attach_again(
         login,
         &settings,
         Arc::clone(service),
+        std::future::ready(None),
     )
     .await;
     (acp, attached)
@@ -373,6 +377,330 @@ async fn answer(
         )
         .await
         .unwrap();
+}
+
+/// A new conversation and one opened again both get Dure's tools, for their
+/// own agent, and the words that say which agent that is.
+#[tokio::test]
+async fn a_conversation_opens_with_dures_tools_for_its_agent() {
+    for (reference, method) in [(None, "session/new"), (Some(SESSION), "session/load")] {
+        let (temporary, service, binding) =
+            conversation_with_reference("antigravity", reference).await;
+        let endpoint = temporary.path().join("agent.sock");
+        let acp = FakeAcp::start(
+            UnixListener::bind(&endpoint).unwrap(),
+            Agent::in_mode("default"),
+        );
+        let _attached = attach_inner(
+            &binding,
+            &endpoint,
+            temporary.path(),
+            AttachLogin::Serves {
+                home: None,
+                running: false,
+            },
+            &settings(ProviderPermissionModeV1::Default),
+            Arc::clone(&service),
+            std::future::ready(Some(DureTools {
+                command: "/opt/dure".into(),
+                args: vec!["relay".into()],
+            })),
+        )
+        .await
+        .unwrap();
+        let agent = acp.agent();
+        let opened = agent
+            .sent
+            .iter()
+            .find(|message| message["method"] == method);
+        let params = &opened.unwrap()["params"];
+        assert_eq!(params["mcpServers"][0]["name"], "dure-orchestration");
+        assert_eq!(
+            params["mcpServers"][0]["env"],
+            json!([{"name": "DURE_AGENT_ID", "value": binding.agent_id}])
+        );
+        let words = params["_meta"]["antigravity"]["systemPrompt"]["append"].as_str();
+        assert!(words.unwrap().contains(binding.agent_id.as_str()));
+    }
+}
+
+/// A conversation that began in a terminal opens in Chat with what it said:
+/// the timeline holds none of it, and the agent's replay all of it.
+#[tokio::test]
+async fn a_conversation_from_a_terminal_opens_with_its_history() {
+    let agent = Agent {
+        replay: vec![
+            prompted("Read the notes"),
+            thought("step-1", "They are short"),
+            tool("t1", "Read notes", "completed"),
+            reply("step-2", "Two items"),
+            prompted("Do the first"),
+            reply("step-3", "Done"),
+        ],
+        ..Agent::in_mode("default")
+    };
+    let (_temporary, service, binding, _acp, attached) =
+        attach_fake(agent, ProviderPermissionModeV1::Default).await;
+    let _attached = attached.unwrap();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        said(&page),
+        [
+            "User: Read the notes",
+            "Thought: They are short",
+            "Tool Read notes Completed",
+            "Assistant: Two items",
+            "User: Do the first",
+            "Assistant: Done",
+        ]
+    );
+    assert_eq!(page.active_turn, None);
+    assert_eq!(turn_ends(&page), ["TurnCompleted", "TurnCompleted"]);
+}
+
+/// Chat, then a terminal, then Chat again: only what the terminal added is
+/// new. A turn that failed in Chat left no reply to know it by, only its
+/// prompt; one that failed in the terminal is no failure of now, which
+/// recovery would send again.
+#[tokio::test]
+async fn a_conversation_back_from_a_terminal_adds_only_the_turns_that_ran_there() {
+    const QUOTA: &str = "You have exhausted your quota on this model.";
+    let (temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(reply("step-1", "First"));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    send(&service, &binding, &attached, 2).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(failure("step-3", "Busy"));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    until(&service, &binding, |page| turn_ends(page).len() == 2).await;
+    drop(acp);
+    drop(attached);
+
+    let chat = [
+        prompted("Prompt 1"),
+        reply("step-1", "First"),
+        prompted("Prompt 2"),
+        failure("step-3", "Busy"),
+    ];
+    let terminal = [
+        prompted("Prompt 1"),
+        reply("step-5", "Again"),
+        prompted("Go on"),
+        failure("step-7", QUOTA),
+    ];
+    let warned = format!("Assistant: \n⚠ {QUOTA}\n");
+    let all = [
+        "User: Prompt 1",
+        "Assistant: First",
+        "User: Prompt 2",
+        "Error provider_error: Busy",
+        "User: Prompt 1",
+        "Assistant: Again",
+        "User: Go on",
+        warned.as_str(),
+    ];
+    // A restart in Chat adds nothing; nor does one after the terminal's
+    // turns are in.
+    for (socket, replay, shown) in [
+        ("restart.sock", chat.to_vec(), 4),
+        ("back.sock", [&chat[..], &terminal[..]].concat(), 8),
+        ("later.sock", [&chat[..], &terminal[..]].concat(), 8),
+    ] {
+        let binding = service
+            .binding(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let agent = Agent {
+            replay,
+            ..Agent::in_mode("default")
+        };
+        let (_acp, attached) = attach_again(
+            &temporary,
+            &service,
+            &binding,
+            socket,
+            agent,
+            settings(ProviderPermissionModeV1::Default),
+        )
+        .await;
+        let _attached = attached.unwrap();
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(said(&page), all[..shown], "{socket}");
+        if shown == 8 {
+            assert_eq!(page.latest_failure, None);
+        }
+    }
+}
+
+/// What an attach adds to `rows` for `replay`, in words.
+fn added(replay: &[Value], rows: &[AgentTimelineRowV1]) -> Vec<String> {
+    let timeline = HydratedTimeline {
+        rows: rows.to_vec(),
+        ..HydratedTimeline::default()
+    };
+    replayed(replay, &timeline)
+        .iter()
+        .filter_map(|row| match &row.body {
+            AgentTimelineItemBodyV1::Message { markdown, .. } => Some(markdown.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn replayed(replay: &[Value], timeline: &HydratedTimeline) -> Vec<AgentTimelineItemDraftV1> {
+    let replay: Vec<Value> = replay.iter().map(|u| update(u)["params"].clone()).collect();
+    history::missing_rows(SESSION, &epoch(1), replay.iter(), timeline, 1).unwrap()
+}
+
+fn epoch(number: usize) -> AgentTimelineEpochV1 {
+    AgentTimelineEpochV1::new(format!("epoch-{number}")).unwrap()
+}
+
+/// Row `sequence` of the timeline, in Chat turn `turn`.
+fn held(sequence: i64, turn: &str, body: AgentTimelineItemBodyV1) -> AgentTimelineRowV1 {
+    let context = TurnContext {
+        turn_id: AgentTurnIdV1::new(turn).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(turn).unwrap(),
+    };
+    let key = format!("row:{sequence}");
+    row_at(
+        sequence,
+        item(SESSION, &key, Some(&context), body, 1).unwrap(),
+    )
+}
+
+fn row_at(sequence: i64, item: AgentTimelineItemDraftV1) -> AgentTimelineRowV1 {
+    let epoch = epoch(1);
+    AgentTimelineRowV1 {
+        cursor: AgentTimelineCursorV1 { epoch, sequence },
+        item,
+    }
+}
+
+fn sent(text: &str) -> AgentTimelineItemBodyV1 {
+    AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::User,
+        markdown: text.into(),
+    }
+}
+
+/// Chat turns that left no reply are known by what Dure sent, in order,
+/// however the timeline's pages were read.
+#[test]
+fn a_chat_turn_without_a_reply_is_known_by_its_prompt() {
+    let goal = AgentTimelineItemBodyV1::GoalContinuation {
+        objective: "Ship it".into(),
+        goal_revision: 3,
+    };
+    // Recovery sends the text of an earlier revision again.
+    let goal_input = "Dure is continuing the explicit goal for agent a, revision 2. Ship it";
+    let replay = [
+        prompted("continue"),
+        failure("step-1", "Busy"),
+        prompted(goal_input),
+        failure("step-2", "Busy"),
+        prompted("fix X"),
+        reply("step-4", "Fixed"),
+        prompted("continue"),
+        reply("step-6", "Went on"),
+    ];
+    // The newest page first.
+    let rows = [held(9, "goal", goal), held(1, "first", sent("continue"))];
+    let terminal = ["fix X", "Fixed", "continue", "Went on"];
+    assert_eq!(added(&replay, &rows), terminal);
+}
+
+/// agy replays a stopped prompt with nothing after it: it is a turn of its
+/// own, not the start of the next one.
+#[test]
+fn a_stopped_prompt_stays_apart_from_the_next() {
+    let replay = [
+        prompted("Stopped"),
+        prompted("Next"),
+        reply("step-2", "Done"),
+    ];
+    let rows = [held(1, "stopped", sent("Stopped"))];
+    assert_eq!(added(&replay, &rows), ["Next", "Done"]);
+    let first = replayed(&replay[..1], &HydratedTimeline::default());
+    let imported: Vec<_> = (1..).zip(first).map(|(at, row)| row_at(at, row)).collect();
+    assert_eq!(added(&replay, &imported), ["Next", "Done"]);
+}
+
+/// A message Chat refused or lost, sent again in a terminal, ran there.
+#[test]
+fn a_prompt_that_never_ran_hides_no_turn_with_the_same_words() {
+    let rows = [held(1, "refused", sent("Go"))];
+    let replay = [prompted("Go"), reply("step-1", "Gone")];
+    assert_eq!(added(&replay, &rows), ["Go", "Gone"]);
+}
+
+/// A turn that ended while its runtime was replaced stays before the Chat
+/// turn that failed after it: added now, it would hide that failure.
+#[test]
+fn no_turn_is_added_before_one_the_timeline_holds() {
+    let rows = [held(1, "cut", sent("One")), held(2, "failed", sent("Two"))];
+    let replay = [
+        prompted("One"),
+        reply("step-1", "Done"),
+        prompted("Two"),
+        failure("step-3", "Busy"),
+    ];
+    assert_eq!(added(&replay, &rows), Vec::<String>::new());
+}
+
+/// An older Dure left a terminal turn out and Chat went on after it: the Chat
+/// turn that failed since is still known, so its failure stays the newest.
+#[test]
+fn a_terminal_turn_left_out_before_hides_no_chat_turn_after_it() {
+    let rows = [held(1, "failed", sent("Two"))];
+    let replay = [
+        prompted("In the terminal"),
+        reply("step-1", "Done"),
+        prompted("Two"),
+        failure("step-3", "Busy"),
+        prompted("Three"),
+        reply("step-5", "New"),
+    ];
+    assert_eq!(added(&replay[..4], &rows), Vec::<String>::new());
+    assert_eq!(added(&replay, &rows), ["Three", "New"]);
+}
+
+/// Back in a conversation after another one, its rows are new ones: the store
+/// takes no ID of an earlier epoch again.
+#[test]
+fn a_conversation_opened_again_has_new_rows() {
+    let replay: Vec<Value> = [prompted("Go"), reply("step-1", "Gone")]
+        .iter()
+        .map(|shown| update(shown)["params"].clone())
+        .collect();
+    let ids = |number| -> std::collections::BTreeSet<_> {
+        let empty = HydratedTimeline::default();
+        let rows = history::missing_rows(SESSION, &epoch(number), replay.iter(), &empty, 1);
+        rows.unwrap().into_iter().map(|row| row.item_id).collect()
+    };
+    assert_eq!(ids(1).len(), 4);
+    assert!(ids(1).is_disjoint(&ids(2)));
+}
+
+/// The next attach goes on with an import that was cut off inside a turn, and
+/// adds nothing to a whole one. A NUL stops neither.
+#[test]
+fn an_import_that_was_cut_off_goes_on() {
+    let replay = [prompted("G\0o"), reply("step-1", "Go\0ne")];
+    let rows = replayed(&replay, &HydratedTimeline::default());
+    let all: Vec<_> = (1..).zip(rows).map(|(at, row)| row_at(at, row)).collect();
+    assert_eq!(added(&replay, &all), Vec::<String>::new());
+    let words = ["G\u{FFFD}o", "Go\u{FFFD}ne"];
+    assert_eq!(added(&replay, &all[..2]), words);
+    assert!(history::is_replayed(all[0].item.turn_id.as_ref().unwrap()));
 }
 
 /// The message agy 1.6.4 ends a failed turn with, whole in one chunk.

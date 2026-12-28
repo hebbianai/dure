@@ -748,3 +748,688 @@ async fn an_ended_account_switch_tells_its_agent_once_and_a_model_change_does_no
     crate::agent_runtime_at_rest::round(&state3, true).await;
     assert!(queued_inbox_messages(&state3).await.is_empty());
 }
+
+#[tokio::test]
+async fn handover_only_the_exact_completed_chat_answer_can_restart_the_same_agent() {
+    use crate::agent_compaction::handover::{advance, ask};
+    use dure_app::{
+        AgentCompleteTurnEffectV1, AgentQueuedTurnStore, AgentTimelineMessageRoleV1 as Role,
+        AgentTimelineMutationV1 as Mutation, AgentTimelineStore, AgentTurnEffectStateV1,
+    };
+    for (text, end, expected) in [
+        (
+            "Done with the first task",
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+            None,
+        ),
+        (
+            "   ",
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+            Some("empty"),
+        ),
+        (
+            "What next?",
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+            Some("question"),
+        ),
+        (
+            "Partial",
+            AgentTimelineLifecycleStateV1::TurnFailed,
+            Some("interrupted"),
+        ),
+    ] {
+        let (_root, _destination, state, runtime) =
+            chat("claude", false, AgentActivityEvidence::default()).await;
+        let id = agent();
+        let mut chat = ChatConversation {
+            binding: state
+                .store
+                .agent_interaction_for_agent(&id)
+                .await
+                .unwrap()
+                .unwrap(),
+            sequence: 0,
+        };
+        let before = chat.binding.clone();
+        let session = &before.interaction_session_id;
+        let request = json!({"schemaVersion":1,"agentId":id,"action":"handover"});
+        for _ in 0..2 {
+            assert_eq!(ask(&state, &request).await.unwrap()["state"], "waiting");
+        }
+        let job = state.store.context_action(&id).await.unwrap().unwrap();
+        let intent = state
+            .store
+            .prepare_queued_agent_turn(session, &before.runtime, crate::now_ms().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .intent;
+        assert_eq!(intent.client_message_id.as_str(), job.key);
+        assert!(intent.input.contains("Include no secrets"));
+        assert!(!intent.input.contains("Request ID"));
+        state
+            .store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: before.runtime.clone(),
+                client_message_id: intent.client_message_id.clone(),
+                state: AgentTurnEffectStateV1::Accepted,
+                provider_receipt: Some(json!({})),
+                updated_at_ms: crate::now_ms().unwrap(),
+            })
+            .await
+            .unwrap();
+        let later =
+            crate::agent_inbox::input_intent(&before, "later".into(), "another task".into())
+                .unwrap();
+        state.store.enqueue_agent_turn(&later, None).await.unwrap();
+        advance(&state, &id).await.unwrap();
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        let mut mutations = vec![
+            chat.message("answer", Role::Assistant, text),
+            chat.lifecycle("end", end),
+        ];
+        for mutation in &mut mutations {
+            let Mutation::Append { item } = mutation else {
+                unreachable!()
+            };
+            item.turn_id = Some(intent.turn_id.clone());
+            item.client_message_id = None;
+        }
+        chat.commit(&state, mutations).await;
+        advance(&state, &id).await.unwrap();
+        advance(&state, &id).await.unwrap();
+        let target = state
+            .store
+            .agent_interaction_for_agent(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        let action = state.store.context_action(&id).await.unwrap().unwrap();
+        if let Some(reason) = expected {
+            assert_eq!(
+                action.step,
+                dure_app_sqlite::ContextStep::Failed(reason.into())
+            );
+            assert_eq!(before.timeline_epoch, target.timeline_epoch);
+            assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        } else {
+            assert_eq!(
+                action.step,
+                dure_app_sqlite::ContextStep::Starting(format!(
+                    "This is the handover you wrote in your previous conversation.\n\n{text}"
+                ))
+            );
+            assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+            assert_ne!(before.timeline_epoch, target.timeline_epoch);
+            assert_eq!(before.execution_profile, target.execution_profile);
+            let first = state
+                .store
+                .prepare_queued_agent_turn(session, &target.runtime, crate::now_ms().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                first.intent.input,
+                format!("This is the handover you wrote in your previous conversation.\n\n{text}")
+            );
+            // On a restart with the first turn already claimed, later
+            // input is still behind it until the provider acknowledges it.
+            advance(&state, &id).await.unwrap();
+            assert_eq!(
+                state.store.context_action(&id).await.unwrap().unwrap(),
+                action
+            );
+            state
+                .store
+                .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                    schema_version: 1,
+                    interaction_session_id: session.clone(),
+                    runtime: target.runtime.clone(),
+                    client_message_id: first.intent.client_message_id,
+                    state: AgentTurnEffectStateV1::Accepted,
+                    provider_receipt: Some(json!({})),
+                    updated_at_ms: crate::now_ms().unwrap(),
+                })
+                .await
+                .unwrap();
+            advance(&state, &id).await.unwrap();
+            advance(&state, &id).await.unwrap();
+            assert!(state.store.context_action(&id).await.unwrap().is_none());
+            assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+        }
+        let page = crate::agent_conversation_outcome::read_tail(&state.store, &target, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.queued_inputs.inputs.len(), 1);
+        assert_eq!(
+            page.queued_inputs.inputs[0].client_message_id,
+            later.client_message_id
+        );
+    }
+}
+
+#[tokio::test]
+async fn handover_and_compact_require_claude_and_compact_keeps_its_own_queue_position() {
+    use crate::agent_compaction::handover::ask;
+    use dure_app::AgentQueuedTurnStore;
+    for provider in ["codex", "claude"] {
+        let (_root, _destination, state, runtime) = chat(provider, false, working()).await;
+        let id = agent();
+        let body = json!({"schemaVersion":1,"agentId":id,"action":"compact"});
+        if provider == "codex" {
+            for action in ["compact", "handover"] {
+                let request = json!({"schemaVersion":1,"agentId":id,"action":action});
+                assert_eq!(
+                    ask(&state, &request).await.unwrap_err().code,
+                    "agent_context_unsupported"
+                );
+            }
+            assert!(state.store.context_action(&id).await.unwrap().is_none());
+            continue;
+        }
+        let binding = state
+            .store
+            .agent_interaction_for_agent(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        for text in ["before", "after"] {
+            let input =
+                crate::agent_inbox::input_intent(&binding, text.into(), text.into()).unwrap();
+            state.store.enqueue_agent_turn(&input, None).await.unwrap();
+            if text == "before" {
+                for _ in 0..2 {
+                    assert_eq!(ask(&state, &body).await.unwrap()["state"], "waiting");
+                }
+            }
+        }
+        let page = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        let inputs = &page.queued_inputs.inputs;
+        assert_eq!(inputs.len(), 3);
+        assert_eq!(inputs[0].client_message_id.as_str(), "before");
+        assert!(inputs[1].preview.starts_with("/compact Summarize briefly:"));
+        assert_eq!(inputs[2].client_message_id.as_str(), "after");
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_handover_waiting_at_another_selection_cancels_only_its_own_request() {
+    use crate::agent_compaction::handover::{advance, ask};
+    use dure_app::AgentQueuedTurnStore;
+    let (_root, _destination, state, runtime) = chat("claude", false, working()).await;
+    let id = agent();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = json!({"schemaVersion":1,"agentId":id,"action":"handover"});
+    ask(&state, &request).await.unwrap();
+    let mut old = state.store.context_action(&id).await.unwrap().unwrap();
+    old.revision += 1;
+    state.store.keep_context_action(&old, None).await.unwrap();
+    let later = crate::agent_inbox::input_intent(&binding, "later".into(), "after".into()).unwrap();
+    state.store.enqueue_agent_turn(&later, None).await.unwrap();
+    advance(&state, &id).await.unwrap();
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        dure_app_sqlite::ContextStep::Failed("changed".into())
+    );
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.queued_inputs.inputs.len(), 1);
+    assert_eq!(
+        page.queued_inputs.inputs[0].client_message_id,
+        later.client_message_id
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn handover_after_an_older_backend_moved_the_agent_on() {
+    use crate::agent_compaction::handover::{advance, ask};
+    let (_root, _destination, state, runtime) =
+        chat("claude", false, AgentActivityEvidence::default()).await;
+    ask(&state, &handover_request()).await.unwrap();
+    let id = agent();
+    // An older backend can apply a model pick without driving this row.
+    request(&state, "older-backend", &chat_model_pick(), None)
+        .await
+        .unwrap();
+    assert_eq!(selection(&state).await.revision, 2);
+    assert_eq!(
+        state
+            .store
+            .context_action(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+    let stops = runtime.stops.load(Ordering::SeqCst);
+    advance(&state, &id).await.unwrap();
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), stops);
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        dure_app_sqlite::ContextStep::Failed("changed".into())
+    );
+    assert!(state.store.context_actions().await.unwrap().is_empty());
+}
+
+fn handover_request() -> Value {
+    json!({"schemaVersion":1,"agentId":agent(),"action":"handover"})
+}
+
+#[tokio::test]
+async fn handover_can_be_taken_back_only_while_still_queued() {
+    use crate::agent_compaction::handover::ask;
+    use dure_app::AgentQueuedTurnStore;
+    for claimed in [false, true] {
+        let (_root, _destination, state, _runtime) = chat("claude", false, working()).await;
+        let id = agent();
+        let reply = ask(&state, &handover_request()).await.unwrap();
+        let job = state.store.context_action(&id).await.unwrap().unwrap();
+        let binding = state
+            .store
+            .agent_interaction_for_agent(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        if claimed {
+            state
+                .store
+                .prepare_queued_agent_turn(
+                    &binding.interaction_session_id,
+                    &binding.runtime,
+                    crate::now_ms().unwrap(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let body = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap(),"hideEpisode":reply["episode"]});
+        crate::agent_compaction::read(&state, &body).await.unwrap();
+        assert_eq!(
+            state.store.context_action(&id).await.unwrap().is_some(),
+            claimed
+        );
+        assert!(
+            crate::agent_conversation_outcome::read_tail(&state.store, &binding, 8)
+                .await
+                .unwrap()
+                .unwrap()
+                .queued_inputs
+                .inputs
+                .is_empty()
+        );
+        assert_eq!(reply["episode"], job.key);
+    }
+}
+
+#[tokio::test]
+async fn handover_busy_and_idle_receipts_name_what_is_happening() {
+    use crate::agent_compaction::handover::ask;
+    let (_root, _destination, state, _runtime) =
+        chat("claude", false, AgentActivityEvidence::default()).await;
+    let compact = json!({"schemaVersion":1,"agentId":agent(),"action":"compact"});
+    let result = ask(&state, &compact).await.unwrap();
+    let refusal = ask(&state, &handover_request()).await.unwrap_err();
+    assert_eq!(refusal.code, "agent_context_busy");
+    assert!(refusal.message.contains("compacting"), "{refusal:?}");
+    assert_eq!(result["state"], "compacting");
+}
+
+async fn saved_handover(state: &ServiceState) -> String {
+    use crate::agent_compaction::handover::{advance, ask};
+    ask(state, &handover_request()).await.unwrap();
+    let mut job = state.store.context_action(&agent()).await.unwrap().unwrap();
+    // Simulate a restart at the boundary after collecting the answer.
+    state.store.finish_context_action(&agent()).await.unwrap();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    use dure_app::AgentQueuedTurnStore;
+    state
+        .store
+        .cancel_queued_agent_turn(
+            &dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id,
+                client_message_id: dure_app::AgentClientMessageIdV1::new(&job.key).unwrap(),
+                notice_revision: None,
+            },
+            crate::now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    job.step = dure_app_sqlite::ContextStep::Ready("Saved handover".into());
+    state.store.keep_context_action(&job, None).await.unwrap();
+    advance(state, &agent()).await.unwrap();
+    job.key
+}
+
+#[tokio::test]
+async fn handover_follows_a_model_change_after_commit() {
+    changed_after_commit(false).await;
+}
+
+#[tokio::test]
+async fn handover_follows_a_kept_account_change_after_commit() {
+    changed_after_commit(true).await;
+}
+
+async fn changed_after_commit(kept: bool) {
+    use crate::agent_compaction::handover::advance;
+    use dure_app::AgentQueuedTurnStore;
+    let (_root, _destination, state, runtime) =
+        chat("claude", false, AgentActivityEvidence::default()).await;
+    saved_handover(&state).await;
+    assert_eq!(selection(&state).await.revision, 2);
+    let mut change = if kept {
+        chat_account_switch()
+    } else {
+        chat_model_pick()
+    };
+    change.expected_source_revision = Some(2);
+    if kept {
+        *runtime.activity.lock().unwrap() = Some(working());
+    }
+    request(&state, "another-change", &change, kept.then(|| json!({})))
+        .await
+        .unwrap();
+    if kept {
+        assert!(held(&state).await.is_some());
+        *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+        crate::agent_runtime_at_rest::round(&state, true).await;
+    }
+    assert_eq!(selection(&state).await.revision, 3);
+    advance(&state, &agent()).await.unwrap();
+    let target = state
+        .store
+        .agent_interaction_for_agent(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    let first = state
+        .store
+        .prepare_queued_agent_turn(
+            &target.interaction_session_id,
+            &target.runtime,
+            crate::now_ms().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.intent.input, "Saved handover");
+}
+
+#[tokio::test]
+async fn handover_failed_first_effect_releases_the_queue() {
+    first_effect(None).await;
+}
+
+#[tokio::test]
+async fn handover_failed_first_effect_after_reattach_releases_the_queue() {
+    first_effect(Some(false)).await;
+}
+
+#[tokio::test]
+async fn handover_uncertain_first_effect_after_reattach_releases_the_queue() {
+    first_effect(Some(true)).await;
+}
+
+async fn first_effect(reattach: Option<bool>) {
+    use crate::agent_compaction::handover::{advance, ask};
+    use dure_app::{
+        AgentCompleteTurnEffectV1, AgentQueuedTurnStore, AgentTimelineStore,
+        AgentTurnEffectStateV1 as Effect,
+    };
+    let (_root, _destination, state, _runtime) =
+        chat("claude", false, AgentActivityEvidence::default()).await;
+    let key = saved_handover(&state).await;
+    advance(&state, &agent()).await.unwrap();
+    let target = state
+        .store
+        .agent_interaction_for_agent(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    let session = &target.interaction_session_id;
+    let now = crate::now_ms().unwrap();
+    let first = state
+        .store
+        .prepare_queued_agent_turn(session, &target.runtime, now)
+        .await
+        .unwrap()
+        .unwrap()
+        .intent;
+    assert_eq!(first.client_message_id.as_str(), format!("{key}-first"));
+    let later = crate::agent_inbox::input_intent(&target, "later".into(), "later".into()).unwrap();
+    state.store.enqueue_agent_turn(&later, None).await.unwrap();
+    if let Some(queues_steers) = reattach {
+        let pool = rows(&state).await;
+        sqlx::query("UPDATE agent_turn_effects SET provider_receipt_json=json_object('owner','previous','background',1) WHERE client_message_id=?1").bind(first.client_message_id.as_str()).execute(&pool).await.unwrap();
+        pool.close().await;
+        state
+            .store
+            .recover_agent_turn_effects(&target, now + 1, queues_steers)
+            .await
+            .unwrap();
+    } else {
+        state
+            .store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                runtime: target.runtime.clone(),
+                client_message_id: first.client_message_id.clone(),
+                state: Effect::Failed,
+                provider_receipt: None,
+                updated_at_ms: now + 1,
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        state
+            .store
+            .agent_input_effect(session, &first.client_message_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        if reattach == Some(true) {
+            Effect::Uncertain
+        } else {
+            Effect::Failed
+        }
+    );
+    advance(&state, &agent()).await.unwrap();
+    assert!(state.store.context_actions().await.unwrap().is_empty());
+    assert_eq!(
+        ask(&state, &handover_request()).await.unwrap()["state"],
+        "uncertain"
+    );
+    // A late click on the waiting line must not delete a saved answer.
+    let stale = json!({"schemaVersion":1,"agentId":agent(),"dayStartMs":now,"hideEpisode":key});
+    let load = crate::agent_compaction::read(&state, &stale).await.unwrap();
+    let resend = json!({"schemaVersion":1,"agentId":agent(),"action":"resend","episode":load["load"]["handover"]["episode"]});
+    assert_eq!(ask(&state, &resend).await.unwrap()["state"], "queued");
+    assert!(ask(&state, &resend).await.is_err());
+    let inputs = crate::agent_conversation_outcome::read_tail(&state.store, &target, 10)
+        .await
+        .unwrap()
+        .unwrap()
+        .queued_inputs
+        .inputs;
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].client_message_id, later.client_message_id);
+    assert_eq!(inputs[1].preview, first.input);
+}
+
+#[tokio::test]
+async fn handover_repair_then_replacement_keeps_the_answer() {
+    use crate::agent_compaction::handover::{advance, ask};
+    let (_root, _destination, state, _runtime) =
+        chat("claude", true, AgentActivityEvidence::default()).await;
+    let key = saved_handover(&state).await;
+    let failed = state
+        .store
+        .agent_runtime_transition_by_idempotency_key(&key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.state, AgentRuntimeTransitionStateV1::RepairRequired);
+    let body:agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1=serde_json::from_value(json!({"schemaVersion":1,"agentId":agent(),"expectedSourceRevision":1,
+        "expectedOperationId":failed.intent.operation_id,"targetInteractionProfile":"structured_protocol"})).unwrap();
+    agent_runtime_transition_apply::apply(&state, "replacement", body.clone())
+        .await
+        .unwrap();
+    agent_runtime_transition_apply::apply(&state, "replacement", body)
+        .await
+        .unwrap();
+    advance(&state, &agent()).await.unwrap();
+    assert_eq!(
+        ask(&state, &handover_request()).await.unwrap()["state"],
+        "uncertain"
+    );
+    assert!(state.store.context_actions().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn handover_times_out_before_the_switch() {
+    idle_timeout(false).await;
+}
+
+#[tokio::test]
+async fn handover_times_out_after_the_switch() {
+    idle_timeout(true).await;
+}
+
+async fn idle_timeout(switched: bool) {
+    use crate::agent_compaction::handover::{advance, ask};
+    let (_root, _destination, state, runtime) =
+        chat("claude", false, AgentActivityEvidence::default()).await;
+    if switched {
+        saved_handover(&state).await;
+        advance(&state, &agent()).await.unwrap();
+    } else {
+        ask(&state, &handover_request()).await.unwrap();
+    }
+    let pool = rows(&state).await;
+    for (running, expired) in [(true, false), (false, false), (false, true)] {
+        *runtime.activity.lock().unwrap() = Some(if running {
+            working()
+        } else {
+            AgentActivityEvidence::default()
+        });
+        sqlx::query("UPDATE agent_context_actions SET record_json=json_set(record_json,'$.progress_at_ms',?1)").bind(crate::now_ms().unwrap()-600_000).execute(&pool).await.unwrap();
+        advance(&state, &agent()).await.unwrap();
+        assert_eq!(
+            state.store.context_actions().await.unwrap().is_empty(),
+            expired
+        );
+    }
+    pool.close().await;
+    let body = json!({"schemaVersion":1,"agentId":agent(),"dayStartMs":crate::now_ms().unwrap()});
+    let reply = crate::agent_compaction::read(&state, &body).await.unwrap();
+    assert_eq!(
+        reply["load"]["handover"]["state"],
+        if switched { "uncertain" } else { "failed" }
+    );
+    let target = state
+        .store
+        .agent_interaction_for_agent(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::agent_conversation_outcome::read_tail(&state.store, &target, 10)
+            .await
+            .unwrap()
+            .unwrap()
+            .queued_inputs
+            .inputs
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn handover_a_tick_recovers_after_an_unreadable_startup() {
+    use crate::agent_compaction::handover::ask;
+    let (_root, _destination, mut state, _runtime) = chat("claude", false, working()).await;
+    ask(&state, &handover_request()).await.unwrap();
+    state.compactions = Default::default();
+    let pool = rows(&state).await;
+    sqlx::query("ALTER TABLE agent_context_actions RENAME TO unavailable")
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::agent_runtime_at_rest::round(&state, true).await;
+    sqlx::query("ALTER TABLE unavailable RENAME TO agent_context_actions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    crate::agent_runtime_at_rest::round(&state, true).await;
+    assert!(state.compactions.watches_for_test(&agent()));
+}
+
+#[tokio::test]
+async fn handover_chat_waits_out_an_approval() {
+    wait_for_chat_rest(AgentActivityEvidence {
+        attention_required: true,
+        ..Default::default()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn handover_chat_waits_out_background_work() {
+    wait_for_chat_rest(AgentActivityEvidence {
+        background_work: Some(true),
+        ..Default::default()
+    })
+    .await;
+}
+
+async fn wait_for_chat_rest(activity: AgentActivityEvidence) {
+    use crate::agent_compaction::handover::{TEST_CLOCK, advance, ask};
+    let (_root, _destination, state, runtime) = chat("claude", false, activity).await;
+    let id = agent();
+    let receipt = ask(&state, &handover_request()).await.unwrap();
+    let later = crate::now_ms().unwrap() + 601_000;
+    TEST_CLOCK.scope(later, advance(&state, &id)).await.unwrap();
+    let job = state.store.context_action(&id).await.unwrap().unwrap();
+    assert_eq!(job.step, dure_app_sqlite::ContextStep::Waiting);
+    assert_eq!(receipt["state"], "waiting");
+    assert!(job.waiting);
+    *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+    TEST_CLOCK
+        .scope(later + 601_000, advance(&state, &id))
+        .await
+        .unwrap();
+    let idle = state.store.context_action(&id).await.unwrap().unwrap();
+    assert_eq!(idle.progress_at_ms, later + 601_000);
+    assert!(!idle.waiting);
+    let cancel = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap(),"hideEpisode":receipt["episode"]});
+    crate::agent_compaction::read(&state, &cancel)
+        .await
+        .unwrap();
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+}

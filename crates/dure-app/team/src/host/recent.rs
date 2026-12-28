@@ -48,8 +48,9 @@ pub struct Recent {
     /// Its newest message, when it is still there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest: Option<Newest>,
-    /// The person's backend confirmed a withdrawal with no other message
-    /// still queued for this conversation. The preview stays as written.
+    /// The person took back or deleted all they wrote since the agent's last
+    /// answer, and their backend knows of none still on its way to the
+    /// agent. The preview stays as written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub messages_withdrawn: bool,
     /// The person's backend knows that the agent has all they wrote since

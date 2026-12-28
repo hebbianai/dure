@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use dure_app::{
     AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1,
     DomainStoreErrorV1, ProviderAccountRoomV1, ProviderAccountWeekV1, ProviderCredentialProfileV1,
-    ProviderIdV1, ProviderLaunchRoomV1, ProviderRecoveryAccountV1, ProviderRecoverySignedOutV1,
-    ProviderRecoveryUsageV1,
+    ProviderIdV1, ProviderLaunchRoomV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyV1,
+    ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
@@ -308,45 +308,70 @@ impl Run<'_> {
 /// Less room than this for each agent that shares it (in percent of the
 /// limit) stops real work soon, however soon the rest would be lost.
 const REAL_ROOM_PERCENT: f64 = 15.0;
+/// Within this window before a sign-in ends, no new agent starts there by
+/// itself while another login has room.
+const LAST_HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// One account recovery may move an Agent to, with what ranks it.
 struct UsableAccount<'a> {
     account: &'a ProviderRecoveryAccountV1,
     /// The share of its limit a recent reading shows used, else infinite.
     used: f64,
+    /// When `used` was observed, when a room reading was attached.
+    observed_at_ms: Option<i64>,
     /// Its week, with when that was read.
     week: Option<(ProviderAccountWeekV1, i64)>,
+    /// When the provider says this sign-in ends (epoch ms), if known.
+    login_expires_at_ms: Option<i64>,
 }
 
 impl UsableAccount<'_> {
-    /// Lower comes first, field by field: a known reading, real room, a login
-    /// the lead isn't using, real room also once shared with the `arrivals`
-    /// its reading doesn't show yet, one whose other model is used up, and
-    /// then the most room lost per hour. Where the shared room is too small,
-    /// only its size counts. Without weeks only the use counts.
+    /// Lower comes first, field by field: a known reading, not in a sign-in's
+    /// last hour (for new launches), real room, a login the lead isn't using,
+    /// real room also once shared with the `arrivals` its reading doesn't show
+    /// yet, one whose other model is used up, and then the most room lost per
+    /// hour (by the earlier of the week's end and the sign-in's end). Where
+    /// the shared room is too small, only its size counts. Without weeks or a
+    /// sign-in end, only the use counts. Callers must pass `week: Some(..)`
+    /// uniformly whenever any candidate carries a week or a future sign-in end
+    /// so scores stay on one scale.
     fn rank(
         used: f64,
         week: Option<ProviderAccountWeekV1>,
+        login_expires_at_ms: Option<i64>,
+        avoid_last_hour: bool,
         shared: bool,
         arrivals: usize,
         now: i64,
-    ) -> (bool, [bool; 4], f64) {
+    ) -> (bool, bool, [bool; 4], f64) {
         const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
+        let last_hour = avoid_last_hour
+            && login_expires_at_ms.is_some_and(|at| at.saturating_sub(now) <= LAST_HOUR_MS);
         if used.is_infinite() {
-            return (true, [false, shared, false, true], 0.0);
+            return (true, last_hour, [false, shared, false, true], 0.0);
         }
         let room = 100.0 - used;
-        let Some(week) = week else {
-            return (false, [false, shared, false, true], -room);
+        let Some(mut week) = week else {
+            return (false, last_hour, [false, shared, false, true], -room);
         };
+        if let Some(expires_at_ms) = login_expires_at_ms
+            && expires_at_ms > now
+        {
+            week.ends_at_ms = week.ends_at_ms.min(expires_at_ms);
+        }
         let share = room / (arrivals + 1) as f64;
         if share < REAL_ROOM_PERCENT {
             let little = room < REAL_ROOM_PERCENT;
-            return (false, [little, shared, true, true], -share);
+            return (false, last_hour, [little, shared, true, true], -share);
         }
         let hours = (week.ends_at_ms.saturating_sub(now) as f64 / HOUR_MS).max(1.0);
         let keeps = !week.spares_other_model;
-        (false, [false, shared, false, keeps], -share / hours)
+        (
+            false,
+            last_hour,
+            [false, shared, false, keeps],
+            -share / hours,
+        )
     }
 }
 
@@ -361,6 +386,26 @@ impl UsableAccounts<'_> {
         self.0.is_empty()
     }
 
+    /// Keeps only accounts `policy`'s recovery groups allow `source` to move
+    /// to. Accounts in no group are unrestricted.
+    pub(crate) fn retain_group_allowed(
+        mut self,
+        policy: &ProviderRecoveryPolicyV1,
+        registered: &[ProviderCredentialProfileV1],
+        source: &RegisteredLogin,
+    ) -> Self {
+        if !policy.groups.is_empty() {
+            self.0.retain(|entry| {
+                policy.group_allows(
+                    registered,
+                    source.profile(),
+                    &entry.account.execution_profile(),
+                )
+            });
+        }
+        self
+    }
+
     /// Adds what a look at the pool found for the Agent's model, however old:
     /// a window's use only grows until its reset. It never makes an account's
     /// use known that the store doesn't know.
@@ -370,7 +415,9 @@ impl UsableAccounts<'_> {
                 && let Some(room) = room_of(rooms, entry.account)
             {
                 entry.used = entry.used.max(room.usage.used_percent.unwrap_or(0.0));
+                entry.observed_at_ms = Some(room.usage.observed_at_ms);
                 entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
+                entry.login_expires_at_ms = room.login_expires_at_ms;
             }
         }
         self
@@ -392,17 +439,33 @@ impl UsableAccounts<'_> {
             [first, ..] => first.account,
         };
         let provider = &first.profile.provider_id;
-        let oldest_reading = self.0.iter().filter_map(|entry| Some(entry.week?.1)).min();
-        // Beside accounts with a week, one whose week isn't known has a whole one.
-        let whole_week = oldest_reading.map(|read_at| {
-            let ends_at_ms = now + ProviderAccountWeekV1::LENGTH_MS;
-            let spares_other_model = false;
-            let week = ProviderAccountWeekV1 {
-                ends_at_ms,
-                spares_other_model,
-            };
-            (week, read_at)
-        });
+        let has_expiry = self
+            .0
+            .iter()
+            .any(|entry| entry.login_expires_at_ms.is_some_and(|at| at > now));
+        let oldest_reading = self
+            .0
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .week
+                    .map(|(_, at)| at)
+                    .or_else(|| has_expiry.then_some(entry.observed_at_ms).flatten())
+            })
+            .min();
+        // Beside accounts with a week or a future sign-in end, one whose week
+        // isn't known has a whole one so every candidate compares on one scale.
+        let whole_week = oldest_reading
+            .or_else(|| has_expiry.then_some(now))
+            .map(|read_at| {
+                let ends_at_ms = now + ProviderAccountWeekV1::LENGTH_MS;
+                let spares_other_model = false;
+                let week = ProviderAccountWeekV1 {
+                    ends_at_ms,
+                    spares_other_model,
+                };
+                (week, read_at)
+            });
         for entry in &mut self.0 {
             entry.week = entry.week.or(whole_week);
         }
@@ -417,6 +480,7 @@ impl UsableAccounts<'_> {
             Some(run) => run.parent_login_on(connection, provider).await,
             None => None,
         };
+        let avoid_last_hour = matches!(run, Some(Run::Launch(_)));
         let ranked = self
             .0
             .iter()
@@ -431,6 +495,8 @@ impl UsableAccounts<'_> {
                     UsableAccount::rank(
                         entry.used,
                         entry.week.map(|(week, _)| week),
+                        entry.login_expires_at_ms,
+                        avoid_last_hour,
                         shared,
                         arrived,
                         now,
@@ -595,11 +661,63 @@ impl OpenAccounts {
                 .map(|(account, used)| UsableAccount {
                     account,
                     used: *used,
+                    observed_at_ms: None,
                     week: None,
+                    login_expires_at_ms: None,
                 })
                 .collect(),
         )
     }
+}
+
+fn recent_used_percent(row: &sqlx::sqlite::SqliteRow, observed_at_ms: i64) -> Option<f64> {
+    let polled: Option<i64> = row.get("observed_at_ms");
+    let reported: Option<i64> = row.get("reported_at_ms");
+    let used: Option<f64> = row.get("used_percent");
+    let (at, used) = match (polled, reported) {
+        (_, Some(at)) if used.is_none() || polled.is_none_or(|polled| at >= polled) => {
+            (Some(at), Some(100.0))
+        }
+        _ => (polled, used),
+    };
+    // Match the usage UI's 30-minute observation window. Unknown and
+    // stale accounts stay eligible after freshly observed candidates.
+    at.filter(|at| ProviderRecoveryUsageV1::is_recent(*at, observed_at_ms))
+        .and(used)
+}
+
+/// The provider's logins whose recent stored usage or reported limit is
+/// exhausted (`>= 100%`) at `observed_at_ms`, matching `open_accounts_on`.
+pub(crate) async fn exhausted_on(
+    connection: &mut SqliteConnection,
+    provider_id: &ProviderIdV1,
+    observed_at_ms: i64,
+) -> Result<Vec<ProviderCredentialProfileV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT reference_id, credential_generation, used_percent, observed_at_ms, \
+         reported_at_ms, {SIGNED_OUT} AS signed_out \
+         FROM ({LOGINS}) WHERE provider_id = ?1 \
+         GROUP BY credential_generation ORDER BY reference_id"
+    )))
+    .bind(provider_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_provider_recovery_exhausted", error))?;
+    let mut exhausted = Vec::new();
+    for row in rows {
+        if row.get::<bool, _>("signed_out") {
+            continue;
+        }
+        if recent_used_percent(&row, observed_at_ms).is_some_and(|used| used >= 100.0) {
+            exhausted.push(ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider_id.clone(),
+                reference_id: row.get("reference_id"),
+                credential_generation: row.get("credential_generation"),
+            });
+        }
+    }
+    Ok(exhausted)
 }
 
 pub(crate) async fn open_accounts_on(
@@ -624,21 +742,7 @@ pub(crate) async fn open_accounts_on(
         {
             continue;
         }
-        let usage = row.and_then(|row| {
-            let polled: Option<i64> = row.get("observed_at_ms");
-            let reported: Option<i64> = row.get("reported_at_ms");
-            let used: Option<f64> = row.get("used_percent");
-            let (at, used) = match (polled, reported) {
-                (_, Some(at)) if used.is_none() || polled.is_none_or(|polled| at >= polled) => {
-                    (Some(at), Some(100.0))
-                }
-                _ => (polled, used),
-            };
-            // Match the usage UI's 30-minute observation window. Unknown and
-            // stale accounts stay eligible after freshly observed candidates.
-            at.filter(|at| ProviderRecoveryUsageV1::is_recent(*at, observed_at_ms))
-                .and(used)
-        });
+        let usage = row.and_then(|row| recent_used_percent(&row, observed_at_ms));
         if usage.is_some_and(|used| used >= 100.0) {
             continue;
         }
@@ -739,8 +843,15 @@ impl crate::SqliteDomainStore {
                     ends_at_ms: now + ProviderAccountWeekV1::LENGTH_MS,
                     spares_other_model: false,
                 });
-                let rank =
-                    UsableAccount::rank(used, Some(week), shared, arrivals.count(at, matches), now);
+                let rank = UsableAccount::rank(
+                    used,
+                    Some(week),
+                    room.login_expires_at_ms,
+                    true,
+                    shared,
+                    arrivals.count(at, matches),
+                    now,
+                );
                 if best.is_none_or(|(_, current)| rank < current) {
                     best = Some((index, rank));
                 }
@@ -776,7 +887,9 @@ impl crate::SqliteDomainStore {
                 return false;
             };
             entry.used = room.usage.used_percent.unwrap_or(f64::INFINITY);
+            entry.observed_at_ms = Some(room.usage.observed_at_ms);
             entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
+            entry.login_expires_at_ms = room.login_expires_at_ms;
             ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now) && entry.used < 100.0
         });
         candidates.best_on(&mut connection, Some(run), now).await

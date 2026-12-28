@@ -17,6 +17,21 @@ fn codex_sign_in_warning_at(
     dure_provider_profile::sign_in::sign_in_warning(&account, system)
 }
 
+#[tauri::command(async)]
+pub fn antigravity_setup_command(dir: String) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let (root, _) = crate::app_home::app_root_resolution().ok()?;
+        dure_provider_profile::antigravity_setup_command(&root, &dir)
+    }
+    // A line for a POSIX shell. Windows has no further account it could name.
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 /// A local app hint only. Neither the settings nor any login leave the host.
 #[tauri::command(async)]
 pub fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
@@ -30,7 +45,7 @@ pub fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
         None,
         false,
         std::env::var_os("CODEX_HOME").map(Into::into),
-        std::env::var_os("HOME").map(Into::into),
+        crate::app_home::person_home(),
     )
     .ok()?;
     sign_in_warning(&account, system)
@@ -99,7 +114,7 @@ fn read_profile_credential_using(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod sign_in_tests {
     use super::codex_sign_in_warning_at;
     use std::fs;

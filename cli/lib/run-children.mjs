@@ -1,3 +1,4 @@
+import { askingFirstPrompt, firstPromptAnswer } from "./run-first-prompt.mjs";
 import { randomUUID } from "node:crypto";
 import { backendObservesRunConversations, readRunConversation } from "./agent-spawn-query.mjs";
 import { spawnParentFields, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
@@ -26,6 +27,7 @@ export const UNREAD_CHILD_REASONS = new Set(["observation_unavailable", "host_ge
  * A child stopped through Dure has ended like one whose provider exited; a
  * failed reading is not a state of the child, so it keeps working. */
 const SETTLEMENT_STATES = Object.freeze({
+  launch_failed: { state: "launch_failed" },
   turn_completed: { state: "turn_completed" },
   input_required: { state: "attention_required", attention: "input_required" },
   dialog_open: { state: "attention_required", attention: "dialog_open" },
@@ -69,11 +71,13 @@ function isChildOf(run, parent) {
     : sameParent(run.parent, parent);
 }
 
-/** A launched Run carries exactly one settlement, and may name the outcome
- * it reports (`outcomeId`); any other Run carries neither. */
+/** Older backends attach a settlement only after launch or a confirmed write.
+ * A newer one also reports the child while the original prompt is unresolved or lost. */
 function validSettlement(run) {
-  const settlement = run.settlement;
-  if (run.launchState !== "succeeded") return settlement === undefined && run.outcomeId === undefined;
+  const { settlement, launchState } = run;
+  const prompt = firstPromptAnswer(run.firstPrompt);
+  if (settlement === undefined) return launchState !== "succeeded" && prompt?.state !== "written" && run.outcomeId === undefined;
+  if (launchState !== "succeeded" && (launchState !== "prompt_delivery_uncertain" || (!prompt && settlement?.state !== "unavailable"))) return false;
   if (run.outcomeId !== undefined && !/^[0-9a-f]{32}$/u.test(run.outcomeId)) return false;
   const turn = (value) => value === undefined || value === null || decimal(value);
   return Object.hasOwn(SETTLEMENT_STATES, settlement?.state) &&
@@ -88,8 +92,14 @@ function validSettlement(run) {
  * backend says it stands and the outcome that is. */
 function settledChild(run) {
   const { state, ...detail } = run.settlement ?? {};
-  return unfinishedLaunch(run) ??
-    { ...SETTLEMENT_STATES[state], ...detail, ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
+  const firstPrompt = firstPromptAnswer(run.firstPrompt);
+  if (state) return { ...SETTLEMENT_STATES[state], ...detail, ...(firstPrompt && { firstPrompt }),
+    ...(run.outcomeId && { outcomeId: run.outcomeId }) };
+  // Only a backend without settlement leaves us with the launch alone.
+  if (firstPrompt?.state === "held") return { state: "launching", firstPrompt };
+  if (firstPrompt?.state === "let_go") return { state: "launch_failed", firstPrompt };
+  if (firstPrompt?.state === "unknown") return { state: "unobservable", firstPrompt };
+  return unfinishedLaunch(run);
 }
 
 function invalidResponse() {
@@ -118,7 +128,7 @@ export async function readChildren({
   const children = [];
   let after = null;
   for (let page = 0; page < MAX_CHILD_LISTING_PAGES; page += 1) {
-    const response = await requestBackend(backend.profile, {
+    const response = await askingFirstPrompt(requestBackend).requestBackend(backend.profile, {
       requestId: randomUUID(),
       operation: CHILDREN_OPERATION,
       requiredCapabilities: [AGENT_SPAWN_CHILDREN_CAPABILITY],

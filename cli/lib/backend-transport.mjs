@@ -59,6 +59,11 @@ export const SSH_GATEWAY_CAPABILITY = "backend.transport.ssh_gateway";
 const GATEWAY_BACKEND_REPLACED_STATUS = JSON.parse(
   readFileSync(new URL("./backend-gateway-replaced-status.json", import.meta.url), "utf8"),
 );
+/** What the gateway on this Windows computer exits with when one side runs as
+ * administrator and the other does not. The same integer, embedded there. */
+const GATEWAY_OTHER_RIGHTS_STATUS = JSON.parse(
+  readFileSync(new URL("./backend-gateway-other-rights-status.json", import.meta.url), "utf8"),
+);
 const GENERATION = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?$/;
 const OPERATION_DISPOSITIONS = new Set([
   "unassigned",
@@ -710,6 +715,7 @@ function mapExchangeFailure(result, transportKind) {
       details: { context: describeSshFailure(result) },
     });
   }
+  if (result.code === GATEWAY_OTHER_RIGHTS_STATUS) fail("backend_transport_other_rights");
   fail("backend_transport_unavailable");
 }
 

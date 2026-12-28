@@ -98,6 +98,9 @@ export interface ProviderSpec {
   /** A backend signs this provider in on its own host (`dure accounts add`);
    *  the control plane's provider_sign_in table has the program. */
   backendSignIn?: true;
+  /** Stopping a local sign-in halfway keeps the working login intact, so
+   *  Settings → Accounts offers "Sign in again" while the login still works. */
+  signInKeepsWorkingLogin?: true;
   /** 계정별 설정 디렉터리를 지정하는 환경변수. 있는 프로바이더만 계정 분리·전환을 지원한다. */
   configEnv?: string;
   /** The provider reads no variable for its state folder, so `configEnv`
