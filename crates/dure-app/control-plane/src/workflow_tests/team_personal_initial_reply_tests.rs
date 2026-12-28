@@ -46,10 +46,7 @@ async fn start_with(
     let accounts = root.path().join("accounts");
     let directory = format!("{provider}-start");
     let profile = accounts.join(&directory);
-    fs::create_dir_all(&profile).unwrap();
-    for dir in [&accounts, &profile] {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&profile).unwrap();
     let registration = state
         .credential_profiles
         .register(

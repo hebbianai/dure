@@ -1,7 +1,12 @@
-use super::super::tests::accepted;
 use super::*;
+#[cfg(unix)]
+use crate::fixture_stream::accepted;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 
+#[cfg(unix)]
 fn readiness_child() -> (Child, tokio::process::ChildStdin) {
     let mut child = Command::new("/bin/cat")
         .stdin(Stdio::piped())
@@ -13,6 +18,7 @@ fn readiness_child() -> (Child, tokio::process::ChildStdin) {
     (child, input)
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn upstream_readiness_connects_when_the_server_takes_six_seconds() {
     let directory = tempfile::tempdir().unwrap();
@@ -44,6 +50,7 @@ async fn upstream_readiness_connects_when_the_server_takes_six_seconds() {
     result.expect("a server becoming ready after six seconds must still connect");
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn upstream_readiness_waits_while_a_live_server_backfills_its_session_history() {
     // Codex holds a 15-minute backfill lease while its first startup indexes
@@ -78,6 +85,7 @@ async fn upstream_readiness_waits_while_a_live_server_backfills_its_session_hist
     result.expect("a live server finishing its history backfill must still connect");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn upstream_readiness_reports_a_server_that_exits_before_listening() {
     // Codex waiting on another process's backfill exits after its own 30
@@ -98,6 +106,7 @@ async fn upstream_readiness_reports_a_server_that_exits_before_listening() {
     assert_eq!(result.unwrap_err().reason, "upstream_exited");
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn upstream_readiness_still_stops_waiting_after_the_backfill_lease() {
     let directory = tempfile::tempdir().unwrap();
@@ -127,6 +136,7 @@ async fn upstream_readiness_still_stops_waiting_after_the_backfill_lease() {
     assert_eq!(result.unwrap_err().reason, "upstream_readiness_failed");
 }
 
+#[cfg(unix)]
 fn private_directory(mode: u32) -> tempfile::TempDir {
     // Under /tmp so a 64-hex socket name stays within the Unix path limit.
     let directory = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
@@ -136,12 +146,14 @@ fn private_directory(mode: u32) -> tempfile::TempDir {
 
 // Tokio's socket2 wrapper lets the test separate bind from listen, unlike
 // UnixListener::bind. The first poll must see a socket that refuses connects.
+#[cfg(unix)]
 fn bound_socket(path: &Path) -> tokio::net::UnixSocket {
     let socket = tokio::net::UnixSocket::new_stream().unwrap();
     socket.bind(path).unwrap();
     socket
 }
 
+#[cfg(unix)]
 async fn listen_after_refusal(path: &Path, daemon: &Path, socket: tokio::net::UnixSocket) {
     let (mut child, input) = readiness_child();
     {
@@ -165,6 +177,7 @@ async fn listen_after_refusal(path: &Path, daemon: &Path, socket: tokio::net::Un
     child.wait().await.unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn upstream_refusal_before_listen_retries_the_owned_socket() {
     let directory = private_directory(0o700);
@@ -172,6 +185,7 @@ async fn upstream_refusal_before_listen_retries_the_owned_socket() {
     listen_after_refusal(&path, directory.path(), bound_socket(&path)).await;
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn upstream_refusal_before_listen_retries_the_rendezvous_socket() {
     let directory = private_directory(0o700);
@@ -183,6 +197,7 @@ async fn upstream_refusal_before_listen_retries_the_rendezvous_socket() {
     listen_after_refusal(&alias, daemon.path(), socket).await;
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn upstream_refusal_rechecks_rendezvous_permissions() {
     let directory = private_directory(0o700);
@@ -207,6 +222,7 @@ async fn upstream_refusal_rechecks_rendezvous_permissions() {
     child.wait().await.unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn upstream_refusal_stops_at_the_original_deadline() {
     let directory = private_directory(0o700);
@@ -229,6 +245,7 @@ async fn upstream_refusal_stops_at_the_original_deadline() {
     child.wait().await.unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn upstream_refusal_stops_when_the_server_exits() {
     let directory = private_directory(0o700);
@@ -245,6 +262,7 @@ async fn upstream_refusal_stops_when_the_server_exits() {
     assert_eq!(result.unwrap_err().reason, "upstream_exited");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn upstream_refusal_of_the_websocket_handshake_is_final() {
     use tokio::io::AsyncWriteExt;
@@ -274,6 +292,7 @@ async fn upstream_refusal_of_the_websocket_handshake_is_final() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn upstream_readiness_follows_the_codex_rendezvous_alias_to_its_protected_socket() {
     // Codex 0.156 listens in its per-user daemon directory and publishes the
@@ -298,6 +317,7 @@ async fn upstream_readiness_follows_the_codex_rendezvous_alias_to_its_protected_
     connected.expect("the deterministic Codex alias must connect to its protected socket");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn upstream_readiness_rejects_an_alias_to_any_other_socket() {
     let listen = private_directory(0o700);
@@ -319,6 +339,7 @@ async fn upstream_readiness_rejects_an_alias_to_any_other_socket() {
     assert_eq!(result.unwrap_err().reason, "upstream_socket_unsafe");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn upstream_readiness_rejects_an_alias_into_a_shared_daemon_directory() {
     let listen = private_directory(0o700);
@@ -417,6 +438,7 @@ fn managed_lifecycle(directory: &Path, guidance: Option<String>) -> ManagedLifec
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn picker_connections_can_overlap_reopen_and_close_without_stopping_the_tui() {
     use tokio::io::AsyncReadExt;
@@ -632,6 +654,7 @@ async fn a_question_about_hooks_outlives_a_host_that_takes_no_report() {
     assert!(lifecycle.provider(1, &ready).await.is_err());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn relay_forwards_thread_start_with_the_checkout_guidance() {
     let directory = tempfile::tempdir().unwrap();

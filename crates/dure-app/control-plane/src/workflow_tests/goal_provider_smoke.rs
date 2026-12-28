@@ -5,21 +5,22 @@ use dure_app::{
     AgentTimelineLifecycleStateV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
     AgentTimelineReadV1, AgentTimelineStore,
 };
+use dure_backend_client::local_stream::LocalListener;
 use std::{collections::BTreeSet, fs, path::Path, sync::Arc, time::Duration};
-use tokio::{net::UnixListener, task::JoinHandle};
+use tokio::task::JoinHandle;
 
 pub(crate) const HUMAN_INPUT: &str = "Create a Dure Pro goal to determine the total parcels from first.txt and second.txt, using the installed dure-orchestration MCP goal tools. In this first segment, read only first.txt, report its count with SEGMENT_ONE, and end the turn with the Dure goal still active. In the next automatic segment, read second.txt, combine the observed values, report the verified total with SEGMENT_TWO, and complete the Dure goal using those tools. Do not use a shell client for goal control. Do not write files or ask a person to choose the next step.";
 
 pub(crate) fn serve(state: Arc<ServiceState>, endpoint: &Path) -> JoinHandle<()> {
-    let listener = UnixListener::bind(endpoint).unwrap();
+    let listener = LocalListener::bind(endpoint).unwrap();
     let server_state = state;
     tokio::spawn(async move {
         let mut connections = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let (stream, _) = accepted.unwrap();
-                    connections.spawn(crate::handle_connection(Arc::clone(&server_state), stream.into()));
+                    let stream = accepted.unwrap();
+                    connections.spawn(crate::handle_connection(Arc::clone(&server_state), stream));
                 }
                 done = connections.join_next(), if !connections.is_empty() => { done.unwrap().unwrap().unwrap(); }
             }
