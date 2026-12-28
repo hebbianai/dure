@@ -451,6 +451,15 @@ pub struct SessionPresentation {
         deserialize_with = "known_model_wait"
     )]
     pub model_change_waits: Option<ModelChangeWait>,
+    /// `true` once the Agent changed to such a model and the message to go on
+    /// didn't reach it (#4621), until it works again. Absent otherwise and
+    /// from older desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "told_true"
+    )]
+    pub go_on_untold: Option<bool>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
     /// wakes it. Its state then says `exited`. Absent for one that ended or
@@ -1549,6 +1558,21 @@ mod tests {
                 r#"{{"displayState":"error","limitResetsAtMs":{odd}}}"#
             ));
             assert_eq!(read.unwrap().limit_resets_at_ms, None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn an_agent_that_was_not_told_to_go_on_says_so_or_nothing() {
+        let read = |untold: serde_json::Value| {
+            let row = serde_json::json!({ "displayState": "waiting", "goOnUntold": untold });
+            let read: SessionPresentation = serde_json::from_value(row).expect("the row reads");
+            serde_json::to_value(read).unwrap()
+        };
+        assert_eq!(read(true.into())["goOnUntold"], true);
+        for odd in [serde_json::Value::Null, false.into(), 7.into()] {
+            let row = read(odd);
+            assert_eq!(row.get("goOnUntold"), None);
+            assert_eq!(row["displayState"], "waiting");
         }
     }
 
