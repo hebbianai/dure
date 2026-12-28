@@ -19,6 +19,13 @@ it("finds the Rust files no module declares", () => {
     "#[cfg(test)]",
     "mod tests {",
     "    mod nested;",
+    "    mod deeper {",
+    "        mod deepest;",
+    "    }",
+    "}",
+    '#[path = "other"]',
+    "mod renamed {",
+    "    mod inside;",
     "}",
   ];
   const files = new Map([
@@ -34,6 +41,11 @@ it("finds the Rust files no module declares", () => {
     ["app/src/included.rs", "mod beside_it;"],
     ["app/src/beside_it.rs", ""],
     ["app/src/tests/nested.rs", ""],
+    ["app/src/tests/deeper/deepest.rs", "mod child;"],
+    ["app/src/tests/deeper/deepest/child.rs", ""],
+    ["app/src/tests/deepest.rs", "// left over: the module is one folder deeper"],
+    ["app/src/other/inside.rs", ""],
+    ["app/src/renamed/inside.rs", "// left over: the module is in other"],
     ["app/src/left_out.rs", "mod below_it;"],
     ["app/src/left_out/below_it.rs", ""],
     ["app/src/bin/command.rs", ""],
@@ -49,6 +61,8 @@ it("finds the Rust files no module declares", () => {
     "app/src/left_out/below_it.rs",
     "app/src/named.rs",
     "app/src/read.rs",
+    "app/src/renamed/inside.rs",
+    "app/src/tests/deepest.rs",
     "app/tests/unused/helper.rs",
   ]);
 });

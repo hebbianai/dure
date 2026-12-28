@@ -4,6 +4,7 @@ import { resendIds } from "@/lib/agents/chat/unconfirmedResend";
 import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createAgentChatPage } from "./agentChatScreen";
 import { turnClock } from "./computerClock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -192,6 +193,136 @@ describe("the chat of a chat-owned agent", () => {
     controller?.listed();
     expect(caption()).toBe(t("agentChat.queued"));
     expect(status()).toContain(t("chat.status.working"));
+  });
+
+  function openScreen(overrides: Partial<AgentChatViewOptions>, machine = "MacBook Pro", work?: () => void) {
+    const { options } = open(overrides);
+    const screen = renderAgentChatScreen({ title: "Ada", machine }, {
+      back: vi.fn(), work, chat: (body) => controller!.mount(body),
+    });
+    document.body.append(screen);
+    return { container: screen, options };
+  }
+
+  it.each([undefined, 79, 80, 100])("shows context in the header from 80% with a right action at %s", async (used) => {
+    const work = vi.fn();
+    const { container } = openScreen({
+      fetch: async () => answer(timeline(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } })),
+    }, "MacBook Pro", work);
+    await flush();
+    const place = container.querySelector(".agent-chat-screen__machine")!;
+    expect(place.textContent).toBe(used && used >= 80 ? `MacBook Pro · Context: ${used}% used` : "MacBook Pro");
+    expect(place.childElementCount).toBe(used && used >= 80 ? 1 : 0);
+    expect(place.querySelector("button, a")).toBeNull();
+    expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
+    container.querySelector<HTMLButtonElement>(".session__icons button")!.click();
+    expect(work).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a long computer name and the whole warning when the header mounts again", async () => {
+    const machine = "MacBook Pro in the studio";
+    const { container } = openScreen({
+      fetch: async () => answer(timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } })),
+    }, machine);
+    await flush();
+    const another = renderAgentChatScreen({ title: "Ada", machine }, { back: vi.fn(), chat: (body) => controller!.mount(body) });
+    expect(another.querySelector(".agent-chat-screen__machine")?.textContent).toBe(`${machine} · Context: 85% used`);
+    expect(container.querySelector(".session__chat")?.childElementCount).toBe(0);
+  });
+
+  it("keeps the header with its warning when the page is shown again, and moves the warning to a new one", async () => {
+    open({ fetch: async () => answer(timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } })) });
+    const page = createAgentChatPage((body) => controller!.mount(body));
+    const show = (machine: string) => page.show({ title: "Ada", machine }, { back: vi.fn() });
+    const screen = show("MacBook Pro");
+    document.body.append(screen);
+    await flush();
+    const header = screen.querySelector("header");
+    const place = () => screen.querySelector(".agent-chat-screen__machine")?.textContent;
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    show("MacBook Pro");
+    expect(screen.querySelector("header")).toBe(header);
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    show("Studio");
+    expect(screen.querySelectorAll("header")).toHaveLength(1);
+    expect(place()).toBe("Studio · Context: 85% used");
+  });
+
+  it("keeps the same field, Send and draft when the header shows context", async () => {
+    vi.useFakeTimers();
+    const styles = document.body.appendChild(document.createElement("style"));
+    styles.textContent = ["chatView.css", "agentChatView.css"]
+      .map((name) => readFileSync(join(import.meta.dirname, name), "utf8")).join("\n");
+    let used = 124000;
+    const { container, options } = openScreen({
+      idlePollMs: 100,
+      fetch: async () => answer(timeline({ context_usage: { used_tokens: used, capacity_tokens: 200000 } })),
+    });
+    await flush();
+    const place = () => container.querySelector(".agent-chat-screen__machine")?.textContent;
+    const input = container.querySelector("textarea")!;
+    const draft = "Look at this:\nline two\nline three";
+    input.value = draft;
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+    input.setSelectionRange(4, 8);
+    const sizes = () => [input, container.querySelector(".chat__send")!].map((node) => {
+      const { flex, width, height, minWidth, minHeight, maxHeight } = getComputedStyle(node);
+      return { flex, width, height, minWidth, minHeight, maxHeight };
+    });
+    const before = sizes();
+    expect(place()).toBe("MacBook Pro");
+    used = 170000;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
+    expect(sizes()).toEqual(before);
+    expect(before[1]).toMatchObject({ width: "32px", height: "32px" });
+    expect(options.act).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([4, 8]);
+    container.querySelector<HTMLButtonElement>(".chat__send")!.click();
+    expect(options.act).toHaveBeenCalledWith({ kind: "send", actionId: "press-1", text: draft });
+    used = 24000;
+    await vi.advanceTimersByTimeAsync(150);
+    expect(place()).toBe("MacBook Pro");
+    expect(container.querySelector(".toast")).toBeNull();
+  });
+
+  it("keeps context and Stop usable through a dropped read, then clears the header on fallback", async () => {
+    vi.useFakeTimers();
+    const report = timeline({ turn: { turn_id: "turn-7" }, context_usage: { used_tokens: 85, capacity_tokens: 100 } });
+    const { container, options } = openScreen({ activePollMs: 100, fetch: vi.fn()
+      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce(new Error("lost connection"))
+      .mockRejectedValueOnce({ code: "agent_chat_desktop_outdated", message: "old" }) });
+    await flush();
+    const place = container.querySelector(".agent-chat-screen__machine")!;
+    const stop = container.querySelector<HTMLButtonElement>(".agent-chat__stop")!;
+    expect(stop.hidden).toBe(false);
+    expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
+    expect(stop.hidden).toBe(false);
+    stop.click();
+    await flush();
+    expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place.textContent).toBe("MacBook Pro");
+  });
+
+  it("clears header context when the next answer has no reading or requires fallback", async () => {
+    vi.useFakeTimers();
+    const report = timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } });
+    const { container } = openScreen({ idlePollMs: 100, fetch: vi.fn()
+      .mockResolvedValueOnce(answer(report)).mockResolvedValueOnce(answer(timeline()))
+      .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce({ code: "conversation_version_unsupported", message: "new" }) });
+    await flush();
+    for (let i = 0; i < 2; i++) {
+      const place = container.querySelector(".agent-chat-screen__machine")!;
+      expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(place.textContent).toBe("MacBook Pro");
+      await vi.advanceTimersByTimeAsync(100);
+    }
   });
 
   it("draws messages and a tool by name and state", async () => {

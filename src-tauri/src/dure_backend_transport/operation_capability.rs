@@ -1183,6 +1183,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_selection_is_asked_only_with_its_hint_and_only_of_a_backend_that_has_it() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use dure_phone_hub::agent_chat::{ChatHint, SELECTION_CAPABILITY};
+        use serde_json::json;
+
+        let body = json!({});
+        for (name, hint, asks) in [
+            ("agent_conversation.read", Some(ChatHint::Selection), true),
+            ("agent_conversation.read", None, false),
+            (
+                "agent_conversation.inspect",
+                Some(ChatHint::Selection),
+                false,
+            ),
+        ] {
+            let mut operation = SupportedOperation::parse(name, &body).unwrap();
+            operation.hint = hint;
+            let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+                host: "127.0.0.1".into(),
+                port: 4681,
+            });
+            let capabilities = &mut selected.profile.expected.capabilities;
+            capabilities.push(operation.capability.into());
+            let older = operation.required(&selected, &body).unwrap();
+            assert!(!older.contains(&SELECTION_CAPABILITY), "{name}");
+            selected
+                .profile
+                .expected
+                .capabilities
+                .push(SELECTION_CAPABILITY.into());
+            let mut expected = older;
+            if asks {
+                expected.push(SELECTION_CAPABILITY);
+            }
+            assert_eq!(
+                operation.required(&selected, &body).unwrap(),
+                expected,
+                "{name} {hint:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn provider_suggestion_and_start_require_their_own_capabilities() {
         use super::super::{ProfileEndpoint, SupportedOperation};
         use dure_backend_client::test_support::ssh_selected;

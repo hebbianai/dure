@@ -765,6 +765,7 @@ pub(super) fn serve(
         // arrives would read as "refused" and invite a second send, so every
         // outcome is written.
         request @ (HubRequest::AgentChatTimelineV1 { .. }
+        | HubRequest::AgentChatContextV1 { .. }
         | HubRequest::AgentChatSendV1 { .. }
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }
