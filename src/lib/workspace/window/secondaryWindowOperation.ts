@@ -173,10 +173,8 @@ export function secondaryWindowOpening() {
 	return {
 		lookup: <T>(find: () => Promise<T | null>) =>
 			lookupSecondaryWindow(find, left()),
-		creation: <T extends CreatedSecondaryWindow>(
-			window: T,
-			find: () => Promise<T | null>,
-		) => waitForSecondaryWindowCreation(window, find, left()),
+		create: <T>(open: () => Promise<T>) =>
+			withSecondaryWindowTimeout("secondary window creation", open(), left()),
 		reveal: (window: RevealableSecondaryWindow) =>
 			revealSecondaryWindow(window, left()),
 	};
