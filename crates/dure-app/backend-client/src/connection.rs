@@ -505,25 +505,41 @@ impl PersistentConnection {
 
     pub async fn exchange(
         &mut self,
-        request: &[u8],
+        mut request: &[u8],
         deadline: Instant,
     ) -> Result<Vec<u8>, DureBackendTransportError> {
         let exchanged = async {
-            self.write_request(request).await?;
+            self.write_frame(&mut request).await?;
             self.read_frame().await
         };
-        timeout_at(deadline, exchanged).await.map_err(|_| {
-            DureBackendTransportError::new(
-                "backend_transport_timeout",
-                "the backend request exceeded its deadline",
-            )
-        })?
+        timeout_at(deadline, exchanged)
+            .await
+            .unwrap_or_else(|_| {
+                Err(DureBackendTransportError::new(
+                    "backend_transport_timeout",
+                    "the backend request exceeded its deadline",
+                ))
+            })
+            .map_err(|mut error| {
+                error.incomplete_ssh_write =
+                    matches!(self, Self::Ssh { .. }) && !request.is_empty();
+                error
+            })
     }
 
-    pub async fn write_request(&mut self, request: &[u8]) -> Result<(), DureBackendTransportError> {
+    pub async fn write_request(
+        &mut self,
+        mut request: &[u8],
+    ) -> Result<(), DureBackendTransportError> {
+        self.write_frame(&mut request).await
+    }
+
+    /// Advance the slice as bytes go out. Once it is empty the server may
+    /// have received the whole line, even if flushing or reading fails.
+    async fn write_frame(&mut self, request: &mut &[u8]) -> Result<(), DureBackendTransportError> {
         match self {
             Self::Local(reader) => {
-                reader.get_mut().write_all(request).await.map_err(|_| {
+                reader.get_mut().write_all_buf(request).await.map_err(|_| {
                     DureBackendTransportError::new(
                         "backend_transport_unavailable",
                         "the local backend request could not be written",
@@ -554,7 +570,7 @@ impl PersistentConnection {
                     .await);
                 }
                 // A child that ends while the request goes out may say why.
-                if stdin.write_all(request).await.is_err() {
+                if stdin.write_all_buf(request).await.is_err() {
                     return Err(ssh_ended(
                         child,
                         *gateway,

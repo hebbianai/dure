@@ -6,7 +6,7 @@
 //! terminal, not the app. Removing them before anything else runs makes such a
 //! launch behave like one from the Dock, and an update relaunch starts clean.
 
-use dure_app::provider_credential_state_roots_v1;
+use dure_app::{managed_launch_selections_v1, provider_credential_state_roots_v1};
 use hmux_client::MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV;
 use hmux_runtime_contract::{
     launching_client_session_env_keys, HMUX_CHANNEL_EPOCH_ENV, HMUX_ENV, HMUX_HOST_INSTANCE_ID_ENV,
@@ -36,10 +36,11 @@ const COLOR_SWITCH_KEYS: &[&str] = &["FORCE_COLOR", "NO_COLOR"];
 
 /// Select the inherited keys to remove, keeping each key's spelling.
 ///
-/// Terminal identity and agent session markers always go. Either one means the
-/// app was started from a terminal, so that terminal's provider state roots
-/// (its account) and color switches go too. A launch from the Dock or Finder
-/// carries no marker and keeps user-level values of those keys.
+/// Terminal identity, what an agent's launch there selected and agent session
+/// markers always go. Any of them means the app was started from a terminal, so
+/// that terminal's provider state roots (its account) and color switches go
+/// too. A launch from the Dock or Finder carries no marker and keeps
+/// user-level values of those keys.
 pub(crate) fn terminal_scoped_keys<I, S>(present_keys: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
@@ -51,7 +52,9 @@ where
         .collect::<Vec<_>>();
     let client_session = launching_client_session_env_keys(&keys);
     let marker = |key: &String| {
-        is_one_of(key, TERMINAL_IDENTITY_KEYS.iter().copied()) || client_session.contains(key)
+        is_one_of(key, TERMINAL_IDENTITY_KEYS.iter().copied())
+            || is_one_of(key, managed_launch_selections_v1())
+            || client_session.contains(key)
     };
     let launched_from_terminal = keys.iter().any(marker);
     keys.into_iter()
@@ -222,6 +225,20 @@ mod tests {
         let agent = &["DURE_AGENT_ID"];
         let removed = terminal_scoped_keys(environment(&[KEPT, agent, ACCOUNT_AND_COLOR]));
         assert_eq!(removed, environment(&[agent, ACCOUNT_AND_COLOR]));
+    }
+
+    /// An agent the app starts would run the hooks and offer the inbox of the
+    /// terminal the app was started from.
+    #[test]
+    fn what_an_agent_s_terminal_launch_selected_is_dropped() {
+        let selected = &[
+            "DURE_ANTIGRAVITY_HOOK_V2_PATH",
+            "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
+            "DURE_CURSOR_HOOK_V2_PATH",
+            "DURE_GEMINI_HOOK_PATH",
+        ];
+        let removed = terminal_scoped_keys(environment(&[KEPT, selected, ACCOUNT_AND_COLOR]));
+        assert_eq!(removed, environment(&[selected, ACCOUNT_AND_COLOR]));
     }
 
     #[test]
