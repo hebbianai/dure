@@ -780,6 +780,7 @@ fn room(
             ends_at_ms: now + hours * HOUR_MS,
             spares_other_model,
         }),
+        login_expires_at_ms: None,
     }
 }
 
@@ -858,6 +859,144 @@ async fn the_week_that_would_be_lost_first_is_used_first() {
         let picked = ranked(&store, &rooms, None, now).await;
         assert_eq!(picked, expected.profile.reference_id, "{why}");
     }
+}
+
+/// Usage that cannot be used after a sign-in ends counts as lost then, just as
+/// when a weekly window resets. In the last hour before sign-in expiry, no new
+/// agent starts there by itself while another login has room.
+#[tokio::test]
+async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_another_has_room() {
+    use crate::provider_recovery_usage::Run;
+
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let now = 1_000 * HOUR_MS;
+    let room_with_expiry = |account: &ProviderRecoveryAccountV1,
+                            used: f64,
+                            week_hours: i64,
+                            expiry_mins: Option<i64>| {
+        ProviderAccountRoomV1 {
+            usage: ProviderRecoveryUsageV1 {
+                profile: account.profile.clone(),
+                used_percent: Some(used),
+                observed_at_ms: now,
+            },
+            week: Some(ProviderAccountWeekV1 {
+                ends_at_ms: now + week_hours * HOUR_MS,
+                spares_other_model: false,
+            }),
+            login_expires_at_ms: expiry_mins.map(|mins| now + mins * 60 * 1000),
+        }
+    };
+
+    // 40% left with sign-in ending in 20h beats 90% left with week ending in 120h.
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("expiry-rank.sqlite")).await;
+    let rooms = [
+        room_with_expiry(b, 10.0, 120, None),
+        room_with_expiry(c, 60.0, 160, Some(20 * 60)),
+    ];
+    assert_eq!(
+        ranked(&store, &rooms, None, now).await,
+        c.profile.reference_id,
+        "usage lost at sign-in end ranks ahead of a longer week"
+    );
+
+    // For a new agent launch, a login in its last hour (<= 60m) loses to any
+    // other login with room — even one with little room (8% left).
+    let request = dure_app::AgentSpawnPreviewIntentV1 {
+        schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
+        idempotency_key: "req-last-hour".into(),
+        project_id: dure_app::ProjectIdV1::new("proj-1").unwrap(),
+        provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+        execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
+        agent_name: "claude-last-hour".into(),
+        worktree: dure_app::AgentSpawnWorktreePolicyV1::ProjectRoot,
+        provider_conversation_ref: Default::default(),
+        permission_override: None,
+        prompt_digest: None,
+        setup_command: None,
+        model: None,
+        effort: None,
+        interaction_preference: None,
+        parent: None,
+        parent_agent: None,
+        parent_client: None,
+        send_delivery: None,
+        agent_name_supplied: false,
+    };
+    let launch_rooms = [
+        room_with_expiry(b, 92.0, 160, None),
+        room_with_expiry(c, 10.0, 160, Some(45)),
+    ];
+    let picked = store
+        .best_launch_account(
+            &policy(),
+            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+            &[],
+            &launch_rooms,
+            now,
+            Run::Launch(&request),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        picked.profile.reference_id, b.profile.reference_id,
+        "new agent avoids a login in its last hour while another login has room"
+    );
+
+    // When no other login has room, the last-hour login is still chosen.
+    let only_last_hour = [
+        room_with_expiry(b, 100.0, 160, None),
+        room_with_expiry(c, 10.0, 160, Some(45)),
+    ];
+    let fallback = store
+        .best_launch_account(
+            &policy(),
+            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+            &[],
+            &only_last_hour,
+            now,
+            Run::Launch(&request),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fallback.profile.reference_id, c.profile.reference_id,
+        "last-hour login still starts when no other login has room"
+    );
+
+    // Cross-provider automatic launch also avoids a provider whose login is in its last hour.
+    let provider_rooms = [
+        dure_app::ProviderLaunchRoomV1 {
+            provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+            account: Some(c.clone()),
+            reading: Some((10.0, now)),
+            week: Some(ProviderAccountWeekV1 {
+                ends_at_ms: now + 160 * HOUR_MS,
+                spares_other_model: false,
+            }),
+            login_expires_at_ms: Some(now + 30 * 60 * 1000),
+        },
+        dure_app::ProviderLaunchRoomV1 {
+            provider_id: dure_app::ProviderIdV1::new("codex").unwrap(),
+            account: None,
+            reading: Some((50.0, now)),
+            week: Some(ProviderAccountWeekV1 {
+                ends_at_ms: now + 160 * HOUR_MS,
+                spares_other_model: false,
+            }),
+            login_expires_at_ms: None,
+        },
+    ];
+    let (provider_index, recent) = store
+        .best_provider_for_launch(Some(&request), &provider_rooms, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((provider_index, recent), (1, true));
 }
 
 /// A reading doesn't show the agents that came after it yet. They count, so

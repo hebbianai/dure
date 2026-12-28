@@ -188,6 +188,30 @@ impl ListedSignIns {
         });
         sign_in
     }
+
+    /// Returns a freshly cached confirmed login's `login_expires_at_ms` without
+    /// spawning the provider, or `None` when no recent confirmation is held.
+    pub(crate) async fn cached_login_expires_at_ms(
+        &self,
+        credential_generation: &str,
+        observed_at_ms: i64,
+    ) -> Option<Option<i64>> {
+        let login = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(credential_generation)
+            .cloned()?;
+        let last = login.lock().await;
+        let answer = last.as_ref()?;
+        (answer.sign_in.confirmed
+            && within(observed_at_ms, answer.asked_at_ms, UNCHANGED_FOR_MS)
+            && answer
+                .sign_in
+                .login_expires_at_ms
+                .is_none_or(|expires_at_ms| expires_at_ms > observed_at_ms))
+        .then_some(answer.sign_in.login_expires_at_ms)
+    }
 }
 
 #[cfg(test)]
@@ -512,5 +536,28 @@ mod tests {
         });
         at(20_000).await;
         assert_eq!((provider.asked(), store.reads()), (2, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cached_login_expires_at_returns_confirmed_future_expiry_until_stale_or_expired() {
+        let expiring = ListedSignIn {
+            login_expires_at_ms: Some(120_000),
+            ..CONFIRMED
+        };
+        let (listed, provider, store) = (
+            ListedSignIns::default(),
+            Provider::new(expiring),
+            Store::confirmed(),
+        );
+        assert_eq!(listed.cached_login_expires_at_ms("a", 0).await, None);
+        listed
+            .sign_in("a", 0, |_| true, store.read(), |_| provider.ask())
+            .await;
+        assert_eq!(
+            listed.cached_login_expires_at_ms("a", 10_000).await,
+            Some(Some(120_000))
+        );
+        // Once the sign-in's end arrives, the cached value is no longer fresh.
+        assert_eq!(listed.cached_login_expires_at_ms("a", 120_000).await, None);
     }
 }

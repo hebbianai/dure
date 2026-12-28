@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SignInExpiryNotice } from "@/components/settings/SignInExpiryNotice";
+import { ensureLangLoaded, setLang } from "@/lib/i18n";
+import { SIGN_IN_EXPIRY_NOTICE_STORAGE_KEY } from "@/lib/usage/signInExpiryNotice";
+import { useSignInExpiryNotice } from "@/lib/usage/useSignInExpiryNotice";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { useStore } from "@/store";
+
+const mocks = vi.hoisted(() => ({
+	get: vi.fn(),
+	openSettingsPage: vi.fn(),
+}));
+
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: (profileId: string) => ({
+		get: (provider: string, authority?: unknown, options?: unknown) =>
+			mocks.get(profileId, provider, authority, options),
+	}),
+}));
+
+vi.mock("@/lib/settings/settingsBus", () => ({
+	openSettingsPage: (...args: unknown[]) => mocks.openSettingsPage(...args),
+}));
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function Harness({ hidden = false }: { hidden?: boolean }) {
+	const notice = useSignInExpiryNotice(true);
+	return <SignInExpiryNotice notice={notice} hidden={hidden} />;
+}
+
+beforeEach(async () => {
+	await ensureLangLoaded("en");
+	setLang("en");
+	localStorage.removeItem(SIGN_IN_EXPIRY_NOTICE_STORAGE_KEY);
+	mocks.get.mockReset();
+	mocks.openSettingsPage.mockReset();
+	useStore.setState({
+		accounts: [
+			{ id: "claude-work", provider: "claude", name: "work", dir: "/tmp/claude-work" },
+			{ id: "claude-personal", provider: "claude", name: "personal", dir: "/tmp/claude-personal" },
+			{ id: "claude-fresh", provider: "claude", name: "fresh", dir: "/tmp/claude-fresh" },
+		],
+		agents: [],
+		sshHosts: [],
+	});
+});
+
+afterEach(() => {
+	cleanup();
+	localStorage.removeItem(SIGN_IN_EXPIRY_NOTICE_STORAGE_KEY);
+	useStore.setState({ accounts: [], agents: [], sshHosts: [] });
+});
+
+describe("SignInExpiryNotice", () => {
+	it("bundles every login ending in the next week once one is within 3 days, opens Settings on Sign in again, and never repeats for the same sign-in", async () => {
+		const now = Date.now();
+		mocks.get.mockResolvedValue({
+			routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+			profiles: [
+				{ providerId: "claude", referenceId: "claude-work", credentialGeneration: "gen-work" },
+				{ providerId: "claude", referenceId: "claude-personal", credentialGeneration: "gen-personal" },
+				{ providerId: "claude", referenceId: "claude-fresh", credentialGeneration: "gen-fresh" },
+			],
+			policy: { providerId: "claude", revision: 1, enabled: false, accounts: [] },
+			names: new Map([
+				["gen-work", "work"],
+				["gen-personal", "personal"],
+				["gen-fresh", "fresh"],
+			]),
+			logins: new Map([
+				["gen-work", { signedIn: true, loginExpiresAtMs: now + DAY_MS, usage: null }],
+				["gen-personal", { signedIn: true, loginExpiresAtMs: now + 5 * DAY_MS, usage: null }],
+				["gen-fresh", { signedIn: true, loginExpiresAtMs: now + 14 * DAY_MS, usage: null }],
+			]),
+		});
+
+		const { unmount } = render(<Harness />);
+		await waitFor(() => {
+			expect(screen.getByText("2 Claude Code sign-ins ending soon")).toBeTruthy();
+		});
+		expect(screen.getByText("work")).toBeTruthy();
+		expect(screen.getByText("personal")).toBeTruthy();
+		expect(screen.getByText("Sign-in ends tomorrow")).toBeTruthy();
+		expect(screen.queryByText("fresh")).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+		expect(mocks.openSettingsPage).toHaveBeenCalledWith("accounts", {
+			server: "local",
+			provider: "claude",
+		});
+		expect(screen.queryByText("2 Claude Code sign-ins ending soon")).toBeNull();
+
+		// Remounting for the same sign-ins does not announce again.
+		unmount();
+		render(<Harness />);
+		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+		expect(screen.queryByText("2 Claude Code sign-ins ending soon")).toBeNull();
+	});
+
+	it("dismisses on Not now and stays hidden for the same sign-in", async () => {
+		const now = Date.now();
+		mocks.get.mockResolvedValue({
+			routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+			profiles: [
+				{ providerId: "claude", referenceId: "claude-work", credentialGeneration: "gen-work" },
+			],
+			policy: { providerId: "claude", revision: 1, enabled: false, accounts: [] },
+			names: new Map([["gen-work", "work"]]),
+			logins: new Map([
+				["gen-work", { signedIn: true, loginExpiresAtMs: now + 2 * DAY_MS, usage: null }],
+			]),
+		});
+
+		render(<Harness />);
+		await waitFor(() => {
+			expect(screen.getByText("Claude Code sign-in ending soon")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+		expect(screen.queryByText("Claude Code sign-in ending soon")).toBeNull();
+		expect(mocks.openSettingsPage).not.toHaveBeenCalled();
+	});
+});

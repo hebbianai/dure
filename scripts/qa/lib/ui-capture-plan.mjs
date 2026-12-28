@@ -316,6 +316,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },
+  "sign-in-expiry-notice": {
+    page: "scripts/qa/sign-in-expiry-notice.fixture.html",
+    viewport: { width: 460, height: 360 },
+    scenes: ["one", "few", "many", "one-ko", "few-ko"],
+    about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
+  },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },
   "schedule-workspace": {
