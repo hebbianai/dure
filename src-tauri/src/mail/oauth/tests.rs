@@ -238,3 +238,17 @@ fn an_approval_request_or_another_thread_is_never_mail() {
         );
     }
 }
+
+#[test]
+fn repeating_a_revoke_accepts_only_confirmed_invalidation() {
+    stand_in(
+        vec![
+            ("/revoke", 400, json!({"error":"invalid_token"})),
+            ("/revoke", 400, json!({"error":"invalid_request"})),
+        ],
+        |api| {
+            api.revoke(&saved()).unwrap();
+            assert_eq!(api.revoke(&saved()), Err(Error::Unavailable));
+        },
+    );
+}

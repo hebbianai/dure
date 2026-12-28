@@ -1,25 +1,66 @@
 //! Only the system store holds the index. A writable preferences file must
 //! never be enough to grant a project access, even by restoring an old copy.
 
-use super::{oauth, ConnectionId, ProjectIdV1};
+use super::{oauth, relay::Project, ConnectionId};
 use crate::app_sign_in::SystemSignIns;
 use crate::keystore::Item;
 use dure_app::app_sign_in::{Retention, SignIn, SignInStore, StoreError};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
 
 pub(super) const STORAGE: &str = "storage";
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
 
+// Keychain item names are public attributes. A name alone must never
+// authorize a read or delete. Bind the private index to the high-entropy
+// credential bytes, which only this signed app can read without a prompt.
+#[derive(Clone, Serialize, Deserialize)]
+struct Credential {
+    id: ConnectionId,
+    binding: [u8; 32],
+}
+
+impl Credential {
+    fn new(id: ConnectionId, bytes: &[u8]) -> Self {
+        let binding = Sha256::new()
+            .chain_update(b"dure-mail-credential-v1")
+            .chain_update(id.as_str())
+            .chain_update(bytes)
+            .finalize()
+            .into();
+        Self { id, binding }
+    }
+
+    fn load<S: Vault>(&self, store: &S) -> Result<Option<S::Token>> {
+        match store.load(&self.id) {
+            Ok(bytes) if Self::new(self.id.clone(), &bytes).binding == self.binding => {
+                Ok(Some(bytes))
+            }
+            Err(StoreError::Missing) => Ok(None),
+            _ => Err(STORAGE),
+        }
+    }
+
+    fn remove<S: Vault>(&self, store: &S) -> Result<()> {
+        if self.load(store)?.is_some() {
+            SignIn::saved(self.id.clone())
+                .disconnect(store)
+                .map_err(|_| STORAGE)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
     pub id: ConnectionId,
-    credential: ConnectionId,
+    credential: Credential,
     pub name: String,
     pub address: String,
-    pub project_ids: BTreeSet<ProjectIdV1>,
+    pub projects: BTreeSet<Project>,
     pub needs_sign_in: bool,
     pub temporary: bool,
     pub removing: bool,
@@ -28,7 +69,7 @@ pub(super) struct Account {
 
 impl Account {
     pub fn active(&self) -> bool {
-        !self.removing && !self.needs_sign_in && !self.project_ids.is_empty()
+        !self.removing && !self.needs_sign_in && !self.projects.is_empty()
     }
 
     pub fn label(&self) -> String {
@@ -45,7 +86,7 @@ pub(super) struct Index {
     generation: u64,
     accounts: Vec<Account>,
     // Previous credentials awaiting cleanup after a successful reconnect.
-    retired: Vec<ConnectionId>,
+    retired: Vec<Credential>,
 }
 
 pub(super) trait Vault: SignInStore<Token = Zeroizing<Vec<u8>>> {
@@ -115,11 +156,21 @@ impl<S: Vault> Accounts<S> {
                     }
                 }
             }
+            for row in &mut current.accounts {
+                if row.temporary {
+                    return Err(STORAGE);
+                }
+                if row.credential.load(&store)?.is_none() {
+                    row.projects.clear();
+                    row.removing = true;
+                    row.revoked = true;
+                }
+            }
             // A crash after add but before cleanup may leave both slots.
             if current.generation > 1 {
                 store.clear_index(current.generation % 2 == 0)?;
             }
-            current.retired.retain(|id| store.remove(id).is_err());
+            current.retired.retain(|key| key.remove(&store).is_err());
         }
         Ok(Self {
             store,
@@ -138,17 +189,23 @@ impl<S: Vault> Accounts<S> {
         self.rows().iter().find(|a| &a.id == id).ok_or(STORAGE)
     }
 
-    pub fn token(&self, id: &ConnectionId) -> Result<Zeroizing<Vec<u8>>> {
-        let row = self.find(id)?;
-        let saved;
-        let item = if row.temporary {
-            self.temporary.get(&row.credential).ok_or(STORAGE)?
-        } else {
-            saved = SignIn::saved(row.credential.clone());
-            &saved
-        };
-        item.read(&self.store, |bytes| Zeroizing::new(bytes.to_vec()))
+    fn loaded(&self, row: &Account) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        if !row.temporary {
+            return row.credential.load(&self.store);
+        }
+        self.temporary
+            .get(&row.credential.id)
+            .ok_or(STORAGE)?
+            .read(&self.store, |bytes| Some(Zeroizing::new(bytes.to_vec())))
             .map_err(|_| STORAGE)
+    }
+
+    pub fn token(&mut self, id: &ConnectionId) -> Result<Zeroizing<Vec<u8>>> {
+        if let Some(token) = self.loaded(self.find(id)?)? {
+            return Ok(token);
+        }
+        self.begin_removal(id)?;
+        Err(STORAGE)
     }
 
     // The add is the commit. A second desktop cannot concurrently edit this
@@ -157,7 +214,7 @@ impl<S: Vault> Accounts<S> {
         &mut self,
         accounts: Vec<Account>,
         saved: bool,
-        retire: Option<ConnectionId>,
+        retire: Option<Credential>,
     ) -> Result<()> {
         if saved {
             let generation = self.current.generation.checked_add(1).ok_or(STORAGE)?;
@@ -175,7 +232,7 @@ impl<S: Vault> Accounts<S> {
             if generation > 1 {
                 let _ = self.store.clear_index(!slot);
             }
-            index.retired.retain(|id| self.store.remove(id).is_err());
+            index.retired.retain(|key| key.remove(&self.store).is_err());
             self.current.retired = index.retired;
         }
         self.current.accounts = accounts;
@@ -191,6 +248,8 @@ impl<S: Vault> Accounts<S> {
     ) -> Result<()> {
         let mut rows = self.rows().to_vec();
         let old = previous.map(|id| self.find(id).cloned()).transpose()?;
+        let key = random_id()?;
+        let credential = Credential::new(key.clone(), &auth.token);
         let mut row = if let Some(account) = old.as_ref() {
             if account.removing || account.address != auth.email {
                 return Err("wrong_account");
@@ -206,11 +265,11 @@ impl<S: Vault> Accounts<S> {
             }
             let id = random_id()?;
             Account {
-                id: id.clone(),
-                credential: id,
+                id,
+                credential: credential.clone(),
                 name: name.unwrap_or_else(|| auth.email.clone()),
                 address: auth.email,
-                project_ids: BTreeSet::new(),
+                projects: BTreeSet::new(),
                 needs_sign_in: false,
                 temporary: false,
                 removing: false,
@@ -223,13 +282,12 @@ impl<S: Vault> Accounts<S> {
         {
             return Err("invalid_client");
         }
-        let key = random_id()?;
         let sign_in = if self.available {
             SignIn::connect(&self.store, key.clone(), auth.token).map_err(|_| STORAGE)?
         } else {
             SignIn::until_quit(key.clone(), auth.token).map_err(|_| STORAGE)?
         };
-        row.credential = key.clone();
+        row.credential = credential;
         row.temporary = sign_in.retention() == Retention::UntilQuit;
         row.needs_sign_in = false;
         if row.temporary && old.as_ref().is_some_and(|a| !a.temporary) {
@@ -250,7 +308,7 @@ impl<S: Vault> Accounts<S> {
             self.temporary.insert(key, sign_in);
         }
         if let Some(a) = old {
-            self.temporary.remove(&a.credential);
+            self.temporary.remove(&a.credential.id);
         }
         Ok(())
     }
@@ -265,30 +323,36 @@ impl<S: Vault> Accounts<S> {
 
     pub fn begin_removal(&mut self, id: &ConnectionId) -> Result<()> {
         self.edit(id, |row| {
-            row.project_ids.clear();
+            row.projects.clear();
             row.removing = true;
         })
     }
 
-    pub fn finish_removal(
-        &mut self,
-        id: &ConnectionId,
-        revoke: impl FnOnce(&[u8]) -> std::result::Result<(), oauth::Error>,
-    ) -> Result<()> {
+    pub fn revocation(&self, id: &ConnectionId) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let row = self.find(id)?;
+        if !row.removing {
+            return Err(STORAGE);
+        }
+        if row.revoked {
+            return Ok(None);
+        }
+        self.loaded(row)
+    }
+
+    // Only called after the provider has confirmed revocation or there
+    // is no credential left to revoke. No network call holds the lock.
+    pub fn finish_removal(&mut self, id: &ConnectionId) -> Result<()> {
         let row = self.find(id)?.clone();
         if !row.removing {
             return Err(STORAGE);
         }
         if !row.revoked {
-            revoke(&self.token(id)?).map_err(|_| "unavailable")?;
             self.edit(id, |a| a.revoked = true)?;
         }
         if row.temporary {
-            self.temporary.remove(&row.credential);
+            self.temporary.remove(&row.credential.id);
         } else {
-            SignIn::saved(row.credential)
-                .disconnect(&self.store)
-                .map_err(|_| STORAGE)?;
+            row.credential.remove(&self.store)?;
         }
         let mut rows = self.rows().to_vec();
         rows.retain(|a| &a.id != id);

@@ -2402,6 +2402,7 @@ pub fn run() {
             mail::mail_supported,
             mail::mail_connections,
             mail::mail_connect,
+            mail::mail_projects,
             mail::mail_project,
             mail::mail_reconnect,
             mail::mail_disconnect,

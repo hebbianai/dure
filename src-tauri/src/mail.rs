@@ -7,10 +7,10 @@ mod relay;
 
 use crate::app_sign_in::SystemSignIns;
 use accounts::{Accounts, Result, STORAGE};
-use dure_app::{app_sign_in::ConnectionId, ProjectIdV1};
+use dure_app::app_sign_in::ConnectionId;
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Webview};
+use tauri::{AppHandle, Emitter, Manager, Webview};
 
 struct Owner {
     accounts: Accounts<SystemSignIns>,
@@ -52,11 +52,12 @@ fn with_accounts<T>(
     let result = f(accounts);
     if accounts.revision != before {
         relay::changed();
+        let _ = app.emit("mail-connections-changed", ());
     }
     result
 }
 
-fn snapshot(app: &AppHandle) -> Vec<relay::Grant> {
+fn snapshot(app: &AppHandle) -> Result<Vec<relay::Grant>> {
     with_accounts(app, |book| {
         Ok(book
             .rows()
@@ -65,11 +66,10 @@ fn snapshot(app: &AppHandle) -> Vec<relay::Grant> {
             .map(|a| relay::Grant {
                 connection_id: a.id.clone(),
                 account: a.label(),
-                projects: a.project_ids.clone(),
+                projects: a.projects.clone(),
             })
             .collect())
     })
-    .unwrap_or_default()
 }
 
 // The service call never holds the state lock. A grant or session change
@@ -77,12 +77,12 @@ fn snapshot(app: &AppHandle) -> Vec<relay::Grant> {
 fn read<T>(
     app: &AppHandle,
     id: &ConnectionId,
-    project: &ProjectIdV1,
+    project: &relay::Project,
     call: impl FnOnce(&[u8]) -> std::result::Result<T, oauth::Error>,
 ) -> Option<T> {
     let (revision, token) = with_accounts(app, |book| {
         let row = book.find(id)?;
-        if !row.active() || !row.project_ids.contains(project) {
+        if !row.active() || !row.projects.contains(project) {
             return Err("unavailable");
         }
         Ok((book.revision, book.token(id)?))
@@ -107,7 +107,7 @@ fn read<T>(
 fn get_thread(
     app: &AppHandle,
     id: &ConnectionId,
-    project: &ProjectIdV1,
+    project: &relay::Project,
     thread: &str,
 ) -> Option<String> {
     read(app, id, project, |token| oauth::get_thread(token, thread))
@@ -116,7 +116,7 @@ fn get_thread(
 fn search_threads(
     app: &AppHandle,
     id: &ConnectionId,
-    project: &ProjectIdV1,
+    project: &relay::Project,
     query: &str,
 ) -> Option<Vec<oauth::Thread>> {
     read(app, id, project, |token| {
@@ -161,7 +161,7 @@ async fn settings(
                 .map(|row| {
                     json!({
                         "id": row.id, "name": row.name, "address": row.address,
-                        "projectIds": row.project_ids, "temporary": row.temporary,
+                        "projects": row.projects, "temporary": row.temporary,
                         "needsSignIn": row.needs_sign_in, "removing": row.removing
                     })
                 })
@@ -193,13 +193,38 @@ pub(crate) async fn mail_connect(
 }
 
 #[tauri::command]
+pub(crate) async fn mail_projects(webview: Webview) -> Result<Value> {
+    if !mail_supported(webview) {
+        return Err("unavailable");
+    }
+    let projects = relay::projects()
+        .await
+        .ok_or("unavailable")?
+        .into_iter()
+        .map(|(project, name)| json!({"project":project,"name":name}))
+        .collect::<Vec<_>>();
+    Ok(json!({"projects":projects,"complete":true}))
+}
+
+#[tauri::command]
 pub(crate) async fn mail_project(
     app: AppHandle,
     webview: Webview,
     id: ConnectionId,
-    project_id: ProjectIdV1,
+    project: relay::Project,
     allow: bool,
 ) -> Result<Value> {
+    if allow
+        && (crate::full_window::caller(&webview).is_none()
+            || !relay::supported()
+            || !relay::projects()
+                .await
+                .ok_or("unavailable")?
+                .iter()
+                .any(|(item, _)| item == &project))
+    {
+        return Err("unavailable");
+    }
     settings(app, webview, move |app| {
         with_accounts(app, |book| {
             if book.find(&id)?.removing {
@@ -207,9 +232,9 @@ pub(crate) async fn mail_project(
             }
             book.edit(&id, |row| {
                 if allow {
-                    row.project_ids.insert(project_id);
+                    row.projects.insert(project);
                 } else {
-                    row.project_ids.remove(&project_id);
+                    row.projects.remove(&project);
                 }
             })
         })
@@ -245,7 +270,12 @@ pub(crate) async fn mail_disconnect(
     settings(app, webview, move |app| {
         with_accounts(app, |book| book.begin_removal(&id))?;
         // Leave an explicit retry row after either a service or store failure.
-        let _ = with_accounts(app, |book| book.finish_removal(&id, oauth::revoke));
+        let token = with_accounts(app, |book| book.revocation(&id));
+        if matches!(token, Ok(None))
+            || matches!(&token, Ok(Some(bytes)) if oauth::revoke(bytes).is_ok())
+        {
+            let _ = with_accounts(app, |book| book.finish_removal(&id));
+        }
         Ok(())
     })
     .await

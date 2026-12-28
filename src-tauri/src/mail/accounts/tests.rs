@@ -69,6 +69,15 @@ fn auth(email: &str) -> oauth::Authorized {
     }
 }
 
+fn project(id: &str) -> Project {
+    Project {
+        id: dure_app::ProjectIdV1::new(id).unwrap(),
+        scope_id: "scope".into(),
+        root_id: "root".into(),
+        repository_id: "repository".into(),
+    }
+}
+
 fn granted() -> (Accounts<Fixture>, ConnectionId) {
     let mut book = Accounts::open(Fixture::default()).unwrap();
     book.connect(None, Some("Work".into()), auth("work@example.invalid"))
@@ -76,7 +85,7 @@ fn granted() -> (Accounts<Fixture>, ConnectionId) {
     let id = book.rows()[0].id.clone();
     assert!(!book.find(&id).unwrap().active());
     book.edit(&id, |a| {
-        a.project_ids.insert(ProjectIdV1::new("project").unwrap());
+        a.projects.insert(project("project"));
     })
     .unwrap();
     (book, id)
@@ -103,9 +112,9 @@ fn a_restart_and_a_renewal_preserve_only_the_selected_mailbox_and_projects() {
     let row = book.find(&id).unwrap();
     assert_eq!(row.label(), "Work <work@example.invalid>");
     assert!(row.active());
-    assert_eq!(row.project_ids.len(), 1);
+    assert_eq!(row.projects.len(), 1);
     assert_eq!(&**book.token(&id).unwrap(), b"credential-value");
-    book.edit(&id, |a| a.project_ids.clear()).unwrap();
+    book.edit(&id, |a| a.projects.clear()).unwrap();
     assert!(!Accounts::open(book.store)
         .unwrap()
         .find(&id)
@@ -118,24 +127,22 @@ fn disconnect_ends_access_before_revocation_and_retries_only_unfinished_steps() 
     let (mut book, id) = granted();
     book.begin_removal(&id).unwrap();
     assert!(!book.find(&id).unwrap().active());
-    assert!(book
-        .finish_removal(&id, |_| Err(oauth::Error::Unavailable))
-        .is_err());
+    assert_eq!(
+        &**book.revocation(&id).unwrap().unwrap(),
+        b"credential-value"
+    );
+    // Quit before the provider answered.
     let mut book = Accounts::open(book.store).unwrap();
     assert!(book.find(&id).unwrap().removing);
+    assert!(book.revocation(&id).unwrap().is_some());
     book.store.refuse_remove.set(true);
-    assert!(book
-        .finish_removal(&id, |value| {
-            assert_eq!(value, b"credential-value");
-            Ok(())
-        })
-        .is_err());
+    assert!(book.finish_removal(&id).is_err());
     let mut book = Accounts::open(book.store).unwrap();
     assert!(book.find(&id).unwrap().removing);
     assert!(!book.find(&id).unwrap().active());
+    assert!(book.revocation(&id).unwrap().is_none());
     book.store.refuse_remove.set(false);
-    book.finish_removal(&id, |_| panic!("already revoked"))
-        .unwrap();
+    book.finish_removal(&id).unwrap();
     assert!(book.store.tokens.borrow().is_empty());
     assert!(Accounts::open(book.store).unwrap().rows().is_empty());
 }
@@ -151,7 +158,8 @@ fn no_store_means_no_writes_and_no_state_after_quit() {
         .unwrap();
     let row = &book.rows()[0];
     assert!(row.temporary);
-    assert_eq!(&**book.token(&row.id).unwrap(), b"credential-value");
+    let id = row.id.clone();
+    assert_eq!(&**book.token(&id).unwrap(), b"credential-value");
     assert!(book.store.tokens.borrow().is_empty());
     assert!(Accounts::open(book.store).unwrap().rows().is_empty());
 }
@@ -162,17 +170,39 @@ fn a_failed_grant_does_not_publish_the_project_or_replace_the_old_index() {
     book.store.refuse_write.set(true);
     assert!(book
         .edit(&id, |a| {
-            a.project_ids.insert(ProjectIdV1::new("another").unwrap());
+            a.projects.insert(project("another"));
         })
         .is_err());
-    assert_eq!(book.find(&id).unwrap().project_ids.len(), 1);
+    assert_eq!(book.find(&id).unwrap().projects.len(), 1);
     assert_eq!(
         Accounts::open(book.store)
             .unwrap()
             .find(&id)
             .unwrap()
-            .project_ids
+            .projects
             .len(),
         1
     );
+}
+
+#[test]
+fn a_foreign_higher_generation_cannot_claim_a_credential_by_its_public_name() {
+    let (book, _) = granted();
+    let mut index = book.store.index(false).unwrap().unwrap();
+    index.generation += 1;
+    index.accounts[0].credential.binding = [0; 32];
+    index.accounts[0].projects.insert(project("other"));
+    book.store.add_index(true, &index).unwrap();
+    assert!(Accounts::open(book.store).is_err());
+}
+
+#[test]
+fn a_missing_item_does_not_block_finishing_the_disconnect() {
+    let (book, id) = granted();
+    book.store.tokens.borrow_mut().clear();
+    let mut book = Accounts::open(book.store).unwrap();
+    assert!(book.find(&id).unwrap().removing);
+    assert!(book.revocation(&id).unwrap().is_none());
+    book.finish_removal(&id).unwrap();
+    assert!(book.rows().is_empty());
 }

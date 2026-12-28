@@ -294,7 +294,12 @@ impl Service<'_> {
             .post_form(self.revocation, &[("token", &saved.refresh_token.0)])?
             .send()
             .map_err(|_| Error::Unavailable)?;
-        if reply.status() == 200 {
+        // A retry can arrive after a successful revoke and a failed local write.
+        if reply.status() == 200
+            || (reply.status() == 400
+                && serde_json::from_slice::<serde_json::Value>(&bounded(reply, 8192)?)
+                    .is_ok_and(|v| v["error"] == "invalid_token"))
+        {
             Ok(())
         } else {
             Err(Error::Unavailable)
