@@ -2,7 +2,7 @@ use super::conformance_support::*;
 use super::*;
 use crate::acp_connection_driver::PROMPT_STATUS_METHOD;
 use crate::json_rpc_socket_client::JsonRpcSocketClient;
-use crate::timeline_bridge_test_support::turn_ends;
+use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 use dure_app::*;
 use serde_json::json;
 use tokio::time::{Duration, timeout};
