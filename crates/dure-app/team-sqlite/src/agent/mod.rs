@@ -52,8 +52,18 @@ pub(crate) fn write(connection: &Connection, change: &Change) -> Result<(), Stor
                 delivery.body,
                 name(&delivery.state)?,
                 delivery.created_at_ms,
+                delivery.update.as_ref().map(json).transpose()?,
             ];
             sql::ADD_DELIVERY.write_one(connection, values)
+        }
+        Change::ReviseDelivery(delivery) => {
+            let values = params![
+                delivery.id.as_str(),
+                delivery.body,
+                delivery.update.as_ref().map(json).transpose()?
+            ];
+            sql::REVISE_DELIVERY.write_one(connection, values)?;
+            sql::REVISE_HELD.write(connection, values).map(drop)
         }
         Change::SettleDelivery { id, state } => {
             let values = params![id.as_str(), name(state)?];
@@ -125,6 +135,19 @@ pub(crate) fn message_deliveries(
     Ok(deliveries)
 }
 
+pub(crate) fn unread_updates(
+    connection: &Connection,
+    principal: &PrincipalId,
+    conversation: &ResourceId,
+    through: u64,
+) -> Found<Vec<Delivery>> {
+    sql::UNREAD_UPDATES.many(
+        connection,
+        params![conversation.as_str(), bound(through), principal.as_str()],
+        read_delivery,
+    )
+}
+
 pub(crate) fn pending_deliveries(
     connection: &Connection,
     home: &HomeId,
@@ -152,6 +175,7 @@ fn read_delivery(row: &Row<'_>) -> Result<Delivery, StoreError> {
         thread: number(row, "thread")?,
         sender: decoded(row, "sender")?,
         body: row.get("body")?,
+        update: crate::row::maybe_decoded(row, "message_update")?,
         state: named(row, "state")?,
         created_at_ms: row.get("created_at_ms")?,
     })

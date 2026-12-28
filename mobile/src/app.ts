@@ -1435,7 +1435,7 @@ export function startApp(root: HTMLElement): () => void {
         const { source, session, returnTo, detail: unavailable } = state.screen;
         const back = nativeBack.bind(() => setState({ screen: returnTo }));
         const retry = () => void openSession(source, session, returnTo, "reconnect");
-        const model = { session, machineLabel: source.label, unavailable, opening: state.opening, waiting: listWaiting(state.screen) };
+        const model = { session, machineLabel: source.label, unavailable, opening: state.opening, waiting: listWaiting(state.screen), backToList: toList(returnTo) };
         showScreen(renderFailedTerminal(model, back, retry));
         opens = swipeToList(returnTo, back);
         break;
@@ -3889,8 +3889,7 @@ export function startApp(root: HTMLElement): () => void {
     const routes = routesForRow(listing, key, source);
     return renderSessionScreen(
       {
-        machineLabel: source.label,
-        waiting: listWaiting(screenState),
+        machineLabel: source.label, waiting: listWaiting(screenState), backToList: toList(returnTo),
         trail: seat && [seat.desktop, seat.project],
         branch: seat?.branch ?? undefined,
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),

@@ -838,37 +838,79 @@ impl LineView {
 
 pub(super) enum Editor {
     Empty,
+    // Continuation rows reach the very top. They can confirm an owned
+    // paste but can never admit a new write or bind a paste label.
+    Scrolled {
+        width: usize,
+        lines: Vec<Vec<RowCell>>,
+        cursor: usize,
+    },
     Draft {
         width: usize,
         lines: Vec<Vec<RowCell>>,
-        hermes: Option<HermesLayout>,
+        layout: DraftLayout,
     },
+}
+
+pub(super) enum DraftLayout {
+    Complete,
+    FullViewport,
+    Hermes(HermesLayout),
 }
 
 impl Editor {
     pub(super) fn line(&self, expected: Option<&ExpectedPaste>) -> MessageLine {
-        let Self::Draft {
-            width,
-            lines,
-            hermes,
-        } = self
-        else {
-            return MessageLine::Empty;
-        };
-        let matches = match expected {
-            Some(ExpectedPaste::Hermes { text, label }) => hermes.as_ref().is_some_and(|layout| {
+        let matches = match (self, expected) {
+            (Self::Empty, _) => return MessageLine::Empty,
+            (
+                Self::Scrolled {
+                    width,
+                    lines,
+                    cursor,
+                },
+                Some(ExpectedPaste::Hermes { text, .. } | ExpectedPaste::Exact(text)),
+            ) => {
+                lines.first().is_some_and(|row| row.len() == *cursor)
+                    && scrolled_rows_match(text, *width, lines)
+            }
+            (
+                Self::Draft {
+                    width,
+                    lines,
+                    layout: DraftLayout::Hermes(layout),
+                },
+                Some(ExpectedPaste::Hermes { text, label }),
+            ) => {
                 if layout.paste_hint {
                     layout.label_matches(label, *width, lines)
                 } else {
                     layout.rows_match(text, *width, lines)
+                        || (layout.clamped
+                            && hermes_clamped_rows_match(text, *width, lines, layout.cursor))
                 }
-            }),
-            Some(ExpectedPaste::Exact(text)) => editor_rows_match(text, *width, lines),
-            Some(ExpectedPaste::CliText {
-                compact,
-                close_picker,
-            }) => super::cli_editors::matches_text(lines, compact, *close_picker),
-            Some(ExpectedPaste::OpenClaudeLabel { breaks }) if lines.len() == 1 => {
+            }
+            (
+                Self::Draft {
+                    width,
+                    lines,
+                    layout,
+                },
+                Some(ExpectedPaste::Exact(text)),
+            ) => {
+                editor_rows_match(text, *width, lines)
+                    || (matches!(layout, DraftLayout::FullViewport)
+                        && scrolled_rows_match(text, *width, lines))
+            }
+            (
+                Self::Draft { lines, .. },
+                Some(ExpectedPaste::CliText {
+                    compact,
+                    close_picker,
+                }),
+            ) => super::cli_editors::matches_text(lines, compact, *close_picker),
+            (Self::Draft { lines, .. }, Some(ExpectedPaste::OpenClaudeLabel { breaks }))
+                if lines.len() == 1 =>
+            {
                 let row = super::approval_dialog::text_of(&lines[0]);
                 let suffix = if *breaks == 0 {
                     "]".to_owned()
@@ -992,9 +1034,18 @@ impl super::TerminalReplay {
             if !visible || lines.last()?.get(2)? != &RowCell::Blank {
                 return None;
             }
-            row = row.checked_sub(1)?;
+            if row == 0 {
+                // The default continuation indent is all that remains
+                // when the prompt has scrolled out of the pane.
+                break 3;
+            }
+            row -= 1;
         };
-        let above = self.editor_row(row.checked_sub(1)?)?;
+        let above = if row == 0 {
+            String::new()
+        } else {
+            self.editor_row(row - 1)?
+        };
         let bar = if bar_below { &footer } else { &above };
         // Before startNewSession the status has an empty model field.
         // The compact layout pads it up to the right-hand separator.
@@ -1024,6 +1075,9 @@ impl super::TerminalReplay {
         let available = usize::from(cols).checked_sub(prompt)?;
         let width = available.checked_sub(if available >= 24 { 4 } else { 2 })?;
         let paste_hint = end < last;
+        if row == 0 && (!visible || paste_hint) {
+            return None;
+        }
         if paste_hint {
             // The translated expansion affordance always starts with
             // Ctrl+P. It can wrap at narrow widths, aligned to the input.
@@ -1054,6 +1108,13 @@ impl super::TerminalReplay {
                 line.pop();
             }
         }
+        if row == 0 {
+            return Some(Editor::Scrolled {
+                width,
+                lines,
+                cursor: usize::from(column).checked_sub(start)?,
+            });
+        }
         if !visible || (count == 1 && lines[0].is_empty()) {
             let empty = if visible {
                 usize::from(column) == start && !paste_hint
@@ -1067,10 +1128,18 @@ impl super::TerminalReplay {
         Some(Editor::Draft {
             width,
             lines,
-            hermes: Some(HermesLayout {
+            layout: DraftLayout::Hermes(HermesLayout {
                 start,
                 cursor,
                 paste_hint,
+                // Hermes v1.1.2 leaves two blank rows and the status
+                // above the prompt. Ink clips the bottom of a tall input
+                // but parks the cursor at its logical final column.
+                clamped: row == 3
+                    && end == bottom
+                    && status.is_some()
+                    && self.editor_row(0)?.trim().is_empty()
+                    && self.editor_row(1)?.trim().is_empty(),
             }),
         })
     }
@@ -1146,6 +1215,13 @@ impl super::TerminalReplay {
                 return None;
             }
             lines.push(body);
+            if row == 0 && !first && column != 0 {
+                return Some(Editor::Scrolled {
+                    width,
+                    lines,
+                    cursor: usize::from(column).checked_sub(2)?,
+                });
+            }
             row = row.checked_sub(1)?;
             if first {
                 break;
@@ -1162,7 +1238,7 @@ impl super::TerminalReplay {
             Some(Editor::Draft {
                 width,
                 lines,
-                hermes: None,
+                layout: DraftLayout::Complete,
             })
         }
     }
@@ -1344,7 +1420,7 @@ impl super::TerminalReplay {
         Some(Editor::Draft {
             width,
             lines: rows,
-            hermes: None,
+            layout: DraftLayout::Complete,
         })
     }
 }
@@ -1644,11 +1720,14 @@ impl super::TerminalReplay {
             {
                 continue;
             }
-            let labels = super::approval_dialog::text_of(&self.terminal.row_cells(row - 1).ok()?);
-            return (labels.trim_start().starts_with("workspace (/directory)")
+            let labels = self.editor_row(row - 1)?;
+            let wide = labels.trim_start().starts_with("workspace (/directory)")
                 && labels.contains(" sandbox ")
-                && labels.trim_end().ends_with("/model"))
-            .then_some(row - 1);
+                && labels.trim_end().ends_with("/model");
+            // At 40 columns Gemini shortens the headers and elides the model.
+            let compact = labels.split_whitespace().eq(["workspace", "sandbox"])
+                && self.editor_row(row)?.trim_end().ends_with("no sandbox   …");
+            return (wide || compact).then_some(row - 1);
         }
         None
     }
@@ -1724,13 +1803,21 @@ impl super::TerminalReplay {
                 break;
             }
         }
-        if !rule(&cells, "▄") {
+        // Gemini 0.74.1's useTextBuffer scrolls inside a ten-row box.
+        // The marker stays at the top. Count the physical rows between
+        // the rules, including a blank cursor row omitted from lines.
+        const VIEWPORT_ROWS: u16 = 10;
+        if !rule(&cells, "▄") || last - row > VIEWPORT_ROWS {
             return None;
         }
         Some(Editor::Draft {
             width,
             lines,
-            hermes: None,
+            layout: if last - row == VIEWPORT_ROWS {
+                DraftLayout::FullViewport
+            } else {
+                DraftLayout::Complete
+            },
         })
     }
 
@@ -1854,10 +1941,88 @@ fn hermes_suggestion(cells: &[RowCell], styles: &[ProjectedStyle], width: usize)
         && (hint.len().."Try \"how does the config loader work?\"".len()).contains(&width))
 }
 
+// Only an owned paste has expected text. Each reader must establish the
+// end cursor and the top of a full editor (the pane edge or a viewport
+// limit). Anchor every visible row to the end and check all its wraps.
+fn scrolled_rows_match(text: &str, width: usize, lines: &[Vec<RowCell>]) -> bool {
+    if width == 0 || lines.len() < 5 {
+        return false;
+    }
+    let mut rest = text;
+    for (i, row) in lines.iter().enumerate() {
+        if row.is_empty() || row.iter().any(RowCell::is_faint_text) {
+            return false;
+        }
+        if i > 0 {
+            rest = rest.strip_suffix([' ', '\n']).unwrap_or(rest);
+        }
+        let Some(before) = rest.strip_suffix(&super::approval_dialog::text_of(row)) else {
+            return false;
+        };
+        rest = before;
+    }
+    // A repeated single-cell word can match even with a missing final
+    // character. Its hidden prefix must occupy an integral number of rows.
+    if text.bytes().all(|b| b.is_ascii_graphic()) && rest.len() % width != 0 {
+        return false;
+    }
+    !rest.is_empty() && editor_rows_match(&text[rest.len()..], width, lines)
+}
+
+// In the opposite layout the prompt is still visible. Prove that the
+// uncollapsed paste overflows, that every visible row matches and that
+// Ink parked the cursor at the end. Refuse ambiguous hidden cell widths.
+fn hermes_clamped_rows_match(
+    text: &str,
+    width: usize,
+    lines: &[Vec<RowCell>],
+    cursor: usize,
+) -> bool {
+    if width == 0
+        || lines.len() < 5
+        || text.len() >= 2000
+        || !text
+            .bytes()
+            .all(|b| b == b'\n' || (b' '..=b'~').contains(&b))
+    {
+        return false;
+    }
+    // inputMetrics uses wrap-ansi with hard wrapping and no trimming.
+    // A long word uses the remaining columns only when doing so saves
+    // a row. Spaces belong to the row on which they were drawn.
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut start = 0;
+        let mut end = 0;
+        for word in line.split_inclusive(' ') {
+            let len = word.trim_end().len();
+            if len > 0 && (len - 1) % width + 1 > width - (end - start) {
+                rows.push(&line[start..end]);
+                start = end;
+            }
+            end += word.len();
+            while end - start > width {
+                rows.push(&line[start..start + width]);
+                start += width;
+            }
+        }
+        rows.push(&line[start..]);
+    }
+    if rows.len() <= lines.len() || rows.last().is_none_or(|row| row.len() != cursor) {
+        return false;
+    }
+    lines.iter().rev().zip(rows).all(|(row, expected)| {
+        !row.is_empty()
+            && !row.iter().any(RowCell::is_faint_text)
+            && super::approval_dialog::text_of(row) == expected.trim_end()
+    })
+}
+
 pub(super) struct HermesLayout {
     start: usize,
     cursor: usize,
     paste_hint: bool,
+    clamped: bool,
 }
 
 impl HermesLayout {

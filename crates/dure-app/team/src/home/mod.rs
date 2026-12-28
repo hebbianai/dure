@@ -217,6 +217,8 @@ pub enum HomeRefusal {
     /// The request has passed through the agents of more owners than one
     /// request may.
     TooManyHops,
+    /// A host sent an invalid correction or retraction.
+    InvalidUpdate,
     /// Too much already waits for its turn to end.
     Busy,
     /// The manager links loop or run too deep.

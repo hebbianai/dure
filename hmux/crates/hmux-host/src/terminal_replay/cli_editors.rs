@@ -2,7 +2,7 @@
 //! Read the nearest framed editor, never search the transcript for a draft.
 use super::approval_dialog::text_of;
 use super::left_message::{DeferredPaste, ExpectedPaste, PastePadding};
-use super::line_reading::{Editor, RowCell};
+use super::line_reading::{DraftLayout, Editor, RowCell};
 use super::{AgentProvider, TerminalReplay};
 use terminal_core_ghostty::ProjectedColor;
 
@@ -296,7 +296,7 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
             return Some(Editor::Draft {
                 width: bar.len() - 2,
                 lines,
-                hermes: None,
+                layout: DraftLayout::Complete,
             });
         }
     }
@@ -414,7 +414,7 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
             return Some(Editor::Draft {
                 width: width.checked_sub(5)?,
                 lines,
-                hermes: None,
+                layout: DraftLayout::Complete,
             });
         }
         lines.push(body);
@@ -466,7 +466,7 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
             return Some(Editor::Draft {
                 width: width.checked_sub(2)?,
                 lines,
-                hermes: None,
+                layout: DraftLayout::Complete,
             });
         }
     }

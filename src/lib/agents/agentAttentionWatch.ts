@@ -30,6 +30,7 @@ import {
   PERSON_WAIT_EPISODES,
   resolveAgentState,
   SIGN_OUT_RECOVERY_GRACE_MS,
+  dialogHeld,
   faultHeld,
   faultLeft,
   faultOutcome,
@@ -307,12 +308,27 @@ export function deriveAttentionResolution(
         ...optionalObservedAt(observedAtMs),
       });
     }
-    // Whether recovery moves this sign-out, or goes on after this failure, is
-    // not known yet: its episode waits for the facts, so what they show a
-    // moment later calls nobody. Only the episode waits; the display already
-    // reads it. A baseline round opens no episode anyway.
-    const undecided = next === "signedOut" || (next === "error" && tiers.hmux?.turnFailure === "provider_error");
-    if (!options?.baseline && undecided && source.recoveryUnknown) {
+    // Whether recovery moves this sign-out, goes on after this failure, or
+    // classifies this terminal dialog as a usage limit (#4724), is not known
+    // yet: its episode waits for the facts, so what they show a moment later
+    // calls nobody. Only the episode waits; the display already reads it. A
+    // baseline round opens no episode anyway.
+    const isTerminalDialog =
+      next === "input" && tiers.hmux?.inputReason === "terminal_dialog";
+    const holdingDialog =
+      !options?.baseline &&
+      isTerminalDialog &&
+      nowMs !== undefined &&
+      dialogHeld(tiers);
+    const undecided =
+      next === "signedOut" ||
+      (next === "error" && tiers.hmux?.turnFailure === "provider_error") ||
+      isTerminalDialog;
+    if ((!options?.baseline && undecided && source.recoveryUnknown) || holdingDialog) {
+      if (holdingDialog && nowMs !== undefined) {
+        faultsHeld.push(source.agentId);
+        recheckAt(nowMs + FAULT_READ_MS);
+      }
       heldEpisodes.push(source.agentId);
       continue;
     }
@@ -453,11 +469,14 @@ function episodeSighting(
   nowMs: number | undefined,
 ): EpisodeSighting | undefined {
   const hmux = tiers.hmux;
-  if (
-    hmux?.lifecycle !== "running" ||
-    !EPISODE_STATES.has(hostActivityDisplayState(hmux)) ||
-    hmux.attentionId === undefined
-  ) {
+  if (hmux?.lifecycle !== "running" || hmux.attentionId === undefined) {
+    return undefined;
+  }
+  const tracked =
+    EPISODE_STATES.has(hostActivityDisplayState(hmux)) ||
+    (hmux.attention === "input_required" &&
+      hmux.inputReason === "terminal_dialog");
+  if (!tracked) {
     return undefined;
   }
   const episode = `${hmux.terminalEpoch ?? ""}\n${hmux.attentionId}`;
