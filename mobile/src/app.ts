@@ -20,6 +20,7 @@ import { createSessionCensus } from "./sessionCensus";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
+  type UnifiedRow,
   type UnifiedSource,
   allSessionRows,
   flattenRows,
@@ -2165,7 +2166,7 @@ export function startApp(root: HTMLElement): () => void {
     const close = nativeBack.bind(() => setState({ accountSheet: undefined }));
     const confirming = open.stage.kind === "ready" && open.stage.confirm !== undefined;
     const cancelConfirm = () =>
-      updateAccountSheet(open.sessionId, (sheet) =>
+      updateAccountSheet(open, (sheet) =>
         sheet.stage.kind === "ready" ? { ...sheet, stage: { ...sheet.stage, confirm: undefined } } : sheet);
     // The confirmation is on top, so the back gesture dismisses it first.
     if (confirming) nativeBack.bind(cancelConfirm);
@@ -2173,54 +2174,53 @@ export function startApp(root: HTMLElement): () => void {
       { session: open.title, computer: hubTitle(hub), provider: open.provider, stage: open.stage },
       {
         dismiss: close,
-        reload: () => void loadSessionAccounts(open.sessionId, open.hubId),
+        reload: () => void loadSessionAccounts(open),
         choose: (choice) =>
-          updateAccountSheet(open.sessionId, (sheet) =>
+          updateAccountSheet(open, (sheet) =>
             sheet.stage.kind === "ready" && sheet.stage.switching === undefined
               ? { ...sheet, stage: { ...sheet.stage, confirm: choice } }
               : sheet),
         cancelConfirm,
-        cancelSwitch: (choice) => void switchSessionAccount(open.sessionId, choice),
-        confirm: () => void switchSessionAccount(open.sessionId),
+        cancelSwitch: (choice) => void switchSessionAccount(open, choice),
+        confirm: () => void switchSessionAccount(open),
       },
     );
   }
 
-  function updateAccountSheet(sessionId: string, next: (sheet: AccountSheet) => AccountSheet): void {
+  function currentAccountSheet(open: AccountSheet): AccountSheet | undefined {
     const sheet = state.accountSheet;
-    if (!sheet || sheet.sessionId !== sessionId) return;
-    setState({ accountSheet: next(sheet) });
+    return sheet?.hubId === open.hubId && sheet.sessionId === open.sessionId ? sheet : undefined;
+  }
+
+  function updateAccountSheet(open: AccountSheet, next: (sheet: AccountSheet) => AccountSheet): void {
+    const sheet = currentAccountSheet(open);
+    if (sheet) setState({ accountSheet: next(sheet) });
   }
 
   /** Opens a session's account switch, or nothing where no computer offers it. */
-  function accountSwitch({ sessionId, title }: { sessionId: string; title: string }, hubs = Object.values(state.hubSessions)): (() => void) | undefined {
-    const hub = accountHub(sessionId, hubs);
-    return hub && (() => void openAccountSheet(sessionId, hub.hubId, title, hub.session.provider_id));
+  function accountSwitch(row: UnifiedRow, hubs = hubsForRow(homeListing(), row)): (() => void) | undefined {
+    const hub = accountHub(row.sessionId, hubs);
+    return hub && (() => {
+      const open: AccountSheet = { sessionId: row.sessionId, hubId: hub.hubId, title: row.title,
+        provider: hub.session.provider_id, stage: { kind: "loading" } };
+      setState({ rowMenu: undefined, accountSheet: open });
+      void loadSessionAccounts(open);
+    });
   }
 
-  /** The sheet first, then the question, so a slow computer still shows the press landed. */
-  async function openAccountSheet(
-    sessionId: string,
-    hubId: string,
-    title: string,
-    provider?: string | null,
-  ): Promise<void> {
-    setState({ rowMenu: undefined, accountSheet: { sessionId, hubId, title, provider, stage: { kind: "loading" } } });
-    await loadSessionAccounts(sessionId, hubId);
-  }
-
-  async function loadSessionAccounts(sessionId: string, hubId: string): Promise<void> {
-    updateAccountSheet(sessionId, (sheet) => ({ ...sheet, stage: { kind: "loading" } }));
+  async function loadSessionAccounts(open: AccountSheet): Promise<void> {
+    if (!currentAccountSheet(open)) return;
+    if (open.stage.kind !== "loading") updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "loading" } }));
     try {
-      const answer = await ipc.hubSessionAccounts(hubId, sessionId);
-      updateAccountSheet(sessionId, (sheet) => ({
+      const answer = await ipc.hubSessionAccounts(open.hubId, open.sessionId);
+      updateAccountSheet(open, (sheet) => ({
         ...sheet,
         stage: answer.outcome === "refused"
           ? { kind: "failed", message: refusalText(answer.code, answer.detail) }
           : { kind: "ready", accounts: answer.accounts },
       }));
     } catch (error) {
-      updateAccountSheet(sessionId, (sheet) => ({ ...sheet, stage: { kind: "failed", message: describeError(error) } }));
+      updateAccountSheet(open, (sheet) => ({ ...sheet, stage: { kind: "failed", message: describeError(error) } }));
     }
   }
 
@@ -2231,10 +2231,11 @@ export function startApp(root: HTMLElement): () => void {
    * list as it was with the error said, and pressing the same account again
    * reaches the computer under the same name.
    */
-  async function switchSessionAccount(sessionId: string, pressed?: SessionAccountChoice): Promise<void> {
-    const sheet = state.accountSheet;
-    const target = pressed ?? (sheet?.stage.kind === "ready" ? sheet.stage.confirm : undefined);
-    if (!sheet || sheet.sessionId !== sessionId || sheet.stage.kind !== "ready" || !target) return;
+  async function switchSessionAccount(open: AccountSheet, pressed?: SessionAccountChoice): Promise<void> {
+    const sheet = currentAccountSheet(open);
+    if (sheet?.stage.kind !== "ready") return;
+    const target = pressed ?? sheet.stage.confirm;
+    if (!target) return;
     const { accountId, key, notice } = accountPress(sheet.stage.accounts, target);
     const actionId = sheet.press?.keep === true && sheet.press.key === key
       ? sheet.press.actionId
@@ -2248,8 +2249,8 @@ export function startApp(root: HTMLElement): () => void {
       },
     });
     try {
-      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sessionId, actionId, accountId);
-      updateAccountSheet(sessionId, (current) => ({
+      const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sheet.sessionId, actionId, accountId);
+      updateAccountSheet(open, (current) => ({
         ...current,
         press: { key, actionId, keep: retryKeepsPress(answer) },
         stage: {
@@ -2261,7 +2262,7 @@ export function startApp(root: HTMLElement): () => void {
       // The row's account line comes from the catalog; ask for it again.
       if (answer.outcome !== "refused") void readHubs({ fresh: true });
     } catch (error) {
-      updateAccountSheet(sessionId, (current) => ({
+      updateAccountSheet(open, (current) => ({
         ...current,
         stage: { kind: "ready", accounts, notice: { tone: "error", text: describeError(error) } },
       }));

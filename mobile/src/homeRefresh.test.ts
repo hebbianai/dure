@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { t } from "./i18n";
 import type { HubProbe, HubProbeSession } from "./ipc";
+import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ServerReport } from "./census";
 
 const native = vi.hoisted(() => ({
@@ -11,6 +13,7 @@ const native = vi.hoisted(() => ({
   takeSessionCensus: vi.fn(),
   hubOpen: vi.fn(),
   attachHubSession: vi.fn(),
+  hubSessionAccounts: vi.fn(),
 }));
 vi.mock("./ipc", () => ({ ipc: native }));
 vi.mock("@tauri-apps/plugin-biometric", () => ({
@@ -235,6 +238,39 @@ it("never transfers a hold to a different Host with the same session id", async 
   await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS - 300);
   expect(root.querySelector(".row-menu")).toBeNull();
   expect(button(".work-row__open").textContent).toContain("other session");
+});
+
+it.each(["answer", "error"])("ignores a late account %s after opening another Host's same-id row", async (late) => {
+  const hosts = ["alpha", "beta"].map((id) => ({
+    ...hub, id, box_label: id, account: { user: id, host_key_fingerprints: [`SHA256:${id}`] },
+  }));
+  native.hubList.mockResolvedValue(hosts);
+  native.hubOpen.mockImplementation(async (id) => probe([{
+    ...session("shared", "this-laptop"), session_name: id, presentation: { account: { label: id } },
+  }]));
+  const first = deferred<SessionAccountOutcome>();
+  native.hubSessionAccounts.mockImplementation(async (id) => id === "alpha" ? first.promise : {
+    outcome: "listed", code: null, detail: null, accounts: [{ account_id: "beta", label: "Beta login", current: true, pending: false }],
+  });
+  await launch();
+  const open = async (id: string) => {
+    const row = [...root.querySelectorAll(".work-row__open")].find((node) => node.textContent?.includes(id));
+    row!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1 }));
+    await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS);
+    [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+      .find((item) => item.textContent === t("account.action"))!.click();
+    await settle();
+    expect(native.hubSessionAccounts).toHaveBeenLastCalledWith(id, "shared");
+  };
+  await open("alpha");
+  button(".account-sheet .pair-button--ghost").click();
+  await open("beta");
+  const sheet = root.querySelector(".account-sheet");
+  expect(sheet?.textContent).toContain("Beta login");
+  if (late === "answer") first.resolve({ outcome: "listed", code: null, detail: null, accounts: [] });
+  else first.reject(new Error("late error"));
+  await settle();
+  expect(root.querySelector(".account-sheet")).toBe(sheet);
 });
 
 it("finishes a manual Search refresh when a press turns into a scroll", async () => {
