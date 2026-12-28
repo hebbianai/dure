@@ -4447,7 +4447,7 @@ fn workflow_response(
     Ok(value)
 }
 
-async fn dispatch_authorized(
+pub(crate) async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     request: &BackendRequest,

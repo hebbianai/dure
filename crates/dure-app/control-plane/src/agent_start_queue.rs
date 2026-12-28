@@ -436,3 +436,6 @@ impl QueuedStartHost for QueueHost<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,10 +1,20 @@
-use super::*;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
 use crate::agent_start_queue;
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
 };
 use crate::provider_login_observation::{ProviderLoginObservationV1, StoredLoginV1};
+use crate::workflow_tests::{FakeLauncher, FakePromptDeliverer, LaunchOutcome, new_agent_tests};
+use crate::{
+    BACKEND_PROTOCOL_API, BACKEND_REQUEST_KIND, BackendDispatchError, BackendRequest,
+    BackendRequestAuthority, ExpectedBackend, ExpectedProtocol, ProtocolVersion, ServiceState,
+    dispatch_authorized, now_ms, provider_extension,
+};
 use dure_app::{
     AGENT_SPAWN_PROVIDER_CHOICE_CAPABILITY as PROVIDER_CHOICE_CAPABILITY,
     AGENT_START_QUEUE_CAPABILITY as CAPABILITY,
@@ -15,10 +25,12 @@ use dure_app::{
     AGENT_START_QUEUE_REMOVE_OPERATION as REMOVE_OPERATION,
     AGENT_START_QUEUE_REORDER_OPERATION as REORDER_OPERATION,
     AGENT_START_QUEUE_START_NOW_OPERATION as START_NOW_OPERATION, AgentExecutionProfileV1,
-    AgentIdV1, ProviderIdV1, ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutRequestV1,
-    ProviderLaunchPermissionModeV1,
+    AgentIdV1, AgentStartQueueStore, DomainStore, ProviderIdV1, ProviderLaunchDefaultV1,
+    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
 };
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
+use serde_json::{Value, json};
+use tempfile::TempDir;
 
 /// Isolates queue tests from host `$PATH` (`program_missing` stays false) and
 /// host `$HOME` while keeping native usage-snapshot observation in the temp root.

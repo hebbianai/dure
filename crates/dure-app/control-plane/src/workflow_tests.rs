@@ -1,5 +1,5 @@
 mod interaction_progress;
-mod new_agent_tests;
+pub(crate) mod new_agent_tests;
 mod phone_new_tests;
 mod project_move_tests;
 mod provider_move_tests;
@@ -74,7 +74,6 @@ mod agent_name_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
-mod agent_start_queue_tests;
 mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
@@ -215,7 +214,7 @@ async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64)
 }
 
 #[derive(Clone)]
-enum LaunchOutcome {
+pub(crate) enum LaunchOutcome {
     Succeed,
     AdvancedAfterProviderPathExists {
         session_id: &'static str,
@@ -231,7 +230,7 @@ enum LaunchOutcome {
 }
 
 #[derive(Clone)]
-struct FakeLauncher {
+pub(crate) struct FakeLauncher {
     outcomes: Arc<StdMutex<VecDeque<LaunchOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
     provider_state_environments: Arc<StdMutex<Vec<hmux_client::ProviderStateEnvironment>>>,
@@ -249,7 +248,7 @@ impl FakeLauncher {
         }
     }
 
-    fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
+    pub(crate) fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
         self.requests.lock().unwrap().clone()
     }
 
@@ -433,7 +432,7 @@ enum DeliveryOutcome {
 }
 
 #[derive(Clone)]
-struct FakePromptDeliverer {
+pub(crate) struct FakePromptDeliverer {
     outcomes: Arc<StdMutex<VecDeque<DeliveryOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowPromptDeliveryRequestV1>>>,
 }
