@@ -321,6 +321,39 @@ async fn pr_review_excludes_self_and_both_directions_of_the_recorded_line_but_al
         );
     }
     assert!(independent(&state, &a, &b, 12).await.is_ok());
+
+    // An agent placed this start, but Dure couldn't tell which one.
+    let placed = preview_agent_spawn(&state, &authority, &json!({
+        "schemaVersion":1,"idempotencyKey":"heron","projectId":"review-project","providerId":"codex","agentName":"heron",
+        "interactionPreference":"native_cli","worktree":{"kind":"project_root"},"promptDigest":null
+    }))
+    .await
+    .unwrap();
+    let heron = known_agent(
+        &state,
+        placed["receipt"]["plan"]["agentId"].as_str().unwrap(),
+        "example",
+    )
+    .await;
+    assert!(independent(&state, &a, &heron, 12).await.is_ok());
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_spawn_events SET started_by_agent=1 WHERE agent_id=? AND sequence=1")
+        .bind(heron.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let below = child("dove", &heron).await;
+    for (author, reader) in [(&a, &heron), (&heron, &a), (&a, &below), (&below, &a)] {
+        assert_eq!(
+            independent(&state, author, reader, 12).await.unwrap_err(),
+            "Dure can't tell who started these agents."
+        );
+    }
 }
 
 #[cfg(unix)]

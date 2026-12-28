@@ -2575,6 +2575,9 @@ CREATE TABLE IF NOT EXISTS agent_hand_offs (
 );
 
 -- step 114 -> 115 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN started_by_agent INTEGER;
+
+-- step 115 -> 116 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS pull_request_questions (
     slot INTEGER PRIMARY KEY,
     opening TEXT NOT NULL REFERENCES pull_request_events(event_id) ON DELETE CASCADE,

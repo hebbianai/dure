@@ -342,9 +342,13 @@ pub(crate) async fn independent(
                     if owners.iter().filter(|(_, owner)| owner != &at).count() > 1 {
                         return Err("Dure can't tell who started these agents.".into());
                     }
+                    first_was_a_persons(state, &at).await?;
                     break;
                 }
-                None => break,
+                None => {
+                    first_was_a_persons(state, &at).await?;
+                    break;
+                }
             };
             if &at == other {
                 return Err(format!(
@@ -352,6 +356,19 @@ pub(crate) async fn independent(
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// A start can be recorded as an agent's without saying which agent it was.
+async fn first_was_a_persons(state: &ServiceState, agent: &AgentIdV1) -> Result<(), String> {
+    if state
+        .store
+        .review_agent_started_by_agent(agent)
+        .await
+        .map_err(failed)?
+    {
+        return Err("Dure can't tell who started these agents.".into());
     }
     Ok(())
 }

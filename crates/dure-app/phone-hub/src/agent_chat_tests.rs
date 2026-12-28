@@ -763,8 +763,10 @@ fn a_queued_remote_message_crosses_with_its_notice() {
 
 #[test]
 fn a_move_to_another_provider_reads_by_its_own_sentence_on_the_phone() {
+    let claude = dure_app::ProviderIdV1::new("claude").unwrap();
     let codex = dure_app::ProviderIdV1::new("codex").unwrap();
     let moved = dure_app::AgentNoticeV1::provider_move(
+        claude,
         codex,
         Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
     );

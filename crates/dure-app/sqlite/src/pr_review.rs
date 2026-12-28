@@ -152,6 +152,15 @@ impl SqliteDomainStore {
             .map_err(failed)
     }
 
+    /// An agent placed this start, though Dure may not know which one.
+    pub async fn review_agent_started_by_agent(&self, agent: &AgentIdV1) -> Result<bool, Error> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_spawn_events WHERE agent_id=? AND sequence=1 AND started_by_agent=1)")
+            .bind(agent.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
     pub async fn review(&self, id: i64) -> Result<Option<Review>, Error> {
         sqlx::query("SELECT q.*,m.delivery FROM pull_request_questions q JOIN pull_request_review_messages m ON m.id=q.revision WHERE q.request_id=?")
             .bind(id).fetch_optional(&self.pool).await.map_err(failed)?.as_ref().map(Review::read).transpose()

@@ -35,17 +35,6 @@ export const SPAWN_ACTION_OPTIONS = {
   status: { ...outputOptions, "--operation-id": 1, "--idempotency-key": 1 },
 };
 
-/** The parent flags `dure run` and `dure spawn preview` share:
- * --parent AGENT, --parent SESSION_ID --parent-workspace ID, or --no-parent. */
-export function invalidRunParentOptions(opts) {
-  return (
-    (opts.parent !== undefined && !opts.parent) ||
-    (opts.parentWorkspace !== undefined &&
-      (!opts.parentWorkspace || opts.parent === undefined)) ||
-    (opts.noParent === true && opts.parent !== undefined)
-  );
-}
-
 export function parseLaunchArgs(command, args) {
   const opts = parseOpts(args, { run: true });
   const action = opts.rest[0];
