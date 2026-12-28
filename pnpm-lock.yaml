@@ -12,7 +12,7 @@ patchedDependencies:
     hash: 0ae6f33a5ddd5d45ae83e412d9d8098d1768528611c707a169080bf2376632c2
     path: patches/dockview-core@7.0.4.patch
   mdast-util-gfm-autolink-literal@2.0.1:
-    hash: 39900e1a1a6dc8edf10bc511585c216bc591b635d449b533845a1eea2c093e28
+    hash: c36b4bab2a01fcf41946c496236784c24fdd002371e931c0733a94224a3207c2
     path: patches/mdast-util-gfm-autolink-literal@2.0.1.patch
 
 importers:
@@ -7272,7 +7272,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  mdast-util-gfm-autolink-literal@2.0.1(patch_hash=39900e1a1a6dc8edf10bc511585c216bc591b635d449b533845a1eea2c093e28):
+  mdast-util-gfm-autolink-literal@2.0.1(patch_hash=c36b4bab2a01fcf41946c496236784c24fdd002371e931c0733a94224a3207c2):
     dependencies:
       '@types/mdast': 4.0.4
       ccount: 2.0.1
@@ -7320,7 +7320,7 @@ snapshots:
   mdast-util-gfm@3.1.0:
     dependencies:
       mdast-util-from-markdown: 2.0.3
-      mdast-util-gfm-autolink-literal: 2.0.1(patch_hash=39900e1a1a6dc8edf10bc511585c216bc591b635d449b533845a1eea2c093e28)
+      mdast-util-gfm-autolink-literal: 2.0.1(patch_hash=c36b4bab2a01fcf41946c496236784c24fdd002371e931c0733a94224a3207c2)
       mdast-util-gfm-footnote: 2.1.0
       mdast-util-gfm-strikethrough: 2.0.0
       mdast-util-gfm-table: 2.0.0

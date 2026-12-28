@@ -12,7 +12,7 @@ index c5ca771c24dd914e342f791716a822431ee32b3a..f0640058dae554d256f8c32831bc008d
      {ignore: ['link', 'linkReference']}
    )
  }
- 
+
 +// WebKit before Safari 16.4 has no lookbehind. `findEmail` checks the character
 +// before a match itself; the lookbehind only makes long words quicker.
 +function emailPattern() {
