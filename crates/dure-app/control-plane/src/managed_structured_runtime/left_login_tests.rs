@@ -5,26 +5,37 @@
 //! notes what it is asked.
 
 use super::*;
+#[cfg(unix)]
 use crate::agent_conversation::{
     AgentProviderCommandErrorV1, AgentProviderCommandFuture, AgentProviderCommands,
 };
+#[cfg(unix)]
 use crate::managed_create_recovery_test_support::publish_completed_successor;
+#[cfg(unix)]
 use dure_app::{
     AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestV1,
     AgentQueueReadRequestV1,
 };
+#[cfg(unix)]
 use futures_util::{SinkExt, StreamExt};
+#[cfg(unix)]
 use hmux_client::{ManagedStopOutcome, ManagedStopReceipt, ManagedStopRequest};
+#[cfg(unix)]
 use hmux_host::local_discovery::{DiscoveryRoot, LifetimeLock};
+#[cfg(unix)]
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
 use tokio_tungstenite::tungstenite::Message;
 
 /// What the fake app-server notes, and holds back, as if it were a method:
 /// its answer to a connection's WebSocket handshake.
+#[cfg(unix)]
 pub(super) const HANDSHAKE: &str = "handshake";
 
 /// How the Chat's own login fails.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FailedLogin {
     /// Another sign-in took the account's folder since the Chat started.
@@ -40,6 +51,7 @@ pub(super) enum FailedLogin {
     DefaultSignedOut,
 }
 
+#[cfg(unix)]
 pub(super) struct Fixture {
     _root: TempDir,
     _host: LifetimeLock,
@@ -61,6 +73,7 @@ pub(super) struct Fixture {
     pub(super) refused: tokio::sync::watch::Sender<Option<&'static str>>,
 }
 
+#[cfg(unix)]
 impl Fixture {
     pub(super) fn asked(&self, method: &str) -> usize {
         self.asked
@@ -194,6 +207,7 @@ impl Fixture {
     }
 }
 
+#[cfg(unix)]
 fn frame<T: serde::Serialize>(path: &Path, response: &T) {
     let payload = serde_json::to_vec(response).unwrap();
     let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
@@ -201,6 +215,7 @@ fn frame<T: serde::Serialize>(path: &Path, response: &T) {
     fs::write(path, frame).unwrap();
 }
 
+#[cfg(unix)]
 fn generation(digit: char) -> String {
     format!("credential-v2-{}", digit.to_string().repeat(64))
 }
@@ -208,6 +223,7 @@ fn generation(digit: char) -> String {
 /// A Codex Chat on account `codex-a`, whose login fails as `failed` says, if any,
 /// with its driver running since an earlier backend and no runtime attached:
 /// its newest turn has `status`.
+#[cfg(unix)]
 pub(super) async fn fixture(
     failed: impl Into<Option<FailedLogin>>,
     status: &'static str,
@@ -215,6 +231,7 @@ pub(super) async fn fixture(
     chat_fixture(ManagedProviderKind::Codex, failed.into(), Some(status)).await
 }
 
+#[cfg(unix)]
 pub(super) async fn chat_fixture(
     kind: ManagedProviderKind,
     failed: Option<FailedLogin>,
@@ -434,6 +451,7 @@ pub(super) async fn chat_fixture(
 /// the one in `held` only once it no longer is, and refuses the one in
 /// `refused`. It leaves the thread's turns to pages when those are held.
 #[allow(clippy::too_many_arguments)]
+#[cfg(unix)]
 fn app_server(
     socket: &Path,
     cwd: &Path,
@@ -448,7 +466,7 @@ fn app_server(
         tokio::sync::watch::Receiver<Option<&'static str>>,
     ),
 ) {
-    let listener = UnixListener::bind(socket).unwrap();
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
     let cwd = cwd.to_string_lossy().into_owned();
     let home = home.to_string_lossy().into_owned();
     tokio::spawn(async move {
@@ -554,6 +572,7 @@ fn app_server(
     });
 }
 
+#[cfg(unix)]
 fn turn(status: &str) -> Value {
     json!({
         "id": "provider-turn-1",
@@ -564,6 +583,7 @@ fn turn(status: &str) -> Value {
     })
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_login_preview_leaves_the_account_files_alone() {
     let fixture = fixture(None, "idle").await;
@@ -601,6 +621,7 @@ async fn a_login_preview_leaves_the_account_files_alone() {
 /// ready session asks for. A prompt queued for the Chat never reaches the
 /// old driver: no turn starts there, nothing is registered that would take
 /// it, and it waits for the Chat's next login.
+#[cfg(unix)]
 async fn assert_a_switch_stops_the_driver_without_the_login(case: FailedLogin) {
     let fixture = fixture(case, "completed").await;
     fixture.queue_prompt().await;
@@ -635,11 +656,13 @@ async fn assert_a_switch_stops_the_driver_without_the_login(case: FailedLogin) {
     fixture.assert_unattached(case).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_switch_stops_the_driver_of_a_replaced_login() {
     assert_a_switch_stops_the_driver_without_the_login(FailedLogin::Replaced).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_switch_stops_the_driver_of_a_signed_out_login() {
     assert_a_switch_stops_the_driver_without_the_login(FailedLogin::SignedOut).await;
@@ -650,6 +673,7 @@ async fn a_switch_stops_the_driver_of_a_signed_out_login() {
 /// continue the conversation, and its driver is the only live copy. The
 /// stop doesn't reach the driver at all, so nothing it could answer from
 /// memory decides.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_switch_keeps_a_source_whose_login_folder_is_gone() {
     let case = FailedLogin::FolderGone;
@@ -679,6 +703,7 @@ async fn a_switch_keeps_a_source_whose_login_folder_is_gone() {
 /// A driver of a login left behind that is busy stays as it was: nothing
 /// stops it, it runs on unattached, and the Chat's next turn meets the
 /// login check again.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_busy_driver_of_a_login_left_behind_runs_on_unattached() {
     let case = FailedLogin::Replaced;
@@ -706,6 +731,7 @@ async fn a_busy_driver_of_a_login_left_behind_runs_on_unattached() {
 /// A stop that keeps the login, as a sleep, a restart or a move does,
 /// keeps a source whose login failed, as before: the Chat would start on
 /// that login again. It reaches neither the driver nor Codex.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_stop_that_keeps_the_login_keeps_a_source_whose_login_failed() {
     let case = FailedLogin::Replaced;
@@ -726,12 +752,14 @@ async fn a_stop_that_keeps_the_login_keeps_a_source_whose_login_failed() {
 /// A connection to a driver busy with a turn, which can let go of it as a
 /// Codex connection does (`detaches`) or can't, as OpenCode's and Pi's.
 #[derive(Default)]
+#[cfg(unix)]
 struct BusyConnection {
     detaches: bool,
     detached: AtomicBool,
     commands: AtomicUsize,
 }
 
+#[cfg(unix)]
 impl BusyConnection {
     fn command(&self) -> AgentProviderCommandFuture<'_> {
         self.commands.fetch_add(1, Ordering::SeqCst);
@@ -744,6 +772,7 @@ impl BusyConnection {
     }
 }
 
+#[cfg(unix)]
 impl AgentProviderCommands for BusyConnection {
     fn start_turn<'a>(
         &'a self,
@@ -771,6 +800,7 @@ impl AgentProviderCommands for BusyConnection {
     }
 }
 
+#[cfg(unix)]
 impl ManagedProviderConnection for BusyConnection {
     fn is_connected(&self) -> bool {
         true
@@ -802,6 +832,7 @@ impl ManagedProviderConnection for BusyConnection {
 /// A connection attached only to stop a busy driver lets go of it, whether
 /// it can detach (Codex) or not (OpenCode, Pi): its handler ends, it takes
 /// no command, and nothing stops the driver, which runs on unattached.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_connection_attached_to_stop_a_busy_driver_lets_go_of_it() {
     let fixture = fixture(FailedLogin::Replaced, "completed").await;

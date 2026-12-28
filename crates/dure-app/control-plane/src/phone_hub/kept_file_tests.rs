@@ -5,6 +5,7 @@ use crate::backend_log;
 use crate::phone_hub::kept_boxes::KeptBoxes;
 use dure_phone_hub::box_access::BoxAccess;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 /// A home with the hub's folder, and what keeps its servers.
@@ -65,7 +66,10 @@ fn the_next_host_reads_how_servers_are_reached() {
         of(json!({ "id": "vault", "auth": "password" })),
     ];
     home.on().tell(told.clone());
+    #[cfg(unix)]
     assert_eq!(fs::metadata(home.file()).unwrap().mode() & 0o777, 0o600);
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(&home.file()).unwrap();
     assert_eq!(home.on().value(), told);
 }
 
@@ -101,14 +105,15 @@ fn each_sidebar_replaces_every_server() {
 fn a_sidebar_with_the_same_servers_writes_nothing() {
     let home = Home::new();
     home.on().tell(vec![key("gate", "gate.example")]);
-    let written = fs::metadata(home.file()).unwrap().ino();
+    let identity = || dure_private_files::Entry::at(&home.file()).unwrap().id();
+    let written = identity();
     let boxes = home.on();
     boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
-    assert_eq!(fs::metadata(home.file()).unwrap().ino(), written);
+    assert_eq!(identity(), written);
     boxes.tell(vec![key("gate", "moved.example")]);
     boxes.flush();
-    assert_ne!(fs::metadata(home.file()).unwrap().ino(), written);
+    assert_ne!(identity(), written);
 }
 
 /// Off, nothing is kept: the file goes, with what a crash left of one being
@@ -195,12 +200,6 @@ fn a_file_that_is_not_good_is_replaced() {
     .to_string();
     let later = good.replace("\"box_access_version\":1", "\"box_access_version\":2");
     assert_ne!(good, later);
-    let elsewhere = tempfile::tempdir().unwrap();
-    let target = elsewhere.path().join("target");
-    let file_with = |path: &Path, text: &str, mode: u32| {
-        fs::write(path, text).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
     let replaced = |what: &str, put: &dyn Fn(&Path)| {
         let home = Home::new();
         put(&home.file());
@@ -211,17 +210,32 @@ fn a_file_that_is_not_good_is_replaced() {
         boxes.flush();
         let file = fs::symlink_metadata(home.file()).unwrap();
         assert!(file.is_file(), "{what}");
+        #[cfg(unix)]
         assert_eq!(file.mode() & 0o777, 0o600, "{what}");
+        #[cfg(windows)]
+        dure_private_files::assert_owner_regular_file(&home.file()).unwrap();
         assert_eq!(home.on().value(), [key("gate", "next.example")], "{what}");
     };
-    replaced("read by others", &|file| file_with(file, &good, 0o644));
-    replaced("a later version", &|file| file_with(file, &later, 0o600));
-    replaced("torn", &|file| file_with(file, &good[..20], 0o600));
-    replaced("a link", &|file| {
-        file_with(&target, &good, 0o600);
-        symlink(&target, file).unwrap();
+    replaced("read by others", &|file| {
+        crate::fixture_files::write_private(file, &good);
+        dure_backend_client::test_support::for_everyone(file);
     });
-    assert_eq!(fs::read_to_string(&target).unwrap(), good);
+    replaced("a later version", &|file| {
+        crate::fixture_files::write_private(file, &later)
+    });
+    replaced("torn", &|file| {
+        crate::fixture_files::write_private(file, &good[..20])
+    });
+    #[cfg(unix)]
+    {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("target");
+        replaced("a link", &|file| {
+            crate::fixture_files::write_private(&target, &good);
+            symlink(&target, file).unwrap();
+        });
+        assert_eq!(fs::read_to_string(&target).unwrap(), good);
+    }
 }
 
 /// While the home can't be read nothing is held or taken, and the file waits
@@ -242,6 +256,7 @@ fn a_home_that_cannot_be_read_keeps_the_file() {
 }
 
 /// A home that is a link is another hub's. Its file is not deleted from here.
+#[cfg(unix)]
 #[test]
 fn another_hubs_file_is_not_deleted_through_a_link() {
     let home = Home::new();
@@ -256,6 +271,7 @@ fn another_hubs_file_is_not_deleted_through_a_link() {
 
 /// Nor is it read or written through one, also where the home becomes a link
 /// while this hub is on.
+#[cfg(unix)]
 #[test]
 fn another_hubs_file_is_not_changed_through_a_link() {
     let (mine, theirs) = (Home::new(), Home::new());
@@ -289,12 +305,10 @@ fn another_hubs_file_is_not_changed_through_a_link() {
 #[test]
 fn an_error_says_nothing_the_file_holds() {
     let home = Home::new();
-    fs::write(
-        home.file(),
+    crate::fixture_files::write_private(
+        &home.file(),
         r#"{"box_access_version":"gate.example","boxes":"/keys/gate"}"#,
-    )
-    .unwrap();
-    fs::set_permissions(home.file(), fs::Permissions::from_mode(0o600)).unwrap();
+    );
     let said = format!(
         "{0} {0:?}",
         read::<Vec<BoxAccess>>(&home.file()).unwrap_err()
@@ -385,6 +399,7 @@ fn closing_does_what_no_writer_did() {
 
 /// Run `run` while neither the file nor its folder can be written, so the file
 /// can't be deleted and not even emptied.
+#[cfg(unix)]
 fn held<T>(home: &Home, run: impl FnOnce() -> T) -> T {
     struct Restore(PathBuf);
     impl Drop for Restore {
@@ -401,6 +416,7 @@ fn held<T>(home: &Home, run: impl FnOnce() -> T) -> T {
 
 /// A file that had to go and could not be deleted is never read, also once a
 /// phone may use it again. It is deleted first, as soon as that can be done.
+#[cfg(unix)]
 #[test]
 fn a_file_that_had_to_go_is_never_read_again() {
     let home = Home::new();
@@ -428,6 +444,7 @@ fn a_file_that_had_to_go_is_never_read_again() {
 
 /// The next host does not know that a file had to go. So one that can't be
 /// deleted is emptied, and that host finds nothing in it.
+#[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_deleted_is_emptied() {
     let home = Home::new();
@@ -482,6 +499,7 @@ fn a_crashs_leftover_goes_at_the_next_start() {
 
 /// Starting over leaves no home with the file in it, whatever is in its place:
 /// a file, or a folder that keeps even its owner out.
+#[cfg(unix)]
 #[test]
 fn a_home_is_left_whatever_became_of_it() {
     let home = Home::new();
@@ -525,6 +543,7 @@ fn a_home_that_breaks_before_a_change_is_written_brings_nothing_back() {
 
 /// What could not be written is written as soon as it can be: at the hub's own
 /// pace, and at the latest when this host stops.
+#[cfg(unix)]
 #[test]
 fn a_failed_write_is_tried_again() {
     let mode = |home: &Home, mode| {
@@ -552,6 +571,7 @@ fn a_failed_write_is_tried_again() {
 
 /// A file that had to go while nothing could be learned of the home is not
 /// read once it can be.
+#[cfg(unix)]
 #[test]
 fn a_home_out_of_reach_keeps_nothing_that_had_to_go() {
     let home = Home::new();
@@ -574,6 +594,7 @@ fn a_home_out_of_reach_keeps_nothing_that_had_to_go() {
 /// Whatever is said, in whatever order, and whether or not the disk follows:
 /// memory holds what was told last since it is on, or nothing, and never
 /// anything older. The walk is the same each time.
+#[cfg(unix)]
 #[test]
 fn nothing_old_ever_comes_back() {
     let home = Home::new();

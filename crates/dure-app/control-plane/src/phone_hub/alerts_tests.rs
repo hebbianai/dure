@@ -92,7 +92,7 @@ impl Hub {
     }
 
     fn with_endpoint(endpoint: Option<String>) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::fixture_files::private_root();
         dure_phone_hub::identity::load_or_create_certificate(home.path()).unwrap();
         let service = Arc::new(Service::default());
         Self {
@@ -166,16 +166,7 @@ impl Hub {
 
     /// Put `bytes` where the record is, owner-only as the hub writes it.
     fn write_record(&self, bytes: &str) {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(self.file())
-            .unwrap()
-            .write_all(bytes.as_bytes())
-            .unwrap();
+        crate::fixture_files::write_private(&self.file(), bytes);
     }
 }
 
@@ -420,12 +411,9 @@ async fn a_record_that_cannot_be_read_is_set_aside() {
     {
         let hub = Hub::new();
         hub.phone("aa");
-        if owner_only {
-            hub.write_record(unreadable);
-        } else {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::write(hub.file(), unreadable).unwrap();
-            std::fs::set_permissions(hub.file(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        hub.write_record(unreadable);
+        if !owner_only {
+            dure_backend_client::test_support::for_everyone(&hub.file());
         }
         let _ = crate::backend_log::take_recorded();
         let owner = hub.owner();
@@ -1769,6 +1757,7 @@ async fn without_a_phone_nothing_is_recorded() {
 
 /// A record that had to go and could not be deleted is not read when a phone
 /// comes: it is deleted first.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_record_that_had_to_go_is_not_read_again() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1794,6 +1783,7 @@ async fn a_record_that_had_to_go_is_not_read_again() {
 }
 
 /// A home that is a link to another is not this hub's to clear.
+#[cfg(unix)]
 #[test]
 fn a_linked_homes_record_is_left_alone() {
     let hub = Hub::new();
