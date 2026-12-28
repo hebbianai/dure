@@ -230,13 +230,10 @@ describe("dure secret run (#2843)", () => {
     expect(runs).toEqual([]);
   });
 
-  it.each([
-    ["darwin", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
-    ["linux", "This computer's Dure is older than this command. Update it to use the command from a Chat agent."],
-  ])("explains a terminal-only backend on %s", async (platform, words) => {
-    const { call, output, runs } = secretRun({ platform, answer: refusal("team_refused", "not_in_a_terminal") });
+  it("explains a terminal-only backend", async () => {
+    const { call, output, runs } = secretRun({ answer: refusal("team_refused", "not_in_a_terminal") });
     expect(await call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
-    expect(output.stderr.trim()).toBe(words);
+    expect(output.stderr.trim()).toBe("This computer's Dure is older than this command. Update it to use the command from a Chat agent.");
     expect(runs).toEqual([]);
   });
 

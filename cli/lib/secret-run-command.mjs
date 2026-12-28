@@ -135,7 +135,7 @@ export async function runSecretCommand(args, {
   }
   const agent = callerClaim(environment);
   if (!agent) {
-    stderr("dure secret run asks the person for an agent: run it from an agent's pane or the shell a Chat agent runs its commands in (macOS and Linux).\n");
+    stderr("dure secret run asks the person for an agent: run it from an agent's pane or the shell a Chat agent runs its commands in.\n");
     return 1;
   }
   const backend = await loadBackend();
