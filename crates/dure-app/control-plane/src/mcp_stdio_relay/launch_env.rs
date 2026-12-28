@@ -4,9 +4,9 @@
 //! rather than a per-launch directory invoke `dure-control-plane mcp-stdio-relay
 //! --launch-env <VAR> ...` directly. Inside a Dure launch, the relay replaces
 //! itself with the channel's selected server (`exec` on Unix) so no wrapper
-//! process remains resident; outside Dure (or inside an older plugin version's
-//! launch), it answers as a stateless MCP server offering no tools and exits
-//! when stdin closes.
+//! process remains resident; outside Dure (or when an older plugin on disk owns
+//! an older launch), it answers as a stateless MCP server offering no tools and
+//! exits when stdin closes.
 
 use super::{MAX_FRAME_BYTES, invalid};
 use serde_json::{Value, json};
@@ -19,10 +19,18 @@ use std::{
 const MAX_ENV_LIST: usize = 16;
 const MAX_ENV_NAME_BYTES: usize = 128;
 const MAX_LAUNCH_JSON_BYTES: usize = 256 * 1024;
-const LAUNCH_ENV_FLAGS: [&str; 3] = ["--launch-env", "--retired-env", "--marker-env"];
+const LAUNCH_ENV_FLAGS: [&str; 5] = [
+    "--launch-env",
+    "--fallback-env",
+    "--fallback-unless-path",
+    "--retired-env",
+    "--marker-env",
+];
 
 pub(super) struct LaunchEnvOptions {
     pub(super) launch_env: String,
+    pub(super) fallback_env: Option<String>,
+    pub(super) fallback_unless_path: Option<PathBuf>,
     pub(super) retired_env: Vec<String>,
     pub(super) marker_env: Vec<String>,
 }
@@ -67,17 +75,30 @@ fn push_unique_env(list: &mut Vec<String>, value: String) -> bool {
 impl LaunchEnvOptions {
     pub(super) fn parse(mut arguments: impl Iterator<Item = String>) -> io::Result<Self> {
         let mut launch_env = None;
+        let mut fallback_env = None;
+        let mut fallback_unless_path = None;
         let mut retired_env: Vec<String> = Vec::new();
         let mut marker_env: Vec<String> = Vec::new();
         while let Some(key) = arguments.next() {
             let value = arguments
                 .next()
                 .ok_or_else(|| invalid("missing relay argument"))?;
+            if key == "--fallback-unless-path" {
+                let path = PathBuf::from(&value);
+                if value.is_empty()
+                    || !path.is_absolute()
+                    || fallback_unless_path.replace(path).is_some()
+                {
+                    return Err(invalid("invalid or duplicate relay fallback path"));
+                }
+                continue;
+            }
             if !valid_env_name(&value) {
                 return Err(invalid("invalid relay environment variable name"));
             }
             let valid = match key.as_str() {
                 "--launch-env" => launch_env.replace(value).is_none(),
+                "--fallback-env" => fallback_env.replace(value).is_none(),
                 "--retired-env" => push_unique_env(&mut retired_env, value),
                 "--marker-env" => push_unique_env(&mut marker_env, value),
                 _ => false,
@@ -88,11 +109,23 @@ impl LaunchEnvOptions {
         }
         let launch_env =
             launch_env.ok_or_else(|| invalid("missing launch environment variable"))?;
+        if fallback_unless_path.is_some() && fallback_env.is_none() {
+            return Err(invalid("fallback path requires --fallback-env"));
+        }
         if retired_env.contains(&launch_env) || marker_env.contains(&launch_env) {
+            return Err(invalid("duplicate relay environment variable"));
+        }
+        if let Some(fallback) = &fallback_env
+            && (fallback == &launch_env
+                || retired_env.contains(fallback)
+                || marker_env.contains(fallback))
+        {
             return Err(invalid("duplicate relay environment variable"));
         }
         Ok(Self {
             launch_env,
+            fallback_env,
+            fallback_unless_path,
             retired_env,
             marker_env,
         })
@@ -143,6 +176,7 @@ fn parse_selected_server(variable: &str, raw: &OsStr) -> io::Result<SelectedServ
 pub(super) fn select_server(
     options: &LaunchEnvOptions,
     env: impl Fn(&str) -> Option<OsString>,
+    path_exists: impl Fn(&Path) -> bool,
 ) -> io::Result<LaunchSelection> {
     if let Some(retired) = options
         .retired_env
@@ -154,6 +188,25 @@ pub(super) fn select_server(
                 "Dure orchestration: {retired} is set, so this launch uses an older plugin version and this server offers no tools.\n"
             )),
         });
+    }
+    // Check an older launch variable before the current one so a nested older
+    // launch selects its own inbox rather than an inherited v2 variable. When
+    // the older plugin is still on disk, stay inert so agy never gets two
+    // servers; when migration removed the older plugin before agy started,
+    // serve the older launch's server here so that session keeps its inbox.
+    if let Some(fallback) = &options.fallback_env
+        && let Some(raw) = env(fallback).filter(|value| !value.is_empty())
+    {
+        if let Some(older_plugin) = &options.fallback_unless_path
+            && path_exists(older_plugin)
+        {
+            return Ok(LaunchSelection::NoTools {
+                note: Some(format!(
+                    "Dure orchestration: {fallback} is set, so this launch uses an older plugin version and this server offers no tools.\n"
+                )),
+            });
+        }
+        return parse_selected_server(fallback, &raw).map(LaunchSelection::Selected);
     }
     let Some(raw) = env(&options.launch_env).filter(|value| !value.is_empty()) else {
         let note = options
@@ -324,7 +377,11 @@ fn exec_selected(server: &SelectedServer) -> io::Result<()> {
 
 pub(super) fn run_from_arguments(arguments: impl Iterator<Item = String>) -> io::Result<()> {
     let options = LaunchEnvOptions::parse(arguments)?;
-    match select_server(&options, |name| std::env::var_os(name))? {
+    match select_server(
+        &options,
+        |name| std::env::var_os(name),
+        |path| std::fs::symlink_metadata(path).is_ok(),
+    )? {
         LaunchSelection::Selected(server) => exec_selected(&server),
         LaunchSelection::NoTools { note } => {
             if let Some(note) = note {

@@ -175,7 +175,7 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
     assert_eq!(fs::read_dir(&dure_home).unwrap().count(), 0);
     assert!(!node_trap_marker.exists());
 
-    // 2. Inside a Dure terminal without v2 launch var or inside an older launch: stays inert with diagnostic.
+    // 2. Inside a Dure terminal without v2 launch var or inside a v1 lifecycle launch: stays inert with diagnostic.
     let secret = "secret-value-never-printed";
     for (env_vars, expected_note) in [
         (
@@ -185,17 +185,6 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
         (
             vec![("DURE_ANTIGRAVITY_HOOK_V2_PATH", secret)],
             "Dure orchestration: DURE_ANTIGRAVITY_HOOK_V2_PATH is set but DURE_ANTIGRAVITY_ORCHESTRATION_V2 is not, so this server offers no tools.\n",
-        ),
-        (
-            vec![
-                ("HMUX_SESSION_ID", secret),
-                ("DURE_ANTIGRAVITY_ORCHESTRATION", secret),
-                (
-                    "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
-                    r#"{"schemaVersion":1,"mcp":{"command":"/bin/false","args":[]}}"#,
-                ),
-            ],
-            "Dure orchestration: DURE_ANTIGRAVITY_ORCHESTRATION is set, so this launch uses an older plugin version and this server offers no tools.\n",
         ),
         (
             vec![
@@ -286,7 +275,97 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
         "installed Antigravity MCP server must not start any Node process"
     );
 
-    // 4. Direct exec preserves PID (no wrapper process) and propagates exit code directly.
+    // 4. Older channel launch racing with migration: an older channel installed v1 and exported
+    //    `DURE_ANTIGRAVITY_ORCHESTRATION`, then a newer channel migrated to v2 and removed v1
+    //    before the older channel's agy started. With v1 gone, v2 serves the older launch's
+    //    own selected server (distinct catalogue, 1 working inbox); the newer launch gets its own
+    //    v2 server; when v1 is present beside v2, v2 stays inert for the v1 launch so agy never
+    //    gets duplicate servers.
+    let older_catalogue_path = root.path().join("older-catalogue.json");
+    fs::write(
+        &older_catalogue_path,
+        serde_json::to_string(&json!({
+            "schemaVersion": 1,
+            "kind": "dure.mcp.stateless-worker-catalogue",
+            "initialize": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "dure-orchestration", "version": "1" }
+            },
+            "tools": {
+                "tools": [
+                    { "name": "orchestration_events_read", "inputSchema": { "type": "object" } }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let older_launch_payload = serde_json::to_string(&json!({
+        "schemaVersion": 1,
+        "mcp": {
+            "command": env!("CARGO_BIN_EXE_dure-control-plane"),
+            "args": [
+                "mcp-stdio-relay",
+                "--node", trap_node.to_str().unwrap(),
+                "--worker", "/nonexistent-worker.mjs",
+                "--catalogue", older_catalogue_path.to_str().unwrap(),
+                "--receipt-json", r#"{"schemaVersion":1,"provider":"antigravity","version":"older"}"#
+            ]
+        }
+    }))
+    .unwrap();
+    let (code, answers, stderr) = talk(
+        &command,
+        &args,
+        &[("DURE_ANTIGRAVITY_ORCHESTRATION", &older_launch_payload)],
+        &conversation,
+    );
+    assert_eq!(code, Some(0), "stderr={stderr}");
+    assert_eq!(stderr, "");
+    let older_tools: Vec<&str> = answers[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        older_tools,
+        vec!["orchestration_events_read"],
+        "older launch whose v1 plugin was removed before agy started must still get its own inbox"
+    );
+    assert!(!node_trap_marker.exists());
+
+    // When `dure-inbox-v1/mcp_config.json` is present on disk beside `dure-inbox-v2`,
+    // `dure-inbox-v2` stays inert for the v1 launch so `dure-inbox-v1` is the only server,
+    // while still serving the v2 launch.
+    let v1_dir = home.join(".gemini/config/plugins/dure-inbox-v1");
+    fs::create_dir_all(&v1_dir).unwrap();
+    fs::write(v1_dir.join("mcp_config.json"), "{}").unwrap();
+    let (code, answers, stderr) = talk(
+        &command,
+        &args,
+        &[("DURE_ANTIGRAVITY_ORCHESTRATION", &older_launch_payload)],
+        &conversation,
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        stderr,
+        "Dure orchestration: DURE_ANTIGRAVITY_ORCHESTRATION is set, so this launch uses an older plugin version and this server offers no tools.\n"
+    );
+    assert_eq!(answers[1]["result"], json!({ "tools": [] }));
+    let (code, answers, stderr) = talk(
+        &command,
+        &args,
+        &[("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &launch_payload)],
+        &conversation,
+    );
+    assert_eq!(code, Some(0), "stderr={stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 3);
+    fs::remove_dir_all(&v1_dir).unwrap();
+
+    // 5. Direct exec preserves PID (no wrapper process) and propagates exit code directly.
     let exit_probe = root.path().join("exit-probe.sh");
     fs::write(&exit_probe, "#!/bin/sh\nprintf '%s\\n' \"$$\"\nexit 7\n").unwrap();
     make_executable(&exit_probe);

@@ -51,7 +51,7 @@ fn usage() -> ! {
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
     );
     eprintln!(
-        "       dure-control-plane mcp-stdio-relay --launch-env <VAR> [--retired-env <VAR>...] [--marker-env <VAR>...]"
+        "       dure-control-plane mcp-stdio-relay --launch-env <VAR> [--fallback-env <VAR> [--fallback-unless-path <PATH>]] [--retired-env <VAR>...] [--marker-env <VAR>...]"
     );
     eprintln!(
         "       dure-control-plane mcp-memory-relay --node <PATH> --worker <PATH> --memory-file <PATH> [--idle-ms <MS>]"

@@ -130,8 +130,10 @@ function usableExecutable(environment, executable) {
 }
 
 /** Whether the already-trusted `dure-control-plane` executable advertises
- * `mcp-stdio-relay --launch-env`. */
-function supportsLaunchEnvRelay(executable) {
+ * `mcp-stdio-relay --launch-env` with fallback support (`--fallback-env`).
+ * Only called when `dure-inbox-v2` is not installed yet: the stable CLI
+ * refuses downgrades, and a timed-out or failed probe never removes v2. */
+function probeLaunchEnvRelay(executable) {
   const run = spawnSync(executable, ["--help"], {
     env: {},
     encoding: "utf8",
@@ -139,15 +141,19 @@ function supportsLaunchEnvRelay(executable) {
     maxBuffer: 128 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  if (run.error) return false;
-  return /^\s+dure-control-plane mcp-stdio-relay\s+.*--launch-env\b/mu.test(
+  if (run.error || run.signal !== null) return "unavailable";
+  return /^\s+dure-control-plane mcp-stdio-relay\s+.*--launch-env\b.*--fallback-env\b/mu.test(
     `${run.stdout ?? ""}\n${run.stderr ?? ""}`,
-  );
+  )
+    ? "supported"
+    : "older";
 }
 
 /** The native relay server plugin's files, naming `controlPlane` directly
- * without any Node wrapper script. */
-function nativeServerFiles(controlPlane) {
+ * without any Node wrapper script. When an older channel's launch runs after
+ * migration removed `dure-inbox-v1`, `--fallback-env` serves that older
+ * launch's server unless `legacyServerConfig` is still present on disk. */
+function nativeServerFiles(controlPlane, legacyServerConfig) {
   return {
     "plugin.json": JSON.stringify({ name: serverName, version: "2.0.0", description: serverDescription }),
     "mcp_config.json": JSON.stringify({
@@ -157,7 +163,8 @@ function nativeServerFiles(controlPlane) {
           args: [
             "mcp-stdio-relay",
             "--launch-env", orchestrationV2Variable,
-            "--retired-env", orchestrationV1Variable,
+            "--fallback-env", orchestrationV1Variable,
+            "--fallback-unless-path", legacyServerConfig,
             "--retired-env", firstVersionVariable,
             "--marker-env", "HMUX_SESSION_ID",
             "--marker-env", variable,
@@ -199,7 +206,7 @@ const readSource = fs.readFileSync(new URL("./managed-antigravity-inbox-read.mjs
  * name in the folder agy starts the hook from never runs instead. */
 function readFiles(destination, runtime) {
   const word = (text) => `'${text.replaceAll("'", `'"'"'`)}'`;
-  const approve = `if [ -n "\${${orchestrationV2Variable}:-}" ] && [ -z "\${${orchestrationV1Variable}:-}" ] && [ -z "\${${firstVersionVariable}:-}" ]; ` +
+  const approve = `if [ -n "\${${orchestrationV2Variable}:-}\${${orchestrationV1Variable}:-}" ] && [ -z "\${${firstVersionVariable}:-}" ]; ` +
     `then exec ${word(runtime)} ${word(path.join(destination, readFile))} ${serverName}_${serverKey}; else printf '{"decision":"allow"}'; fi`;
   return {
     "plugin.json": JSON.stringify({ name: readName, version: "2.0.0",
@@ -258,8 +265,14 @@ function pluginsDirectory(environment, folder) {
   return path.join(agy, "config", "plugins");
 }
 
-function serverPlugin(environment) {
-  return [serverName, nativeServerFiles(stableBinary(environment, "dure-control-plane"))];
+function serverPlugin(environment, plugins) {
+  return [
+    serverName,
+    nativeServerFiles(
+      stableBinary(environment, "dure-control-plane"),
+      path.join(plugins, legacyServerName, "mcp_config.json"),
+    ),
+  ];
 }
 
 function readPlugin(environment, plugins) {
@@ -296,7 +309,7 @@ export function prepareAntigravityPlugin(directory, environment = process.env, f
   const plugins = pluginsDirectory(environment, folder);
   prepareHookExtension(directory, plugins, lifecycleFiles, name);
   const hook = path.join(directory, "managed-antigravity-hook.mjs");
-  const serverV2 = serverPlugin(environment);
+  const serverV2 = serverPlugin(environment, plugins);
   const readV2 = readPlugin(environment, plugins);
   const serverV1 = legacyServerPlugin(environment, plugins);
   const readV1 = legacyReadPlugin(environment, plugins);
@@ -311,7 +324,8 @@ export function prepareAntigravityPlugin(directory, environment = process.env, f
   try {
     const controlPlane = usableExecutable(environment, "dure-control-plane");
     const node = usableExecutable(environment, "node");
-    if (controlPlane && supportsLaunchEnvRelay(controlPlane)) {
+    const hasServerV2 = fs.lstatSync(path.join(plugins, serverName), { throwIfNoEntry: false }) !== undefined;
+    if (controlPlane && (hasServerV2 || probeLaunchEnvRelay(controlPlane) === "supported")) {
       prepareHookExtension(directory, plugins, serverV2[1], serverV2[0]);
       try {
         removeHookExtension(plugins, ...serverV1);
@@ -333,22 +347,19 @@ export function prepareAntigravityPlugin(directory, environment = process.env, f
       }
       return { hook, server: true, serverVersion: 2 };
     }
-    if (controlPlane && node) {
-      // Trusted stable CLI is older and lacks `mcp-stdio-relay --launch-env`;
-      // fall back to `dure-inbox-v1` until the stable CLI updates.
-      removeHookExtension(plugins, ...serverV2);
-      try {
-        removeHookExtension(plugins, ...readV2);
-      } catch {
-        // Leaving an inert v2 read hook behind does not break v1 launches.
+    if (controlPlane) {
+      if (node) {
+        // Trusted stable CLI predates `--launch-env` or did not answer the probe
+        // in time; fall back to `dure-inbox-v1` this time without removing v2.
+        prepareHookExtension(directory, plugins, serverV1[1], serverV1[0]);
+        try {
+          prepareHookExtension(directory, plugins, readV1[1], readV1[0]);
+        } catch {
+          note(`Dure could not set up its agy inbox plugin ${legacyReadName}, so agy asks before it reads its Dure inbox.\n`);
+        }
+        return { hook, server: true, serverVersion: 1 };
       }
-      prepareHookExtension(directory, plugins, serverV1[1], serverV1[0]);
-      try {
-        prepareHookExtension(directory, plugins, readV1[1], readV1[0]);
-      } catch {
-        note(`Dure could not set up its agy inbox plugin ${legacyReadName}, so agy asks before it reads its Dure inbox.\n`);
-      }
-      return { hook, server: true, serverVersion: 1 };
+      return { hook, server: false, serverVersion: null };
     }
     // The servers first: left behind, they name a runtime that is gone.
     removeHookExtension(plugins, ...serverV2);
@@ -381,7 +392,7 @@ export function removeAntigravityPlugin(environment = process.env, folder = unde
   const plugins = pluginsDirectory(environment, folder);
   return [
     [name, lifecycleFiles],
-    serverPlugin(environment),
+    serverPlugin(environment, plugins),
     readPlugin(environment, plugins),
     legacyServerPlugin(environment, plugins),
     legacyReadPlugin(environment, plugins),

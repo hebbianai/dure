@@ -70,7 +70,7 @@ describe("dure doctor's provider lifecycle extensions", () => {
       fs.chmodSync(path.join(installRoot, "versions/build-1/bin/node"), 0o755);
       fs.writeFileSync(
         path.join(installRoot, "versions/build-1/bin/dure-control-plane"),
-        "#!/bin/sh\nprintf '       dure-control-plane mcp-stdio-relay --launch-env <VAR>\\n' >&2\nexit 2\n",
+        "#!/bin/sh\nprintf '       dure-control-plane mcp-stdio-relay --launch-env <VAR> [--fallback-env <VAR>]\\n' >&2\nexit 2\n",
         { mode: 0o755 },
       );
       fs.symlinkSync("versions/build-1", path.join(installRoot, "current"));

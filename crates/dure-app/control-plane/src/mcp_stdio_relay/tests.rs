@@ -159,8 +159,10 @@ fn launch_env_options_validate_variable_names_and_reject_mixing_modes() {
     let valid = parse(&[
         "--launch-env",
         "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
-        "--retired-env",
+        "--fallback-env",
         "DURE_ANTIGRAVITY_ORCHESTRATION",
+        "--fallback-unless-path",
+        "/fixture/.gemini/config/plugins/dure-inbox-v1/mcp_config.json",
         "--retired-env",
         "DURE_ANTIGRAVITY_HOOK_PATH",
         "--marker-env",
@@ -171,12 +173,16 @@ fn launch_env_options_validate_variable_names_and_reject_mixing_modes() {
     .unwrap();
     assert_eq!(valid.launch_env, "DURE_ANTIGRAVITY_ORCHESTRATION_V2");
     assert_eq!(
-        valid.retired_env,
-        vec![
-            "DURE_ANTIGRAVITY_ORCHESTRATION",
-            "DURE_ANTIGRAVITY_HOOK_PATH"
-        ]
+        valid.fallback_env.as_deref(),
+        Some("DURE_ANTIGRAVITY_ORCHESTRATION")
     );
+    assert_eq!(
+        valid.fallback_unless_path.as_deref(),
+        Some(Path::new(
+            "/fixture/.gemini/config/plugins/dure-inbox-v1/mcp_config.json"
+        ))
+    );
+    assert_eq!(valid.retired_env, vec!["DURE_ANTIGRAVITY_HOOK_PATH"]);
     assert_eq!(
         valid.marker_env,
         vec!["HMUX_SESSION_ID", "DURE_ANTIGRAVITY_HOOK_V2_PATH"]
@@ -192,6 +198,50 @@ fn launch_env_options_validate_variable_names_and_reject_mixing_modes() {
         vec!["--launch-env", "A=B"],
         vec!["--launch-env", too_long.as_str()],
         vec!["--launch-env", "A", "--launch-env", "B"],
+        vec!["--launch-env", "A", "--fallback-env", "A"],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--fallback-env",
+            "C",
+        ],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--retired-env",
+            "B",
+        ],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--marker-env",
+            "B",
+        ],
+        vec!["--launch-env", "A", "--fallback-unless-path", "/abs/path"],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--fallback-unless-path",
+            "relative/path",
+        ],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--fallback-unless-path",
+            "/one",
+            "--fallback-unless-path",
+            "/two",
+        ],
         vec!["--launch-env", "A", "--retired-env", "A"],
         vec!["--launch-env", "A", "--marker-env", "A"],
         vec![
@@ -220,13 +270,17 @@ fn launch_env_options_validate_variable_names_and_reject_mixing_modes() {
 fn launch_env_selection_stays_inert_outside_dure_and_for_older_versions() {
     use launch_env::{LaunchEnvOptions, LaunchSelection, SelectedServer, select_server};
     use std::ffi::OsString;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
+    let v1_config = "/fixture/.gemini/config/plugins/dure-inbox-v1/mcp_config.json";
     let options = LaunchEnvOptions::parse(
         [
             "--launch-env",
             "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
-            "--retired-env",
+            "--fallback-env",
             "DURE_ANTIGRAVITY_ORCHESTRATION",
+            "--fallback-unless-path",
+            v1_config,
             "--retired-env",
             "DURE_ANTIGRAVITY_HOOK_PATH",
             "--marker-env",
@@ -238,17 +292,30 @@ fn launch_env_selection_stays_inert_outside_dure_and_for_older_versions() {
         .map(str::to_owned),
     )
     .unwrap();
-    let pick = |pairs: &[(&str, &str)]| {
-        select_server(&options, |name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| OsString::from(value))
-        })
+    let pick_with_v1_present = |pairs: &[(&str, &str)], v1_present: bool| {
+        let checked_path = AtomicBool::new(false);
+        let result = select_server(
+            &options,
+            |name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            },
+            |path| {
+                assert_eq!(path, Path::new(v1_config));
+                checked_path.store(true, Ordering::SeqCst);
+                v1_present
+            },
+        );
+        (result, checked_path.load(Ordering::SeqCst))
     };
+    let pick = |pairs: &[(&str, &str)]| pick_with_v1_present(pairs, false).0;
 
-    // Outside Dure: silent no-tools server.
-    assert_eq!(pick(&[]).unwrap(), LaunchSelection::NoTools { note: None });
+    // Outside Dure: silent no-tools server, never touches the filesystem.
+    let (outside, touched) = pick_with_v1_present(&[], true);
+    assert_eq!(outside.unwrap(), LaunchSelection::NoTools { note: None });
+    assert!(!touched);
     assert_eq!(
         pick(&[("DURE_ANTIGRAVITY_ORCHESTRATION_V2", "")]).unwrap(),
         LaunchSelection::NoTools { note: None }
@@ -268,37 +335,77 @@ fn launch_env_selection_stays_inert_outside_dure_and_for_older_versions() {
         );
     }
 
-    // Older plugin version variable wins even if v2 is inherited alongside it.
-    let valid_payload = serde_json::to_string(&json!({
+    let v2_payload = serde_json::to_string(&json!({
         "schemaVersion": 1,
-        "mcp": { "command": "/opt/dure/bin/dure-control-plane", "args": ["mcp-stdio-relay"] }
+        "mcp": { "command": "/opt/dure/v2/bin/dure-control-plane", "args": ["mcp-stdio-relay"] }
     }))
     .unwrap();
-    for retired in [
-        "DURE_ANTIGRAVITY_ORCHESTRATION",
-        "DURE_ANTIGRAVITY_HOOK_PATH",
-    ] {
-        let selection = pick(&[
-            ("HMUX_SESSION_ID", secret),
-            (retired, secret),
-            ("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &valid_payload),
-        ])
-        .unwrap();
-        assert_eq!(
-            selection,
-            LaunchSelection::NoTools {
-                note: Some(format!(
-                    "Dure orchestration: {retired} is set, so this launch uses an older plugin version and this server offers no tools.\n"
-                ))
-            }
-        );
-    }
+    let v1_payload = serde_json::to_string(&json!({
+        "schemaVersion": 1,
+        "mcp": { "command": "/opt/dure/v1/bin/dure-control-plane", "args": ["mcp-stdio-relay"] }
+    }))
+    .unwrap();
 
-    // Valid launch payload selects the exact command and arguments.
+    // First lifecycle version always stays inert, even if v2 or v1 inbox vars are inherited.
     assert_eq!(
-        pick(&[("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &valid_payload)]).unwrap(),
+        pick(&[
+            ("HMUX_SESSION_ID", secret),
+            ("DURE_ANTIGRAVITY_HOOK_PATH", secret),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION", &v1_payload),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload),
+        ])
+        .unwrap(),
+        LaunchSelection::NoTools {
+            note: Some(
+                "Dure orchestration: DURE_ANTIGRAVITY_HOOK_PATH is set, so this launch uses an older plugin version and this server offers no tools.\n"
+                    .into()
+            )
+        }
+    );
+
+    // Older v1 launch while `dure-inbox-v1` is still on disk: v2 stays inert so agy never gets two servers.
+    let (v1_owned, touched) = pick_with_v1_present(
+        &[
+            ("HMUX_SESSION_ID", secret),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION", &v1_payload),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload),
+        ],
+        true,
+    );
+    assert!(touched);
+    assert_eq!(
+        v1_owned.unwrap(),
+        LaunchSelection::NoTools {
+            note: Some(
+                "Dure orchestration: DURE_ANTIGRAVITY_ORCHESTRATION is set, so this launch uses an older plugin version and this server offers no tools.\n"
+                    .into()
+            )
+        }
+    );
+
+    // Older v1 launch after migration removed `dure-inbox-v1` before agy started: v2 serves the v1 launch
+    // (including when nested inside a v2 terminal) so the older session keeps exactly one working inbox.
+    let (v1_migrated, touched) = pick_with_v1_present(
+        &[
+            ("DURE_ANTIGRAVITY_ORCHESTRATION", &v1_payload),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload),
+        ],
+        false,
+    );
+    assert!(touched);
+    assert_eq!(
+        v1_migrated.unwrap(),
         LaunchSelection::Selected(SelectedServer {
-            command: PathBuf::from("/opt/dure/bin/dure-control-plane"),
+            command: PathBuf::from("/opt/dure/v1/bin/dure-control-plane"),
+            args: vec!["mcp-stdio-relay".into()],
+        })
+    );
+
+    // Valid v2 launch payload selects the exact v2 command and arguments.
+    assert_eq!(
+        pick(&[("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload)]).unwrap(),
+        LaunchSelection::Selected(SelectedServer {
+            command: PathBuf::from("/opt/dure/v2/bin/dure-control-plane"),
             args: vec!["mcp-stdio-relay".into()],
         })
     );
@@ -319,6 +426,13 @@ fn launch_env_selection_stays_inert_outside_dure_and_for_older_versions() {
             "{damaged}: {error}"
         );
     }
+    let damaged_v1 = pick(&[("DURE_ANTIGRAVITY_ORCHESTRATION", "{}")]).unwrap_err();
+    assert!(
+        damaged_v1
+            .to_string()
+            .contains("DURE_ANTIGRAVITY_ORCHESTRATION does not name a server"),
+        "{damaged_v1}"
+    );
 }
 
 #[test]
