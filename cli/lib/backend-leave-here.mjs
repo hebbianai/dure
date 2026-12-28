@@ -5,12 +5,14 @@
 // from Dure's folders, then those folders. What the person made stays: the
 // rest of `~/.dure`, with its agents, conversations and sign-ins.
 //
-// The person already said yes and the app is on its way out, so nothing here
-// refuses. A step that fails is reported and the next one goes on.
+// It ends every agent, so it runs from that copy alone. There the person has
+// already said yes and the app is on its way out: a step that fails is reported
+// and the next one goes on.
 
 import { lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { appHome } from "./backend-profiles.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
@@ -35,6 +37,23 @@ function entries(folder) {
     if (isMissing(error)) return [];
     throw error;
   }
+}
+
+/** Where the app keeps its own copy of this file (tauri.windows.conf.json). */
+const APPS_COPY = /[\\/]resources[\\/]dure-cli[\\/]versions[\\/][^\\/]+[\\/]bin[\\/]lib[\\/][^\\/]+$/iu;
+
+/** Whether `script` is the app's own copy, by its real path. The `dure` that
+ * agents and terminals run lies in the releases, a development build's in
+ * their `channels`. */
+function isAppsCopy(script, { home, dureHome }) {
+  const real = realpathSync.native(script);
+  const isIn = (folder) => {
+    if (!lstatSync(folder, { throwIfNoEntry: false })) return false;
+    const way = relative(realpathSync.native(folder), real);
+    return !isAbsolute(way) && !way.startsWith("..");
+  };
+  const share = join(home, ".local", "share");
+  return APPS_COPY.test(real) && ![join(share, "hebbian-ide-cli"), join(share, "hmux"), dureHome].some(isIn);
 }
 
 const isFolder = (path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
@@ -111,7 +130,8 @@ async function stopBackend({ environment, request, wait }) {
   }
 }
 
-/** Takes Dure off this account, and answers with what couldn't be done. */
+/** Takes Dure off this account, and answers with what couldn't be done.
+ * Refuses before the first step unless `script` is the app's own copy. */
 export async function leaveHere({
   environment = process.env,
   home = homedir(),
@@ -119,7 +139,11 @@ export async function leaveHere({
   request = performBackendProfileRequest,
   wait = (ms) => new Promise((done) => setTimeout(done, ms)),
   endPrograms = endProgramsIn,
+  script = fileURLToPath(import.meta.url),
 } = {}) {
+  if (!isAppsCopy(script, { home, dureHome })) {
+    throw new Error("dure backend leave-here ends every agent and removes Dure's programs. Only Dure's uninstaller runs it, from the app's own folder. Nothing was changed.");
+  }
   const failed = [];
   const step = async (what, work) => {
     try {
@@ -149,7 +173,7 @@ export async function leaveHere({
 export async function runBackendLeaveHereCommand(opts, { fail }) {
   if (opts.rest.length !== 1) fail("Usage: dure backend leave-here");
   if (process.platform !== "win32") fail("dure backend leave-here is what Dure's uninstaller on Windows runs");
-  const failed = await leaveHere();
+  const failed = await leaveHere().catch((error) => fail(error.message));
   for (const { what, why } of failed) console.error(`${what}: ${why}`);
   if (failed.length > 0) process.exitCode = 1;
 }
