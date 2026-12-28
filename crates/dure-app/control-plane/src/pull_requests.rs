@@ -41,7 +41,6 @@ pub(crate) mod review;
 mod status;
 mod store;
 #[cfg(test)]
-#[path = "workflow_tests/pull_requests.rs"]
 pub(crate) mod tests;
 mod watch;
 
