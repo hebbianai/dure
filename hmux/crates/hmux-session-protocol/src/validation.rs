@@ -408,29 +408,29 @@ fn validate_body(
                 &frame.request_id,
                 limits,
             )?;
-            let valid = match (frame.state, frame.reason) {
-                (DismissLimitMenuState::Written, None) => true,
-                (
-                    DismissLimitMenuState::Refused,
-                    Some(
-                        DismissLimitMenuRefusal::NotOpen
-                        | DismissLimitMenuRefusal::PersonActive
-                        | DismissLimitMenuRefusal::Cooldown
-                        | DismissLimitMenuRefusal::PasteOpen
-                        | DismissLimitMenuRefusal::HostExiting
-                        | DismissLimitMenuRefusal::AuthorizationDenied
-                        | DismissLimitMenuRefusal::Unknown,
-                    ),
-                ) => true,
-                (
-                    DismissLimitMenuState::Failed,
-                    Some(
-                        DismissLimitMenuRefusal::PtyWriteFailed
-                        | DismissLimitMenuRefusal::Unknown,
-                    ),
-                ) => true,
-                _ => false,
-            };
+            let valid = matches!(
+                (frame.state, frame.reason),
+                (DismissLimitMenuState::Written, None)
+                    | (
+                        DismissLimitMenuState::Refused,
+                        Some(
+                            DismissLimitMenuRefusal::NotOpen
+                                | DismissLimitMenuRefusal::PersonActive
+                                | DismissLimitMenuRefusal::Cooldown
+                                | DismissLimitMenuRefusal::PasteOpen
+                                | DismissLimitMenuRefusal::HostExiting
+                                | DismissLimitMenuRefusal::AuthorizationDenied
+                                | DismissLimitMenuRefusal::Unknown,
+                        ),
+                    )
+                    | (
+                        DismissLimitMenuState::Failed,
+                        Some(
+                            DismissLimitMenuRefusal::PtyWriteFailed
+                                | DismissLimitMenuRefusal::Unknown,
+                        ),
+                    )
+            );
             if !valid {
                 return Err(inconsistent("dismiss_limit_menu_receipt.reason"));
             }
