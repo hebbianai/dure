@@ -161,7 +161,13 @@ fn replace_config(
         .ok_or_else(|| "Codex config.toml has no parent directory".to_string())?;
     let mut temporary = tempfile::Builder::new()
         .prefix(".config.toml.tmp-")
-        .tempfile_in(parent)
+        .make_in(parent, |temporary| {
+            if cfg!(unix) {
+                dure_private_files::create_private_file(temporary)
+            } else {
+                crate::files::create_replacement(temporary, path)
+            }
+        })
         .map_err(|error| format!("create temporary Codex config failed: {error}"))?;
     temporary
         .write_all(content.as_bytes())
@@ -191,10 +197,8 @@ fn persist_config(temporary: tempfile::NamedTempFile, path: &Path) -> Result<(),
         .keep()
         .map_err(|error| format!("retain temporary Codex config failed: {}", error.error))?;
     drop(file);
-    crate::files::replace_keeping_access(&source, path).map_err(|error| {
-        let _ = std::fs::remove_file(&source);
-        format!("replace Codex config.toml failed: {error}")
-    })
+    crate::files::replace_keeping_access(&source, path)
+        .map_err(|error| format!("replace Codex config.toml failed: {error}"))
 }
 
 fn ensure_workspace_trusted(home: &Path, workspace: &Path) -> Result<CodexWorkspaceTrust, String> {
