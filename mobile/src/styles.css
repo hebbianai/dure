@@ -187,8 +187,7 @@ body {
 /* The single-column routes stay intact below 840 CSS px. A width rule, not a
    device/orientation rule: 320px for the existing list leaves 520px for work.
    It follows the WebView window on iOS and Android, including split windows. */
-.workspace--detail > .workspace__list,
-.workspace:not(.workspace--detail) > .workspace__detail {
+.workspace:not(.workspace--detail, .workspace--drawer) > .workspace__detail {
   display: none;
 }
 

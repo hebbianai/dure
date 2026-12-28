@@ -7,7 +7,7 @@ import {
 const PRESENTATION_WORK_AREA_SHARE = 0.9;
 const FALLBACK_SIZE = { width: 1280, height: 860 } as const;
 
-export const PRESENTATION_WINDOW_MIN_SIZE = {
+const PRESENTATION_WINDOW_MIN_SIZE = {
 	minWidth: 480,
 	minHeight: 360,
 } as const;
