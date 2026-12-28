@@ -58,7 +58,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
-import { useModelOffers } from "@/lib/hub/modelOffers";
+import { useModelOffers, useUntoldAgents } from "@/lib/hub/modelOffers";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
 	publishedWait,
@@ -156,6 +156,7 @@ export function useHubSidebarLayoutForSpaces(
 	const chatLimits = useAgentAttention((state) => state.chatLimits);
 	// The model each of those can go on with (#4621).
 	const modelOffers = useModelOffers();
+	const untoldAgents = useUntoldAgents();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -294,6 +295,7 @@ export function useHubSidebarLayoutForSpaces(
 					(failed ? chatLimits[agent.id]?.resetsAtMs : undefined),
 				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
 				modelChangeWaits: failed ? modelOffers[agent.id]?.waits : undefined,
+				goOnUntold: untoldAgents[agent.id],
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],
@@ -302,7 +304,7 @@ export function useHubSidebarLayoutForSpaces(
 				recoveryPinned: recoveryKept[agent.id],
 			};
 		},
-		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, modelOffers, untoldAgents, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

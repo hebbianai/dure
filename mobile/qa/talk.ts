@@ -53,6 +53,8 @@
  *   `asks-failed-model-untold`: after a press that came to that.
  *   `asks-failed-model-waits`, `-input`, `-byhand`: the change waits for
  *   background work or typed text, or the person tells the agent then.
+ * - `go-on-untold`: it runs another model after a limit and wasn't told to go
+ *   on (#4621).
  * - `goes-on`: it goes on by itself after a passing fault (#4529);
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
  *   cause its computer doesn't know. With `&choice` its computer takes the
@@ -503,6 +505,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
+	"go-on-untold": ["waiting", true],
 };
 /** The model the computer offers in the `asks-failed-model` scenes. */
 const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") && !scene.startsWith("asks-failed-model-waits") ? {
@@ -572,6 +575,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
 		...(modelWait ? { modelChangeWaits: modelWait } : {}),
+		...(scene === "go-on-untold" ? { goOnUntold: { name: query.get("name") ?? "Gemini 4 Neon" } } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",

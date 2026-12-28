@@ -8,6 +8,7 @@ import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActi
 import { type ModelWaitAfter, modelWaitAfter, modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
 import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import { noteUntold } from "@/lib/hub/modelOffers";
 import { t } from "@/lib/i18n";
 import type { TeamNotice } from "@/lib/team/teamModel";
 import { noticeKey, noticeText } from "@/lib/team/teamNotices";
@@ -158,7 +159,11 @@ export function useGoOnWithModel({
 		if (notice === undefined) return;
 		// A terminal agent starts again with the model, and its card is gone.
 		if (shown.current && standing.current === pressed.stop) setFailed({ ...pressed, why: notice });
-		else showErrorToast(untoldText(model.label, notice, false));
+		else {
+			showErrorToast(untoldText(model.label, notice, false));
+			// Whoever pressed on the phone reads it on the agent's row there.
+			noteUntold(agent.id, model.label);
+		}
 	};
 	return {
 		stop: goOn.stop,

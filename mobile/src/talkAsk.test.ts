@@ -167,6 +167,17 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		);
 	};
 
+	it("says that an agent with another model wasn't told to go on, and nothing beside another card (#4621)", () => {
+		const goOnUntold = { name: "Gemini 4 Neon" };
+		const words = t("agents.chat.recovery.goOnWithModelUntold", { model: goOnUntold.name });
+		const line = card("waiting", { goOnUntold });
+		expect(line?.querySelector("[role=status]")?.textContent).toBe(words);
+		expect(line?.querySelector("button")).toBeNull();
+		expect(card("waiting", {})).toBeUndefined();
+		expect(card("error", { goOnUntold })?.textContent).not.toContain(words);
+		expect(card("waiting", { goOnUntold, recoveryFault: { cause: "overloaded" } })?.textContent).not.toContain(words);
+	});
+
 	it("says why it was cut off and when it goes on, and asks nothing", () => {
 		const line = card("waiting", { recoveryFault: { cause: "overloaded" }, continuesAtMs: now + 60_000 });
 		expect(line?.textContent).toMatch(/^The provider was overloaded\. Continues at .+\.$/);

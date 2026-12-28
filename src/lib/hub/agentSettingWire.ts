@@ -56,6 +56,13 @@ export interface HubModelChangeWait {
 	readonly told?: true;
 }
 
+/** The agent changed to another model after a limit, and the message to go on
+ * didn't reach it (#4621). Mirrors `catalog::GoOnUntold`. */
+export interface HubGoOnUntold {
+	/** What the provider calls the model it runs now. */
+	readonly name: string;
+}
+
 /** What the hub emits. Matches `AgentSettingRequest` in `hub/agent_setting.rs`. */
 export interface HubAgentSettingDispatch {
 	readonly request_id: string;
