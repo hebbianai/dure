@@ -214,12 +214,14 @@ impl Opened {
             via: None,
         };
         let named = vec![HomeChange::Named { agent, name }];
-        Ok(match self.run_keeping(home, who, open, named).await? {
-            Decided::Done(Reply::Conversation { id }) => Decided::Done((id, principal)),
-            Decided::Done(other) => return Err(unexpected(&other)),
-            Decided::Refused(refusal) => Decided::Refused(refusal),
-            Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
-        })
+        Ok(
+            match self.run_keeping(home, who, open, named, None).await? {
+                Decided::Done(Reply::Conversation { id }) => Decided::Done((id, principal)),
+                Decided::Done(other) => return Err(unexpected(&other)),
+                Decided::Refused(refusal) => Decided::Refused(refusal),
+                Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
+            },
+        )
     }
 
     /// Keeps what `agent` says to the person, as a message of the agent's in
@@ -694,4 +696,42 @@ pub(super) fn serve_sent(
 
 pub(super) fn unexpected(reply: &Reply) -> PersonalError {
     PersonalError::Unavailable(format!("the workspace answered {reply:?}"))
+}
+
+/// The immutable first prompt has already gone to the launched runtime.
+/// Only apply that evidence when this decision actually supersedes its ID.
+/// A deletion of an apparently unsent note kept a cancelled retraction in
+/// case of a late take. Make it pending now, with its own delivery ID.
+pub(super) fn include_launch(
+    changes: &mut [Change],
+    launched: dure_team::conversation::Delivery,
+    ids: &mut dyn IdSource,
+) {
+    use dure_team::conversation::DeliveryState;
+    let Some(Change::SettleDelivery { state, .. }) = changes.iter_mut().find(|c| {
+        matches!(c, Change::SettleDelivery { id, state: DeliveryState::Cancelled } if id == &launched.id)
+    }) else {
+        return;
+    };
+    *state = DeliveryState::Taken;
+    for change in changes {
+        match change {
+            Change::AddDelivery(delivery) if delivery.principal == launched.principal => {
+                if let Some(update) = &mut delivery.update {
+                    update.previous = Some(launched.id.clone());
+                }
+            }
+            Change::ReviseDelivery(delivery)
+                if delivery.id == launched.id && delivery.retracted() =>
+            {
+                delivery.id = ids.delivery();
+                delivery.state = DeliveryState::Pending;
+                if let Some(update) = &mut delivery.update {
+                    update.previous = Some(launched.id.clone());
+                }
+                *change = Change::AddDelivery(delivery.clone());
+            }
+            _ => {}
+        }
+    }
 }

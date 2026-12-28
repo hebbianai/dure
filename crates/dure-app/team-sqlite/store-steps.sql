@@ -608,3 +608,8 @@ CREATE INDEX message_version ON message (conversation, json_extract(replaces, '$
 
 -- The messages with a newer version, which nobody has left to read.
 CREATE INDEX message_replaced ON message (conversation, seq) WHERE replaced_by IS NOT NULL;
+
+-- step 19 -> 20
+-- Original deliveries have no update. The host keeps the previous
+-- delivery identity and the conversation position, never the old text.
+ALTER TABLE delivery ADD COLUMN message_update TEXT;

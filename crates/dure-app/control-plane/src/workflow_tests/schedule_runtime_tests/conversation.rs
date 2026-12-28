@@ -1464,7 +1464,7 @@ async fn pull_request_chat_removal_clears_a_pending_delivery_in_the_pass() {
     assert!(
         chat.state
             .store
-            .check_recipient(CHECK_URL, &"a".repeat(40))
+            .check_recipient(CHECK_URL, &"a".repeat(40), None)
             .await
             .unwrap()
             .is_none()
@@ -2028,4 +2028,48 @@ async fn pull_request_approval_after_a_request_was_told_sends_nothing_more() {
         chat.state.store.review_batches(CHECK_URL).await.unwrap(),
         [("reviews:1".into(), "told".into(), 0)]
     );
+}
+
+#[tokio::test]
+async fn pull_request_queued_for_a_released_claim_is_withdrawn_after_restart() {
+    let mut chat = chat_agent().await;
+    let store = &chat.state.store;
+    store.follow_checks(&chat.agent, true).await.unwrap();
+    let pr = dure_app::PullRequestEventV1::observed(
+        dure_app::PullRequestEventKindV1::Opened,
+        dure_app::PullRequestRefV1 {
+            repository: "example/app".into(),
+            number: 12,
+            url: CHECK_URL.into(),
+            head_branch: "topic".into(),
+        },
+        dure_app::PullRequestEventSubjectV1 {
+            agent_id: chat.agent.clone(),
+            run: OperationIdV1::new("run").unwrap(),
+        },
+        1,
+        1,
+    );
+    // The first Run's opening remains after its watch expires.
+    let mut first = pr.clone();
+    first.subject.agent_id = AgentIdV1::new("first").unwrap();
+    first.subject.run = OperationIdV1::new("earlier").unwrap();
+    store.record_pull_request_events(&[first]).await.unwrap();
+    store
+        .record_pull_request_events(&[pr.with_source(dure_app::PullRequestSourceV1::Claim)])
+        .await
+        .unwrap();
+    let head = "a".repeat(40);
+    store
+        .record_check_delivery(&chat.agent, CHECK_URL, &head, "waiting")
+        .await
+        .unwrap();
+    store
+        .queue_check_delivery(CHECK_URL, &head, "uncommitted")
+        .await
+        .unwrap();
+    chat.restart_for_checks().await;
+    chat.check_pass().await;
+    assert_eq!(chat.check_status().await, "withdrawn");
+    assert!(chat.check_queue().await.is_empty());
 }

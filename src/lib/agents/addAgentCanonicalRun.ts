@@ -448,7 +448,7 @@ class CanonicalAddAgentProjectionError extends Error {
  * attachment wait). Any presentation failure (window changed, space gone,
  * attachment timeout) falls back to that pane-less projection so a pane
  * problem can never fail an already-successful spawn — the agent then appears
- * in the Spaces navigator's unopened list instead. Null, with nothing started,
+ * in Work. Null, with nothing started,
  * when the app starts this agent itself (`prepareCanonicalAddAgentRun`). */
 export async function runCanonicalAddAgentPresenting(
 	input: CanonicalAddAgentRunPolicy,

@@ -81,7 +81,7 @@ export const sessions: Record<string, string> = {
 	"sessions.launch.projectMoveUnsupported": "この会話はすでに別の作業フォルダーに関連付けられています。Dureではまだ会話を別のプロジェクトに移動できません。既存のエージェントを開いて続行するか、移動先のプロジェクトで新しい会話を開始してください。",
 	"sessions.launch.ownershipUnavailable": "この会話を今どのセッションが続けているか確認できなかったため、開きませんでした。何も変更されていません。もう一度お試しください。理由: {reason}",
 	"sessions.launch.presentedInBackground":
-		"会話は開始されましたが、ペインを開けませんでした。エージェントは「未オープンのエージェント」から引き続き利用できます。",
+		"会話は開始されましたが、ペインを開けませんでした。エージェントは「作業」から引き続き利用できます。",
 	"sessions.launch.recoveryRefused": "安全な復旧が拒否されたため、新しく開きませんでした。元のセッションは変更されていません。再試行するか、セッション復旧で診断情報を確認してください。理由: {reason}",
 	"sessions.list.searchEmpty": "作業セッションの検索結果はありません",
 	"sessions.list.searchPlaceholder": "セッション名・ID・フォルダを検索",

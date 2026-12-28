@@ -119,6 +119,7 @@ mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
 mod phone_resume_tests;
 mod prompt_recovery_tests;
+mod pull_request_claim_tests;
 mod real_hmux;
 mod refused_start_tests;
 mod reread_tests;

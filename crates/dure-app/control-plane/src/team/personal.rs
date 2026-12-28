@@ -103,6 +103,9 @@ pub(crate) struct Opened {
     /// Its one person: this backend's.
     pub(crate) person: PrincipalId,
     store: TeamStore,
+    /// Serialize a revision against the handoff and its settlement. A plan
+    /// made before taking this lock must still match the stored delivery.
+    pub(crate) handoff: Arc<tokio::sync::Mutex<()>>,
     orders: Arc<orders::Orders>,
     work: Arc<tokio::sync::Semaphore>,
     clock: Clock,
@@ -309,6 +312,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    handoff: Arc::default(),
                     orders: Arc::clone(&self.orders),
                     work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
@@ -367,6 +371,7 @@ impl PersonalWorkspace {
                     organization,
                     person,
                     store,
+                    handoff: Arc::default(),
                     orders: Arc::clone(&self.orders),
                     work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
@@ -419,7 +424,10 @@ impl PersonalWorkspace {
             if changes.iter().any(|change| {
                 matches!(
                     change,
-                    Change::Log { .. } | Change::MarkRead { .. } | Change::SettleDelivery { .. }
+                    Change::Log { .. }
+                        | Change::MarkRead { .. }
+                        | Change::SettleDelivery { .. }
+                        | Change::ReviseDelivery(_)
                 )
             }) {
                 wake.rise();
@@ -439,6 +447,7 @@ impl PersonalWorkspace {
                 change => matches!(
                     change,
                     Change::AddDelivery(_)
+                        | Change::ReviseDelivery(_)
                         | Change::SettleDelivery {
                             state: DeliveryState::Taken,
                             ..
@@ -491,7 +500,20 @@ impl Opened {
         who: Who,
         command: Command,
     ) -> Result<Decided<Reply>, PersonalError> {
-        self.run_keeping(home, who, command, Vec::new()).await
+        self.run_with_launch(home, who, command, None).await
+    }
+
+    /// Only the launch journal can identify a held prompt that already
+    /// went to the runtime. Commit that evidence with an accepted change.
+    pub(crate) async fn run_with_launch(
+        &self,
+        home: &HomeId,
+        who: Who,
+        command: Command,
+        launched: Option<dure_team::conversation::Delivery>,
+    ) -> Result<Decided<Reply>, PersonalError> {
+        self.run_keeping(home, who, command, Vec::new(), launched)
+            .await
     }
 
     /// [`Self::run`], and keeps what this backend decided as the home with
@@ -503,6 +525,7 @@ impl Opened {
         who: Who,
         command: Command,
         keep: Vec<HomeChange>,
+        launched: Option<dure_team::conversation::Delivery>,
     ) -> Result<Decided<Reply>, PersonalError> {
         if matches!(
             command,
@@ -528,8 +551,15 @@ impl Opened {
         let last = commands.len().saturating_sub(1);
         let mut keep = Some(keep);
         for (index, command) in commands.into_iter().enumerate() {
+            let launch = launched.clone();
             let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
-                direct::serve_sent(host, ids, caller, &command, false)
+                let mut served = direct::serve_sent(host, ids, caller, &command, false);
+                if served.answer.is_ok()
+                    && let Some(id) = launch
+                {
+                    direct::include_launch(&mut served.changes, id, ids);
+                }
+                served
             };
             let kept = if index == last {
                 keep.take().unwrap_or_default()
@@ -610,6 +640,8 @@ impl Opened {
                 changes,
                 effects,
             } = serve(host, &caller, ids);
+            let mut keep = keep;
+            keep.extend(route::superseded_attempts(host.facts, &changes));
             let served = Served {
                 answer: answer.map(Ok),
                 changes,
@@ -934,7 +966,7 @@ impl HomeFacts for Home<'_> {
         let there = self
             .facts
             .message(&delivery.conversation, delivery.seq)
-            .is_some_and(|message| message.deleted_at_ms.is_none());
+            .is_some_and(|message| message.deleted_at_ms.is_some() == delivery.retracted());
         &deliver.organization == self.organization && !(held && there)
     }
 }

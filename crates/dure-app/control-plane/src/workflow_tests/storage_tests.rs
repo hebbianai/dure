@@ -392,6 +392,120 @@ async fn reclaiming_a_worktree_takes_back_only_the_trust_dure_added() {
 }
 
 #[tokio::test]
+async fn conversation_storage_reads_cached_and_measures_under_disposable_home_only() {
+    use std::fs::FileTimes;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let (root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let disposable_home = root.path().join("person-home");
+    fs::create_dir_all(disposable_home.join(".claude/projects")).unwrap();
+    fs::write(
+        disposable_home.join(".claude/settings.json"),
+        r#"{"cleanupPeriodDays": 21}"#,
+    )
+    .unwrap();
+    state
+        .account_usage
+        .set_person_home(Some(disposable_home.clone()));
+
+    let repo_dir = root.path().join("proj-alpha");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let repo_canonical = dunce::canonicalize(&repo_dir).unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "alpha".into(),
+        "Alpha".into(),
+        repo_canonical.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    let key =
+        dure_provider_profile::transcript::claude_project_key(repo_canonical.to_str().unwrap());
+    let old_file = disposable_home.join(format!(".claude/projects/{key}/old-conv.jsonl"));
+    fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+    fs::write(&old_file, vec![b'a'; 16_384]).unwrap();
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let old_time = UNIX_EPOCH + Duration::from_secs(now_secs.saturating_sub(20 * 86_400));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&old_file)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(old_time))
+        .unwrap();
+
+    let state = Arc::new(state);
+    let ask = |body: Value| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "storage.conversations.inspect",
+            "storage.conversations.v1",
+            body,
+        )
+    };
+
+    // Cached before first measure: returns live retention, null snapshot, no walk.
+    let before = ask(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(before["kind"], BACKEND_RESPONSE_KIND, "{before}");
+    assert_eq!(before["result"]["oldCutoffDays"], 14);
+    assert_eq!(
+        before["result"]["retention"]["claude"]["cleanupPeriodDays"],
+        21
+    );
+    assert_eq!(before["result"]["retention"]["claude"]["isDefault"], false);
+    assert_eq!(before["result"]["snapshot"], Value::Null);
+
+    // Measure once: returns sizes and persists snapshot.
+    let measured = ask(json!({
+        "schemaVersion": 1,
+        "mode": "measure",
+        "timeLimitMs": 30_000
+    }))
+    .await;
+    assert_eq!(measured["kind"], BACKEND_RESPONSE_KIND, "{measured}");
+    let snap = &measured["result"]["snapshot"];
+    assert_eq!(snap["stoppedEarly"], false);
+    assert_eq!(snap["fileCount"], 1);
+    assert_eq!(snap["oldConversationCount"], 1);
+    assert_eq!(snap["projects"][0]["projectId"], "alpha");
+    assert_eq!(snap["projects"][0]["displayName"], "Alpha");
+    let measured_at = snap["measuredAtMs"].as_i64().unwrap();
+    assert!(measured_at > 0);
+
+    // Cached after measure: returns the persisted snapshot without walking again.
+    let cached = ask(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(cached["result"]["snapshot"]["measuredAtMs"], measured_at);
+    assert_eq!(cached["result"]["snapshot"]["fileCount"], 1);
+
+    // Unknown projectId is rejected cleanly.
+    let unknown = ask(json!({
+        "schemaVersion": 1,
+        "mode": "cached",
+        "projectId": "no-such-project"
+    }))
+    .await;
+    assert_eq!(unknown["error"]["code"], "backend_project_not_found");
+
+    // Zero time limit stops early without failing the request, and keeps an
+    // existing complete cached snapshot rather than replacing it with a partial one.
+    let cut = ask(json!({
+        "schemaVersion": 1,
+        "mode": "measure",
+        "timeLimitMs": 0
+    }))
+    .await;
+    assert_eq!(cut["kind"], BACKEND_RESPONSE_KIND, "{cut}");
+    assert_eq!(cut["result"]["snapshot"]["stoppedEarly"], true);
+    let kept = ask(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(kept["result"]["snapshot"]["stoppedEarly"], false);
+    assert_eq!(kept["result"]["snapshot"]["measuredAtMs"], measured_at);
+    assert_eq!(kept["result"]["snapshot"]["fileCount"], 1);
+}
+
+#[tokio::test]
 async fn storage_reclaim_keeps_ignored_files_unless_include_ignored_is_requested() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
