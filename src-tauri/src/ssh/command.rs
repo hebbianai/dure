@@ -289,9 +289,7 @@ fn run(
 
 /// What a server starts for a conversation.
 pub(crate) enum Runs<'a> {
-    /// A command line. Only `remote_github` starts one, which the Windows
-    /// build leaves out.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// A command line.
     Command(&'a str),
     Subsystem(&'a str),
 }

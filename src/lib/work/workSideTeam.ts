@@ -51,6 +51,7 @@ interface TeamJobPlace {
 interface TeamJobPullRequest {
 	readonly number: number;
 	readonly state: "open" | "closed" | "merged";
+	readonly checksFailed?: true;
 	readonly url?: string;
 }
 
@@ -147,9 +148,16 @@ export function matchClaimsByAgent(
 	return matched;
 }
 
-/** Distinct issue numbers grouped by repository (for one `gh` call per repo)
- * and distinct `(repoPath, branch)` lookups needed for the managed agents'
- * claims. */
+interface TeamBranchTarget {
+	repoPath: string;
+	branch: string;
+	repository: string;
+	profile: string;
+	id: string;
+}
+
+/** The cache shares each branch lookup. Keep every claiming agent because
+ * only the Run that opened the pull request can supply its checks. */
 export function collectTeamGithubTargets(
 	claimsByAgent: ReadonlyMap<string, WorkClaimRecordV1>,
 	agents: readonly TeamAgentFact[],
@@ -158,14 +166,10 @@ export function collectTeamGithubTargets(
 		readonly repoPath: string;
 		readonly numbers: readonly number[];
 	}[];
-	readonly branches: readonly {
-		readonly repoPath: string;
-		readonly branch: string;
-	}[];
+	readonly branches: readonly TeamBranchTarget[];
 } {
 	const issuesByRepoMap = new Map<string, Set<number>>();
-	const branchSeen = new Set<string>();
-	const branches: { repoPath: string; branch: string }[] = [];
+	const branches: TeamBranchTarget[] = [];
 
 	for (const agent of agents) {
 		if (!agent.localRepoPath) continue;
@@ -181,14 +185,13 @@ export function collectTeamGithubTargets(
 			set.add(number);
 		}
 		if (record.claim.branch) {
-			const key = `${agent.localRepoPath}\0${record.claim.branch}`;
-			if (!branchSeen.has(key)) {
-				branchSeen.add(key);
-				branches.push({
-					repoPath: agent.localRepoPath,
-					branch: record.claim.branch,
-				});
-			}
+			branches.push({
+				repoPath: agent.localRepoPath,
+				branch: record.claim.branch,
+				repository: record.claim.repository,
+				profile: agent.profile,
+				id: agent.id,
+			});
 		}
 	}
 
@@ -300,11 +303,13 @@ export function buildWorkTeamJobs({
 	agents,
 	claims,
 	github,
+	failedChecks,
 	nowMs,
 }: {
 	agents: readonly TeamAgentFact[];
 	claims: readonly WorkClaimRecordV1[];
 	github: TeamGithubLookup;
+	failedChecks?: ReadonlySet<string>;
 	nowMs: number;
 }): TeamJobsView {
 	const claimsByAgent = matchClaimsByAgent(claims, agents);
@@ -366,10 +371,14 @@ export function buildWorkTeamJobs({
 			const pr = github.pullRequest(agent.localRepoPath, record.claim.branch);
 			if (pr && !prSeen.has(pr.number)) {
 				prSeen.add(pr.number);
+				const { url } = pr;
+				// Without a forge summary we cannot distinguish a push that started no checks.
+				const failed = pr.state === "open" && pr.checks?.failed !== 0 && url && failedChecks?.has(url);
 				pullRequests.push({
 					number: pr.number,
 					state: pr.state,
-					...(pr.url ? { url: pr.url } : {}),
+					...(url ? { url } : {}),
+					...(failed ? { checksFailed: true } : {}),
 				});
 			}
 		}

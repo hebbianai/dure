@@ -401,6 +401,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
+  "work-pull-requests": {
+    page: "scripts/qa/work-pull-requests.fixture.html",
+    viewport: { width: 832, height: 440 },
+    scenes: ["en", "ko"].flatMap((language) =>
+      ["wide", "narrow"].flatMap((width) => ["off", "on"].map((choice) => `${language}-${width}-${choice}`)),
+    ),
+    about: "An agent's menu with Follow its pull request off and on, beside its lead's Team tab, where an open pull request says that its checks failed",
+  },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
