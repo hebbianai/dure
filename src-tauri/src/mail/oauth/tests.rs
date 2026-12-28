@@ -89,11 +89,17 @@ fn stand_in(
             let mut body = String::new();
             request.as_reader().read_to_string(&mut body).unwrap();
             bodies.push(body);
-            request
-                .respond(
-                    tiny_http::Response::from_string(value.to_string()).with_status_code(status),
-                )
-                .unwrap();
+            let reply = match value {
+                Value::String(stream) => tiny_http::Response::from_string(stream).with_header(
+                    tiny_http::Header::from_bytes(
+                        "Content-Type",
+                        "text/event-stream; charset=utf-8",
+                    )
+                    .unwrap(),
+                ),
+                json => tiny_http::Response::from_string(json.to_string()),
+            };
+            request.respond(reply.with_status_code(status)).unwrap();
         }
         bodies
     });
@@ -250,5 +256,22 @@ fn repeating_a_revoke_accepts_only_confirmed_invalidation() {
             api.revoke(&saved()).unwrap();
             assert_eq!(api.revoke(&saved()), Err(Error::Unavailable));
         },
+    );
+}
+
+#[test]
+fn a_streamed_mail_reply_uses_only_the_first_complete_message() {
+    let thread = json!({"id":"ab12","messages":[{"plaintextBody":"first"}]});
+    let result = json!({"structuredContent":thread});
+    let stream = format!(
+        ": keepalive\r\n\r\nevent: message\r\ndata: {{\"jsonrpc\":\"2.0\",\"id\":1,\r\ndata:\"result\":{result}}}\r\n\r\ndata: invalid\n\n"
+    );
+    stand_in(
+        vec![
+            ("/token", 200, tokens()),
+            ("/user", 200, identity()),
+            ("/mail", 200, Value::String(stream)),
+        ],
+        |api| assert_eq!(api.get_thread(&saved(), "ab12").unwrap(), "first"),
     );
 }

@@ -1,7 +1,7 @@
 //! A closed set of read operations. No upstream tool definitions, links,
 //! attachments or approval requests are forwarded. Text is untrusted data.
 
-use super::{response, Error, Saved, Service};
+use super::{json_response, Error, Saved, Service};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -114,14 +114,15 @@ impl Service<'_> {
                 ("refresh_token", &saved.refresh_token.0),
             ],
         )?;
-        let mut rpc: Value = response(
-            self.http
-                .post(self.mail)
-                .bearer_auth(&tokens.access_token.0)
-                .header("Accept", "application/json, text/event-stream")
-                .json(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":params})),
-            2 * 1024 * 1024,
-        )?;
+        let reply = self
+            .http
+            .post(self.mail)
+            .bearer_auth(&tokens.access_token.0)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":params}))
+            .send()
+            .map_err(|_| Error::Unavailable)?;
+        let mut rpc = mail_response(reply)?;
         if rpc["jsonrpc"] != "2.0" || rpc["id"] != 1 || rpc.get("error").is_some() {
             return Err(Error::Unavailable);
         }
@@ -144,5 +145,71 @@ impl Service<'_> {
         }
         let text = content[0]["text"].as_str().ok_or(Error::Unavailable)?;
         serde_json::from_str(text).map_err(|_| Error::Unavailable)
+    }
+}
+
+fn mail_response(reply: reqwest::blocking::Response) -> Result<Value, Error> {
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let streamed = reply
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"));
+    if streamed && reply.status().is_success() {
+        first_message(reply, LIMIT)
+    } else {
+        json_response(reply, LIMIT)
+    }
+}
+
+// An MCP stream can stay open after the reply. Bound all bytes, including
+// keepalives, and require the blank line that ends the first data event.
+fn first_message(body: impl std::io::Read, limit: u64) -> Result<Value, Error> {
+    use std::io::{BufRead, BufReader};
+    use zeroize::Zeroizing;
+
+    let mut reader = BufReader::new(body.take(limit));
+    let mut data = Zeroizing::new(String::new());
+    let mut line = Zeroizing::new(String::new());
+    loop {
+        line.clear();
+        reader
+            .read_line(&mut line)
+            .map_err(|_| Error::Unavailable)?;
+        let field = line.strip_suffix('\n').ok_or(Error::Unavailable)?;
+        let field = field.strip_suffix('\r').unwrap_or(field);
+        if field.is_empty() {
+            if !data.trim().is_empty() {
+                return serde_json::from_str(&data).map_err(|_| Error::Unavailable);
+            }
+            data.clear();
+        } else if let Some(event) = field.strip_prefix("event:") {
+            if !matches!(event.trim(), "" | "message") {
+                return Err(Error::Unavailable);
+            }
+        } else if let Some(text) = field.strip_prefix("data:") {
+            data.push_str(text.strip_prefix(' ').unwrap_or(text));
+            data.push('\n');
+        }
+    }
+}
+
+#[test]
+fn the_stream_limit_includes_comments_and_the_terminator() {
+    use std::io::Read as _;
+
+    let event = b": ping\n\ndata: {}\n\n";
+    let limit = event.len() as u64;
+    assert_eq!(
+        first_message(event.as_slice().chain(std::io::repeat(0)), limit + 100),
+        Ok(json!({}))
+    );
+    assert_eq!(
+        first_message(event.as_slice(), limit - 1),
+        Err(Error::Unavailable)
+    );
+    for invalid in [b"data: {}".as_slice(), b"event: error\ndata: {}\n\n"] {
+        assert_eq!(first_message(invalid, 64), Err(Error::Unavailable));
     }
 }

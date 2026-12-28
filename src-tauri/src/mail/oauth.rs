@@ -3,7 +3,7 @@
 //! serialized credential, and no endpoint comes from the file or an agent.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::Url;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -246,7 +246,10 @@ fn bounded(body: impl Read, limit: u64) -> Result<Zeroizing<Vec<u8>>, Error> {
 }
 
 fn response<T: DeserializeOwned>(request: RequestBuilder, limit: u64) -> Result<T, Error> {
-    let reply = request.send().map_err(|_| Error::Unavailable)?;
+    json_response(request.send().map_err(|_| Error::Unavailable)?, limit)
+}
+
+fn json_response<T: DeserializeOwned>(reply: Response, limit: u64) -> Result<T, Error> {
     let status = reply.status();
     let bytes = bounded(reply, limit)?;
     if !status.is_success() {
