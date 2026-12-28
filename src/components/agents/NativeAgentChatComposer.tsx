@@ -1,7 +1,7 @@
 import { NativeAgentLoad } from "@/components/agents/chat/AgentLoadLine";
 import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { SquareTerminal } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useRef } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
@@ -95,6 +95,7 @@ export function NativeAgentChatComposer({
 	 * answerable card at the top of the panel. */
 	hideRequestCards?: boolean;
 }) {
+	const field = useRef<HTMLTextAreaElement>(null);
 	const reasonId = useId();
 	const hintId = useId();
 	// The approval or question the agent waits on, shown until this chat's
@@ -123,9 +124,11 @@ export function NativeAgentChatComposer({
 		current,
 		attachmentError,
 		setAttachmentError,
-		sendable,
+		canSend,
+		empty,
 	} = send;
 	const draft = chatDraft.draft.text;
+	const draftKey = `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`;
 	const attachments = usePromptAttachments({
 		attachments: chatDraft.draft.attachments,
 		setAttachments: chatDraft.setAttachments,
@@ -133,7 +136,7 @@ export function NativeAgentChatComposer({
 		// when a send starts, the draft moves or the generation ends is dropped.
 		scope:
 			sessionBinding && !sending && !chatDraft.moving
-				? `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`
+				? draftKey
 				: null,
 		onError: setAttachmentError,
 		onAttach: () => setAttachmentError(undefined),
@@ -151,6 +154,8 @@ export function NativeAgentChatComposer({
 
 	return (
 		<ChatComposerShell
+			key={draftKey}
+			holdSubmit={attachments.holdSubmit}
 			onSubmit={() => void submit()}
 			notices={
 				<>
@@ -195,8 +200,8 @@ export function NativeAgentChatComposer({
 										type="button"
 										size="xs"
 										variant="outline"
-										disabled={!sendable}
-										onClick={() => void submit()}
+										disabled={!canSend || empty}
+										onClick={() => field.current?.form?.requestSubmit()}
 									>
 										{t("common.retry")}
 									</Button>
@@ -237,6 +242,7 @@ export function NativeAgentChatComposer({
 				</>
 			}
 			input={{
+				ref: field,
 				...attachments.inputProps,
 				value: draft,
 				...(placeholder ? { placeholder } : {}),
@@ -284,7 +290,7 @@ export function NativeAgentChatComposer({
 					)}
 				</>
 			}
-			action={<ChatComposerSendButton disabled={!sendable} />}
+			action={<ChatComposerSendButton disabled={!canSend} empty={empty} />}
 		/>
 	);
 }

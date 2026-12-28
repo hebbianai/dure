@@ -32,7 +32,7 @@ function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Rec
 
 export function betaSetting(label: string) {
   return [
-    ...titles("appearance", "splitter resourceMonitor"),
+    t("settings.appearance.resourceMonitor.title"),
     t("settings.appearance.section.statusBar"),
     t("settings.terminal.finalResponseOnly.title"),
     t("automations.title"),
@@ -82,7 +82,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         terminal: [t("common.terminal"), t("common.editor"), ...labels("terminal"),
           t("settings.appearance.section.terminalFont"), t("settings.nav.textSize"),
           ...titles("appearance", "fontFamily fontSize lineHeight showGitIgnored"),
-          ...titles("general", "autoSaveFiles autoSaveDelay defaultDiffView diffWordWrap diffFileTree minimap markdownReviewNotes")],
+          ...titles("general", "autoSaveFiles diffWordWrap markdownReviewNotes")],
       }),
       page("shortcuts", Keyboard, t("settings.shortcuts.title"), {
         shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), t("settings.shortcuts.group.pinpoint"), "Pinpoint", ...allShortcuts().map(s => t(s.command))],
@@ -120,9 +120,9 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
     ] },
     { group: "Dure", items: [
       page("appearance", Palette, t("settings.nav.appearance"), {
-        appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme splitter resourceMonitor"),
+        appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme resourceMonitor"),
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
-        general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder confirmClosePinnedTab hiddenControls interfaceMode"),
+        general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder hiddenControls interfaceMode"),
           ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {

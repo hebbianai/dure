@@ -29,15 +29,7 @@ pub(crate) async fn unattended(
     if request.parent_client.is_some() {
         return Ok(true);
     }
-    // A command that outlives its agent's move names the Session it began in.
-    let ordered = request.parent_agent.is_some()
-        || match &request.parent {
-            Some(session) => agent_spawn_parents::session_agent(&state.store, session)
-                .await?
-                .is_some(),
-            None => false,
-        };
-    if ordered {
+    if agent_spawn_parents::has_local_agent_parent(&state.store, request).await? {
         return Ok(!agent_start::made_by_new(&request.idempotency_key));
     }
     state
