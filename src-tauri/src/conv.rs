@@ -767,7 +767,7 @@ fn parse_opencode_sessions(cwd: &Path, output: &[u8]) -> Vec<Conversation> {
     out
 }
 
-fn opencode_list_command(cwd: &Path) -> CommandSpec {
+fn opencode_list_command(cwd: &Path) -> Option<CommandSpec> {
     #[cfg(unix)]
     {
         let shell = resolve_login_shell();
@@ -778,26 +778,33 @@ fn opencode_list_command(cwd: &Path) -> CommandSpec {
                 "exec opencode session list --max-count 200 --format json",
             ])
             .current_dir(cwd);
-        command
+        Some(command)
     }
     #[cfg(windows)]
     {
-        let mut command = CommandSpec::new("cmd");
+        let resolved = crate::provider_preflight::resolve_login_command_environment(
+            "opencode",
+            cwd,
+            hmux_client::TerminalEnvironment::default(),
+        )
+        .ok()?;
+        let mut command = CommandSpec::new(resolved.executable);
         command
-            .args([
-                "/D",
-                "/S",
-                "/C",
-                "opencode session list --max-count 200 --format json",
-            ])
+            .args(["session", "list", "--max-count", "200", "--format", "json"])
+            .clear_env()
             .current_dir(cwd);
-        command
+        for (name, value) in resolved.environment {
+            command.env(name, value);
+        }
+        Some(command)
     }
 }
 
 pub fn list_opencode(cwd: &str) -> Vec<Conversation> {
     let cwd = Path::new(cwd);
-    let command = opencode_list_command(cwd);
+    let Some(command) = opencode_list_command(cwd) else {
+        return Vec::new();
+    };
     let Ok(output) = bounded_process::run(
         &command,
         PROVIDER_LIST_TIMEOUT,
