@@ -234,6 +234,7 @@ async fn provider_suggestion_rechecks_a_replaced_generation_under_the_same_refer
                 continue_after_reset: false,
                 accounts,
                 groups: vec![],
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
