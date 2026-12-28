@@ -1355,6 +1355,7 @@ mod permission_tests {
         assert_eq!(managed.presentation_predecessor(), Some(&predecessor));
     }
 
+    #[cfg(unix)]
     #[test]
     fn setup_runs_before_the_provider_in_the_same_managed_session() {
         assert_eq!(
@@ -1375,6 +1376,31 @@ mod permission_tests {
     }
 
     #[test]
+    fn dures_launcher_on_windows_runs_the_setup_itself() {
+        use dure_provider_adapter::managed_environment::{
+            WindowsLaunch, windows_managed_launch_prefix,
+        };
+
+        let setup = "npm ci\nprintf '%s' \"$HOME\"";
+        let mut request = launch_request(Some(setup));
+        let mut command = windows_managed_launch_prefix(
+            r"C:\Dure\dure-control-plane.exe",
+            "stable",
+            Some(r"C:\Dure\bin"),
+        );
+        request.provider_executable = command.remove(0);
+        command.push(r"C:\tools\codex.exe".into());
+        request.provider_arguments = command;
+        request.initial_prompt = Some("continue here".into());
+        let command = managed_launch_command(&request, None).unwrap();
+        let launch = WindowsLaunch::from_command(&command[0], &command[1..]).unwrap();
+        assert_eq!(launch.setup, Some(setup));
+        assert_eq!(launch.command_directory, Some(r"C:\Dure\bin"));
+        assert_eq!(launch.program, r"C:\tools\codex.exe");
+        assert_eq!(launch.arguments, ["--", "continue here"]);
+    }
+
+    #[test]
     fn a_launch_without_setup_executes_the_provider_directly() {
         assert_eq!(
             managed_launch_command(&launch_request(None), None).unwrap(),
@@ -1384,7 +1410,8 @@ mod permission_tests {
 
     #[test]
     fn launch_prompt_is_the_final_provider_argument_with_or_without_setup() {
-        for setup in [None, Some("pnpm install")] {
+        // On Windows a setup needs Dure's launcher, which the test above has.
+        for setup in [None, cfg!(unix).then_some("pnpm install")] {
             let mut request = launch_request(setup);
             request.provider_arguments = vec!["resume".into(), "conversation-1".into()];
             request.initial_prompt = Some("continue here".into());

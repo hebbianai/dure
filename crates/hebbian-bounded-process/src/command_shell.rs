@@ -10,6 +10,21 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// `script` in this shell. Git's bash gets its own tools first on PATH and
+    /// reads no startup file.
+    #[must_use]
+    pub fn command(self, script: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command.args(self.args(script));
+        if let Some(path) = self.search_path {
+            command
+                .env_remove("BASH_ENV")
+                .env_remove("ENV")
+                .env("PATH", path);
+        }
+        command
+    }
+
     pub fn args<'a>(&self, script: &'a str) -> impl Iterator<Item = Cow<'a, OsStr>> {
         let git_bash = self.search_path.is_some();
         ["--noprofile", "--norc"]
