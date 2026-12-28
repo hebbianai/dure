@@ -128,6 +128,8 @@ try {
 			window.afterMotion = window.moves();
 			for (const motion of window.afterMotion) { motion.pause(); motion.currentTime = 0; }
 			watch.disconnect();
+			// The first frame drawn: what measures the new layout has run by then.
+			await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
 			return { ...seen, motions: window.afterMotion.map(({ transitionProperty, animationName }) => transitionProperty ?? animationName) };
 		});
 		const after = await shot(`${name}-3-after`);
