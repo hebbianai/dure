@@ -221,6 +221,7 @@ impl AutoRoomCache {
 
 pub(crate) async fn computer_room(state: &ServiceState) -> ComputerRoomV1 {
     let load = state.start_queue.read_processor_load();
+    let memory = state.start_queue.read_memory_pressure();
     let auto_max = default_max_working_agents(load.logical_cores, physical_memory_bytes());
     let configured = state
         .store
@@ -235,6 +236,7 @@ pub(crate) async fn computer_room(state: &ServiceState) -> ComputerRoomV1 {
         configured_max_working: configured,
         auto_max_working: auto_max,
         load_level: load.level(),
+        memory_level: memory.level(),
     }
 }
 

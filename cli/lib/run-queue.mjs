@@ -280,8 +280,12 @@ export async function collectRunsQueueCommand({
 function formatRoomSummary(room) {
   if (!room) return "";
   const mode = room.configuredMaxWorking == null ? `auto (${room.autoMaxWorking})` : `limit ${room.configuredMaxWorking}`;
-  const load = room.loadLevel === "critical" ? ", computer busy" : "";
-  return `Room: ${room.workingAgents}/${room.maxWorking} working (${mode}${load})`;
+  const notes = [
+    room.loadLevel === "critical" ? "computer busy" : null,
+    room.memoryLevel === "critical" ? "memory tight" : null,
+  ].filter(Boolean);
+  const extra = notes.length ? `, ${notes.join(", ")}` : "";
+  return `Room: ${room.workingAgents}/${room.maxWorking} working (${mode}${extra})`;
 }
 
 export function formatRunsQueueCommand(report) {

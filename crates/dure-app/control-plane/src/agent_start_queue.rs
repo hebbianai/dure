@@ -17,7 +17,7 @@ use dure_app::{
     project_queued_start_detail, project_queued_start_summary, queue_id_for_key,
 };
 use dure_app_sqlite::NativeTerminalAgentV1;
-use hmux_local_platform::processor_load::ProcessorLoad;
+use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -60,6 +60,8 @@ pub(crate) struct StartQueue {
     starting: Mutex<BTreeSet<QueueItemIdV1>>,
     #[cfg(test)]
     load_override: Mutex<Option<ProcessorLoad>>,
+    #[cfg(test)]
+    memory_override: Mutex<Option<MemoryPressure>>,
 }
 
 impl Default for StartQueue {
@@ -73,6 +75,8 @@ impl Default for StartQueue {
             starting: Mutex::new(BTreeSet::new()),
             #[cfg(test)]
             load_override: Mutex::new(None),
+            #[cfg(test)]
+            memory_override: Mutex::new(None),
         }
     }
 }
@@ -187,9 +191,29 @@ impl StartQueue {
         ProcessorLoad::read()
     }
 
+    pub(crate) fn read_memory_pressure(&self) -> MemoryPressure {
+        #[cfg(test)]
+        if let Some(mem) = *self
+            .memory_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return mem;
+        }
+        MemoryPressure::read()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_load_override(&self, load: Option<ProcessorLoad>) {
         *self.load_override.lock().unwrap_or_else(|e| e.into_inner()) = load;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_memory_override(&self, memory: Option<MemoryPressure>) {
+        *self
+            .memory_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = memory;
     }
 
     #[cfg(test)]
@@ -735,7 +759,6 @@ pub(crate) async fn tick(
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
     };
-    let mut current_room = room::computer_room(state).await;
     for listed in items {
         let Some(_claim) = state.start_queue.try_claim(&listed.queue_id) else {
             continue;
@@ -772,6 +795,10 @@ pub(crate) async fn tick(
             }
             continue;
         }
+        // Re-check computer load, memory pressure and working count before each start.
+        // Drop `_claim` isn't counted in `computer_room` for this item itself: subtract 1.
+        let mut current_room = room::computer_room(state).await;
+        current_room.working_agents = current_room.working_agents.saturating_sub(1);
         if !current_room.has_room() {
             let reason = current_room.busy_reason();
             if item.wait_reason.as_ref() != Some(&reason) {
@@ -792,7 +819,6 @@ pub(crate) async fn tick(
                     state.start_queue.note_started_terminal(agent_id);
                 }
                 let _ = state.store.remove_queued_agent_start(&item.queue_id).await;
-                current_room.working_agents = current_room.working_agents.saturating_add(1);
             }
             Ok(QueuedStartOutcome::ParkedFolderTrust { .. }) => {
                 let _ = state.store.remove_queued_agent_start(&item.queue_id).await;

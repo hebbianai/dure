@@ -80,6 +80,8 @@ pub enum QueuedStartWaitReasonV1 {
         max_working: u32,
         #[serde(default, skip_serializing_if = "is_false")]
         load_critical: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        memory_critical: bool,
     },
     UsageLimit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,6 +217,7 @@ pub struct ComputerRoomV1 {
     pub configured_max_working: Option<u32>,
     pub auto_max_working: u32,
     pub load_level: &'static str,
+    pub memory_level: &'static str,
 }
 
 impl ComputerRoomV1 {
@@ -224,8 +227,13 @@ impl ComputerRoomV1 {
     }
 
     #[must_use]
+    pub fn memory_critical(&self) -> bool {
+        self.memory_level == "critical"
+    }
+
+    #[must_use]
     pub fn has_room(&self) -> bool {
-        !self.load_critical() && self.working_agents < self.max_working
+        !self.load_critical() && !self.memory_critical() && self.working_agents < self.max_working
     }
 
     #[must_use]
@@ -234,6 +242,7 @@ impl ComputerRoomV1 {
             working_agents: self.working_agents,
             max_working: self.max_working,
             load_critical: self.load_critical(),
+            memory_critical: self.memory_critical(),
         }
     }
 }

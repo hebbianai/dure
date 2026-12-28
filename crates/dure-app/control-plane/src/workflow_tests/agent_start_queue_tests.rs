@@ -4,7 +4,7 @@ use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, ProviderIdV1, ProviderLaunchDefaultV1,
     ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
 };
-use hmux_local_platform::processor_load::ProcessorLoad;
+use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 
 fn queue_request(
     state: &ServiceState,
@@ -83,10 +83,15 @@ async fn queue_backend(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     let (root, mut state, launcher, deliverer) = new_agent_tests::backend_launching(outcomes).await;
-    // Pin a calm processor load so host machine load never makes tests flaky.
+    // Pin calm processor load and memory pressure so host state never makes tests flaky.
     state.start_queue.set_load_override(Some(ProcessorLoad {
         one_minute: Some(1.0),
         logical_cores: Some(8),
+    }));
+    state.start_queue.set_memory_override(Some(MemoryPressure {
+        compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+        linux_full_avg10: None,
     }));
     // Clear any leftover system usage files by pointing credential profiles at the temp root.
     state.credential_profiles = Arc::new(
@@ -183,11 +188,34 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     assert_eq!(listed["room"]["loadLevel"], "critical");
     assert_eq!(listed["items"][0]["waitReason"]["loadCritical"], true);
 
-    // Normal load + room for 1 starts only the front item (moved up), AND a
-    // second immediate tick before the next HostPass does NOT stampede past maxWorking=1.
+    // High macOS compressor share (>=45% of RAM) also holds starts even under calm CPU load.
     state.start_queue.set_load_override(Some(ProcessorLoad {
         one_minute: Some(1.0),
         logical_cores: Some(8),
+    }));
+    state.start_queue.set_memory_override(Some(MemoryPressure {
+        compressed_bytes: Some(24 * 1024 * 1024 * 1024),
+        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+        linux_full_avg10: None,
+    }));
+    agent_start_queue::tick(&state, now + 1500).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+    let mem_listed = call(
+        &state,
+        agent_start_queue::LIST_OPERATION,
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mem_listed["room"]["memoryLevel"], "critical");
+    assert_eq!(mem_listed["items"][0]["waitReason"]["memoryCritical"], true);
+
+    // Normal load + normal memory + room for 1 starts only the front item (moved up), AND a
+    // second immediate tick before the next HostPass does NOT stampede past maxWorking=1.
+    state.start_queue.set_memory_override(Some(MemoryPressure {
+        compressed_bytes: Some(8 * 1024 * 1024 * 1024),
+        physical_memory_bytes: Some(48 * 1024 * 1024 * 1024),
+        linux_full_avg10: None,
     }));
     agent_start_queue::tick(&state, now + 2000).await.unwrap();
     agent_start_queue::tick(&state, now + 2100).await.unwrap();

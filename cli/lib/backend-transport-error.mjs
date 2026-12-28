@@ -186,6 +186,7 @@ function parseQueueWaitReason(reason) {
     ...(Number.isSafeInteger(reason.workingAgents) ? { workingAgents: reason.workingAgents } : {}),
     ...(Number.isSafeInteger(reason.maxWorking) ? { maxWorking: reason.maxWorking } : {}),
     ...(typeof reason.loadCritical === "boolean" ? { loadCritical: reason.loadCritical } : {}),
+    ...(typeof reason.memoryCritical === "boolean" ? { memoryCritical: reason.memoryCritical } : {}),
   };
 }
 
