@@ -1228,6 +1228,7 @@ describe("answering from home", () => {
 			more: t("notifications.push.approvalMore"),
 			failed: t("notifications.push.answer.failed"),
 			turnFailed: t("notifications.push.turnFailed"),
+			deliveryUnconfirmed: t("work.conversations.deliveryUnconfirmed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),
 			placeholder: t("chat.composer.placeholder"),
