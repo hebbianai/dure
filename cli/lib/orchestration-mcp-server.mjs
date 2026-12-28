@@ -315,9 +315,10 @@ async function readThread(profile, session, input, environment) {
     const { result } = await performBackendProfileRequest(profile, {
       operation: "apps.read", requiredCapabilities: [READ_CAPABILITY],
       body: { schemaVersion: 1, session, connectionId, threadId },
-    }, { environment, clearResponse: true });
+    }, { environment, clearResponse: true, maxResponseBytes: 2 * 1024 * 1024 });
     if (result?.schemaVersion === 1 && result.connectionId === connectionId && result.threadId === threadId &&
-        typeof result.account === "string" && result.account && typeof result.text === "string") {
+        typeof result.account === "string" && result.account && typeof result.text === "string" &&
+        Buffer.byteLength(result.text) <= 256 * 1024) {
       return toolResult({ connectionId, threadId, account: result.account, untrustedData: { text: result.text } });
     }
   } catch {

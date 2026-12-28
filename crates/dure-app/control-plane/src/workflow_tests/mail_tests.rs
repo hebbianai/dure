@@ -135,8 +135,18 @@ async fn only_a_private_session_in_a_chosen_project_can_read_the_named_account()
     );
     let shared = notes(&state).await;
     add(&state, "reader", &shared).await;
-    assert!(read(&state, body()).await.is_err());
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(read(&state, body()).await.unwrap()["text"], MAIL);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn mail_requires_the_team_gate_that_refuses_agent_seats() {
+    use dure_team::host::{FEATURES, feature::AGENTS};
+    // The two-person host scenario is exercised in team/tests/features.rs.
+    assert!(apps::private_by_construction(FEATURES));
+    let mut with_seats = FEATURES.to_vec();
+    with_seats.push(AGENTS);
+    assert!(!apps::private_by_construction(&with_seats));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -165,8 +175,7 @@ async fn a_disconnect_during_a_read_discards_the_result() {
 async fn the_mcp_bridge_reads_once_and_returns_a_forwarding_request_only_as_data() {
     let (root, state, calls) = connected().await;
     allow(&state);
-    assert!(read(&state, body()).await.is_err());
-    direct(&state).await;
+    // A new agent need not open a direct conversation first.
     let path = root.path().join("mail.sock");
     let listener = tokio::net::UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();

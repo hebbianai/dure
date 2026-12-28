@@ -385,13 +385,19 @@ describe("connected app read over the MCP bridge", () => {
       const read = await handleMcpRequest(call(), env, { appsRead });
       expect(read.structuredContent).toEqual({ ...input, account: "Work", untrustedData: { text } });
       expect(JSON.parse(read.content[0].text)).toEqual(read.structuredContent);
+      result.text = "\n".repeat(256 * 1024);
+      const escaped = await handleMcpRequest(call(), env, { appsRead });
+      expect(escaped.structuredContent.untrustedData.text).toEqual(result.text);
+      result.text += "x";
+      await expect(handleMcpRequest(call(), env, { appsRead })).rejects.toThrow("unavailable");
+      result.text = text;
       result.connectionId = "ff".repeat(16);
       await expect(handleMcpRequest(call(), env, { appsRead })).rejects.toThrow("unavailable");
       refusal = { code: "access_denied", message: "private service diagnostic" };
       await expect(handleMcpRequest(call(), env, { appsRead }))
         .rejects.toThrow(/^Mail is unavailable for this account and session\.$/u);
     });
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(5);
     for (const request of seen) {
       expect(request.operation).toBe("apps.read");
       expect(request.expected.requiredCapabilities).toEqual(["apps.read.v1"]);
