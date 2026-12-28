@@ -943,6 +943,13 @@ async fn hand_on(
             opened.keep(home, confirmed).await?;
             return Ok(Handed::Part);
         }
+        // Deleted while it was on its way to the inbox: the delete found
+        // nothing to take back yet, so it is taken back here.
+        let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
+        let stands = opened.message_stands(conversation.clone(), seq).await;
+        if !stands.unwrap_or(true) {
+            super::personal_delivery::deleted(state, opened, conversation, seq).await;
+        }
     }
     opened.keep(home, planned).await?;
     Ok(Handed::Kept)

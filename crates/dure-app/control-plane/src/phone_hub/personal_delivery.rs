@@ -216,7 +216,7 @@ async fn all_settled(
     let check = |seqs, posted, deleted| {
         settled(state, opened, &row.conversation, &id, seqs, posted, deleted)
     };
-    let stands = opened.input_stands(row.conversation.clone(), newest.seq);
+    let stands = opened.message_stands(row.conversation.clone(), newest.seq);
     let deleted = !stands.await.map_err(personal_error)?;
     let mut since = check(vec![newest.seq], 0, deleted).await?;
     if since.unconfirmed {
@@ -1063,10 +1063,12 @@ pub(super) async fn posted(
     }
 }
 
-/// A deleted message is given to nobody. What still waits of it in its
-/// agent's own queue is taken back, as the person's "take back" does, so
-/// that no later turn starts with it. What a turn took, typed text and a
-/// Session's inbox are past taking back, and stay as they are.
+/// A deleted message starts no later turn. What still waits of it in the
+/// queue of an agent's conversation is taken back, as the person's "take
+/// back" does, whatever its delivery says by now: the route may be handing
+/// it on. What a turn took, typed text and a Session's inbox are past
+/// taking back, and stay as they are. Where a take-back fails, the list's
+/// row goes on saying that the message waits.
 pub(super) async fn deleted(
     state: &ServiceState,
     opened: &Opened,
@@ -1076,20 +1078,14 @@ pub(super) async fn deleted(
     let Ok(found) = opened.message_deliveries(conversation, vec![seq]).await else {
         return;
     };
-    let mut handed = false;
-    for delivery in found {
+    for delivery in &found {
         let Ok(agent) = AgentIdV1::new(delivery.agent.as_str()) else {
             continue;
         };
-        if delivery.state != DeliveryState::Taken {
-            continue;
-        }
         let ids = mention_ids(&opened.organization, &delivery.id);
-        // One that no longer waits there keeps what became of it.
-        let _ = crate::agent_inbox::withdraw(state, &agent, &ids).await;
-        handed = true;
+        let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
     }
-    if handed {
+    if !found.is_empty() {
         // A row may have read its wait while the queue still held it.
         state.phone_hub.personal_progress.invalidate();
     }
