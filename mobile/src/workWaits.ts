@@ -324,7 +324,7 @@ export function renderFailureRow(
 		(answer?.state === "sending" || canRetry(answer));
 	const button = element(
 		"button",
-		`needs-you__action ${switchAccount ? "" : "needs-you__action--primary "}talk-ask__way`,
+		`needs-you__action ${switchAccount || waits ? "" : "needs-you__action--primary "}talk-ask__way`,
 		again ? t("chat.retry") : (actions.openLabel ?? t("home.needsYou.open")),
 	);
 	button.type = "button";

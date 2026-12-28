@@ -603,6 +603,8 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(says[2]).toBe(`${t(`agents.chat.recovery.goOnWithModel${until}`, { model: waits.name })} ${t(`agents.chat.recovery.goOnWithModel${then}`)}`);
 		const buttons = [...(node?.querySelectorAll("button") ?? [])];
 		expect(buttons.map((each) => each.textContent)).toEqual([t("account.action"), t("chat.openTerminal")]);
+		// Nothing is asked of the person, so neither stands out.
+		expect(node?.querySelector(".needs-you__action--primary")).toBeNull();
 	});
 
 	it("adds Dure's own words on a cloud's failure", () => {
