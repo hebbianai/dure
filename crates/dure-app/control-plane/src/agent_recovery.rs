@@ -311,13 +311,8 @@ pub(crate) async fn agent_recovery_held_detail(
     let mut group_accounts = Vec::with_capacity(mates.len());
     if !mates.is_empty() {
         let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-        let model = state
-            .store
-            .agent_runtime_selection(attempt.agent_id())
-            .await
-            .map_err(|_| "agent_recovery_store_failed")?
-            .and_then(|selection| selection.model);
-        let model = model.as_ref().map(|m| m.as_str());
+        let model = model_run_by(state, attempt.agent_id()).await?;
+        let model = model.as_deref();
         let signed_out_reports = state
             .store
             .provider_recovery_signed_out(provider_id)
@@ -642,18 +637,13 @@ async fn check_target(
         return Ok(record);
     };
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    // The target keeps the agent's model selection.
-    let model = state
-        .store
-        .agent_runtime_selection(record.agent_id())
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?
-        .and_then(|selection| selection.model);
+    // The target goes on with the model the agent runs.
+    let model = model_run_by(state, record.agent_id()).await?;
     let pool = observe_pool(
         state,
         &policy,
         &record.source_login(),
-        model.as_ref().map(|model| model.as_str()),
+        model.as_deref(),
         observed_at_ms,
         record.source_interaction_profile() == AgentInteractionProfileV1::NativeCli,
     )
@@ -1531,6 +1521,24 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
+/// The model the Agent runs now, by which the logins it may move to are judged.
+async fn model_run_by(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Option<String>, &'static str> {
+    let selection = state
+        .store
+        .agent_runtime_selection(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let Some(selection) = selection else {
+        return Ok(None);
+    };
+    agent_runtime_transition_apply::agent_model(state, &selection)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")
+}
+
 /// When the conversation of a native attempt's terminal last finished a turn;
 /// see `AgentNativeFailureObservationV1`. Read as an account is selected again,
 /// since the pass that does so may have seen no failure when it began.
@@ -1663,7 +1671,6 @@ async fn observe_native_failure(
     }
     let policy_revision = policy.as_ref().map(|policy| policy.revision);
     let reads_usage = reads_quota_groups || reads_limit_dialog;
-    let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
     // reads as newer at the next pass.
     let (stamp, reading) = if reads_usage {
@@ -1737,7 +1744,15 @@ async fn observe_native_failure(
         }
         Some(reason) => (reason, None, false, false),
         None if reads_quota_groups && inspection.settled_untyped_error() => {
-            match group_limit(reading.as_ref(), model, observed_at_ms) {
+            let conversation =
+                agent_runtime_transition_apply::native_source_conversation(&authority, &inspection);
+            let model = agent_runtime_transition_apply::running_model(
+                state,
+                &source,
+                conversation.as_deref(),
+            )
+            .await;
+            match group_limit(reading.as_ref(), model.as_deref(), observed_at_ms) {
                 Ok(used_up) => (
                     AgentTurnFailureReasonV1::UsageLimit,
                     Some(ReachedLimitReadV1 {

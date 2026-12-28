@@ -122,6 +122,23 @@ pub(crate) fn antigravity_turn_settings(value: &Value) -> Option<ProviderSession
     )
 }
 
+/// The model the person picked since the prompt before, which agy (1.6.4)
+/// writes behind their next one under the name it shows. The words of the
+/// prompt itself say nothing.
+pub(crate) fn antigravity_picked_model(value: &Value) -> Option<&str> {
+    if value.get("type").and_then(Value::as_str) != Some("USER_INPUT") {
+        return None;
+    }
+    let (_, added) = value
+        .get("content")
+        .and_then(Value::as_str)?
+        .rsplit_once("</USER_REQUEST>")?;
+    let (_, change) = added.split_once("The user changed setting `Model Selection` from ")?;
+    let (_, picked) = change.split_once(" to ")?;
+    let (name, _) = picked.split_once(". ")?;
+    (!name.trim().is_empty()).then_some(name)
+}
+
 fn antigravity_step_model(value: &Value) -> Option<(&str, Option<&'static str>)> {
     if value.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
         return None;

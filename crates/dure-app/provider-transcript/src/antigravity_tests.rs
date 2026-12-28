@@ -505,3 +505,55 @@ fn a_conversation_goes_on_with_the_model_and_level_of_its_latest_reply() {
         )
     );
 }
+
+/// A model picked with `/model` is known from the next prompt, also where its
+/// turn ran out of quota and left no reply. What the person writes is not it.
+#[test]
+fn a_prompt_names_the_model_picked_before_it() {
+    use crate::{SessionModel, read_session_model_roots};
+    let state = tempfile::tempdir().unwrap();
+    let roots = TranscriptRoots::in_state_directory(state.path());
+    let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let change = |to: &str| {
+        format!(
+            "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from \
+             Gemini 4 Neon (High) to {to}. No need to comment on this change if the user \
+             doesn't ask about it.\n</USER_SETTINGS_CHANGE>"
+        )
+    };
+    let prompt = |text: &str, added: &str| {
+        json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-12-28T02:01:00Z",
+            "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n{added}")})
+    };
+    let failed = json!({"source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
+        "created_at": "2026-12-28T02:01:01Z", "error_code": 429,
+        "error": "API error (attempt 1): Error 429"});
+    let reply = json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2026-12-28T02:00:01Z", "model": "gemini-4-neon-high", "content": "hello"});
+    let model = |records: &[Value]| {
+        write_log(&roots.antigravity_brain, id, records);
+        read_session_model_roots(&roots, "antigravity", id, None).unwrap()
+    };
+    let picked = prompt("go", &change("Gemini 3.6 Flash (Medium)"));
+    let shown = SessionModel::Shown("Gemini 3.6 Flash (Medium)".into());
+    let ran = SessionModel::Recorded("gemini-4-neon".into());
+    assert_eq!(
+        model(&[reply.clone(), picked.clone(), failed.clone()]),
+        shown
+    );
+    // The next prompt fails on the same model and names none.
+    assert_eq!(
+        model(&[
+            reply.clone(),
+            picked.clone(),
+            failed.clone(),
+            prompt("again", ""),
+            failed.clone()
+        ]),
+        shown
+    );
+    assert_eq!(model(&[picked, reply.clone()]), ran);
+    let quoted = prompt(&change("Gemini 3.6 Flash (Medium)"), "");
+    assert_eq!(model(&[reply, quoted, failed]), ran);
+}

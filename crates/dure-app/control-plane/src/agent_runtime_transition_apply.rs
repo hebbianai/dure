@@ -59,7 +59,9 @@ mod replacement;
 pub(super) use replacement::retry_parked_chat;
 pub(super) mod schedule_notice;
 mod session_settings;
-pub(crate) use session_settings::{api_error, limit_message, provider_home};
+pub(crate) use session_settings::{
+    agent_model, api_error, limit_message, provider_home, running_model,
+};
 pub(super) mod source_background_work;
 mod successor_prompt;
 pub(crate) use provider_handover::newest_step;

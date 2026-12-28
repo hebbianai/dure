@@ -14,7 +14,8 @@ use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
     AgentExecutionProfileV1, AgentInteractionProfileV1, AgentRuntimeLaunchSelectionV1,
     AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
-    AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, ProviderIdV1,
+    AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, DomainStore as _,
+    DomainStoreErrorV1, ProviderIdV1,
 };
 use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
@@ -264,17 +265,37 @@ pub(crate) async fn provider_home(
     crate::provider_credential_profile::provider_state_directory(provider_id, resolved.as_ref())
 }
 
+/// The model the Agent runs now: a terminal's by the conversation its binding
+/// names, which the Host pass keeps current ([`running_model`]), a Chat's the
+/// one Dure started it with.
+pub(crate) async fn agent_model(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    let conversation = if selection.interaction_profile == AgentInteractionProfileV1::NativeCli {
+        state
+            .store
+            .agent_checkpoint_binding_authority(&selection.agent_id)
+            .await?
+            .and_then(|authority| authority.binding.provider_conversation_id)
+    } else {
+        None
+    };
+    Ok(running_model(state, selection, conversation.as_deref()).await)
+}
+
 /// The model `conversation` runs on `source`'s account (#2662): the one
 /// Claude's limit message since its latest turn names, as that turn ran out
 /// of its window (it counts only through a window the account reports for
-/// that name, so another name leaves the model unknown), else that turn's,
+/// that name, so another name leaves the model unknown), or agy's prompt since
+/// then names as picked, else that turn's,
 /// which an inheriting successor launches with too, or else the selection's.
 /// Only records since Dure last relaunched it with a selection of its own
 /// count ([`relaunched_at_ms`]). `None` where none names one, and after a
 /// `/model` since, until the next turn records the change: the successor
 /// still launches with the earlier turn's model then, but a limit can't be
 /// judged by a model the person has just moved off.
-pub(super) async fn running_model(
+pub(crate) async fn running_model(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: Option<&str>,
@@ -289,7 +310,7 @@ pub(super) async fn running_model(
         {
             Some(model)
         }
-        Some(SessionModel::LimitHit(model)) => Some(model),
+        Some(SessionModel::Shown(model)) => Some(model),
         Some(SessionModel::ChangedSince) => None,
         _ => selected,
     }

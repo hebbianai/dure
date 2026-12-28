@@ -99,7 +99,9 @@ impl LimitMoves {
             agent: stop.agent.clone(),
             event: stop.event.clone(),
             interaction: selection.interaction_profile,
-            model: selection.model.map(|m| m.as_str().to_owned()),
+            model: crate::agent_runtime_transition_apply::agent_model(state, &selection)
+                .await
+                .ok()?,
         })
     }
 
