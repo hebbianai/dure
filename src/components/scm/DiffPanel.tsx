@@ -63,7 +63,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
 }
 
 function ReviewFilePath({ path }: { path: string }) {
-  const { name, directory } = recentFileLabel(path, Infinity);
+  const { name, directory } = recentFileLabel(path);
   return (
     <>
       <span className="min-w-0 flex-1 truncate @max-2xl/review:hidden">{path}</span>
@@ -278,12 +278,12 @@ export function DiffReview(props: {
       {readFailure === null && (
         <div className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_repeat(3,auto)] items-center gap-x-2 border-b px-2 py-1 @2xl/review:flex @2xl/review:h-7 @2xl/review:py-0">
           <GitCommitHorizontal className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="font-mono text-xs wrap-anywhere text-muted-foreground @2xl/review:truncate">
+          <span className="font-mono text-xs wrap-anywhere text-muted-foreground @max-2xl/review:line-clamp-2 @2xl/review:truncate">
             {stat ? `${stat.baseRef} @ ${stat.mergeBase.slice(0, 8)} → ${revisionLabel}` : "…"}
           </span>
           <Titled title={resolvedWorktreePath || shownWorktreePath}>
             <span
-              className="col-start-2 row-start-2 min-w-0 font-mono text-meta wrap-anywhere text-muted-foreground @2xl/review:truncate @2xl/review:text-[10px] @2xl/review:text-muted-foreground/70"
+              className="col-start-2 row-start-2 min-w-0 font-mono text-meta wrap-anywhere text-muted-foreground @max-2xl/review:line-clamp-2 @2xl/review:truncate @2xl/review:text-[10px] @2xl/review:text-muted-foreground/70"
               aria-label={resolvedWorktreePath || shownWorktreePath}
             >
               {resolvedWorktreePath}

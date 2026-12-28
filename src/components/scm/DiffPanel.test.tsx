@@ -120,6 +120,7 @@ describe("DiffPanel file list", () => {
   const paths = [
     "src/reset.ts", "src/reset.test.ts", `src/components/settings/${longName}`,
     "src/client/index.ts", "src/server/index.ts", "README.md",
+    "src/components/settings/providers/claude/panel.ts",
   ];
 
   function showFiles() {
@@ -161,6 +162,12 @@ describe("DiffPanel file list", () => {
       fireEvent.click(row);
       expect(screen.getByTestId("diff-editor").textContent).toContain(`+${path}`);
     }
+  });
+
+  it("shortens a long folder from the front, where paths are alike", async () => {
+    showFiles();
+    const row = await screen.findByRole("button", { name: "src/components/settings/providers/claude/panel.ts" });
+    expect(within(row).getByText("…/settings/providers/claude")).toBeTruthy();
   });
 
   it("leaves a root file without a folder or a slash", async () => {
