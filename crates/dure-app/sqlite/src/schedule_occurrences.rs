@@ -267,11 +267,11 @@ impl SqliteDomainStore {
     ) -> Result<Vec<(OperationIdV1, AgentIdV1)>, DomainStoreErrorV1> {
         validate_limit(limit)?;
         let rows = sqlx::query(
-            r#"SELECT occurrence.operation_id AS operation_id,
-                json_extract(receipt.receipt_json, '$.plan.agentId') AS agent_id
+            r#"SELECT occurrence.operation_id AS operation_id, receipt.planned_agent_id AS agent_id
             FROM schedule_occurrences AS occurrence
             JOIN agent_spawn_receipts AS receipt ON receipt.operation_id = occurrence.operation_id
-            WHERE ?1 IS NULL OR occurrence.operation_id > ?1
+            WHERE receipt.planned_agent_id IS NOT NULL
+              AND (?1 IS NULL OR occurrence.operation_id > ?1)
             ORDER BY occurrence.operation_id LIMIT ?2"#,
         )
         .bind(after.map(OperationIdV1::as_str))

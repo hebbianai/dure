@@ -243,6 +243,60 @@ async fn a_schedule_for_an_existing_agent_is_stored_beside_those_that_start_one(
 }
 
 #[tokio::test]
+async fn a_damaged_spawn_receipt_does_not_block_scheduled_checkout_pages() {
+    use crate::agent_spawn_tests::{planned, spawn_draft};
+    use dure_app::{
+        AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, create_agent_spawn_plan_v1,
+    };
+
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let mut request = put_request();
+    request.target = ScheduleTargetV1::RunTemplate(ScheduleRunTemplateV1 {
+        project_id: ProjectIdV1::new("project-1").unwrap(),
+        provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+        prompt: "super-secret-prompt".into(),
+        ..template()
+    });
+    let schedule = store.put_schedule(&request, 0).await.unwrap();
+    let mut starts = Vec::new();
+    for key in ["first", "middle", "third"] {
+        store
+            .run_schedule_once(&schedule.schedule_id, 1, key, 100)
+            .await
+            .unwrap();
+        let checkout = AgentSpawnWorktreePolicyV1::Dedicated {
+            base_commit_sha: "a".repeat(40),
+            branch: format!("automation-{key}"),
+            branch_mode: Default::default(),
+            checkout_path: None,
+        };
+        let draft = spawn_draft(key, key, true, key, checkout);
+        let plan = create_agent_spawn_plan_v1(draft).unwrap();
+        store
+            .append_agent_spawn_event(&planned(&plan))
+            .await
+            .unwrap();
+        store.bind_schedule_spawn(key, key).await.unwrap();
+        starts.push((plan.operation_id, plan.agent_id));
+    }
+    sqlx::query("UPDATE agent_spawn_receipts SET receipt_json = '{' WHERE operation_id = 'middle'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let page = store.scheduled_agent_spawns(None, 1).await.unwrap();
+    assert_eq!(page, starts[..1]);
+    let next = store
+        .scheduled_agent_spawns(Some(&page[0].0), 1)
+        .await
+        .unwrap();
+    assert_eq!(next, starts[2..]);
+}
+
+#[tokio::test]
 async fn run_names_require_the_exact_operation_and_schedule_revision() {
     let temp = TempDir::new().unwrap();
     let store = SqliteDomainStore::open(temp.path().join("state.sqlite"))
