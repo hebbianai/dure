@@ -504,11 +504,16 @@ impl TerminalReplay {
                 sent.expected = Some(ExpectedPaste::Exact(label));
             }
             sent.paused = provider.is_some() && line.is_none();
+            // Without synchronized output, Ink can still be painting the
+            // Hermes hint over the old suggestion. A mismatch holds the
+            // line but can only replace a paste we have already seen.
+            // A key still spends the Enter. The first match starts its
+            // own settle interval, even after a long partial redraw.
+            let replaced = line == Some(MessageLine::Different)
+                && (sent.shown || !matches!(sent.expected, Some(ExpectedPaste::Hermes { .. })));
             if provider.is_some() && (sent.line != line || reading) {
                 sent.stands_since = None;
-                if line == Some(MessageLine::Different)
-                    || (line == Some(MessageLine::Empty) && (sent.shown || reading))
-                {
+                if replaced || (line == Some(MessageLine::Empty) && (sent.shown || reading)) {
                     sent.spend_enter();
                 } else if matches!(sent.enter, HostEnter::Claimed { .. }) {
                     sent.enter = HostEnter::Unwritten;
@@ -516,10 +521,7 @@ impl TerminalReplay {
             }
             sent.line = line;
             sent.reading = reading;
-            sent.shown |= matches!(
-                line,
-                Some(MessageLine::Text { .. } | MessageLine::Different)
-            );
+            sent.shown |= replaced || matches!(line, Some(MessageLine::Text { .. }));
             sent.stands_since = match line {
                 Some(MessageLine::Text { .. } | MessageLine::Different) => {
                     sent.stands_since.or(Some(now))
