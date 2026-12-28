@@ -1566,6 +1566,8 @@ function closedStart(unconfirmed: boolean) {
 
 it("says that a message's delivery is not confirmed, without a failure's colour, and sends it again", async () => {
 	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	// An earlier test's launch may still be switching its model.
+	calls.launch.mockReturnValue(undefined);
 	failed("provider_error", closedStart(false));
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.providerError"));
 	expect(names()).toContain(t("agents.chat.recovery.goOn"));
@@ -1575,7 +1577,7 @@ it("says that a message's delivery is not confirmed, without a failure's colour,
 	expect(screen.getByRole("status").textContent).toContain(t("work.conversations.deliveryUnconfirmed"));
 	expect(screen.getByRole("status").className).not.toContain("text-status-error");
 	expect(document.querySelector('[data-tone="danger"]')).toBeNull();
-	expect(screen.getByText("If the agent didn't answer it, send it again.")).toBeTruthy();
+	expect(screen.getByText(t("agents.chat.turnFailure.sendAgainIfUnanswered"))).toBeTruthy();
 	expect(names()).toContain(t("team.notDelivered.sendAgain"));
 	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
 	await press(t("team.notDelivered.sendAgain"));
@@ -1586,7 +1588,7 @@ it("says to write such a message again where the page doesn't hold it", () => {
 	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
 	const start = closedStart(true);
 	failed("provider_error", { page: { ...start.page, rows: start.page.rows.slice(1) } });
-	expect(screen.getByText("If the agent didn't answer it, write it again.")).toBeTruthy();
+	expect(screen.getByText(t("agents.chat.turnFailure.writeAgainIfUnanswered"))).toBeTruthy();
 	expect(names()).not.toContain(t("team.notDelivered.sendAgain"));
 	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
 });

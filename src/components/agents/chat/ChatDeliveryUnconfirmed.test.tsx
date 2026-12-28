@@ -252,7 +252,7 @@ describe("a turn whose message nobody confirmed (#4817)", () => {
 		render(<AgentChatSurface session={{ ...closed(lostStart), sendUnconfirmedAgain: sendAgain }} />);
 		const box = document.querySelector("[data-agent-failed-turn]");
 		expect(box?.textContent).toContain(words);
-		expect(box?.textContent).toContain("If the agent didn't answer it, send it again.");
+		expect(box?.textContent).toContain(t("agents.chat.turnFailure.sendAgainIfUnanswered"));
 		expect(screen.queryByText(failure)).toBeNull();
 		expect(line()).toBeNull();
 		expect(reds()).toHaveLength(0);
@@ -264,10 +264,11 @@ describe("a turn whose message nobody confirmed (#4817)", () => {
 	it("offers nothing more once it was sent again, and says to write it again where it can't be sent from here", () => {
 		const box = () => document.querySelector("[data-agent-failed-turn]");
 		const { rerender } = render(<AgentChatSurface session={{ ...closed(lostStart), sentAgainMessageId: "first" }} />);
-		expect(box()?.textContent).not.toContain("If the agent didn't answer it");
+		for (const advice of ["sendAgainIfUnanswered", "writeAgainIfUnanswered"] as const)
+			expect(box()?.textContent).not.toContain(t(`agents.chat.turnFailure.${advice}`));
 		expect(box()?.querySelectorAll("button")).toHaveLength(0);
 		rerender(<AgentChatSurface session={{ ...closed(lostStart), sending: true }} />);
-		expect(box()?.textContent).toContain("If the agent didn't answer it, write it again.");
+		expect(box()?.textContent).toContain(t("agents.chat.turnFailure.writeAgainIfUnanswered"));
 		expect(box()?.querySelectorAll("button")).toHaveLength(0);
 	});
 
