@@ -274,7 +274,10 @@ async fn a_replaced_catalog_never_retargets_a_planned_spawn() {
     // any plan exists.
     let unsafe_catalog = root.path().join("unsafe-projects.json");
     fs::copy(&state.projects_catalog_path, &unsafe_catalog).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&unsafe_catalog, fs::Permissions::from_mode(0o666)).unwrap();
+    #[cfg(windows)]
+    dure_backend_client::test_support::for_everyone(&unsafe_catalog);
     replace_catalog_during_next_read(&state, unsafe_catalog);
     let failure = dispatch(
         &state,

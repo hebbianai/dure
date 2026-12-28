@@ -1,13 +1,16 @@
+#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
+#[cfg(unix)]
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use super::managed_connection_driver::*;
+#[cfg(unix)]
 use super::managed_create_checkpoint::{
     ManagedCreateCheckpointResolution, persist_effective_managed_create_identity,
     prepare_managed_create_checkpoint, resolve_managed_create_checkpoint,
 };
 use super::*;
+#[cfg(unix)]
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRecordV1, AgentTimelineEpochV1,
@@ -15,20 +18,27 @@ use dure_app::{
     WorkspaceRecordV1,
 };
 use hmux_client::{
-    EndpointDescriptor, EndpointKind, MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND,
-    MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedCreateAdvanceBrokerResponse, ManagedCreateAdvanceRequest, ManagedCreateReconcileRequest,
-    ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopRequest,
-    ProcessDescriptor, ProtocolVersion, SessionClass, SessionLifecycle, VersionRange,
+    EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion, SessionClass,
+    SessionLifecycle, VersionRange,
+};
+#[cfg(unix)]
+use hmux_client::{
+    MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND, MANAGED_STOP_BROKER_SUBCOMMAND,
+    MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND, ManagedCreateAdvanceBrokerResponse,
+    ManagedCreateAdvanceRequest, ManagedCreateReconcileRequest, ManagedStopBrokerResponse,
+    ManagedStopOutcome, ManagedStopReceipt, ManagedStopRequest,
     recovery_journal::managed_create_ledger::{self, ManagedCreateSuccessorLedgerState},
 };
+#[cfg(unix)]
 use serde::Serialize;
 
+#[cfg(unix)]
 use crate::managed_create_recovery_test_support::{
     publish_completed_successor, publish_managed_create_successor_edge,
     successor_session_in_source_shard,
 };
 
+#[cfg(unix)]
 fn write_frame<T: Serialize>(path: &Path, response: &T) {
     let payload = serde_json::to_vec(response).unwrap();
     let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
@@ -36,6 +46,7 @@ fn write_frame<T: Serialize>(path: &Path, response: &T) {
     fs::write(path, frame).unwrap();
 }
 
+#[cfg(unix)]
 fn decode_single_frame<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     let frame = fs::read(path).unwrap();
     let length = u32::from_be_bytes(frame[..4].try_into().unwrap()) as usize;
@@ -43,10 +54,12 @@ fn decode_single_frame<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     serde_json::from_slice(&frame[4..]).unwrap()
 }
 
+#[cfg(unix)]
 fn write_broker_frame(path: &Path, response: &ManagedStopBrokerResponse) {
     write_frame(path, response);
 }
 
+#[cfg(unix)]
 fn binding() -> AgentInteractionBindingV1 {
     AgentInteractionBindingV1 {
         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -151,6 +164,7 @@ fn descriptor() -> SessionDescriptor {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn response_loss_prepared_checkpoint_authorizes_only_the_exact_advance_replay() {
     let root = tempfile::Builder::new()
@@ -201,6 +215,7 @@ async fn response_loss_prepared_checkpoint_authorizes_only_the_exact_advance_rep
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_without_create() {
     let root = tempfile::Builder::new()
@@ -212,8 +227,7 @@ async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_w
     let credential_root = root.path().join("credentials");
     let workspace = root.path().join("workspace");
     for directory in [&discovery_root, &state_root, &credential_root, &workspace] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let runtime = root.path().join("fake-hmux-runtime");
     write_fixture_executable(
@@ -376,6 +390,7 @@ async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_w
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn effective_restart_reconciles_the_exact_target_without_create_or_advance() {
     let root = tempfile::tempdir().unwrap();
@@ -448,6 +463,7 @@ async fn effective_restart_reconciles_the_exact_target_without_create_or_advance
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn legacy_terminal_recovery_is_attach_only_and_never_advances() {
     let root = tempfile::Builder::new()
@@ -489,8 +505,10 @@ async fn legacy_terminal_recovery_is_attach_only_and_never_advances() {
 }
 
 #[path = "managed_create_credential_tests.rs"]
+#[cfg(unix)]
 mod credential_tests;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn hmux_stop_refusal_remains_retryable_until_cleanup_completes() {
     let root = tempfile::tempdir().unwrap();
@@ -530,6 +548,7 @@ async fn hmux_stop_refusal_remains_retryable_until_cleanup_completes() {
     assert!(!error.retains_source());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn hmux_stop_refusal_retains_the_selected_source_without_replay() {
     let root = tempfile::tempdir().unwrap();
@@ -575,6 +594,7 @@ async fn hmux_stop_refusal_retains_the_selected_source_without_replay() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn invalid_stop_authority_is_pre_effect_and_contextually_projected() {
     let root = tempfile::tempdir().unwrap();

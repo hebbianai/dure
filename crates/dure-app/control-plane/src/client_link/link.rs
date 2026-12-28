@@ -1525,6 +1525,7 @@ mod tests {
     /// With no agent to log in with, a link to a profile that needs one
     /// dials nothing and parks, rather than trying again and again; a profile
     /// that logs in with a key file needs none.
+    #[cfg(unix)]
     #[test]
     fn a_profile_that_needs_an_agent_parks_without_one() {
         let mut selected = ssh_selected(ProfileEndpoint::Tcp {

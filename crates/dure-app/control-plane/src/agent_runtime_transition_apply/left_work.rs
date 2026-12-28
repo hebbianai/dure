@@ -1244,6 +1244,7 @@ mod tests {
 
     /// The same with real processes, which this test starts and ends by the
     /// process IDs it recorded.
+    #[cfg(unix)]
     mod real {
         use std::process::{Child, Command, Stdio};
 

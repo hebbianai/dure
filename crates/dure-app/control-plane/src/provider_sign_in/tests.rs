@@ -1,20 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::json;
 
 use super::*;
+#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
 use crate::provider_credential_profile::{
     ProviderCredentialProfileRegistry, RegisterProviderCredentialProfileBodyV1,
 };
 
+#[cfg(unix)]
 mod replacement;
+#[cfg(unix)]
 use replacement::*;
 
 const NOW_MS: i64 = 2_000_000_000_000;
@@ -22,6 +29,7 @@ const SIGN_IN_ID: &str = "0123456789abcdef0123456789abcdef";
 
 /// Prints what `codex login --device-auth` printed, records its environment,
 /// its PID and a child's, and waits as Codex waits for the person.
+#[cfg(unix)]
 fn codex_fixture(root: &Path) -> PathBuf {
     let record = root.display();
     let script = format!(
@@ -42,6 +50,7 @@ wait
 
 /// Prints what `claude auth login` printed without a browser and answers a
 /// pasted code as Claude Code does.
+#[cfg(unix)]
 fn claude_fixture(root: &Path) -> PathBuf {
     let record = root.display();
     let script = format!(
@@ -67,6 +76,7 @@ exit 3
 /// whether its login stays in files, and on the right code writes its login
 /// where `--gemini_dir` says, readable by others as a careless provider
 /// might.
+#[cfg(unix)]
 fn antigravity_fixture(root: &Path) -> PathBuf {
     let record = root.display();
     let script = format!(
@@ -106,6 +116,7 @@ fn target(provider_id: &str, directory: &str) -> SignInTarget {
     }
 }
 
+#[cfg(unix)]
 fn launch(provider_id: &str, executable: PathBuf, home: &Path) -> SignInLaunch {
     // Production prepares every account as an owner-only directory.
     fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
@@ -127,6 +138,7 @@ fn launch(provider_id: &str, executable: PathBuf, home: &Path) -> SignInLaunch {
     }
 }
 
+#[cfg(unix)]
 async fn start(
     sign_ins: &ProviderSignIns,
     provider_id: &str,
@@ -143,11 +155,13 @@ async fn start(
 }
 
 /// What names `sign_in` in a read, answer or cancel.
+#[cfg(unix)]
 fn id(sign_in: &ProviderSignInV1) -> (&str, &str) {
     (&sign_in.provider_id, sign_in.sign_in_id.as_deref().unwrap())
 }
 
 /// Reads until `done` holds, waiting for each change.
+#[cfg(unix)]
 async fn read_until(
     sign_ins: &ProviderSignIns,
     started: &ProviderSignInV1,
@@ -175,6 +189,7 @@ async fn read_until(
     panic!("the sign-in never got there: {current:?}");
 }
 
+#[cfg(unix)]
 fn recorded(root: &Path, file: &str) -> String {
     for _ in 0..100 {
         if let Ok(pid) = fs::read_to_string(root.join(file)) {
@@ -188,6 +203,7 @@ fn recorded(root: &Path, file: &str) -> String {
 }
 
 /// Whether `pid` runs now: not gone, nor left as a zombie no one reaped yet.
+#[cfg(unix)]
 fn alive(pid: &str) -> bool {
     let output = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", pid])
@@ -197,6 +213,7 @@ fn alive(pid: &str) -> bool {
     !state.trim().is_empty() && !state.trim().starts_with('Z')
 }
 
+#[cfg(unix)]
 fn gone(pid: &str) -> bool {
     for _ in 0..250 {
         if !alive(pid) {
@@ -207,6 +224,7 @@ fn gone(pid: &str) -> bool {
     false
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_canceled() {
     let root = tempfile::tempdir().unwrap();
@@ -306,6 +324,7 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn antigravity_signs_in_on_the_account_s_folder_and_leaves_its_login_owner_only() {
     let root = tempfile::tempdir().unwrap();
@@ -376,6 +395,7 @@ async fn an_antigravity_sign_in_never_runs_without_an_account_folder() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn claude_takes_the_code_its_page_shows_and_says_what_it_did_not_take() {
     let root = tempfile::tempdir().unwrap();
@@ -422,6 +442,7 @@ async fn claude_takes_the_code_its_page_shows_and_says_what_it_did_not_take() {
     ));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_refused_code_ends_the_sign_in_with_the_provider_s_reason() {
     let root = tempfile::tempdir().unwrap();
@@ -454,6 +475,7 @@ async fn a_refused_code_ends_the_sign_in_with_the_provider_s_reason() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_sign_in_expires_and_stops_its_provider() {
     let root = tempfile::tempdir().unwrap();
@@ -481,6 +503,7 @@ async fn a_sign_in_expires_and_stops_its_provider() {
     assert!(gone(&provider_pid));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_sign_in_no_client_reads_any_more_is_canceled_with_its_provider() {
     let root = tempfile::tempdir().unwrap();
@@ -572,6 +595,7 @@ fn the_backend_advertises_its_sign_in() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn running_sign_ins_are_bounded_and_shutdown_stops_them_all() {
     let root = tempfile::tempdir().unwrap();
@@ -610,8 +634,7 @@ async fn running_sign_ins_are_bounded_and_shutdown_stops_them_all() {
 
 async fn registry(home: &Path) -> ProviderCredentialProfileRegistry<SqliteDomainStore> {
     let dure_home = home.join(".dure");
-    fs::create_dir_all(&dure_home).unwrap();
-    fs::set_permissions(&dure_home, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&dure_home).unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(&dure_home.join("application-state.sqlite3"))
             .await
@@ -632,8 +655,7 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
         .unwrap();
     let folder = home.join(".dure/accounts/codex-work");
     for directory in [home.join(".dure/accounts"), folder.clone()] {
-        let mode = fs::metadata(&directory).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{}", directory.display());
+        crate::fixture_files::assert_private_directory(&directory);
     }
     assert_eq!(
         environment.values().get("CODEX_HOME").map(String::as_str),
