@@ -623,3 +623,19 @@ it("keeps Plugins collapsed on Agents until opened, and expands it for openSetti
   expect(document.querySelector<HTMLDetailsElement>('[data-section="plugins"]')?.open).toBe(true);
   await waitFor(() => expect(reads.plugins).toHaveBeenCalledOnce());
 });
+
+it("finds the Dictation speech model setting by keyword and focuses it in Appearance & language", () => {
+  Object.assign(globalThis, { __TAURI_INTERNALS__: { invoke: vi.fn().mockResolvedValue(null) } });
+  try {
+    render(<SettingsDialog initialPage="storage" onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const title = t("settings.general.dictation.model.title");
+    fireEvent.change(input, { target: { value: title } });
+    const result = screen.getByRole("button", { name: title });
+    fireEvent.click(result);
+    expect(screen.getByRole("tab", { name: t("settings.nav.appearance"), selected: true })).toBeTruthy();
+    expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
+  } finally {
+    Reflect.deleteProperty(globalThis, "__TAURI_INTERNALS__");
+  }
+});

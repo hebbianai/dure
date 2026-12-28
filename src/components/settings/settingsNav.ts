@@ -123,6 +123,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme resourceMonitor"),
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
         general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder hiddenControls interfaceMode"),
+          t("settings.general.dictation.section"), t("settings.general.dictation.model.title"), t("settings.nav.keyword.speechToText"), "Whisper",
           ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {
