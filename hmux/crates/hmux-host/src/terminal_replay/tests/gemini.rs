@@ -911,6 +911,156 @@ fn silent_launch() -> TerminalReplay {
     replay
 }
 
+fn seed_resume(replay: &mut TerminalReplay) {
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            "gemini",
+            "original",
+            ProviderConversationIdentitySource::LaunchRequest,
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_silent_resume_waits_through_trust_then_takes_one_brief() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    replay
+        .ingest_output_at(dialog(QUESTIONS[1]).as_bytes(), start)
+        .unwrap();
+    assert_eq!(
+        replay.hold_fresh_prompt_at(AgentPromptKey::of(ONE.as_bytes()), start - LATER),
+        FreshPromptHold::Started
+    );
+    replay.follow_startup_editor(start + LATER);
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    assert!(!replay.fresh_prompt_attempt_over(&target));
+    let back = start + LATER;
+    replay.ingest_output_at(&empty(), back).unwrap();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    assert!(!replay.fresh_prompt_attempt_over(&target));
+    replay.follow_startup_editor(back + Duration::from_secs(1));
+    assert!(replay.prepare_agent_prompt(&target).is_some());
+    assert!(!replay.fresh_prompt_attempt_over(&target));
+    assert_eq!(
+        replay.provider_conversation_identity().unwrap().source,
+        ProviderConversationIdentitySource::LaunchRequest
+    );
+    submit(&mut replay, SubmitWrite::Brief, ONE);
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Refused
+    );
+    draws(&mut replay, &left(""));
+    assert!(replay.claim_resubmit(Instant::now() + LATER));
+}
+
+#[test]
+fn a_silent_resume_never_uses_a_disputed_launch_or_a_different_process() {
+    for conflict in [true, false] {
+        let mut replay = silent_launch();
+        seed_resume(&mut replay);
+        draws(&mut replay, &empty());
+        replay.follow_startup_editor(Instant::now() + LATER);
+        let target = fresh_agent_prompt_target();
+        assert!(replay.prepare_agent_prompt(&target).is_some());
+        if conflict {
+            let other = ProviderConversationIdentityObservation::new(
+                "gemini",
+                "other",
+                ProviderConversationIdentitySource::ProviderEvent,
+            );
+            assert_eq!(
+                replay.observe_provider_conversation_identity(other),
+                Err(TerminalReplayError::ProviderConversationIdentityConflict)
+            );
+        } else {
+            replay
+                .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                    AgentProvider::Codex,
+                )))
+                .unwrap();
+        }
+        assert!(replay.prepare_agent_prompt(&target).is_none());
+        assert_eq!(
+            replay.hold_fresh_prompt_at(AgentPromptKey::of(ONE.as_bytes()), Instant::now() - LATER),
+            FreshPromptHold::Started
+        );
+        assert!(replay.fresh_prompt_attempt_over(&target));
+    }
+}
+
+#[test]
+fn a_brief_for_the_launch_does_not_follow_a_report_to_another_conversation() {
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    draws(&mut replay, &empty());
+    replay.follow_startup_editor(Instant::now() + LATER);
+    let mut other = ProviderConversationIdentityObservation::new(
+        "gemini",
+        "other",
+        ProviderConversationIdentitySource::ProviderEvent,
+    );
+    other.previous_conversation_id = Some("original".into());
+    replay
+        .observe_provider_conversation_identity(other)
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    let target = fresh_agent_prompt_target();
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    assert_eq!(
+        replay.hold_fresh_prompt_at(AgentPromptKey::of(ONE.as_bytes()), Instant::now() - LATER),
+        FreshPromptHold::Started
+    );
+    assert!(replay.fresh_prompt_attempt_over(&target));
+}
+
+#[test]
+fn a_silent_resume_without_a_runtime_cannot_publish_a_held_brief() {
+    let mut replay = expected_launch();
+    seed_resume(&mut replay);
+    draws(&mut replay, &empty());
+    replay.follow_startup_editor(Instant::now() + LATER);
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+        AgentPromptAdmission::Pending
+    );
+    assert_eq!(
+        replay.hold_fresh_prompt(AgentPromptKey::of(ONE.as_bytes())),
+        FreshPromptHold::Unavailable
+    );
+}
+
+#[test]
+fn a_silent_resume_with_no_drawing_lets_an_unwritten_brief_go() {
+    use crate::local_protocol::{FreshPromptLetGoReason, FreshPromptProjection};
+
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    let target = fresh_agent_prompt_target();
+    let key = AgentPromptKey::of(ONE.as_bytes());
+    assert_eq!(replay.hold_fresh_prompt(key), FreshPromptHold::Started);
+    assert_eq!(replay.fresh_prompt_end(&target), None);
+    replay.held_brief_start_moved(Instant::now() - LATER);
+    let reason = replay.fresh_prompt_end(&target).unwrap();
+    assert_eq!(reason, FreshPromptLetGoReason::WriteFailed);
+    assert!(replay.prepare_agent_prompt(&target).is_none());
+    replay.release_fresh_prompt(reason);
+    assert_eq!(
+        replay.fresh_prompt_projection(AgentRuntimeLifecycle::Running),
+        Some(FreshPromptProjection::let_go(reason))
+    );
+}
+
 #[test]
 fn the_editor_that_flashes_before_folder_trust_is_not_a_start() {
     let mut replay = silent_launch();
@@ -1264,6 +1414,24 @@ fn resumed_shell_output_does_not_hold_the_brief() {
     );
     let plain =
         format!("╭{rule}╮\r\n│ ✓  \x1b[1mShell\x1b[22m printf \"ready\\n\"{padding}│\r\n╰{rule}╯");
+    let mut replay = silent_launch();
+    seed_resume(&mut replay);
+    draws(&mut replay, &resumed(&color, &empty()));
+    replay.follow_startup_editor(Instant::now() + Duration::from_secs(1));
+    assert!(
+        replay
+            .prepare_agent_prompt(&fresh_agent_prompt_target())
+            .is_some()
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&AgentPromptTarget::ExistingConversation {
+            expected_provider_id: "gemini".into(),
+            expected_conversation_id: "original".into(),
+            accepts_input_while_working: false,
+            limit_hold_until_unix_ms: None,
+        }),
+        AgentPromptAdmission::Refused
+    );
     check_resume("default", &color, &empty());
     for (layout, prompt) in alternate_prompts() {
         let history = match layout {

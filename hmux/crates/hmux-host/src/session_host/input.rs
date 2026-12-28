@@ -465,33 +465,22 @@ impl SessionHost {
         }
     }
 
-    /// Whether a fresh brief's one attempt was used up by something else that
-    /// was typed; see `TerminalReplay::fresh_prompt_spent`.
+    /// The terminal's reason for letting a held brief go, if any.
+    /// An ended or replaced epoch ends it too.
     #[must_use]
-    pub fn fresh_prompt_spent(
+    pub fn fresh_prompt_end(
         &self,
         expected_fence: &SessionFence,
         target: &crate::terminal_replay::AgentPromptTarget,
-    ) -> bool {
-        matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if expected_fence.ensure_matches(replay.fence()).is_ok()
-                && replay.fresh_prompt_spent(target))
-    }
-
-    /// Whether a fresh brief can no longer be admitted in this epoch; see
-    /// `TerminalReplay::fresh_prompt_attempt_over`. An ended or replaced
-    /// epoch ends it too.
-    #[must_use]
-    pub fn fresh_prompt_attempt_over(
-        &self,
-        expected_fence: &SessionFence,
-        target: &crate::terminal_replay::AgentPromptTarget,
-    ) -> bool {
-        let ProviderEpoch::Running { replay, .. } = &self.current else {
-            return true;
-        };
-        expected_fence.ensure_matches(replay.fence()).is_err()
-            || replay.fresh_prompt_attempt_over(target)
+    ) -> Option<FreshPromptLetGoReason> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. }
+                if expected_fence.ensure_matches(replay.fence()).is_ok() =>
+            {
+                replay.fresh_prompt_end(target)
+            }
+            _ => Some(FreshPromptLetGoReason::AgentExited),
+        }
     }
 
     /// Rechecks one agent prompt under the caller's serialized PTY mutation

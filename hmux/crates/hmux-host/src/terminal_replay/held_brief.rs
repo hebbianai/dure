@@ -7,8 +7,8 @@
 //! types it once its admission says so. One brief is held at a time: the
 //! same brief sent again finds it held, and another brief is refused. The
 //! hold lasts until its attempt is over: the brief written, the one attempt
-//! spent another way, or the agent gone. Every other refusal is a moment the
-//! held brief waits through.
+//! spent another way, the agent gone, or a silent Gemini resume whose
+//! start grace ran out without authority to write. A question still waits.
 //!
 //! A brief on its way goes before every other write a sender's guard admits
 //! (`input_reserved_for_person`): while one of its writes waits for the start
@@ -24,7 +24,7 @@
 //! (`fresh_prompt`) for the rest of the epoch, because its sender was only
 //! told that the Host holds it: held, written, or let go and why.
 
-use super::{AgentPromptKey, AgentPromptTarget, TerminalReplay};
+use super::{AgentPromptAdmission, AgentPromptKey, AgentPromptTarget, TerminalReplay};
 use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, FreshPromptLetGoReason,
     FreshPromptProjection, FreshPromptState,
@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 /// first-run questions, its provider reports its start within about a second
 /// (Claude Code about half a second after its prompt shows), and the brief
 /// goes first. A provider that never reports, such as one whose hooks fail,
-/// leaves the terminal to senders again; its brief stays held.
+/// leaves the terminal to senders again. A silent Gemini resume can also
+/// give up an unwritable brief at that point (`fresh_prompt_end`).
 pub(super) const HELD_BRIEF_START_GRACE: Duration = Duration::from_secs(10);
 
 /// A brief the Host holds: its text, and when the agent's start last moved
@@ -64,6 +65,8 @@ pub enum FreshPromptHold {
     AlreadyHeld,
     /// Another brief is held.
     Taken,
+    /// The sender's wait expired with no agent to publish the outcome.
+    Unavailable,
 }
 
 impl TerminalReplay {
@@ -78,6 +81,11 @@ impl TerminalReplay {
         now: Instant,
     ) -> FreshPromptHold {
         match self.held_fresh_prompt {
+            // Without a runtime projection nobody could hear that we let
+            // go. Refuse at the sender's deadline so its inbox can take over.
+            None if self.gemini_launch_identity() && self.agent_runtime_state.is_none() => {
+                FreshPromptHold::Unavailable
+            }
             None => {
                 self.held_fresh_prompt = Some(HeldBrief {
                     key,
@@ -181,15 +189,49 @@ impl TerminalReplay {
             || self.brief_enter_untaken(now)
     }
 
-    /// Whether a fresh brief for `target` can no longer be admitted in this
-    /// epoch: its one attempt is spent, or the agent exited.
-    #[must_use]
-    pub fn fresh_prompt_attempt_over(&self, target: &AgentPromptTarget) -> bool {
-        self.fresh_prompt_spent(target)
-            || self
-                .agent_runtime_state
-                .as_ref()
-                .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Exited)
+    #[cfg(test)]
+    pub(super) fn fresh_prompt_attempt_over(&self, target: &AgentPromptTarget) -> bool {
+        self.fresh_prompt_end(target).is_some()
+    }
+
+    /// Why a held brief can no longer be written. A launch identity alone
+    /// may never be confirmed. Give Gemini the start grace after the sender
+    /// stops waiting, but never time out a live question or a ready editor.
+    pub(crate) fn fresh_prompt_end(
+        &self,
+        target: &AgentPromptTarget,
+    ) -> Option<FreshPromptLetGoReason> {
+        if self.fresh_prompt_spent(target) {
+            return Some(FreshPromptLetGoReason::PersonPrompt);
+        }
+        let runtime = self.agent_runtime_state.as_ref()?;
+        if runtime.lifecycle == AgentRuntimeLifecycle::Exited {
+            return Some(FreshPromptLetGoReason::AgentExited);
+        }
+        if !target.started_by_report()
+            || !self.is_gemini()
+            || self.held_fresh_prompt?.start_moved_at.elapsed() < HELD_BRIEF_START_GRACE
+        {
+            return None;
+        }
+        if self.launch_conversation_in_doubt {
+            return Some(FreshPromptLetGoReason::WriteFailed);
+        }
+        if !self.gemini_launch_identity()
+            || self.gemini_holds_input()
+            || self.terminal_dialog_open()
+            || self.has_open_provider_prompt()
+            || runtime.startup_gate.is_some()
+        {
+            return None;
+        }
+        // A long dialog may just have yielded to the editor. Give it the
+        // same settling interval as if it appeared before the deadline.
+        if self.provider_start != super::ProviderStart::Ready && self.at_available_gemini_editor() {
+            return None;
+        }
+        (self.agent_prompt_admission(target) != AgentPromptAdmission::Eligible)
+            .then_some(FreshPromptLetGoReason::WriteFailed)
     }
 
     /// Whether `target` is a fresh brief whose one attempt is used up: by an
