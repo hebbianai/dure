@@ -3214,6 +3214,91 @@ async fn the_notice_of_a_cut_that_waits_leaves_out_a_message_deleted_since() {
     }
 }
 
+/// Where the store cannot put that notice together again it withdraws the
+/// notice (#5068). Here the first message that is left has an ID too long to
+/// make a second ID of, so the notice cannot wait under it. The agent hears
+/// nothing, neither the deleted words nor the others, and is not told of the
+/// cut again. Each message that is left reads as one of which nobody knows
+/// whether the agent has it, which is what Work reads of it: its sender
+/// decides whether to send it again.
+#[tokio::test]
+async fn a_notice_that_cannot_go_on_without_a_deleted_message_is_withdrawn() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let (_root, state, binding, runtime, mut loops) = headless_chat_fixture(false).await;
+    // Nothing starts what waits by itself: each step of the
+    // conversation's loop is taken here.
+    let conversation = loops.pop().unwrap();
+    conversation.abort();
+    let _ = conversation.await;
+    let step = async || {
+        let agent = &binding.agent_id;
+        let _ = crate::agent_conversation::continuation::advance(&state, agent, None).await;
+    };
+    let session = &binding.interaction_session_id;
+    let waits = async || {
+        let queue = state.store.read_queued_agent_turns(session, 0);
+        queue.await.unwrap().inputs.len()
+    };
+    let long = format!("message-{}", "m".repeat(152));
+    let again = dure_app::refused_steer_queue_id(&long);
+    assert!(dure_app::AgentClientMessageIdV1::new(again).is_err());
+
+    provider_takes_a_message(&state, &binding, true).await;
+    for (message, input, at) in [
+        (long.as_str(), "and is the build green?", 2),
+        ("message-later", "and the tests?", 3),
+    ] {
+        let steer = dure_app::AgentStartTurnIntentV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: dure_app::AgentTurnIdV1::new("turn-taken").unwrap(),
+            client_message_id: dure_app::AgentClientMessageIdV1::new(message).unwrap(),
+            input: input.into(),
+            requested_at_ms: binding.updated_at_ms + at,
+        };
+        let person = Some(dure_app::AgentInputOriginV1::Person);
+        let joined = state.store.record_agent_steer_intent(&steer, person);
+        joined.await.unwrap();
+        provider_acknowledges(&state, steer).await;
+    }
+    provider_ends(&state, &binding, false).await;
+    let told = eventually(async || {
+        step().await;
+        waits().await == 1
+    })
+    .await;
+    let mut changes = state.agent_conversations.service().subscribe();
+    sender_deletes(&state, &binding, "message-taken").await;
+    let announced = changes.try_recv().is_ok();
+    let waiting = waits().await;
+    // A step would start what waits, and one after it would tell of the cut
+    // again.
+    for _ in 0..3 {
+        step().await;
+    }
+    let heard = runtime.commands.inputs.lock().unwrap().clone();
+    let mut unconfirmed = Vec::new();
+    for message in ["message-taken", long.as_str(), "message-later"] {
+        let read = crate::phone_hub::personal_delivery::read_chat_input(&state, &binding, message);
+        let effect = read.await.unwrap().effect;
+        if effect.is_some_and(|effect| {
+            dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+        }) {
+            unconfirmed.push(message);
+        }
+    }
+    for task in loops {
+        task.abort();
+    }
+
+    told.expect("the notice of the cut was never queued");
+    assert!(announced, "the queue's readers are told");
+    assert_eq!(waiting, 0, "the notice is withdrawn");
+    assert!(heard.is_empty(), "{heard:?}");
+    assert_eq!(unconfirmed, [long.as_str(), "message-later"]);
+}
+
 /// The notice of a cut is one input: it holds every message of the turn or
 /// none. The sender of a steered message its provider never acknowledged was
 /// not told that it was delivered, and decides whether to send it again, so

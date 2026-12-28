@@ -450,7 +450,7 @@ const NOTICE_TURN_ROWS: i64 = 256;
 /// ([`notice_waits_on`]), and its own second ID, withdrawn meanwhile, says
 /// that its first message is gone. True when a notice changed.
 ///
-/// A notice that cannot be put together again, and still holds a message
+/// A notice that could not be put together again, and still holds a message
 /// that is gone, is withdrawn ([`withdraw_unreadable_on`], #5068).
 ///
 /// These are two steps of the write they are part of, which they must not
@@ -462,32 +462,42 @@ async fn leave_out_of_notices_on(
     deleted: Option<&AgentClientMessageIdV1>,
     at_ms: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
+    step_begins_on(connection).await?;
+    let together = put_together_again_on(connection, binding, deleted, at_ms).await;
+    let (changed, settled) = step_ends_on(connection, together).await?;
+    step_begins_on(connection).await?;
+    let withdrawn = withdraw_unreadable_on(connection, binding, deleted, &settled, at_ms).await;
+    Ok(step_ends_on(connection, withdrawn).await? || changed)
+}
+
+/// Begins a step of [`leave_out_of_notices_on`].
+async fn step_begins_on(connection: &mut SqliteConnection) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query("SAVEPOINT waiting_notices")
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("leave_out_of_waiting_notice", error))?;
+    Ok(())
+}
+
+/// Ends that step with what it did. What failed in it is taken back to where
+/// the step began, and it did nothing.
+async fn step_ends_on<T: Default>(
+    connection: &mut SqliteConnection,
+    step: Result<T, DomainStoreErrorV1>,
+) -> Result<T, DomainStoreErrorV1> {
     let failed = |error| map_sqlx("leave_out_of_waiting_notice", error);
-    let mut changed = false;
-    for withdraws in [false, true] {
-        sqlx::query("SAVEPOINT waiting_notices")
+    if let Err(error) = &step {
+        log::warn!("Left the notices of cut turns that wait as they are: {error:?}");
+        sqlx::query("ROLLBACK TO waiting_notices")
             .execute(&mut *connection)
             .await
             .map_err(failed)?;
-        let step = if withdraws {
-            withdraw_unreadable_on(connection, binding, deleted, at_ms).await
-        } else {
-            put_together_again_on(connection, binding, deleted, at_ms).await
-        };
-        if let Err(error) = &step {
-            log::warn!("Left the notices of cut turns that wait as they are: {error:?}");
-            sqlx::query("ROLLBACK TO waiting_notices")
-                .execute(&mut *connection)
-                .await
-                .map_err(failed)?;
-        }
-        sqlx::query("RELEASE waiting_notices")
-            .execute(&mut *connection)
-            .await
-            .map_err(failed)?;
-        changed |= step.unwrap_or(false);
     }
-    Ok(changed)
+    sqlx::query("RELEASE waiting_notices")
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+    Ok(step.unwrap_or_default())
 }
 
 /// The notices of cut turns that wait in `session`'s queue and give several
@@ -545,18 +555,21 @@ async fn gone_on(
     Ok(is_deleted || withdrawn_on(connection, session, message).await?)
 }
 
-/// What [`leave_out_of_notices_on`] does, as writes of the caller's own: a
-/// notice given back with its first message gone asks it so, as nothing
-/// else says that any more.
+/// What [`leave_out_of_notices_on`] does first, as writes of the caller's
+/// own: a notice given back with its first message gone asks it so, as
+/// nothing else says that any more. Whether a notice changed, and the IDs
+/// under which a notice now waits that holds the messages its turn's rows
+/// show as left, and no other.
 async fn put_together_again_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     deleted: Option<&AgentClientMessageIdV1>,
     at_ms: i64,
-) -> Result<bool, DomainStoreErrorV1> {
+) -> Result<(bool, Vec<AgentClientMessageIdV1>), DomainStoreErrorV1> {
     let failed = |error| map_sqlx("leave_out_of_waiting_notice", error);
     let session = &binding.interaction_session_id;
     let mut changed = false;
+    let mut settled = Vec::new();
     for kept in waiting_notices_on(connection, session).await? {
         let waits = &kept.intent.client_message_id;
         let first = first_of(waits);
@@ -627,11 +640,14 @@ async fn put_together_again_on(
         }
         // Each that is left is one the notice holds, in the notice's order.
         let mut rest = held.iter();
-        if left.len() >= held.len()
-            || !left
-                .iter()
-                .all(|(_, text)| rest.any(|message| message == text))
+        if !left
+            .iter()
+            .all(|(_, text)| rest.any(|message| message == text))
         {
+            continue;
+        }
+        if left.len() == held.len() {
+            settled.push(waits.clone());
             continue;
         }
         let canceled = AgentQueuedTurnStateV1::Canceled;
@@ -664,6 +680,7 @@ async fn put_together_again_on(
             .execute(&mut *connection)
             .await
             .map_err(failed)?;
+            settled.push(waits.clone());
             changed = true;
             continue;
         }
@@ -692,9 +709,10 @@ async fn put_together_again_on(
         record_state_on(connection, binding, &kept.intent, canceled, at_ms).await?;
         queue_at_on(connection, binding, &intent, place, at_ms).await?;
         copy_origin_on(connection, &kept.intent, &intent).await?;
+        settled.push(intent.client_message_id);
         changed = true;
     }
-    Ok(changed)
+    Ok((changed, settled))
 }
 
 /// Withdraws each notice that waits and still holds a message that is gone,
@@ -706,15 +724,18 @@ async fn put_together_again_on(
 /// ([`crate::agent_timeline::leave_unconfirmed_on`]), so its sender decides
 /// whether to send it again. True when a notice was withdrawn.
 ///
-/// The records of the turn's messages say what the turn held from the
-/// notice's first message on, without a row. The notice holds a message that
-/// is gone where one of those is gone and it does not hold as many messages
-/// as are left. A notice whose first message has no record stays as it is:
-/// nothing names the messages of its turn.
+/// A notice under one of `settled` holds what its turn's rows show as left,
+/// and stays. For any other the records of the turn's messages say what the
+/// turn held from the notice's first message on, without a row: the messages
+/// their provider acknowledged, on the runtime that the cut replaced. Such a
+/// notice holds a message that is gone where one of those is gone and it does
+/// not hold as many messages as are left. One whose first message has no
+/// record stays as it is: nothing names the messages of its turn.
 async fn withdraw_unreadable_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     deleted: Option<&AgentClientMessageIdV1>,
+    settled: &[AgentClientMessageIdV1],
     at_ms: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
     let failed = |error| map_sqlx("withdraw_unreadable_notice", error);
@@ -722,13 +743,18 @@ async fn withdraw_unreadable_on(
     let mut changed = false;
     for kept in waiting_notices_on(connection, session).await? {
         let waits = &kept.intent.client_message_id;
+        if settled.contains(waits) {
+            continue;
+        }
         let first = first_of(waits);
         let turn: Vec<String> = sqlx::query_scalar(
             "SELECT held.client_message_id FROM agent_turn_effects AS began \
              JOIN agent_turn_effects AS held \
                ON held.interaction_session_id = began.interaction_session_id \
+              AND held.runtime_generation = began.runtime_generation \
               AND held.turn_id = began.turn_id \
               AND held.timeline_sequence >= began.timeline_sequence \
+              AND held.state = 'accepted' \
              WHERE began.interaction_session_id = ?1 AND began.client_message_id = ?2 \
              ORDER BY held.timeline_sequence",
         )
@@ -1024,16 +1050,13 @@ pub(crate) async fn requeue_refused_on(
         .await?;
     }
     if first_gone {
-        let mut first = intent.client_message_id.as_str();
-        while let Some(of) = dure_app::refused_steer_original_id(first) {
-            first = of;
-        }
-        let first = AgentClientMessageIdV1::new(first)
+        let first = AgentClientMessageIdV1::new(first_of(&intent.client_message_id))
             .map_err(|error| corrupt_identifier("requeued client_message_id", error))?;
         // The record that said so gave its place to the notice: what fails
         // here fails this write, which leaves that record where it was.
-        put_together_again_on(connection, binding, Some(&first), at_ms).await?;
-        withdraw_unreadable_on(connection, binding, Some(&first), at_ms).await?;
+        let first = Some(&first);
+        let (_, settled) = put_together_again_on(connection, binding, first, at_ms).await?;
+        withdraw_unreadable_on(connection, binding, first, &settled, at_ms).await?;
     } else {
         notice_waits_on(connection, binding, &queued, at_ms).await?;
     }
@@ -1043,10 +1066,11 @@ pub(crate) async fn requeue_refused_on(
 /// Takes back an unrun fallback copy (`<original>-queued`) of an input whose
 /// provider's own event stream later confirmed acceptance on the same runtime
 /// (#4301), or the notice of a cut turn that was withdrawn while the message
-/// it waited under is left ([`withdraw_unreadable_on`]). Both `queued` and already-`canceled` copies (from an older
-/// backend) are removed so they cannot resurface as a refused steer or
-/// withdrawal; a copy already `dispatched` into a turn is left intact.
-/// Returns whether a copy was removed.
+/// it waited under is left ([`withdraw_unreadable_on`]). Both `queued` and
+/// already-`canceled` copies (from an older backend) are removed so they
+/// cannot resurface as a refused steer or withdrawal; a copy already
+/// `dispatched` into a turn is left intact. Returns whether a copy was
+/// removed.
 pub(crate) async fn take_back_fallback_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,

@@ -881,6 +881,114 @@ async fn a_notice_that_cannot_be_read_is_withdrawn_with_its_first_message_too() 
     assert_eq!(said_not_confirmed(&store).await, ["client-message-steered"]);
 }
 
+/// The same once the notice comes to wait again after a provider was being
+/// given it: its first message was deleted meanwhile, and its turn cannot be
+/// read when the cloud thread gives the start back, or the running turn's
+/// provider refuses the notice as a steer.
+#[tokio::test]
+async fn a_notice_given_back_that_cannot_be_read_is_withdrawn() {
+    let session = session();
+    for busy in [true, false] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("given-unreadable.sqlite")).await;
+        let (whole, behind) = notice_of_a_cut_waits(&store, None, !busy, false).await;
+        let given = if busy {
+            store
+                .prepare_queued_agent_turn_with_admission(&session, &runtime(2), 190, true, None)
+                .await
+        } else {
+            store
+                .prepare_queued_agent_steer(&session, &runtime(2), 190)
+                .await
+        };
+        given.unwrap().expect("the provider is given the notice");
+        let message = id("client-message-1");
+        let changed = store.withdraw_held_agent_input(&session, &message, 191);
+        assert!(!changed.await.unwrap(), "busy {busy}");
+        let row = unreadable(&store, Unreadable::Row).await;
+
+        let refused = dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session.clone(),
+            runtime: runtime(2),
+            client_message_id: whole.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": if busy { "cloud_thread_busy" } else { "turn_not_running" }
+            })),
+            updated_at_ms: 195,
+        };
+        let admission = busy.then(|| dure_app::AgentTurnAdmission {
+            retry: true,
+            rows: Vec::new(),
+        });
+        store
+            .complete_agent_turn_effect_with_admission(&refused, admission)
+            .await
+            .unwrap();
+        readable(&store, row).await;
+
+        assert_eq!(waiting_words(&store).await, [words(&behind)], "busy {busy}");
+        let left = ["client-message-steered"];
+        assert_eq!(not_confirmed(&store).await, left, "busy {busy}");
+        assert_eq!(said_not_confirmed(&store).await, left, "busy {busy}");
+    }
+}
+
+/// What the store put together stays: a notice that went on without the
+/// deleted message is not withdrawn, whatever the records of its turn hold
+/// besides. A follow-up its provider refused is no message of the turn by
+/// its record either, so that notice also stays when it is asked again once
+/// the turn's rows cannot be read. Records that name a message which the
+/// notice never held do not agree with it then, and it is withdrawn.
+#[tokio::test]
+async fn a_notice_that_went_on_without_a_deleted_message_is_not_withdrawn() {
+    let session = session();
+    let first = start_turn().input;
+    for (state, stays) in [("failed", true), ("accepted", false)] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("settled-notice.sqlite")).await;
+        let (whole, behind) = notice_of_a_cut_waits(&store, None, false, false).await;
+        // The record of a follow-up in that turn which no row shows.
+        sqlx::query(
+            "INSERT INTO agent_turn_effects (interaction_session_id, client_message_id, \
+             runtime_generation, provider_epoch, turn_id, intent_json, state, \
+             provider_receipt_json, timeline_sequence, updated_at_ms) \
+             SELECT interaction_session_id, 'client-message-other', runtime_generation, \
+             provider_epoch, turn_id, \
+             json_set(intent_json, '$.clientMessageId', 'client-message-other'), ?1, NULL, \
+             timeline_sequence, updated_at_ms \
+             FROM agent_turn_effects WHERE client_message_id = 'client-message-steered'",
+        )
+        .bind(state)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        let message = id("client-message-steered");
+        let changed = store.withdraw_held_agent_input(&session, &message, 170);
+        assert!(changed.await.unwrap(), "{state}");
+        let notice = (
+            whole.client_message_id.to_string(),
+            dure_app::cut_notice_with_messages(&[first.as_str(), EDITED]),
+        );
+        let waits = [notice, words(&behind)];
+        assert_eq!(waiting_words(&store).await, waits, "{state}");
+        assert!(not_confirmed(&store).await.is_empty(), "{state}");
+
+        let row = unreadable(&store, Unreadable::Row).await;
+        let again = store.withdraw_held_agent_input(&session, &message, 180);
+        assert_eq!(again.await.unwrap(), !stays, "{state}, its rows unreadable");
+        readable(&store, row).await;
+        let waits = if stays { &waits[..] } else { &waits[1..] };
+        assert_eq!(
+            waiting_words(&store).await,
+            waits,
+            "{state}, its rows unreadable"
+        );
+    }
+}
+
 /// The person sends one of those messages again (#5068): a new message with
 /// that message's words. It waits alone behind what waited. Nothing brings
 /// back the notice or a copy of a message of its turn, and the messages that
