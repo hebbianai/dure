@@ -8,8 +8,9 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 use super::*;
 use crate::hmux_session_inspection::AgentBusyReason;
 use crate::timeline_bridge_test_support::{
-    ConversationService, conversation_fixture, newest_page, replace_runtime_during_a_turn,
-    session_starts, told_activity, told_failure, turn_boundaries, turn_ends,
+    ConversationService, conversation_fixture, newest_page, replace_runtime,
+    replace_runtime_during_a_turn, session_starts, told_activity, told_failure, turn_boundaries,
+    turn_ends,
 };
 
 const SESSION: &str = "f4be7e67-9d77-492b-9f6e-a0bc4bf968a1";
@@ -36,6 +37,7 @@ struct FakeSession {
     missed: usize,
     slash: Option<Value>,
     answered: usize,
+    loses_answer: bool,
 }
 
 impl FakeSession {
@@ -100,7 +102,8 @@ impl FakeSession {
                 json!({})
             }
             "prompt_status" => {
-                json!({"status": self.prompts[params["clientMessageId"].as_str().unwrap()]})
+                let id = params["clientMessageId"].as_str().unwrap();
+                json!({"status": self.prompts.get(id).unwrap_or(&"unknown")})
             }
             "abort" => {
                 self.running = false;
@@ -188,6 +191,9 @@ impl FakePi {
                         Err(message) => {
                             reply["error"] = json!({"code": -32000, "message": message});
                         }
+                    }
+                    if request["method"] == "prompt" && session.lock().unwrap().loses_answer {
+                        break;
                     }
                     socket
                         .send(Message::Text(reply.to_string().into()))
@@ -382,11 +388,38 @@ async fn attach_to_fake(
     binding: &AgentInteractionBindingV1,
     socket: &str,
 ) -> (FakePi, AttachedProviderConnection) {
+    attach_to_fake_with(temporary, service, binding, socket, Vec::new()).await
+}
+
+/// As [`attach_to_fake`], to a Pi whose session already holds `entries`.
+async fn attach_to_fake_with(
+    temporary: &TempDir,
+    service: &Arc<ConversationService>,
+    binding: &AgentInteractionBindingV1,
+    socket: &str,
+    entries: Vec<Value>,
+) -> (FakePi, AttachedProviderConnection) {
+    let session = FakeSession {
+        entries,
+        ..Default::default()
+    };
+    attach_to_session(temporary, service, binding, socket, session).await
+}
+
+/// As [`attach_to_fake`], to a Pi that stands at `session`.
+async fn attach_to_session(
+    temporary: &TempDir,
+    service: &Arc<ConversationService>,
+    binding: &AgentInteractionBindingV1,
+    socket: &str,
+    session: FakeSession,
+) -> (FakePi, AttachedProviderConnection) {
     let endpoint = temporary.path().join(socket);
     let transcript = temporary.path().join("session.jsonl");
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
     let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
+    *pi.session() = session;
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let login = AttachLogin::Serves {
         home: None,
@@ -692,6 +725,194 @@ async fn a_refused_prompt_fails_its_turn_once() {
         turn_ends(&newest_page(&service, &binding).await),
         ["TurnFailed provider_error", "TurnCompleted"]
     );
+}
+
+/// Pi took the prompt and its answer was lost with the connection: nobody
+/// knows whether it has the message. The session the next attachment reads
+/// holds what Pi did with it, and the turn reads as that one turn: ended as
+/// Pi ended it, or running until it does. A Pi that was replaced runs nothing
+/// more, so its turn was cut (#4817).
+#[tokio::test]
+async fn a_prompt_whose_answer_was_lost_goes_on_with_what_pi_recorded() {
+    let unconfirmed = |page: &AgentTimelinePageV1| {
+        page.rows.iter().any(|row| {
+            matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        })
+    };
+    type Did = fn(&mut FakeSession);
+    let settled: Did = |pi| pi.running = false;
+    let cases: [(&str, Did, bool, &str); 7] = [
+        ("completed", |pi| pi.answer("stop"), false, "TurnCompleted"),
+        (
+            "failed",
+            |pi| pi.answer("error"),
+            false,
+            "TurnFailed provider_error",
+        ),
+        (
+            "interrupted",
+            |pi| pi.answer("aborted"),
+            false,
+            "TurnCanceled",
+        ),
+        ("tool", FakeSession::use_tool, true, ""),
+        (
+            "text",
+            |pi| {
+                pi.record(json!({"role": "assistant", "stopReason": "toolUse",
+                "content": [{"type": "text", "text": "On it."}]}));
+            },
+            true,
+            "",
+        ),
+        ("message", |_| (), true, ""),
+        // Pi settled the turn and recorded no end, as a tool can end its run.
+        ("no end", |_| (), false, "TurnCompleted"),
+    ];
+    for (case, did, running, end) in cases {
+        for replaced in [false, true] {
+            let case = format!("{case}, replaced: {replaced}");
+            let (temporary, service, binding, pi, bridge) = attached().await;
+            pi.session().loses_answer = true;
+            let lost = send(&service, &binding, &bridge, 1).await.unwrap_err();
+            assert!(
+                lost.contains(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE),
+                "{lost}"
+            );
+            let page = newest_page(&service, &binding).await;
+            assert!(unconfirmed(&page), "{:?}", rows(&page));
+            assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+
+            let mut session = FakeSession {
+                entries: pi.session().entries.clone(),
+                ..Default::default()
+            };
+            did(&mut session);
+            settled(&mut session);
+            let binding = if replaced {
+                replace_runtime(&service, &binding, "pi-relaunched").await
+            } else {
+                session.prompts = pi.session().prompts.clone();
+                session.running = running;
+                binding
+            };
+            let (pi, attached) =
+                attach_to_session(&temporary, &service, &binding, "next.sock", session).await;
+
+            let page = newest_page(&service, &binding).await;
+            assert!(!unconfirmed(&page), "{case}: {:?}", rows(&page));
+            let recorded = matches!(end, "TurnFailed provider_error" | "TurnCanceled")
+                || case.starts_with("completed");
+            let expected = match (replaced, running) {
+                (true, _) if !recorded => vec!["TurnFailed runtime_replaced"],
+                (false, true) => Vec::new(),
+                _ => vec![end],
+            };
+            assert_eq!(turn_ends(&page), expected, "{case}");
+            let active = page.active_turn.as_ref().map(|turn| turn.turn_id.as_str());
+            let runs = running && !replaced;
+            assert_eq!(active, runs.then_some("turn-1"), "{case}");
+            let failed = end == "TurnFailed provider_error";
+            assert_eq!(page.latest_failure.is_some(), failed, "{case}");
+            assert_eq!(told_failure(&page).is_some(), failed, "{case}");
+            let activity = attached.connection.activity().await.unwrap();
+            assert_eq!(activity.working, runs, "{case}");
+            if !runs {
+                // Read again, it says nothing twice.
+                let again = newest_page(&service, &binding).await;
+                assert_eq!(again.rows, page.rows, "{case}");
+                continue;
+            }
+
+            // The turn can be stopped, and ends when Pi ends it.
+            let request = AgentInterruptTurnRequestV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-1").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("client-1").unwrap(),
+                interrupt_request_id: "stop-1".into(),
+                requested_at_ms: now_ms().unwrap(),
+            };
+            attached
+                .commands
+                .interrupt_turn(&binding, &request)
+                .await
+                .unwrap();
+            pi.session().answer("aborted");
+            let activity = attached.connection.activity().await.unwrap();
+            assert!(!activity.working, "{case}");
+            let page = newest_page(&service, &binding).await;
+            assert_eq!(turn_ends(&page), ["TurnCanceled"], "{case}");
+            assert_eq!(page.active_turn, None, "{case}");
+        }
+    }
+}
+
+/// A backend ended while it waited for Pi's answer to a prompt. What its
+/// successor learns of that prompt confirms it, also of one Pi took without
+/// recording a message.
+#[tokio::test]
+async fn a_prompt_no_one_heard_of_is_confirmed_by_the_pi_that_took_it() {
+    for recorded in [true, false] {
+        let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
+        let store = crate::SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
+            .await
+            .unwrap();
+        let intent = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new("turn-1").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("client-1").unwrap(),
+            input: "Prompt".into(),
+            requested_at_ms: now_ms().unwrap(),
+        };
+        store.record_agent_turn_intent(&intent, None).await.unwrap();
+        let context = TurnContext {
+            turn_id: intent.turn_id.clone(),
+            client_message_id: intent.client_message_id.clone(),
+        };
+        let anchor = PromptAnchor {
+            context: context.clone(),
+            previous_leaf: None,
+            runtime: binding.runtime.clone(),
+        };
+        let journal = ProviderTimelineJournal::new(Arc::clone(&service), &binding)
+            .await
+            .unwrap();
+        journal
+            .append_once(vec![
+                item(
+                    "prompt:client-1",
+                    Some(&context),
+                    None,
+                    AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.pi".into(),
+                        kind: "prompt_anchor".into(),
+                        value: serde_json::to_value(&anchor).unwrap(),
+                    },
+                    1,
+                )
+                .unwrap(),
+            ])
+            .await
+            .unwrap();
+        let mut session = FakeSession::default();
+        session.prompts.insert("client-1".into(), "accepted");
+        if recorded {
+            session.prompt();
+        }
+        let _attached =
+            attach_to_session(&temporary, &service, &binding, "next.sock", session).await;
+        let effect = store
+            .agent_input_effect(&binding.interaction_session_id, &intent.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Accepted, "{recorded}");
+    }
 }
 
 /// A timeline written before a stopped turn was told apart from a failed one

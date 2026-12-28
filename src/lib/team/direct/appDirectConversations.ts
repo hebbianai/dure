@@ -5,6 +5,7 @@ import { noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { t } from "@/lib/i18n";
 import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import { carryFirstDraft } from "@/lib/team/composerDrafts";
 import {
 	createDirectConversations,
 	type DirectConversations,
@@ -43,6 +44,7 @@ export function directConversations(): DirectConversations {
 		followSources: () => followSources(directConversations()),
 		personName: t("team.personal.you"),
 		shown: rememberServer,
+		onConversation: carryFirstDraft,
 	});
 	return made;
 }

@@ -1,4 +1,5 @@
 mod compaction;
+mod endings;
 mod late_inputs;
 mod login_wait;
 mod stops;
@@ -185,7 +186,7 @@ fn report_child_at(
 
 /// The Host pass reads the child's Host through the fixture's probe batch:
 /// what the Host reports now, or nothing when its Host does not answer.
-async fn host_pass_reads_child(
+pub(super) async fn host_pass_reads_child(
     state: &ServiceState,
     pass: &mut HostPass,
     authority: &AgentCheckpointBindingAuthorityV1,

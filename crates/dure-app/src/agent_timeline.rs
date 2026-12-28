@@ -1173,11 +1173,12 @@ pub enum AgentTimelineMutationV1 {
     SettleHistory {
         settled_at_ms: i64,
     },
-    /// The provider's own event stream recorded that it accepted
-    /// `client_message_id` on this runtime (such as local Claude's
-    /// `user_message_accepted`, #4301). Settles a matching non-accepted turn
-    /// effect on this runtime as accepted and takes back any still-waiting
-    /// fallback copy (`<id>-queued`).
+    /// The provider's own event stream or history shows that it has
+    /// `client_message_id` (such as local Claude's `user_message_accepted`,
+    /// #4301, or the ID a Codex turn's prompt names, #4817). Settles a matching
+    /// non-accepted turn effect on this runtime as accepted, or one of an
+    /// earlier runtime whose delivery nobody could confirm, and takes back any
+    /// still-waiting fallback copy (`<id>-queued`).
     AcceptInput {
         client_message_id: AgentClientMessageIdV1,
         accepted_at_ms: i64,

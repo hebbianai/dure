@@ -148,7 +148,8 @@ use can the extension add Allow once, using `dure.request.whole` or
 the retired `dure.approval`. A Chat permission needing a file list keeps
 Deny, as does an alert with **Agent details in notifications** off or one
 whose request the extension could not read. If it reads the page and the
-permission is gone, it removes both actions. The app checks the pending
+permission is gone, it removes both actions, as it does while the
+phone shows no previews, since nobody can read the request then. The app checks the pending
 request again at the press and checks the text again for Allow once.
 
 ## Limits
