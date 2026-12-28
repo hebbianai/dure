@@ -215,6 +215,27 @@ fn a_server_that_keeps_messages_is_asked_the_phones_question() {
     assert_eq!(asked[1].1["query"], list()["query"]);
 }
 
+#[test]
+fn a_server_without_search_is_only_asked_for_its_status() {
+    let server = server(|operation, _| {
+        assert_eq!(operation, "team.status");
+        Ok(keeping())
+    });
+    let search = json!({
+        "schemaVersion": 1,
+        "query": { "read": "search", "text": "timeout", "kinds": ["dm"], "limit": 50 }
+    });
+    let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Query, search));
+    assert_eq!(
+        answer.unwrap(),
+        json!({ "schemaVersion": 1, "refused": { "reason": "unsupported" } })
+    );
+    assert_eq!(
+        sent_to(&server),
+        [("team.status", json!({ "schemaVersion": 1 }))]
+    );
+}
+
 /// Of what the phone reads of a message, a server is told what it lists and
 /// this app knows. A name that either doesn't know never stops the question.
 #[test]
