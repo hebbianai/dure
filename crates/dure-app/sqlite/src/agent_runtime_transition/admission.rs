@@ -6,6 +6,7 @@ pub(crate) async fn admit(
     deferred: Option<AgentRuntimeDeferredTargetV1>,
     ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
     rests_after_failure: Option<dure_app::AgentRestAfterFailureV1>,
+    start_folder: Option<&str>,
 ) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -85,7 +86,7 @@ pub(crate) async fn admit(
             }
         };
         workspace_move::prepare(&mut connection, intent).await?;
-        insert_transition(&mut connection, &admitted).await?;
+        insert_transition(&mut connection, &admitted, start_folder).await?;
         Ok(admitted)
     }
     .await;
@@ -159,7 +160,7 @@ pub(crate) async fn commit_in_place(
         let target = committed
             .intent
             .target_selection_at(committed.updated_at_ms)?;
-        insert_transition(&mut connection, &committed).await?;
+        insert_transition(&mut connection, &committed, None).await?;
         update_selection(&mut connection, &intent.source, &target).await?;
         crate::agent_runtime_at_rest::settle_committed_on(&mut connection, &committed).await?;
         Ok(committed)

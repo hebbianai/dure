@@ -19,6 +19,7 @@ import {
 } from "@/lib/ipc/dureBackendProfiles";
 import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
 import { pendingLoginIds } from "@/lib/agents/accountProfilesStoreSlice";
+import { changedGoOnLists } from "@/lib/agents/goOnByItself";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -115,7 +116,7 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 		setSnapshot(next);
 		setEnabled(next?.policy?.enabled ?? false);
 		setContinueAfterReset(next?.policy?.continueAfterReset ?? false);
-		setGoesOn(!!next?.goOnWith?.length);
+		setGoesOn(!!(next?.goOnWith?.length || next?.terminalsGoOnWith?.length));
 		const { choiceOf } = choicesOf(next);
 		setSelected([...new Set(next?.policy?.accounts.map((a) => choiceOf(a.profile.referenceId)) ?? [])]);
 	}, [entry, provider, backendId, loading, failed.has(provider)]);
@@ -179,6 +180,11 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 					name: options.get(referenceId) ?? referenceId,
 				});
 			}
+			// Taken back for Chats and terminals alike.
+			const takenBack =
+				!goesOn && (snapshot.goOnWith?.length || snapshot.terminalsGoOnWith?.length)
+					? changedGoOnLists(snapshot, () => [])
+					: {};
 			const policy = await client.put(
 				{
 					providerId: provider,
@@ -188,14 +194,14 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 					accounts: permitted,
 					continueAfterReset,
 					groups: snapshot.policy?.groups,
-					...(!goesOn && snapshot.goOnWith?.length ? { goOnWith: [] } : {}),
+					...takenBack,
 				},
 				snapshot.routeAuthority,
 			);
 			const next = {
 				...snapshot,
 				policy,
-				...(!goesOn && snapshot.goOnWith && { goOnWith: [] }),
+				...takenBack,
 				profiles: [
 					...snapshot.profiles,
 					...permitted
@@ -239,6 +245,7 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 		continueAfterReset,
 		setContinueAfterReset,
 		goOnWith: snapshot?.goOnWith ?? [],
+		terminalsGoOnWith: snapshot?.terminalsGoOnWith ?? [],
 		goesOn,
 		setGoesOn,
 		selected,

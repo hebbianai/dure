@@ -1706,6 +1706,7 @@ async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
         turn_completed_count: Some(0),
         limit_resets_at_ms: None,
         source_credential_generation: None,
+        go_on_window: None,
     };
     let store = &watched.hosts.state.store;
     let attempt_id = store
@@ -1759,6 +1760,7 @@ async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
                 continue_after_reset: policy.continue_after_reset,
                 groups: policy.groups,
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             150,
         )
@@ -3128,6 +3130,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now,
         )
@@ -3143,6 +3146,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
             turn_completed_count: None,
             limit_resets_at_ms: None,
             source_credential_generation: None,
+            go_on_window: None,
         };
         aids.push(
             c.st.store

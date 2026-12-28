@@ -5,6 +5,7 @@ import { appRootDirectory } from "./app-control-location.mjs";
 import { ACTIVE_PROVIDER_IDS, PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { holderLabel, namedAgent } from "./run-reference.mjs";
 import {
   CHECK_ERROR_SIGNED_OUT,
   formatLoginExpiryRow,
@@ -386,8 +387,12 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       ...(result.agents && { agents: ids.flatMap((id) => {
         const agents = result.agents[id];
         if (!Array.isArray(agents)) return [];
-        return agents.filter((agent) => isDureDomainIdV1(agent?.agentId)).map(({ agentId, name }) =>
-          ({ agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId }));
+        return agents.flatMap((agent) => {
+          const named = namedAgent(agent);
+          if (!named) return [];
+          const supersededBy = namedAgent(agent.supersededBy);
+          return supersededBy ? [{ ...named, supersededBy }] : [named];
+        });
       }) }),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
       recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
@@ -557,7 +562,8 @@ function policyState(policy) {
   return `${policy.enabled ? "on" : "off"}, revision ${policy.revision}`;
 }
 
-function agentSummary({ name, running, latestTurnAgeMs, model }) {
+function agentSummary({ name, supersededBy, running, latestTurnAgeMs, model }) {
+  if (supersededBy) return `${name} (superseded by ${holderLabel(supersededBy)})`;
   if (running === undefined) return name;
   const state = running === null ? "unknown" : running ? "running" : "not running";
   const when = latestTurnAgeMs === null ? "last turn unknown" : ageAgo(latestTurnAgeMs);

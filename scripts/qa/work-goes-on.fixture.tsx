@@ -9,9 +9,14 @@
 // And a Claude agent at its limit that Codex can go on with (#2857): `limit`;
 // `unsent` and `unread` once a press was refused for unsent text in its
 // terminal or a conversation Dure can't read; `untold` on Codex, not told what
-// to go on with. Each takes `-narrow` and `-ko`.
+// to go on with; `held` while its move by itself waits for unsent text; `moved`
+// on Codex with the line of its move and its offer, `allowed` once that was
+// pressed; `rule-chats`, `rule-terminals` and `rule-both` the settings' row by
+// the kinds it is on for. Each takes `-narrow` and `-ko`.
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { RecoveryRule } from "@/components/settings/AccountRecoverySettings";
+import { useAccountRecoverySettings } from "@/components/settings/useAccountRecoverySettings";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
@@ -103,14 +108,17 @@ const REFUSALS: Record<string, { code: string; details: Record<string, unknown> 
 	unread: { code: "agent_runtime_provider_conversation_unavailable", details: { disposition: "terminal" } },
 };
 const refusal = REFUSALS[shown];
-const limited = shown === "limit" || refusal !== undefined;
-const untold = shown === "untold";
+const held = shown === "held";
+const limited = shown === "limit" || held || refusal !== undefined;
 const unheard = shown === "unheard";
+const moved = shown === "moved" || shown === "allowed";
+const onCodex = shown === "untold" || moved;
+const rule = shown.startsWith("rule-") ? shown.slice(5) : undefined;
 const states = TALKS.map((_, at) => (at === 0 ? STATES[shown] : scene.startsWith("many") ? Object.values(STATES)[at] : undefined));
 const agents = TALKS.map(({ name }) =>
 	managedAgentFixture({
-		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: untold ? "codex" : "claude", sessionId: `session-${name}`,
-		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || untold || unheard) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
+		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: onCodex ? "codex" : "claude", sessionId: `session-${name}`,
+		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || onCodex || unheard) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
 		...(limited && { credentialId: "claude-work" }),
 	}),
 );
@@ -140,26 +148,54 @@ useAgentAttention.setState({
 		return state && state !== "failed" ? { agentId: agents[at].id, attemptId: "attempt-1", ...state } : undefined;
 	}),
 });
+const resetsAtMs = NOW + 3 * 3_600_000;
+const read = (credentialId: string, usedPercent: number) => {
+	const window = { usedPercent, resetsAtMs, capturedAtMs: NOW };
+	return { credentialId, usage: { capturedAtMs: NOW, source: "check", fiveHour: window, weekly: window } };
+};
+const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
+const original = bridge.invoke.bind(bridge);
+const authority = testDureBackendRouteAuthority("backend", "generation");
+const codexLogin = { profile: { schemaVersion: 1, providerId: "codex", referenceId: "codex-work", credentialGeneration: "generation-codex" }, name: "Work" };
+let lists: { goOnWith: unknown; terminalsGoOnWith: unknown } = {
+	goOnWith: rule === "chats" || rule === "both" ? [codexLogin] : [],
+	terminalsGoOnWith: rule === "terminals" || rule === "both" ? [codexLogin] : [],
+};
+if (limited || onCodex || rule) bridge.invoke = async (command, args) => {
+	const request = args as { operation?: string; body?: Record<string, unknown> } | undefined;
+	if (command === "usage_recent_snapshot") {
+		const report = { claude: {}, codex: {}, claudeLogins: [read("claude-work", 100)], codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
+		return { fiveHours: report, twentyFourHours: report, telemetry: {} };
+	}
+	if (command === "dure_backend_profiles")
+		return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local", hostId: "local" }, missingCapabilities: [], protocolSupported: true }] };
+	if (command === "dure_backend_route_assert") return authority;
+	if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
+	if (command === "dure_backend_request" && request?.operation?.startsWith("provider_recovery.")) {
+		const { operation, body } = request;
+		const claude = body?.providerId === "claude";
+		if (operation === "provider_recovery.put") lists = { goOnWith: body?.goOnWith ?? lists.goOnWith, terminalsGoOnWith: body?.terminalsGoOnWith ?? lists.terminalsGoOnWith };
+		const revision = operation === "provider_recovery.put" ? 2 : 1;
+		return {
+			schemaVersion: 1, routeAuthority: authority, backendId: authority.backend.id, backendGeneration: authority.backend.generation,
+			result: {
+				schemaVersion: 1,
+				policy: claude ? { schemaVersion: 1, providerId: "claude", revision, enabled: false, accounts: [], continueAfterReset: true, groups: [], activatedAtMs: 1, updatedAtMs: 1 } : null,
+				profiles: [claude ? { ...codexLogin.profile, providerId: "claude", referenceId: "claude-work" } : codexLogin.profile],
+				...(claude ? lists : { goOnWith: [], terminalsGoOnWith: [] }),
+			},
+		};
+	}
+	return original(command, args);
+};
+/** Presses the button named `name` once it shows. */
+function press(name: string) {
+	const button = [...document.querySelectorAll("button")].find((one) => one.textContent === name);
+	if (button) button.click();
+	else requestAnimationFrame(() => press(name));
+}
 if (limited) {
 	const { id, sessionId } = agents[0];
-	const resetsAtMs = NOW + 3 * 3_600_000;
-	const read = (credentialId: string, usedPercent: number) => {
-		const window = { usedPercent, resetsAtMs, capturedAtMs: NOW };
-		return { credentialId, usage: { capturedAtMs: NOW, source: "check", fiveHour: window, weekly: window } };
-	};
-	const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
-	const original = bridge.invoke.bind(bridge);
-	bridge.invoke = async (command, args) => {
-		if (command === "usage_recent_snapshot") {
-			const report = { claude: {}, codex: {}, claudeLogins: [read("claude-work", 100)], codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
-			return { fiveHours: report, twentyFourHours: report, telemetry: {} };
-		}
-		if (command === "dure_backend_profiles")
-			return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local", hostId: "local" }, missingCapabilities: [], protocolSupported: true }] };
-		if (command === "dure_backend_route_assert") return testDureBackendRouteAuthority("backend", "generation");
-		if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
-		return original(command, args);
-	};
 	useStore.setState((state) => ({
 		accounts: [
 			{ id: "claude-work", provider: "claude", name: "Work", dir: "/accounts/claude-work" },
@@ -172,47 +208,49 @@ if (limited) {
 		agentRuntimeLaunchPresentation: {
 			[id]: {
 				ownerKey: agentRuntimePresentationOwnerKey(agents[0]),
-				routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
+				routeAuthority: authority,
 				selectionRevision: 1,
 				launchSelection: { model: "claude-opus-5-6", effort: "high", permissionMode: "auto_edit" },
 			},
 		},
 	}));
-	useAgentAttention.setState({
+	useAgentAttention.setState(held ? { displayStates: { [id]: "error" }, movesHeldForText: { [id]: true } } : {
 		recoveryWaits: { [id]: resetsAtMs },
 		waitedLimits: { [id]: { agentId: id, terminalEpoch: "terminal-1", attentionId: "limit-1", resetsAtMs } },
 	});
-	const press = () => {
-		const name = t("agents.chat.recovery.goOnWith", { provider: "Codex" });
-		const button = [...document.querySelectorAll("button")].find((one) => one.textContent === name);
-		if (button) button.click();
-		else requestAnimationFrame(press);
-	};
-	if (refusal) requestAnimationFrame(press);
+	if (refusal) press(t("agents.chat.recovery.goOnWith", { provider: "Codex" }));
 }
-if (untold) {
+if (onCodex) {
 	useStore.setState({
 		sessionScheduleNotices: {
 			[agents[0].sessionId]: {
 				local: {
 					ownerKey: agentRuntimePresentationOwnerKey(agents[0]),
-					routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
-					selectionRevision: 2, state: "failed", revision: 1, handover: true,
+					routeAuthority: authority,
+					selectionRevision: 2,
+					...(moved
+						? { state: "moved", revision: 0, from: "claude", to: "codex", stoppedBy: "usage_limit",
+							executionProfile: { kind: "credential_reference", reference_id: "codex-work", credential_generation: "generation-codex" } }
+						: { state: "failed", revision: 1, handover: true }),
 				},
 			},
 		},
 	});
+	if (shown === "allowed") press(t("agents.chat.notice.byItself.allow", { provider: "Codex" }));
 }
 useWorkConversationStore.setState({ selected: `local\n${agents[0].id}`, opening: null, all: true });
 
 const narrow = /(^|-)narrow/.test(scene);
+function Rule() {
+	return <RecoveryRule state={useAccountRecoverySettings({ backendId: "local", provider: "claude" })} expanded />;
+}
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
-		<div className="flex h-screen bg-background text-foreground">
+		{rule ? <main className={narrow ? "w-80 p-3 text-foreground" : "p-4 text-foreground"}><Rule /></main> : <div className="flex h-screen bg-background text-foreground">
 			{!narrow && <WorkConversationList className="w-64 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />}
 			<main className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}>
 				<WorkMain />
 			</main>
-		</div>
+		</div>}
 	</TooltipProvider>,
 );

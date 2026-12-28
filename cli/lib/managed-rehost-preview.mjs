@@ -9,6 +9,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listedNow } from "./listed-agent-names.mjs";
 import { PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
 import { checkedChoice } from "./run-agent-selection.mjs";
+import { supersededRefusal } from "./run-reference.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { shortId } from "./short-id.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -235,6 +236,8 @@ export async function collectManagedRehostPreview({
   });
   if (!report.ok) return failure(report.error, { agentId });
   const observation = report.result;
+  const superseded = supersededRefusal(observation);
+  if (superseded) return { ...base, agentId, ...superseded };
   const ended = shutdownRefusal(observation.receipt?.providerId ?? observation.projectionContext?.agent?.providerId);
   if (ended) return failure(ended, { agentId, observation });
   const changed = permissionOverride === undefined ? undefined

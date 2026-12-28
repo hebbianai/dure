@@ -395,6 +395,39 @@ fn launch_input_accepts_the_composer_byte_limit_and_rejects_invalid_input() {
 }
 
 #[test]
+fn cline_only_takes_the_brief_on_the_command_line_when_fresh() {
+    let provider = ProviderIdV1::new("cline").unwrap();
+    for launch in [NativeProviderLaunch::Managed, NativeProviderLaunch::Direct] {
+        assert_eq!(
+            launch.prompt_target(&provider, None),
+            Some(AgentProviderPromptTargetV1::LaunchArgument)
+        );
+        assert_eq!(
+            launch.prompt_target(&provider, Some("conversation-1")),
+            Some(AgentProviderPromptTargetV1::ProviderEvent)
+        );
+    }
+    let resume = |prompt| {
+        native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Exact("conversation-1"),
+            prompt,
+        )
+    };
+    assert_eq!(
+        resume(None).unwrap().unwrap().arguments,
+        ["--tui", "--id", "conversation-1"]
+    );
+    assert_eq!(
+        resume(Some("follow up")).unwrap_err().as_str(),
+        "initial_prompt_launch_unsupported"
+    );
+}
+
+#[test]
 fn command_code_resume_does_not_claim_to_deliver_an_ignored_prompt() {
     assert_eq!(
         NativeProviderLaunch::Direct

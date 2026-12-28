@@ -487,3 +487,7 @@ WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
 
 -- step 119 -> 120
 INSERT INTO project_readers (project_id, reader, name, backend) VALUES ('example', 'agent-2', 'Finch', 'work');
+
+-- step 120 -> 121
+UPDATE agent_spawn_events SET start_folder = '/workspace/project/packages/app';
+UPDATE agent_runtime_transitions SET start_folder = '/workspace/project/packages/app';
