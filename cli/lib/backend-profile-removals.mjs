@@ -24,7 +24,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
-import { BackendProfileError, profileFileStaging } from "./backend-profiles.mjs";
+import { BackendProfileError } from "./backend-profiles.mjs";
+import { profileFileStaging } from "./profile-file-staging.mjs";
 import { retryWhileHeld, syncDirectory, ownerDirectory } from "./owner-file.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 

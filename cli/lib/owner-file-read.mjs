@@ -1,7 +1,7 @@
 // Reads a file only this user may change, such as the local backend's descriptor
 // or a backend profile catalog, through one verified open descriptor.
 import { readVerifiedOwnerBytes } from "./fd-verified-read.mjs";
-import { profileCatalogStaging } from "./backend-profiles.mjs";
+import { profileCatalogStaging } from "./profile-file-staging.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
 
 function fail(code, options) {

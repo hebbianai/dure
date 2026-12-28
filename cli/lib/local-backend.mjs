@@ -33,10 +33,10 @@ import {
   localEndpointSupported,
   loadBackendProfiles,
   parseBackendProfiles,
-  profileCatalogStaging,
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { createPrivateFolder, ensureAppRoot } from "./app-control-location.mjs";
+import { profileCatalogStaging } from "./profile-file-staging.mjs";
 import { requestPastAdmission } from "./backend-admission.mjs";
 import { BackendTransportError, noAnswer } from "./backend-transport-error.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";

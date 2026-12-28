@@ -1,11 +1,12 @@
 import { absoluteProgramPath, environmentValue } from "./program-launch.mjs";
 import { readVerifiedOwnerBytes } from "./fd-verified-read.mjs";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
-import { ownsEntry, requireClosedHome } from "./app-control-location.mjs";
+import { requireClosedHome } from "./app-control-location.mjs";
+import { BACKEND_PROFILES_FILE, profileCatalogStaging } from "./profile-file-staging.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
 import { isDureBackendProfileIdV1, isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
@@ -15,26 +16,7 @@ import { formatAppSshHostLabel, printableHostText } from "./ssh-host-selection.m
 
 export const BACKEND_PROFILES_SCHEMA_VERSION = 1;
 export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
-export const BACKEND_PROFILES_FILE = "backend-profiles.json";
-
-// Both profile publishers use a lowercase v4 UUID. Reconstruct the whole
-// name so the reader accepts exactly the writer's spelling.
-export function profileFileStaging(folder, stem) {
-  const fileName = (uuid) => `.${stem}-${uuid}.tmp`;
-  return {
-    folder,
-    ownsEntry,
-    newPath: () => join(folder, fileName(randomUUID())),
-    matches(name) {
-      const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/u.exec(name);
-      return uuid !== null && name === fileName(uuid[0]);
-    },
-  };
-}
-
-export function profileCatalogStaging(path) {
-  if (basename(path) === BACKEND_PROFILES_FILE) return profileFileStaging(dirname(path), "backend-profiles");
-}
+export { BACKEND_PROFILES_FILE };
 
 // Profiles store their backend's capability list, so readers accept a catalog
 // sized for MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 while writers stay within the

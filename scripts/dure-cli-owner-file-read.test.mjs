@@ -3,7 +3,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { profileCatalogStaging } from "../cli/lib/backend-profiles.mjs";
+import { profileCatalogStaging } from "../cli/lib/profile-file-staging.mjs";
 import { readVerifiedDescriptorText, readVerifiedOwnerBytes } from "../cli/lib/fd-verified-read.mjs";
 import { readOwnerFile } from "../cli/lib/owner-file-read.mjs";
 
