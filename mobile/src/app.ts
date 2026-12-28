@@ -138,7 +138,7 @@ import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { hubChatAnswers } from "./chatAnswers";
 import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
+import { type NeedsYouCard, sessionStop } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
@@ -3894,7 +3894,7 @@ export function startApp(root: HTMLElement): () => void {
         branch: seat?.branch ?? undefined,
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
         session, attached,
-        limitResetsAtMs: sessionLimitResetMs(routes),
+        ...sessionStop(routes),
         runtime: state.terminalRuntime?.attachmentId === attachmentId
           ? state.terminalRuntime.runtime : undefined,
         unavailable: state.terminalUnavailable?.attachmentId === attachmentId

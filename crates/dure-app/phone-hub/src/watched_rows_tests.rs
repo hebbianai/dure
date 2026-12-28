@@ -1583,6 +1583,7 @@ fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
         attention: attention.into(),
         attention_id: (attention != "none").then(|| "request-1".into()),
         turn_completed_sequence: "0".into(),
+        turn_failure: None,
         cloud_turn_unconfirmed: false,
         at_limit: false,
     }
@@ -1755,6 +1756,47 @@ fn rows_carry_at_limit_beside_error_for_terminal_and_chat_agents() {
     assert_eq!(serve_held("error", None).at_limit, Some(true));
     assert_eq!(serve_held("working", None).at_limit, None);
     assert_eq!(serve_held("error", Some("build")).at_limit, None);
+}
+
+#[test]
+fn a_screen_held_chat_only_borrows_a_missing_local_turn_failure() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    rows.layout.publish(seating(&["chat-held"]));
+    let mut activity = chat_activity("waiting", "error");
+    let failure = SessionTurnFailure {
+        reason: "authentication_failed".into(),
+        ..SessionTurnFailure::default()
+    };
+    activity.turn_failure = Some(failure.clone());
+    rows.rows.chat_read("chat-held", &activity, Some(T0));
+    let serve = |state: &str, remote: bool, reason| {
+        let mut row = chat_session("chat-held");
+        row.runs_on = remote.then(|| "build".into());
+        row.presentation = Some(SessionPresentation {
+            display_state: Some(state.into()),
+            at_limit: Some(true),
+            turn_failure: reason,
+            ..SessionPresentation::default()
+        });
+        let screen = rows.layout.get_with_screen().1;
+        rows.rows.serve_chats(
+            std::slice::from_mut(&mut row),
+            &screen,
+            true,
+            &Recovery::default(),
+            None,
+        );
+        row.presentation.unwrap().turn_failure
+    };
+    assert_eq!(serve("error", false, None), Some(failure));
+    assert_eq!(serve("working", false, None), None);
+    assert_eq!(serve("error", true, None), None);
+    let own = SessionTurnFailure {
+        reason: "usage_limit".into(),
+        ..SessionTurnFailure::default()
+    };
+    assert_eq!(serve("error", false, Some(own.clone())), Some(own));
 }
 
 /// A chat agent's row shows what its feed told: the state by the rule a
@@ -2098,6 +2140,89 @@ fn a_chat_row_is_served_only_while_a_feed_tells_it() {
         None,
         "what a feed told goes with the last one"
     );
+}
+
+#[test]
+fn catalog_turn_failures_are_structured_and_only_for_phones_that_ask() {
+    use crate::server::{CatalogSource, HubServices};
+    use crate::test_hub::{NoSessions, TestHub};
+    use dure_hub_protocol::{
+        frame,
+        hello::{self, HubRequest},
+    };
+
+    struct Failed;
+    impl CatalogSource for Failed {
+        fn catalog(&self) -> HubCatalog {
+            let mut catalog = NoSessions.catalog();
+            let mut terminal = row("terminal");
+            let mut chat = chat_session("chat");
+            let shown: SessionPresentation = serde_json::from_value(json!({
+                "displayState": "error",
+                "turnFailure": {
+                    "reason": "provider_error", "error": "server_error", "status": 503,
+                    "words": "private provider text"
+                }
+            }))
+            .unwrap();
+            terminal.presentation = Some(shown.clone());
+            chat.presentation = Some(shown);
+            catalog.sessions.push(terminal);
+            catalog.chat_sessions.push(chat);
+            catalog
+        }
+    }
+
+    let hub = TestHub::start(|_| HubServices::catalog_only(Arc::new(Failed)));
+    let old = hello::encode_hello_for(hub.token(), HubRequest::Catalog).unwrap();
+    let mut stream = hub.send(&old);
+    hello::read_ack(&mut stream).unwrap();
+    let before: Value = frame::read(&mut stream, frame::MAX_CATALOG_BYTES).unwrap();
+    let after: Value =
+        frame::read(&mut hub.ask(HubRequest::Catalog), frame::MAX_CATALOG_BYTES).unwrap();
+    for (catalog, requested) in [(before, false), (after, true)] {
+        for rows in ["sessions", "chat_sessions"] {
+            let wire = &catalog[rows][0]["presentation"];
+            assert_eq!(wire["displayState"], "error");
+            if !requested {
+                assert!(wire.get("turnFailure").is_none());
+            } else {
+                assert_eq!(
+                    wire["turnFailure"],
+                    json!({
+                        "reason": "provider_error", "error": "server_error", "status": 503
+                    })
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn watched_turn_failures_clear_with_the_error() {
+    let rows = Rows::new();
+    let mut terminal = reading(EPOCH, "waiting", "error", 1);
+    terminal.turn_failure = Some(hmux_session_protocol::AgentTurnFailure::RateLimit);
+    rows.read("a", 1, terminal, T0);
+    let shown = || json!(rows.served("a", T0));
+    assert_eq!(shown()["turnFailure"], json!({"reason": "rate_limit"}));
+    rows.read("a", 2, working(1), T0);
+    assert!(shown().get("turnFailure").is_none());
+
+    rows.rows.chat_joins(Writer::Rows);
+    let failure = json!({"reason": "authentication_failed"});
+    let chat = serde_json::from_value(json!({
+        "interactionSessionId": "c", "timelineEpoch": "t", "lifecycle": "running",
+        "activity": "waiting", "attention": "error", "turnCompletedSequence": "1",
+        "turnFailure": failure
+    }))
+    .unwrap();
+    let shown = || json!(rows.chat_served("chat", true, &Recovery::default()));
+    rows.rows.chat_read("chat", &chat, Some(T0));
+    assert_eq!(shown()["turnFailure"], failure);
+    rows.rows
+        .chat_read("chat", &chat_activity("working", "none"), Some(T0));
+    assert!(shown().get("turnFailure").is_none());
 }
 
 #[test]

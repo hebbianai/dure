@@ -375,7 +375,8 @@ impl CursorRow {
         use super::AgentProvider::*;
 
         match agent {
-            // It keeps a message whose Enter comes in the same write, unsent.
+            // Its briefs wait for its report or its settled editor instead
+            // (`follow_startup_editor`).
             Gemini => false,
             // Pi has no marker and allows up to three columns of padding.
             Pi => {
@@ -1757,6 +1758,8 @@ impl super::TerminalReplay {
         matches!(self.gemini_editor(), Some(Editor::Empty)) && !self.gemini_queued()
     }
 
+    /// The footer's row of labels. The columns after the first come and go:
+    /// "quota" with a Google account, others in a narrow terminal.
     fn gemini_footer(&self) -> Option<u16> {
         let (rows, _) = self.terminal.size();
         for row in (1..rows).rev() {
@@ -1770,9 +1773,7 @@ impl super::TerminalReplay {
                 continue;
             }
             let labels = self.editor_row(row - 1)?;
-            let wide = labels.trim_start().starts_with("workspace (/directory)")
-                && labels.contains(" sandbox ")
-                && labels.trim_end().ends_with("/model");
+            let wide = labels.trim_start().starts_with("workspace (/directory)");
             // At 40 columns Gemini shortens the headers and elides the model.
             let compact = labels.split_whitespace().eq(["workspace", "sandbox"])
                 && self.editor_row(row)?.trim_end().ends_with("no sandbox   …");
@@ -1781,20 +1782,36 @@ impl super::TerminalReplay {
         None
     }
 
+    /// The cursor where it marks Gemini's insertion point: hidden, inside
+    /// the editor. `None` means the footer says where the editor is: after
+    /// CSI O Ink leaves the cursor below the footer, and Windows' console,
+    /// which repaints the screen itself, at the right margin, or shows it.
+    fn gemini_cursor(&self) -> Option<(u16, u16)> {
+        let (row, column) = self.terminal.cursor_position();
+        let (_, columns) = self.terminal.size();
+        (!self.terminal.cursor_visible() && column != 0 && column + 1 != columns)
+            .then_some((row, column))
+    }
+
     fn gemini_editor(&self) -> Option<Editor> {
         use super::approval_dialog::text_of;
         use RowCell::{Blank, Text};
 
-        if self.terminal.cursor_visible() || self.synchronized_update.is_open() {
+        if self.synchronized_update.is_open() {
             return None;
         }
-        let (cursor, column) = self.terminal.cursor_position();
-        let away = column == 0;
-        let last = if away {
-            self.gemini_footer()?.checked_sub(2)?
-        } else {
-            cursor
+        let cursor = self.gemini_cursor();
+        let away = cursor.is_none();
+        let column = cursor.map_or(0, |(_, column)| column);
+        let last = match cursor {
+            Some((row, _)) => row,
+            None => self.gemini_footer()?.checked_sub(2)?,
         };
+        // A cursor shown outside the editor belongs to something else.
+        let shown = self
+            .terminal
+            .cursor_visible()
+            .then(|| self.terminal.cursor_position().0);
         let rule = |cells: &[RowCell], glyph: &str| matches!(drawn_rule(cells), Some(Text { text, .. }) if text == glyph);
         if !rule(&self.terminal.row_cells(last + 1).ok()?, "▀") {
             return None;
@@ -1814,7 +1831,8 @@ impl super::TerminalReplay {
                 let hint = text_of(&body);
                 if hint.trim_end_matches(' ') == "  Type your message or @path/to/file" {
                     let above = self.terminal.row_cells(row.checked_sub(1)?).ok()?;
-                    return rule(&above, "▄").then_some(Editor::Empty);
+                    return (rule(&above, "▄") && shown.is_none_or(|at| at == last))
+                        .then_some(Editor::Empty);
                 }
                 // Another placeholder (e.g. Vim INSERT) is not a draft.
                 if !away || hint.starts_with("  ") {
@@ -1856,7 +1874,10 @@ impl super::TerminalReplay {
         // The marker stays at the top. Count the physical rows between
         // the rules, including a blank cursor row omitted from lines.
         const VIEWPORT_ROWS: u16 = 10;
-        if !rule(&cells, "▄") || last - row > VIEWPORT_ROWS {
+        if !rule(&cells, "▄")
+            || last - row > VIEWPORT_ROWS
+            || shown.is_some_and(|at| at <= row || at > last)
+        {
             return None;
         }
         Some(Editor::Draft {
@@ -1876,11 +1897,11 @@ impl super::TerminalReplay {
     pub(super) fn gemini_queued(&self) -> bool {
         use super::approval_dialog::text_of;
         const QUEUED: &str = "Queued (press ↑ to edit):";
-        let (cursor, column) = self.terminal.cursor_position();
-        let row = if column == 0 {
-            self.gemini_footer().unwrap_or(cursor)
-        } else {
-            cursor
+        let row = match self.gemini_cursor() {
+            Some((row, _)) => row,
+            None => self
+                .gemini_footer()
+                .unwrap_or_else(|| self.terminal.cursor_position().0),
         };
         for above in (0..row.saturating_sub(1)).rev() {
             let Ok(cells) = self.terminal.row_cells(above) else {

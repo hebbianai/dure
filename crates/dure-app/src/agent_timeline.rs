@@ -2053,6 +2053,14 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         request: &'a AgentTimelineReadRequestV1,
     ) -> DomainStoreFuture<'a, AgentTimelineReadV1>;
+
+    /// [`Self::read_agent_timeline`] as a client shows it: the row of a
+    /// message its sender deleted says so in the message's place, without
+    /// its words (#5097). What acts on the conversation reads the other.
+    fn read_agent_timeline_shown<'a>(
+        &'a self,
+        request: &'a AgentTimelineReadRequestV1,
+    ) -> DomainStoreFuture<'a, AgentTimelineReadV1>;
 }
 
 fn validate_schema(schema_version: u16) -> Result<(), DomainStoreErrorV1> {

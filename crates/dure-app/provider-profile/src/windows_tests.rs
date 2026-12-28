@@ -281,34 +281,6 @@ fn a_registered_environment_is_refused_even_when_the_profile_is_readable() {
 }
 
 #[test]
-fn copying_servers_is_refused_before_opening_an_account_lock() {
-    let root = tempfile::tempdir().unwrap();
-    let accounts = root.path().join(".dure/accounts");
-    let from = accounts.join("codex-one");
-    let to = accounts.join("codex-two");
-    std::fs::create_dir_all(&from).unwrap();
-    std::fs::create_dir_all(&to).unwrap();
-    let key = [7; 32];
-    let servers = ServerAccounts::of("codex", root.path(), &key).unwrap();
-    std::fs::write(
-        from.join("config.toml"),
-        "[mcp_servers.one]\ncommand = 'one'\n",
-    )
-    .unwrap();
-    let shown = servers.list(&from, None).unwrap().pop().unwrap();
-    let chosen = ChosenServer {
-        name: shown.name,
-        revision: shown.revision,
-    };
-    assert_eq!(
-        servers.copy(&from, &to, &[chosen]).unwrap_err(),
-        platform::multiple_accounts()
-    );
-    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
-    assert_eq!(std::fs::read_dir(accounts).unwrap().count(), 2);
-}
-
-#[test]
 fn trusting_a_project_in_several_homes_is_refused_before_writing_any_of_them() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();

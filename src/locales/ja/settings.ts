@@ -89,7 +89,6 @@ export const settings: Record<string, string> = {
 	"settings.agents.missing": "フォルダがありません",
 	"settings.agents.readded": "再追加済み。以前のログインを使用中 · {names}",
 	"settings.agents.hookTrust": "フックの信頼設定が必要",
-	"settings.accounts.toolServers": "ツールサーバー",
 	"settings.recovery.moveUp": "{account}を上へ",
 	"settings.recovery.moveDown": "{account}を下へ",
 	"settings.recovery.orderHint": "新しいエージェントと自動復旧は、残りの使用量が最も早く失われるアカウントから使います。あるモデルの週間上限に達したアカウントも、ほかのモデルのエージェントには先に使われます。ここの順番は、同じ条件のときと使用量が不明なアカウントに使われます。許可したアカウントがどれも使えないとき、自動復旧は止まります。",
@@ -1021,10 +1020,6 @@ export const settings: Record<string, string> = {
 	"settings.privacy.feedback.desc":
 		"フィードバックを送信すると、入力したメッセージ、そのダイアログに表示される6つの環境値、記入した場合は連絡先、送信頻度の制限に使う端末ごとのランダムなトークン、そして削除しない限り画面に映っていたままのアプリウィンドウのスクリーンショットが含まれます。送信ボタンを押すまで何も送信されません。",
 	"settings.privacy.feedback.onlyWhenSent": "送信したときだけ",
-	"settings.accounts.serversHereOne": "このアカウントに追加したサーバー1件",
-	"settings.accounts.serversHereMany": "このアカウントに追加したサーバー{count}件",
-	"settings.accounts.copyServersTo": "コピー先…",
-	"settings.accounts.serversCopied": "{account}にコピーしました: {names}",
 	"settings.accounts.noAgentRanYet": "まだ Dure でこのアカウントを使って実行したエージェントはありません",
 	"settings.notifications.test.body": "この通知が表示されれば、エージェントの完了通知も同じ経路で配信されます。",
 	"settings.privacy.usageData.desc": "どの機能を使ったかを PostHog（米国）経由で Dure チームに共有します。ファイルパス、プロンプト、リポジトリ名、ターミナルの内容は決して送信しません。オンにするまで何も送信されません。",

@@ -89,7 +89,6 @@ export const settings: Record<string, string> = {
 	"settings.agents.missing": "Pasta ausente",
 	"settings.agents.readded": "Conta adicionada novamente. Ainda usam o login antigo · {names}",
 	"settings.agents.hookTrust": "Falta confiar nos hooks",
-	"settings.accounts.toolServers": "Servidores de ferramentas",
 	"settings.recovery.moveUp": "Mover {account} para cima",
 	"settings.recovery.moveDown": "Mover {account} para baixo",
 	"settings.recovery.orderHint": "Os novos agentes e a recuperação automática usam primeiro a conta cujo uso seria perdido mais cedo. Uma conta cujo limite semanal de um modelo acabou ainda vai primeiro para agentes com outros modelos. Esta ordem desempata e organiza contas com uso desconhecido. A recuperação automática para quando nenhuma conta permitida está disponível.",
@@ -1022,10 +1021,6 @@ export const settings: Record<string, string> = {
 	"settings.privacy.feedback.desc":
 		"Enviar feedback inclui sua mensagem, os seis valores de ambiente mostrados naquela caixa de diálogo, um endereço de contato se você digitar um, um token aleatório por instalação para limitar a frequência e, a menos que você a remova, uma captura de tela da janela do aplicativo mostrando o que estivesse na tela. Nada é enviado até você pressionar Enviar.",
 	"settings.privacy.feedback.onlyWhenSent": "Somente quando você envia",
-	"settings.accounts.serversHereOne": "1 servidor adicionado nesta conta",
-	"settings.accounts.serversHereMany": "{count} servidores adicionados nesta conta",
-	"settings.accounts.copyServersTo": "Copiar para…",
-	"settings.accounts.serversCopied": "Copiado para {account}: {names}",
 	"settings.accounts.noAgentRanYet": "Nenhum agente foi executado nesta conta pelo Dure ainda",
 	"settings.notifications.test.body": "Se esta notificação aparecer, os alertas de conclusão do agente usarão o mesmo caminho.",
 	"settings.privacy.usageData.desc": "Compartilha quais recursos você usa com a equipe do Dure por meio do PostHog (EUA). Nunca caminhos de arquivos, prompts, nomes de repositórios ou conteúdo do terminal. Nada é enviado até você ativar.",
