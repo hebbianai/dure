@@ -136,7 +136,7 @@ describe("agentSettingActions", () => {
       label: "Follow its pull request",
       checked: false,
       setting: { kind: "follow_pull_request", following: true },
-      done: "Following its pull request",
+      done: "Dure will tell the agent when a check fails or a review arrives on its pull request.",
     });
     const run = () => {};
     expect(agentSettingMenuItem(followOff, run)).toEqual({
