@@ -161,6 +161,10 @@ pub(crate) struct AgentActivityV1 {
     /// at zero and never order by this observation.
     #[serde(skip)]
     pub(crate) compacting_since_ms: Option<u64>,
+    /// Until when a failed turn is no error, because Dure repairs it (#4529).
+    /// Nothing is announced then, so the feed reads the conversation again.
+    #[serde(skip)]
+    pub(crate) held_until_ms: Option<u64>,
     /// Why the turn `attention_id` names failed. The feed sends it only in
     /// its failure form.
     #[serde(skip)]
@@ -410,7 +414,17 @@ impl ActivityFeed {
                 });
             }
             let retry = (!self.unread.is_empty()).then_some(READ_AGAIN);
-            let announced = if let Some(delay) = expiry.into_iter().chain(retry).min() {
+            // One that could not be read when its hold ended waits as the others do.
+            let held = self
+                .sent
+                .values()
+                .filter(|agent| !self.unread.contains(&agent.interaction_session_id))
+                .filter_map(|agent| agent.held_until_ms);
+            let settles = held
+                .min()
+                .map(|until| Duration::from_millis(until.saturating_sub(now)));
+            let waits = expiry.into_iter().chain(retry).chain(settles);
+            let announced = if let Some(delay) = waits.min() {
                 tokio::time::timeout(delay, self.notifications.recv())
                     .await
                     .ok()
@@ -438,6 +452,13 @@ impl ActivityFeed {
                 return Ok(ActivityEvent::Snapshot(self.snapshot(store).await?));
             }
             changed.append(&mut self.unread);
+            let now = unix_ms();
+            changed.extend(
+                self.sent
+                    .values()
+                    .filter(|agent| agent.held_until_ms.is_some_and(|until| until <= now))
+                    .map(|agent| agent.interaction_session_id.clone()),
+            );
             let mut changes = Vec::new();
             let mut removed = Vec::new();
             for interaction_session_id in changed {
@@ -602,6 +623,7 @@ async fn activity(
     let mut unconfirmed = false;
     let mut at_limit = false;
     let mut attention_since_ms = None;
+    let mut held_until_ms = None;
     let mut turn_failure = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
         let limit = if in_cloud {
@@ -624,6 +646,13 @@ async fn activity(
         at_limit = limited
             && outcome.activity.attention == ConversationAttention::Error
             && outcome.activity.person_wait.is_none();
+        if !outcome.activity.working && outcome.activity.attention == ConversationAttention::None {
+            held_until_ms = page
+                .latest_failure
+                .as_ref()
+                .and_then(|failure| failure.held_until_ms)
+                .and_then(|until| u64::try_from(until).ok());
+        }
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => {
@@ -693,6 +722,7 @@ async fn activity(
         attention: attention.as_str(),
         attention_id,
         compacting_since_ms,
+        held_until_ms,
         attention_since_ms,
         turn_failure,
         timeline_epoch: binding.timeline_epoch,
@@ -904,6 +934,7 @@ mod tests {
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1),
             compacting_since_ms: None,
+            held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
@@ -965,6 +996,7 @@ mod tests {
             attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             attention_since_ms: None,
             compacting_since_ms: None,
+            held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
@@ -1016,6 +1048,7 @@ mod tests {
             attention_id: Some(format!("wait:{code}:message-1")),
             attention_since_ms: None,
             compacting_since_ms: None,
+            held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
@@ -1122,6 +1155,7 @@ mod tests {
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1_700_000_000_000),
             compacting_since_ms: None,
+            held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
@@ -1153,6 +1187,7 @@ mod tests {
             attention_id: None,
             attention_since_ms: None,
             compacting_since_ms: Some(1234),
+            held_until_ms: None,
             ..asking.clone()
         };
         assert_eq!(
@@ -1173,12 +1208,14 @@ mod tests {
         );
         let ordinary = AgentActivityV1 {
             compacting_since_ms: None,
+            held_until_ms: None,
             ..working.clone()
         };
         assert_eq!(compaction_delay([&ordinary].into_iter(), 1234), None);
         let settled = AgentActivityV1 {
             attention_since_ms: None,
             compacting_since_ms: None,
+            held_until_ms: None,
             ..asking
         };
         let told = record(&settled, Form::Since);
