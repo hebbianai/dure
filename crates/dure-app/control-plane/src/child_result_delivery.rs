@@ -1334,10 +1334,74 @@ async fn deliver_outcome(
     }))))
 }
 
+fn marker_already_reported_result(marker: &str) -> bool {
+    marker.starts_with("turn_completed:")
+        || marker.starts_with("first_prompt:")
+        || marker.starts_with("error:")
+        || marker.starts_with("exited:")
+        || marker.starts_with("session_ended:")
+        || marker.starts_with("stopped:")
+}
+
+/// Durable check across restarts that the parent has not already been told of
+/// a finished turn, first-prompt loss, error, or end for `operation_id`.
+async fn parent_already_heard_result(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    child: &LinkedChild,
+) -> Result<bool, BackendDispatchError> {
+    if child.heard_turn.is_some()
+        || child
+            .delivered
+            .as_deref()
+            .is_some_and(marker_already_reported_result)
+    {
+        return Ok(true);
+    }
+    if let Some(notice) = state
+        .store
+        .child_result_notice(operation_id)
+        .await
+        .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?
+        && (notice.heard_turn.is_some()
+            || notice
+                .heard
+                .as_deref()
+                .is_some_and(marker_already_reported_result)
+            || notice
+                .pending
+                .as_ref()
+                .is_some_and(|p| marker_already_reported_result(&p.marker))
+            || notice
+                .heard_part
+                .as_ref()
+                .is_some_and(|p| marker_already_reported_result(&p.marker)))
+    {
+        return Ok(true);
+    }
+    state
+        .store
+        .terminal_child_result_already_sent(operation_id)
+        .await
+        .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))
+}
+
+fn unfinished_run_prefix(operation_id: &OperationIdV1) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"dure-child-unfinished-run/v1\0");
+    hash.update(operation_id.as_str().as_bytes());
+    let hex: String = hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("child-unfinished-{hex}-")
+}
+
 /// Sends ONE durable notice to the parent when a child rested >= 1 h (or hit
-/// `RepairRequired`) without finishing and no end/error outcome was delivered.
-/// Explicit stops never send a second message here: they enrich `"was stopped"`
-/// in place above or stay quiet in Work (#4859).
+/// `RepairRequired`) without finishing and no turn, first-prompt loss, error,
+/// or end was already delivered (including across restarts). Explicit stops
+/// never send a second message here: they enrich `"was stopped"` in place
+/// above or stay quiet in Work (#4859).
 async fn maybe_deliver_unfinished(
     state: &ServiceState,
     operation_id: &OperationIdV1,
@@ -1347,12 +1411,7 @@ async fn maybe_deliver_unfinished(
     let LinkedParent::Here(parent) = &child.parent else {
         return Ok(());
     };
-    if child.delivered.as_deref().is_some_and(|marker| {
-        marker.starts_with("error:")
-            || marker.starts_with("exited:")
-            || marker.starts_with("session_ended:")
-            || marker.starts_with("stopped:")
-    }) {
+    if parent_already_heard_result(state, operation_id, child).await? {
         return Ok(());
     }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
@@ -1389,10 +1448,32 @@ async fn maybe_deliver_unfinished(
         | Err(_) => return Ok(()),
         Ok(Some(inbox)) => inbox,
     };
+    let run_prefix = unfinished_run_prefix(operation_id);
+    // When a terminal without a readable transcript hibernates across a backend
+    // restart, its episode falls back to `rest:term:<epoch>` without `:turns`;
+    // skip if the parent already received an unfinished notice for this Run.
+    if crate::agent_unfinished::is_fallback_rest_episode(&unfinished.episode) {
+        let already_sent = match &inbox {
+            AgentInbox::Conversation(binding) => state
+                .store
+                .chat_child_unfinished_already_sent(&binding.interaction_session_id, &run_prefix)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
+            _ => state
+                .store
+                .terminal_child_unfinished_already_sent(operation_id)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?,
+        };
+        if already_sent {
+            child.unfinished_delivered = Some(unfinished.episode);
+            return Ok(());
+        }
+    }
     let digest = outcome_digest(operation_id, parent, &unfinished.episode);
     let ids = InboxMessageIds {
         interaction_id: format!("message.child-unfinished.{digest}"),
-        input_id: format!("child-unfinished-{digest}"),
+        input_id: format!("{run_prefix}{digest}"),
     };
     let title = format!("{} ended without a result", child.name);
     let mut markdown = format!(

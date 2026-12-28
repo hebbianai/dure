@@ -10,24 +10,29 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dure_app::{
-    AGENT_UNFINISHED_SCHEMA_VERSION_V1, AgentGoalStatusV1, AgentGoalStore as _, AgentIdV1,
-    AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionStateV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, AgentSpawnWorktreePolicyV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentUnfinishedCauseV1, AgentUnfinishedDismissalV1,
-    AgentUnfinishedTriggerV1, AgentUnfinishedV1, AgentUnfinishedWorktreeV1, DomainStore as _,
-    DomainStoreErrorV1, MAX_UNFINISHED_LAST_SENTENCE_BYTES_V1, PASSING_FAULT_DECIDED_WITHIN_MS,
-    PullRequestStateV1, listed_pull_request_facts, valid_episode,
+    AGENT_UNFINISHED_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentGoalStatusV1,
+    AgentGoalStore as _, AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStateV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _,
+    AgentSpawnWorktreePolicyV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentUnfinishedCauseV1,
+    AgentUnfinishedDismissalV1, AgentUnfinishedTriggerV1, AgentUnfinishedV1,
+    AgentUnfinishedWorktreeV1, DomainStore as _, DomainStoreErrorV1,
+    MAX_UNFINISHED_LAST_SENTENCE_BYTES_V1, PASSING_FAULT_DECIDED_WITHIN_MS, PullRequestStateV1,
+    listed_pull_request_facts, valid_episode,
 };
 use dure_backend_client::local_stream::LocalStream;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::agent_conversation_outcome::{
-    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
+    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, read_tail,
+};
+use crate::agent_final_response::turn::{
+    Source as TurnSource, native_provider_supports_auto_reply,
 };
 use crate::agent_final_response::{AnswerSource, chat_answer, cut, terminal_source};
 use crate::agent_recovery::{
@@ -49,11 +54,16 @@ pub(crate) const MAX_AGENTS: usize = 128;
 pub(crate) const REST_AFTER_MS: i64 = 60 * 60 * 1_000;
 const MAX_CACHED_AGENTS: usize = 2048;
 
-/// Live terminal snapshots (from the shared Host pass), scheduled rest-crossing
-/// deadlines for Chat/hibernated agents, and the change announcement topic.
+/// Live terminal snapshots (from the shared Host pass), last-seen active turn
+/// counts per terminal Agent, scheduled rest-crossing deadlines, and the change
+/// announcement topic.
 pub(crate) struct AgentUnfinished {
     changes: AgentChangeTopic,
     terminals: Mutex<BTreeMap<AgentIdV1, ObservedTerminal>>,
+    /// Newest `(terminal_epoch, turn_completed_count)` observed for a native
+    /// terminal Agent (preferring `turns > 0`); survives hibernation and
+    /// account moves in process when no provider transcript is on disk.
+    last_terminal_turn: Mutex<BTreeMap<AgentIdV1, (String, u64)>>,
     /// Wall-clock ms at which a quiet Chat or hibernated Agent crosses `REST_AFTER_MS`.
     rest_deadlines: Mutex<BTreeMap<AgentIdV1, i64>>,
 }
@@ -111,6 +121,7 @@ impl AgentUnfinished {
                 "agent_unfinished_changes_closed",
             ),
             terminals: Mutex::default(),
+            last_terminal_turn: Mutex::default(),
             rest_deadlines: Mutex::default(),
         })
     }
@@ -160,11 +171,25 @@ impl AgentUnfinished {
         map.insert(agent_id.clone(), due_at_ms);
     }
 
-    fn evict_terminal(&self, agent_id: &AgentIdV1) {
+    fn evict_agent(&self, agent_id: &AgentIdV1, drop_turn_history: bool) {
         self.terminals
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(agent_id);
+        if drop_turn_history {
+            self.last_terminal_turn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(agent_id);
+        }
+    }
+
+    fn last_active_turn(&self, agent_id: &AgentIdV1) -> Option<(String, u64)> {
+        self.last_terminal_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent_id)
+            .cloned()
     }
 
     pub(crate) fn observe_terminal(&self, reading: &HostReading) {
@@ -242,6 +267,21 @@ impl AgentUnfinished {
         idle_since: Option<i64>,
         now: i64,
     ) {
+        if let Some(turns) = runtime
+            .as_ref()
+            .map(AgentRuntimeState::turn_completed_count)
+        {
+            let mut last = self
+                .last_terminal_turn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if turns > 0 || !last.contains_key(agent_id) {
+                if last.len() >= MAX_CACHED_AGENTS && !last.contains_key(agent_id) {
+                    last.pop_first();
+                }
+                last.insert(agent_id.clone(), (epoch.to_owned(), turns));
+            }
+        }
         let initial_since = match &runtime {
             Some(r) if r.attention == AgentRuntimeAttention::Error => r
                 .attention_since_unix_ms()
@@ -309,6 +349,22 @@ impl AgentUnfinished {
     #[cfg(test)]
     pub(crate) fn feed(&self) -> agent_change_feed::AgentChangeFeed {
         self.changes.feed_with_coalesce(std::time::Duration::ZERO)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_memory_for_restart_test(&self) {
+        self.terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.last_terminal_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.rest_deadlines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -481,6 +537,31 @@ pub(crate) async fn worktree_for_agent(
     inspect_dedicated_worktree(state, &receipt).await
 }
 
+/// True when `dismissed` already covers `episode`. For a terminal without a
+/// readable provider transcript, a post-restart hibernated/moved fallback
+/// `rest:term:<epoch>` matches a dismissal `rest:term:<epoch>:<turns>` recorded
+/// before hibernation/restart because no new turn could have run on `<epoch>`.
+pub(crate) fn episode_matches_dismissal(dismissed: &str, episode: &str) -> bool {
+    if dismissed == episode {
+        return true;
+    }
+    if episode.starts_with("rest:term:")
+        && episode.matches(':').count() == 2
+        && dismissed
+            .strip_prefix(episode)
+            .is_some_and(|rest| rest.starts_with(':'))
+    {
+        return true;
+    }
+    false
+}
+
+/// True when `episode` is the post-restart terminal fallback without `:turns`
+/// (only emitted when no provider transcript is readable and memory was cleared).
+pub(crate) fn is_fallback_rest_episode(episode: &str) -> bool {
+    episode.starts_with("rest:term:") && episode.matches(':').count() == 2
+}
+
 enum AnswerRef {
     Ready(AnswerSource),
     Chat(AgentInteractionBindingV1),
@@ -505,7 +586,7 @@ async fn evaluate_with(
         .await
         .map_err(|_| unavailable())?;
     if matches!(observed, AgentRuntimeObservedV1::Unmanaged) || observed.is_removed() {
-        state.agent_unfinished.evict_terminal(agent_id);
+        state.agent_unfinished.evict_agent(agent_id, true);
         return Ok(None);
     }
     if matches!(observed, AgentRuntimeObservedV1::Closed { .. })
@@ -518,7 +599,7 @@ async fn evaluate_with(
                 )
         )
     {
-        state.agent_unfinished.evict_terminal(agent_id);
+        state.agent_unfinished.evict_agent(agent_id, false);
     }
     // Centralized exclusions across all runtime states (Stable, Transitioning, Closed).
     if state
@@ -546,7 +627,9 @@ async fn evaluate_with(
     else {
         return Ok(None);
     };
-    if dismissed == Some(cand.episode.as_str()) || has_merged_pr(state, agent_id).await? {
+    if dismissed.is_some_and(|d| episode_matches_dismissal(d, &cand.episode))
+        || has_merged_pr(state, agent_id).await?
+    {
         return Ok(None);
     }
     let worktree = match receipt.as_ref() {
@@ -594,6 +677,14 @@ async fn classify_runtime(
     host: Option<&HmuxSessionInspection>,
     now: i64,
 ) -> Result<Option<Candidate>, BackendDispatchError> {
+    let has_spawn_prompt = receipt.is_some_and(|r| r.plan.request.prompt_digest.is_some());
+    let resumed_conversation = receipt.is_some_and(|r| {
+        r.plan
+            .request
+            .provider_conversation_ref
+            .as_option()
+            .is_some()
+    });
     match observed {
         AgentRuntimeObservedV1::Unmanaged => Ok(None),
         AgentRuntimeObservedV1::Closed { close, owner } => {
@@ -658,43 +749,80 @@ async fn classify_runtime(
             {
                 return Ok(None);
             }
-            let (cause, answer) = if transition.resting_failure().is_some() {
-                if agent_recovery::holds_turn(state, agent_id)
+            let (episode, cause, answer) = if let Some(page) = &dormant_page {
+                let summary = state
+                    .store
+                    .agent_chat_turn_summary(&page.binding.interaction_session_id)
                     .await
-                    .unwrap_or(true)
-                {
-                    return Ok(None);
-                }
-                let answer = dormant_page
-                    .as_ref()
-                    .and_then(chat_tail_text)
+                    .map_err(|_| unavailable())?;
+                let episode = chat_rest_episode(&summary);
+                let cause = if transition.resting_failure().is_some() {
+                    if agent_recovery::holds_turn(state, agent_id)
+                        .await
+                        .unwrap_or(true)
+                    {
+                        return Ok(None);
+                    }
+                    Some(AgentUnfinishedCauseV1::Error)
+                } else {
+                    chat_quiet_cause(
+                        page,
+                        &summary,
+                        &transition.intent.source,
+                        has_spawn_prompt,
+                        resumed_conversation,
+                    )
+                };
+                let answer = chat_tail_text(page)
                     .map(AnswerSource::Timeline)
-                    .map(AnswerRef::Ready)
-                    .or_else(|| {
-                        answer_ref(
+                    .map(AnswerRef::Ready);
+                (episode, cause, answer)
+            } else {
+                // Hibernated native terminal: compute the exact same turn-tied
+                // rest episode as before hibernation so dismissals and parent
+                // notices never reset across rest -> hibernate.
+                let cause = if transition.resting_failure().is_some() {
+                    if agent_recovery::holds_turn(state, agent_id)
+                        .await
+                        .unwrap_or(true)
+                    {
+                        return Ok(None);
+                    }
+                    Some(AgentUnfinishedCauseV1::Error)
+                } else {
+                    None
+                };
+                let episode = match &transition.intent.source_authority {
+                    AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                        terminal_rest_episode(
+                            state,
+                            agent_id,
                             &transition.intent.source,
-                            &transition.intent.source_authority,
+                            authority,
+                            None,
                             None,
                         )
-                    });
-                (Some(AgentUnfinishedCauseV1::Error), answer)
-            } else if let Some(page) = &dormant_page {
-                (
-                    chat_quiet_cause(state, page).await?.0,
-                    chat_tail_text(page)
-                        .map(AnswerSource::Timeline)
-                        .map(AnswerRef::Ready),
-                )
-            } else {
+                        .await?
+                        .0
+                    }
+                    AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+                        let summary = state
+                            .store
+                            .agent_chat_turn_summary(&binding.interaction_session_id)
+                            .await
+                            .map_err(|_| unavailable())?;
+                        chat_rest_episode(&summary)
+                    }
+                };
                 let answer = answer_ref(
                     &transition.intent.source,
                     &transition.intent.source_authority,
                     None,
                 );
-                (None, answer)
+                (episode, cause, answer)
             };
             Ok(Some(Candidate {
-                episode: format!("rest:{op}:{rev}"),
+                episode,
                 trigger: AgentUnfinishedTriggerV1::Rested,
                 cause,
                 observed_at_ms: transition.updated_at_ms,
@@ -706,10 +834,29 @@ async fn classify_runtime(
             authority,
         } => match *authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-                classify_chat(state, agent_id, binding, now).await
+                classify_chat(
+                    state,
+                    agent_id,
+                    &selection,
+                    binding,
+                    has_spawn_prompt,
+                    resumed_conversation,
+                    now,
+                )
+                .await
             }
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                classify_terminal(state, agent_id, *selection, authority, host, now).await
+                classify_terminal(
+                    state,
+                    agent_id,
+                    *selection,
+                    authority,
+                    host,
+                    has_spawn_prompt,
+                    resumed_conversation,
+                    now,
+                )
+                .await
             }
         },
     }
@@ -722,10 +869,20 @@ fn chat_repairing(page: &AgentTimelinePageV1, now: i64) -> bool {
         .is_some_and(|until| now < until)
 }
 
+fn chat_rest_episode(summary: &dure_app_sqlite::AgentChatTurnSummaryV1) -> String {
+    format!(
+        "rest:chat:{}",
+        summary.latest_turn_item_id.as_deref().unwrap_or("0")
+    )
+}
+
 async fn classify_chat(
     state: &ServiceState,
     agent_id: &AgentIdV1,
+    selection: &AgentRuntimeSelectionV1,
     binding: AgentInteractionBindingV1,
+    has_spawn_prompt: bool,
+    resumed_conversation: bool,
     now: i64,
 ) -> Result<Option<Candidate>, BackendDispatchError> {
     let Some(page) = read_tail(&state.store, &binding, OUTCOME_TAIL_ROWS)
@@ -769,7 +926,18 @@ async fn classify_chat(
         } else if page.active_turn.is_some() {
             Some(AgentUnfinishedCauseV1::CutOff)
         } else {
-            chat_quiet_cause(state, &page).await?.0
+            let summary = state
+                .store
+                .agent_chat_turn_summary(&page.binding.interaction_session_id)
+                .await
+                .map_err(|_| unavailable())?;
+            chat_quiet_cause(
+                &page,
+                &summary,
+                selection,
+                has_spawn_prompt,
+                resumed_conversation,
+            )
         };
         (
             format!("chat-exit:{sid}:{}", exit.as_str()),
@@ -805,13 +973,20 @@ async fn classify_chat(
             );
             return Ok(None);
         }
-        let (cause, latest) = chat_quiet_cause(state, &page).await?;
+        let summary = state
+            .store
+            .agent_chat_turn_summary(&page.binding.interaction_session_id)
+            .await
+            .map_err(|_| unavailable())?;
+        let cause = chat_quiet_cause(
+            &page,
+            &summary,
+            selection,
+            has_spawn_prompt,
+            resumed_conversation,
+        );
         (
-            format!(
-                "chat-rest:{sid}:{}:{}",
-                latest.unwrap_or(0),
-                outcome.activity.last_activity_ms
-            ),
+            chat_rest_episode(&summary),
             AgentUnfinishedTriggerV1::Rested,
             cause,
             outcome.activity.last_activity_ms,
@@ -826,27 +1001,40 @@ async fn classify_chat(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn classify_terminal(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     selection: AgentRuntimeSelectionV1,
-    authority: dure_app::AgentCheckpointBindingAuthorityV1,
+    authority: AgentCheckpointBindingAuthorityV1,
     host: Option<&HmuxSessionInspection>,
+    has_spawn_prompt: bool,
+    resumed_conversation: bool,
     now: i64,
 ) -> Result<Option<Candidate>, BackendDispatchError> {
     let epoch = authority.terminal_epoch.as_str();
     let host = host.filter(|h| h.terminal_epoch == epoch);
     let cached = state.agent_unfinished.snapshot(agent_id, epoch);
     if state.host_absences.archives(&authority) {
-        // Preserve last-observed structural cause (error / 0 turns) for this
-        // exact generation even after HostAbsences archives the exited Host.
-        let (cause, observed_at_ms) = match cached.as_ref() {
-            Some(obs) => (
-                obs.runtime.as_ref().and_then(exited_terminal_cause),
-                obs.since_ms,
-            ),
-            None => (None, selection.updated_at_ms),
+        let cause = match cached.as_ref().and_then(|obs| obs.runtime.as_ref()) {
+            Some(runtime) if runtime.attention == AgentRuntimeAttention::Error => {
+                Some(AgentUnfinishedCauseV1::Error)
+            }
+            Some(runtime) if runtime.turn_completed_count() == 0 => {
+                let (_, had_prior_turn) =
+                    terminal_rest_episode(state, agent_id, &selection, &authority, Some(0), host)
+                        .await?;
+                terminal_no_completed_turn(
+                    &selection,
+                    &authority,
+                    has_spawn_prompt,
+                    resumed_conversation,
+                    had_prior_turn,
+                )
+            }
+            _ => None,
         };
+        let observed_at_ms = cached.map_or(selection.updated_at_ms, |obs| obs.since_ms);
         return Ok(Some(Candidate {
             episode: format!("term-gone:{epoch}"),
             trigger: AgentUnfinishedTriggerV1::Ended,
@@ -859,7 +1047,24 @@ async fn classify_terminal(
         return Ok(None);
     };
     let (episode, trigger, cause) = if obs.is_exited() {
-        let cause = obs.runtime.as_ref().and_then(exited_terminal_cause);
+        let cause = match obs.runtime.as_ref() {
+            Some(runtime) if runtime.attention == AgentRuntimeAttention::Error => {
+                Some(AgentUnfinishedCauseV1::Error)
+            }
+            Some(runtime) if runtime.turn_completed_count() == 0 => {
+                let (_, had_prior_turn) =
+                    terminal_rest_episode(state, agent_id, &selection, &authority, Some(0), host)
+                        .await?;
+                terminal_no_completed_turn(
+                    &selection,
+                    &authority,
+                    has_spawn_prompt,
+                    resumed_conversation,
+                    had_prior_turn,
+                )
+            }
+            _ => None,
+        };
         (
             format!("term-exit:{epoch}"),
             AgentUnfinishedTriggerV1::Ended,
@@ -885,12 +1090,21 @@ async fn classify_terminal(
             return Ok(None);
         }
         let turns = runtime.turn_completed_count();
-        let cause = (turns == 0).then_some(AgentUnfinishedCauseV1::NoCompletedTurn);
-        (
-            format!("term-rest:{epoch}:{turns}"),
-            AgentUnfinishedTriggerV1::Rested,
-            cause,
-        )
+        let (episode, had_prior_turn) =
+            terminal_rest_episode(state, agent_id, &selection, &authority, Some(turns), host)
+                .await?;
+        let cause = (turns == 0)
+            .then(|| {
+                terminal_no_completed_turn(
+                    &selection,
+                    &authority,
+                    has_spawn_prompt,
+                    resumed_conversation,
+                    had_prior_turn,
+                )
+            })
+            .flatten();
+        (episode, AgentUnfinishedTriggerV1::Rested, cause)
     } else {
         return Ok(None);
     };
@@ -903,23 +1117,92 @@ async fn classify_terminal(
     }))
 }
 
-fn exited_terminal_cause(runtime: &AgentRuntimeState) -> Option<AgentUnfinishedCauseV1> {
-    if runtime.attention == AgentRuntimeAttention::Error {
-        Some(AgentUnfinishedCauseV1::Error)
-    } else if runtime.turn_completed_count() == 0 {
-        Some(AgentUnfinishedCauseV1::NoCompletedTurn)
-    } else {
-        None
-    }
+fn terminal_no_completed_turn(
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    has_spawn_prompt: bool,
+    resumed_conversation: bool,
+    had_prior_turn: bool,
+) -> Option<AgentUnfinishedCauseV1> {
+    let is_fresh_host = selection.revision <= 1
+        && authority.binding.binding_generation <= 1
+        && !resumed_conversation
+        && !had_prior_turn;
+    (has_spawn_prompt && is_fresh_host).then_some(AgentUnfinishedCauseV1::NoCompletedTurn)
 }
 
-async fn chat_quiet_cause(
+/// Computes a turn-tied rest episode for a native terminal Agent so that
+/// resting, hibernating, and moving/resuming without a new turn share one
+/// episode, and returns whether a completed turn is known from history or a
+/// prior Host generation (#4859).
+async fn terminal_rest_episode(
     state: &ServiceState,
-    page: &AgentTimelinePageV1,
-) -> Result<(Option<AgentUnfinishedCauseV1>, Option<i64>), BackendDispatchError> {
-    let latest = latest_turn_completed(&state.store, &page.binding)
+    agent_id: &AgentIdV1,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    live_turns: Option<u64>,
+    host: Option<&HmuxSessionInspection>,
+) -> Result<(String, bool), BackendDispatchError> {
+    let epoch = authority.terminal_epoch.as_str();
+    // 1. Prefer the provider transcript's newest completed turn key when
+    //    readable: identical across Hosts, hibernation, moves, and restarts.
+    if native_provider_supports_auto_reply(selection.provider_id.as_str())
+        && let Some(AnswerSource::Native { conversation, .. }) =
+            terminal_source(selection, authority, host)
+        && let Ok(history) = (TurnSource::Native {
+            selection: Box::new(selection.clone()),
+            conversation,
+        })
+        .read(state, None, i64::MAX)
         .await
-        .map_err(|_| unavailable())?;
+        && let Some(turn) = history.turns.last()
+    {
+        let digest: String = Sha256::digest(turn.key.as_bytes())[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        return Ok((format!("rest:turn:{digest}"), true));
+    }
+    // 2. Live Host with completed turns on this generation.
+    if let Some(turns) = live_turns.filter(|&t| t > 0) {
+        return Ok((format!("rest:term:{epoch}:{turns}"), true));
+    }
+    // 3. In-process memory of the last observed turn (survives rest -> hibernate
+    //    and rest -> account move even without a transcript on disk).
+    if let Some((prev_epoch, prev_turns)) = state.agent_unfinished.last_active_turn(agent_id) {
+        return Ok((
+            format!("rest:term:{prev_epoch}:{prev_turns}"),
+            prev_turns > 0,
+        ));
+    }
+    // 4. Live Host with 0 turns after a restart: trace committed transitions
+    //    backwards to the originating native terminal epoch.
+    if live_turns == Some(0) {
+        if let Some(origin) = state
+            .store
+            .terminal_origin_epoch(agent_id, epoch)
+            .await
+            .map_err(|_| unavailable())?
+        {
+            return Ok((format!("rest:term:{origin}"), true));
+        }
+        return Ok((format!("rest:term:{epoch}:0"), false));
+    }
+    // 5. Hibernated (`live_turns == None`) after restart with no transcript:
+    //    `rest:term:<epoch>` matches any pre-hibernation `rest:term:<epoch>:<turns>`.
+    Ok((format!("rest:term:{epoch}"), false))
+}
+
+/// Structural cause for a quiet Chat conversation. `NoCompletedTurn` applies
+/// ONLY when Dure holds complete history on the initial runtime, a first
+/// message was actually given, and no turn ever finished across any epoch.
+fn chat_quiet_cause(
+    page: &AgentTimelinePageV1,
+    summary: &dure_app_sqlite::AgentChatTurnSummaryV1,
+    selection: &AgentRuntimeSelectionV1,
+    has_spawn_prompt: bool,
+    resumed_conversation: bool,
+) -> Option<AgentUnfinishedCauseV1> {
     let canceled = page
         .rows
         .iter()
@@ -935,14 +1218,17 @@ async fn chat_quiet_cause(
             _ => None,
         })
         .unwrap_or(false);
-    let cause = if canceled {
-        Some(AgentUnfinishedCauseV1::CutOff)
-    } else if latest.is_none() {
-        Some(AgentUnfinishedCauseV1::NoCompletedTurn)
-    } else {
-        None
-    };
-    Ok((cause, latest))
+    if canceled {
+        return Some(AgentUnfinishedCauseV1::CutOff);
+    }
+    if summary.has_completed_turn
+        || !page.binding.history_complete
+        || selection.revision > 1
+        || resumed_conversation
+    {
+        return None;
+    }
+    (summary.has_user_input || has_spawn_prompt).then_some(AgentUnfinishedCauseV1::NoCompletedTurn)
 }
 
 async fn chat_error_settling(
@@ -1132,5 +1418,29 @@ mod tests {
         let bounded = last_sentence(&"한".repeat(100)).unwrap();
         assert!(bounded.len() <= MAX_UNFINISHED_LAST_SENTENCE_BYTES_V1);
         assert!(bounded.ends_with('…'));
+    }
+
+    #[test]
+    fn fallback_rest_episode_matches_pre_hibernation_dismissal() {
+        assert!(episode_matches_dismissal(
+            "rest:term:ep1:2",
+            "rest:term:ep1:2"
+        ));
+        assert!(episode_matches_dismissal(
+            "rest:term:ep1:2",
+            "rest:term:ep1"
+        ));
+        assert!(!episode_matches_dismissal(
+            "rest:term:ep1:2",
+            "rest:term:ep1:3"
+        ));
+        assert!(!episode_matches_dismissal(
+            "rest:term:ep1:2",
+            "rest:term:ep2"
+        ));
+        assert!(!episode_matches_dismissal(
+            "rest:term:ep10:1",
+            "rest:term:ep1"
+        ));
     }
 }

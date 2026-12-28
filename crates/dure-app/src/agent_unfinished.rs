@@ -35,7 +35,7 @@ pub enum AgentUnfinishedCauseV1 {
 
 /// Uncommitted or unpushed work left in the Agent's dedicated worktree.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentUnfinishedWorktreeV1 {
     pub uncommitted_files: u32,
     pub unpushed_commits: u32,
@@ -83,7 +83,7 @@ impl AgentUnfinishedWorktreeV1 {
 
 /// One undismissed reading of an Agent that ended, stopped, or rested without a result.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentUnfinishedV1 {
     pub agent_id: AgentIdV1,
     pub episode: String,
@@ -196,5 +196,27 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn response_types_ignore_unknown_fields_for_forward_compatibility() {
+        let parsed: AgentUnfinishedV1 = serde_json::from_value(serde_json::json!({
+            "agentId": "agent-1",
+            "episode": "rest:chat:item-1",
+            "trigger": "rested",
+            "cause": "error",
+            "worktree": {
+                "uncommittedFiles": 2,
+                "unpushedCommits": 1,
+                "branch": "agent/fix",
+                "futureWorktreeField": true
+            },
+            "lastSentence": "Blocked on review.",
+            "observedAtMs": 1234,
+            "futureField": "ignored"
+        }))
+        .unwrap();
+        assert_eq!(parsed.agent_id.as_str(), "agent-1");
+        assert_eq!(parsed.worktree.as_ref().unwrap().uncommitted_files, 2);
     }
 }

@@ -2251,11 +2251,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_DELIVERIES,
     crate::pull_request_events::CREATE_DELIVERY_INDEX,
     crate::pull_request_events::CREATE_QUEUED_INDEX,
-<<<<<<< HEAD
-    crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS,
-=======
     crate::pull_request_events::CREATE_REVIEW_STARTS,
->>>>>>> origin/main
+    crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
