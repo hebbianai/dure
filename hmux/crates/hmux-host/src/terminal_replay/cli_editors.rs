@@ -96,13 +96,9 @@ impl CliEditor {
                 } else {
                     Some(PastePadding::Inside(1))
                 };
-                let compact = text
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect::<String>();
-                return (!compact.is_empty()).then(|| DeferredPaste {
+                return (!text.trim().is_empty()).then(|| DeferredPaste {
                     expected: ExpectedPaste::CliText {
-                        compact: compact.into_boxed_str(),
+                        text: text.into_boxed_str(),
                         // Ink can drop Command Code's cursor. Its menus
                         // are checked below the lower rule instead.
                         close_picker: close_picker && self != Self::CommandCode,
@@ -155,7 +151,7 @@ fn rule(row: &[RowCell]) -> bool {
 // Compare only the glyphs the Host wrote. Indentation, wraps, tabs and
 // padding belong to the renderer. When closing a picker we also need proof
 // that the cursor passed the separator, even if the words already match.
-pub(super) fn matches_text(lines: &[Vec<RowCell>], compact: &str, close_picker: bool) -> bool {
+pub(super) fn matches_text(lines: &[Vec<RowCell>], text: &str, close_picker: bool) -> bool {
     if close_picker && lines.first().and_then(|row| row.last()) != Some(&RowCell::Blank) {
         return false;
     }
@@ -169,7 +165,7 @@ pub(super) fn matches_text(lines: &[Vec<RowCell>], compact: &str, close_picker: 
         })
         .flat_map(str::chars)
         .filter(|c| !c.is_whitespace())
-        .eq(compact.chars())
+        .eq(text.chars().filter(|c| !c.is_whitespace()))
 }
 
 // The cursor in Ink is a single inverse cell, often a space. Retain it
@@ -249,8 +245,8 @@ fn cline_picker(replay: &TerminalReplay, rule: u16, step: i16) -> bool {
     false
 }
 
-// OpenTUI puts the real cursor after the draft. A scrolled five-row
-// textarea can still show the chevron. Never accept a suffix as the body.
+// Cline 3.0.77 keeps the chevron when its five-row textarea scrolls.
+// Its wrap width includes the column that can extend past the right edge.
 fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
     let bottom = cells(replay, cursor.checked_add(1)?)?;
     let margin = bottom.iter().position(|cell| *cell != RowCell::Blank)?;
@@ -293,14 +289,46 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
         }
         lines.push(body);
         if first {
+            let (width, layout) = if lines.len() == 5 {
+                let at_edge = bottom.len() == usize::from(replay.terminal.size().1);
+                let layout = if at_edge {
+                    DraftLayout::ClineAtEdge
+                } else {
+                    DraftLayout::FullViewport
+                };
+                (bar.len() - 1, layout)
+            } else {
+                (bar.len() - 2, DraftLayout::Complete)
+            };
             return Some(Editor::Draft {
-                width: bar.len() - 2,
+                width,
+                layout,
                 lines,
-                layout: DraftLayout::Complete,
             });
         }
     }
     None
+}
+
+// With no side margin, a hard-wrapped word loses the last cell of
+// each full row. Only single-cell ASCII has unambiguous offsets. Compare
+// every painted cell at its original offset, including the entire last row.
+pub(super) fn cline_edge_matches(text: &str, width: usize, lines: &[Vec<RowCell>]) -> bool {
+    if !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return false;
+    }
+    let rows = text.as_bytes().chunks(width);
+    rows.len() > lines.len()
+        && lines
+            .iter()
+            .zip(rows.rev())
+            .enumerate()
+            .all(|(i, (line, row))| {
+                let visible = if i == 0 { row } else { &row[..width - 1] };
+                line.len() == visible.len() && line.iter().zip(visible).all(|(cell, byte)| {
+                    matches!(cell, RowCell::Text {text, faint: false} if text.as_bytes() == [*byte])
+                })
+            })
 }
 
 // Ink parks the terminal cursor below a variable amount of status text.
@@ -344,7 +372,7 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
     }
     let mut lines: Vec<Vec<RowCell>> = Vec::new();
     let mut draft_cursor = false;
-    let mut rows = (1..bottom).rev();
+    let mut rows = (0..bottom).rev();
     while let Some(mut row) = rows.next() {
         let (mut line, mut inverse) = painted(replay, row)?;
         // Ink pads as if HT took one cell. A literal tab may push just
@@ -396,7 +424,7 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
             draft_cursor = true;
         }
         if first {
-            if row_text(replay, row - 1)? != format!("╭{border}╮") {
+            if row_text(replay, row.checked_sub(1)?)? != format!("╭{border}╮") {
                 return None;
             }
             if let Some((RowCell::Text { text, .. }, rest)) = body.split_first()
@@ -419,7 +447,32 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
         }
         lines.push(body);
     }
-    None
+    // Without a top border or bullet, every row through row zero must
+    // still be inside the box. A full wrap parks the cursor on a new row.
+    let width = width.checked_sub(5)?;
+    if !draft_cursor {
+        return None;
+    }
+    if lines.first().is_some_and(Vec::is_empty) && lines.get(1)?.len() == width {
+        lines.remove(0);
+    }
+    // A word ending exactly at the border moves the separator to
+    // the following row. The shared matcher counts it between rows.
+    for i in 1..lines.len() {
+        if lines[i].len() == width
+            && matches!(
+                lines[i - 1].as_slice(),
+                [RowCell::Blank, RowCell::Text { .. }, ..]
+            )
+        {
+            lines[i - 1].remove(0);
+        }
+    }
+    Some(Editor::Scrolled {
+        width,
+        cursor: lines.first()?.len(),
+        lines,
+    })
 }
 
 fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {

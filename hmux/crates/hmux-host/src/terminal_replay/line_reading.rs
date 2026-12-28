@@ -855,6 +855,8 @@ pub(super) enum Editor {
 pub(super) enum DraftLayout {
     Complete,
     FullViewport,
+    // At the right edge OpenTUI can wrap one cell beyond the pane.
+    ClineAtEdge,
     Hermes(HermesLayout),
 }
 
@@ -868,7 +870,14 @@ impl Editor {
                     lines,
                     cursor,
                 },
-                Some(ExpectedPaste::Hermes { text, .. } | ExpectedPaste::Exact(text)),
+                Some(
+                    ExpectedPaste::Hermes { text, .. }
+                    | ExpectedPaste::Exact(text)
+                    | ExpectedPaste::CliText {
+                        text,
+                        close_picker: false,
+                    },
+                ),
             ) => {
                 lines.first().is_some_and(|row| row.len() == *cursor)
                     && scrolled_rows_match(text, *width, lines)
@@ -902,12 +911,20 @@ impl Editor {
                         && scrolled_rows_match(text, *width, lines))
             }
             (
-                Self::Draft { lines, .. },
-                Some(ExpectedPaste::CliText {
-                    compact,
-                    close_picker,
-                }),
-            ) => super::cli_editors::matches_text(lines, compact, *close_picker),
+                Self::Draft {
+                    width,
+                    lines,
+                    layout,
+                },
+                Some(ExpectedPaste::CliText { text, close_picker }),
+            ) => {
+                super::cli_editors::matches_text(lines, text, *close_picker)
+                    || (!close_picker
+                        && matches!(layout, DraftLayout::FullViewport | DraftLayout::ClineAtEdge)
+                        && (scrolled_rows_match(text, *width, lines)
+                            || (matches!(layout, DraftLayout::ClineAtEdge)
+                                && super::cli_editors::cline_edge_matches(text, *width, lines))))
+            }
             (Self::Draft { lines, .. }, Some(ExpectedPaste::OpenClaudeLabel { breaks }))
                 if lines.len() == 1 =>
             {

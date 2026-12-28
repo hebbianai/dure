@@ -165,17 +165,9 @@ pub(super) enum PasteEditor {
 
 pub(super) enum ExpectedPaste {
     Exact(Box<str>),
-    CliText {
-        compact: Box<str>,
-        close_picker: bool,
-    },
-    Hermes {
-        text: Box<str>,
-        label: HermesLabel,
-    },
-    OpenClaudeLabel {
-        breaks: usize,
-    },
+    CliText { text: Box<str>, close_picker: bool },
+    Hermes { text: Box<str>, label: HermesLabel },
+    OpenClaudeLabel { breaks: usize },
 }
 
 /// The editor evidence reserved for the original writer's Enter.
