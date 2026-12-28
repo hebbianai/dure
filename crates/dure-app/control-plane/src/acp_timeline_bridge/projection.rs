@@ -231,6 +231,22 @@ impl Projection {
         )]
     }
 
+    /// Ends the tools that `context`'s finished turn left open, whose results
+    /// the driver could not carry: OpenCode sends back the file a tool read.
+    pub(super) fn end_tools(
+        &mut self,
+        context: &TurnContext,
+        at: i64,
+    ) -> Result<Vec<Change>, Error> {
+        let left: Vec<_> = self.tools.keys().cloned().collect();
+        let mut changes = Vec::new();
+        for id in left {
+            let ended = json!({"toolCallId": id, "status": "completed"});
+            changes.extend(self.tool(&ended, Some(context), at)?);
+        }
+        Ok(changes)
+    }
+
     /// Ends a turn: its open text and the tools it left running. Returns the
     /// words of the failure that ended a turn the agent answered as
     /// `finished`.
@@ -499,7 +515,14 @@ pub(super) fn turn_end(
                 &error.detail,
             );
         }
-        Err(error) => return failed(AgentTurnFailureReasonV1::ProviderError, &error.detail),
+        Err(error) => {
+            // OpenCode puts JSON-RPC's own words before the provider's.
+            let words = error.detail.strip_prefix("Internal error: ");
+            return failed(
+                AgentTurnFailureReasonV1::ProviderError,
+                words.unwrap_or(&error.detail),
+            );
+        }
         Ok(result) => result.get("stopReason").and_then(Value::as_str),
     };
     let stopped = match reason {

@@ -111,8 +111,7 @@ export function providerHistoryAnchors(
  * cannot read the transcript passes no pages and keeps the boundaries.
  *
  * Any provider's history pages here: the backend that owns the session reads
- * them, from the provider's transcript or, for a provider that keeps none
- * (OpenCode), through its runtime, at the places its boundaries name. */
+ * them from the provider's transcript. */
 export function chatPageWithProviderHistory<
 	Page extends AgentTimelineSettledPageV1,
 >(page: Page, loaded: ReadonlyMap<string, ProviderHistoryPages>): Page {

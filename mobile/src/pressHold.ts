@@ -43,8 +43,8 @@ const NATIVE_SELECTION_SETTLE_MS = 300;
 export interface PressHoldHooks {
   /** Keep the row mounted while its press can still become a hold. */
   readonly pressing?: (active: boolean) => void;
-  /** Held long enough. `rect` is the row as it stood when the press ripened. */
-  readonly hold: (rect: DOMRect) => void;
+  /** Omit on rows that defer redraws during a press but have no hold menu. */
+  readonly hold?: (rect: DOMRect) => void;
   readonly now?: () => number;
 }
 
@@ -141,7 +141,7 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
   };
 
   const ripen = (): void => {
-    if (origin === undefined) return;
+    if (origin === undefined || !hooks.hold) return;
     if (!node.isConnected) {
       cancel();
       return;
@@ -213,7 +213,7 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
     deadline = now() + HOLD_DELAY_MS;
     attachTransient();
     hooks.pressing?.(true);
-    timer = setTimeout(ripen, HOLD_DELAY_MS);
+    if (hooks.hold) timer = setTimeout(ripen, HOLD_DELAY_MS);
     try {
       node.setPointerCapture?.(event.pointerId);
     } catch {

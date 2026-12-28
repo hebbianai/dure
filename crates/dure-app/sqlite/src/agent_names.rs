@@ -9,13 +9,50 @@ use dure_app::{
 use sqlx::{QueryBuilder, Row, Sqlite};
 
 use crate::SqliteDomainStore;
-use crate::agent_runtime_removal::PRESENT_AGENT;
+use crate::agent_runtime_removal::{PRESENT_AGENT, completed_removal_predicate};
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx};
 
 /// NULL while nobody named the Agent.
 pub(crate) const ADD_GIVEN_NAME: &str = "ALTER TABLE agents ADD COLUMN given_name TEXT";
 pub(crate) const ADD_NAMED_BY: &str =
     "ALTER TABLE agents ADD COLUMN named_by TEXT CHECK (named_by IN ('person', 'agent'))";
+/// Named Agents in `agent_id` order, covering `(agent_id, given_name)` so
+/// name lookups and occupied-name reads touch only named rows (#4890).
+pub(crate) const CREATE_GIVEN_NAME_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agents_given_name_idx ON agents (agent_id, given_name) WHERE given_name IS NOT NULL";
+
+pub(crate) const OCCUPIED_AGENT_NAMES_SQL: &str = concat!(
+    "WITH names AS (",
+    " SELECT agent_id, display_name AS name FROM agents",
+    " UNION ALL SELECT agent_id, given_name AS name",
+    " FROM agents INDEXED BY agents_given_name_idx",
+    " WHERE given_name IS NOT NULL",
+    " UNION ALL SELECT planned_agent_id, planned_agent_name",
+    " FROM agent_spawn_receipts INDEXED BY agent_spawn_receipts_state_agent_name_idx",
+    " WHERE planned_agent_name IS NOT NULL",
+    ") ",
+    "SELECT DISTINCT name FROM names WHERE NOT EXISTS (",
+    " SELECT 1 FROM agent_runtime_closes AS closed",
+    " INDEXED BY agent_runtime_closes_completed_removal_idx",
+    " WHERE closed.agent_id = names.agent_id AND ",
+    completed_removal_predicate!("closed.removal_json"),
+    ") AND agent_id NOT IN (",
+    " SELECT planned_agent_id",
+    " FROM agent_spawn_receipts INDEXED BY agent_spawn_receipts_state_agent_name_idx",
+    " WHERE state = 'failed' AND planned_agent_id IS NOT NULL",
+    ")"
+);
+
+pub(crate) const AGENTS_CALLED_SQL: &str = concat!(
+    "SELECT agent_id, given_name FROM agents INDEXED BY agents_given_name_idx ",
+    "WHERE given_name IS NOT NULL ",
+    "AND NOT EXISTS (SELECT 1 FROM agents AS exact WHERE exact.agent_id = ?1) ",
+    "AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closed ",
+    "INDEXED BY agent_runtime_closes_completed_removal_idx ",
+    "WHERE closed.agent_id = agents.agent_id AND ",
+    completed_removal_predicate!("closed.removal_json"),
+    ")"
+);
 
 /// What an Agent runs on, and for which project.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,27 +69,10 @@ impl SqliteDomainStore {
     pub async fn occupied_agent_names(
         &self,
     ) -> Result<std::collections::BTreeSet<String>, DomainStoreErrorV1> {
-        let rows: Vec<String> = sqlx::query_scalar(
-            r#"
-            WITH names AS (
-                SELECT agent_id, display_name AS name FROM agents
-                UNION SELECT agent_id, given_name AS name FROM agents WHERE given_name IS NOT NULL
-                UNION SELECT planned_agent_id, planned_agent_name FROM agent_spawn_receipts
-                WHERE planned_agent_name IS NOT NULL
-            )
-            SELECT DISTINCT name FROM names WHERE NOT EXISTS (
-                SELECT 1 FROM agent_runtime_closes AS closed
-                WHERE closed.agent_id = names.agent_id
-                  AND json_extract(closed.removal_json, '$.completedAtMs') IS NOT NULL
-            ) AND agent_id NOT IN (
-                SELECT planned_agent_id FROM agent_spawn_receipts
-                WHERE state = 'failed' AND planned_agent_id IS NOT NULL
-            )
-        "#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("read_agent_names", error))?;
+        let rows: Vec<String> = sqlx::query_scalar(OCCUPIED_AGENT_NAMES_SQL)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_agent_names", error))?;
         Ok(rows.into_iter().collect())
     }
 
@@ -223,17 +243,11 @@ pub(crate) async fn agents_called_on(
     connection: &mut sqlx::SqliteConnection,
     words: &str,
 ) -> Result<Vec<String>, DomainStoreErrorV1> {
-    let named: Vec<(String, String)> = sqlx::query_as(
-        "SELECT agent_id, given_name FROM agents WHERE given_name IS NOT NULL \
-         AND NOT EXISTS (SELECT 1 FROM agents AS exact WHERE exact.agent_id = ?1) \
-         AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closed \
-             WHERE closed.agent_id = agents.agent_id \
-             AND json_extract(closed.removal_json, '$.completedAtMs') IS NOT NULL)",
-    )
-    .bind(words)
-    .fetch_all(connection)
-    .await
-    .map_err(|error| map_sqlx("read_agents_called", error))?;
+    let named: Vec<(String, String)> = sqlx::query_as(AGENTS_CALLED_SQL)
+        .bind(words)
+        .fetch_all(connection)
+        .await
+        .map_err(|error| map_sqlx("read_agents_called", error))?;
     let key = agent_name_key(words);
     Ok(named
         .into_iter()

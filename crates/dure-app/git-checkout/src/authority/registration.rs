@@ -206,6 +206,25 @@ pub(crate) enum ReclaimMembership {
     Idle,
 }
 
+fn membership_of_state(state: &State, has_working_directory_claim: bool) -> ReclaimMembership {
+    let created = match &state.lifecycle {
+        Lifecycle::Active { creation, .. } | Lifecycle::Removing { creation, .. } => {
+            creation.is_some()
+        }
+        Lifecycle::Creating(_) | Lifecycle::Removed(_) => false,
+    };
+    if !created {
+        return ReclaimMembership::NotCreated;
+    }
+    if state.phase() != Phase::Active
+        || state.claims.values().any(Claim::is_active)
+        || has_working_directory_claim
+    {
+        return ReclaimMembership::Held;
+    }
+    ReclaimMembership::Idle
+}
+
 /// Observe without reserving removal: a removal still needs its own admission,
 /// which fences the same claims again.
 pub(crate) fn reclaim_membership(
@@ -214,24 +233,122 @@ pub(crate) fn reclaim_membership(
     let Some((_, loaded)) = current_registration_state(registration)? else {
         return Ok(ReclaimMembership::NotCreated);
     };
-    let created = match &loaded.state.lifecycle {
-        Lifecycle::Active { creation, .. } | Lifecycle::Removing { creation, .. } => {
-            creation.is_some()
-        }
-        Lifecycle::Creating(_) | Lifecycle::Removed(_) => false,
-    };
-    if !created {
-        return Ok(ReclaimMembership::NotCreated);
-    }
-    if loaded.state.phase() != Phase::Active || loaded.state.claims.values().any(Claim::is_active) {
-        return Ok(ReclaimMembership::Held);
-    }
     let checkout = Path::new(&registration.instance.canonical_path);
-    Ok(if read_working_directory_claims(checkout)?.is_empty() {
-        ReclaimMembership::Idle
-    } else {
-        ReclaimMembership::Held
-    })
+    let has_dir_claim = !read_working_directory_claims(checkout)?.is_empty();
+    Ok(membership_of_state(&loaded.state, has_dir_claim))
+}
+
+/// Read-only batch snapshot of every checkout-use ref in one repository plus
+/// all retained working-directory claims, loaded once at the start of a storage
+/// or reclaim scan (#4806). Never used to admit a removal: `reclaim_checkout`
+/// always re-reads live state and acquires an authoritative permit.
+pub(crate) struct ReclaimSnapshot {
+    repository: std::path::PathBuf,
+    git_common_dir: std::path::PathBuf,
+    git_common_dir_string: String,
+    format: ObjectFormat,
+    blobs: std::collections::HashMap<String, Result<Vec<u8>, GitCheckoutUseError>>,
+    retained_dirs: Vec<std::path::PathBuf>,
+}
+
+impl ReclaimSnapshot {
+    pub(crate) fn load(
+        repository: &Path,
+        git_common_dir: &Path,
+    ) -> Result<Self, GitCheckoutInstanceError> {
+        let format = detect_object_format(repository).map_err(use_error_as_instance)?;
+        let blobs = load_all_state_blobs(repository, format).map_err(use_error_as_instance)?;
+        let retained_dirs = directory_use::snapshot_retained_directories()?;
+        let git_common_dir_string = path_string(git_common_dir, "Git common directory")?;
+        Ok(Self {
+            repository: repository.to_path_buf(),
+            git_common_dir: git_common_dir.to_path_buf(),
+            git_common_dir_string,
+            format,
+            blobs,
+            retained_dirs,
+        })
+    }
+
+    pub(crate) fn has_working_directory_claim(&self, checkout: &Path) -> bool {
+        self.retained_dirs
+            .iter()
+            .any(|cwd| cwd.starts_with(checkout))
+    }
+
+    fn decoded_state(
+        &self,
+        instance: &GitCheckoutInstanceV1,
+    ) -> Result<Option<State>, GitCheckoutInstanceError> {
+        let validated = ValidatedGitCheckoutInstance::parse(instance)?;
+        let instance = validated.as_instance();
+        if self.git_common_dir_string != instance.git_common_dir {
+            return Err(use_error_as_instance(instance_conflict()));
+        }
+        let path_digest =
+            digest_fields_local(self.format, PATH_DOMAIN, &[&instance.canonical_path])
+                .map_err(use_error_as_instance)?;
+        let Some(blob_result) = self.blobs.get(&path_digest) else {
+            return Ok(None);
+        };
+        let bytes = match blob_result {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(use_error_as_instance(error.clone())),
+        };
+        let authority = Authority::from_snapshot(
+            self.repository.clone(),
+            self.git_common_dir.clone(),
+            instance.canonical_path.clone(),
+            path_digest,
+            self.format,
+        );
+        let state = decode_state(&authority, bytes).map_err(use_error_as_instance)?;
+        let instance_digest = digest_fields_local(
+            self.format,
+            INSTANCE_DOMAIN,
+            &[
+                &instance.schema_version.to_string(),
+                &instance.canonical_path,
+                &instance.git_common_dir,
+                &instance.git_dir,
+                &instance.instance_token,
+            ],
+        )
+        .map_err(use_error_as_instance)?;
+        if state.phase() == Phase::Removed || state.instance_digest() != Some(&instance_digest) {
+            return Ok(None);
+        }
+        Ok(Some(state))
+    }
+
+    /// Equivalent to `reclaim_membership`, answered from the preloaded snapshot
+    /// with zero Git subprocesses and zero file locks.
+    pub(crate) fn reclaim_membership(
+        &self,
+        instance: &GitCheckoutInstanceV1,
+    ) -> Result<ReclaimMembership, GitCheckoutInstanceError> {
+        let Some(state) = self.decoded_state(instance)? else {
+            return Ok(ReclaimMembership::NotCreated);
+        };
+        let checkout = Path::new(&instance.canonical_path);
+        Ok(membership_of_state(
+            &state,
+            self.has_working_directory_claim(checkout),
+        ))
+    }
+
+    /// Whether an adopted or product-created checkout has active claims or is
+    /// leaving the active phase in the preloaded snapshot (used by build-output
+    /// reclaim scanning).
+    pub(crate) fn has_active_checkout_claims(
+        &self,
+        instance: &GitCheckoutInstanceV1,
+    ) -> Result<bool, GitCheckoutInstanceError> {
+        let Some(state) = self.decoded_state(instance)? else {
+            return Ok(false);
+        };
+        Ok(state.phase() != Phase::Active || state.claims.values().any(Claim::is_active))
+    }
 }
 
 /// Retire only this registration. Legacy registrations and an already retired

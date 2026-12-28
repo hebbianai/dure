@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { profileHostLink } from "./backend-profiles.mjs";
 import {
   readRouteRefusal,
   requireRouteCommand,
@@ -38,15 +40,42 @@ const SSH_ENDINGS = Object.freeze({
   unavailable: "ssh could not run",
 });
 
+function agentSocket() {
+  const socket = process.env.SSH_AUTH_SOCK;
+  if (!socket) return false;
+  try {
+    return statSync(socket).isSocket();
+  } catch {
+    return false;
+  }
+}
+
+function loginFailure(profile, references) {
+  let advice;
+  if (profile.auth.kind === "identity_file") {
+    advice = "The server rejected the selected key. Check Key file for this Host and the server's authorized keys.";
+  } else if (agentSocket()) {
+    advice = "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh. " +
+      "Choose Key file for this Host, or use ssh-add to load a key with a passphrase.";
+  } else {
+    advice = "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh. " +
+      "Choose Key file for this Host, or start an ssh-agent and load a key with a passphrase using ssh-add.";
+  }
+  if (!references.hostLink) return advice;
+  const hostId = profileHostLink(profile, references.hostLink)?.hostId ?? "<SSH host ID>";
+  return advice + ` After changing the Host, refresh this profile with \`dure profiles add ${profile.id} --host ${hostId}\`.`;
+}
+
 /** How a failed ssh run ended and, when the result says, where it went.
  * ssh's own output stays withheld (`exchangeSshStdio`). */
 export function describeSshFailure(exchange) {
-  const ending =
+  const ending = exchange?.loginFailure ?? (
     exchange?.kind === "nonzero"
       ? exchange.signal
         ? `ssh was ended by ${exchange.signal}`
         : `ssh exited with status ${exchange.code}`
-      : (SSH_ENDINGS[exchange?.kind] ?? SSH_ENDINGS.unavailable);
+      : (SSH_ENDINGS[exchange?.kind] ?? SSH_ENDINGS.unavailable)
+  );
   return exchange?.destination
     ? `${describeSshDestination(exchange.destination)}: ${ending}`
     : ending;
@@ -120,7 +149,11 @@ export async function exchangeOverSshProfile(
       const refusal = readRouteRefusal(material.routeReport);
       if (refusal !== undefined) throw refusal;
     }
-    return { ...(exchange ?? { kind: "unavailable" }), destination };
+    return {
+      ...(exchange ?? { kind: "unavailable" }),
+      destination,
+      ...(exchange?.loginDenied && { loginFailure: loginFailure(profile, references) }),
+    };
   } finally {
     material.dispose();
   }

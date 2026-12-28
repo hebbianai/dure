@@ -8,6 +8,7 @@ use serde_json::json;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::task::JoinSet;
 use tokio::time::{Duration, Instant, timeout_at};
 
 use crate::local_stream::LocalStream;
@@ -19,10 +20,58 @@ use crate::{
     ssh_script_arguments,
 };
 
+/// Keep draining stderr while ssh exchanges frames. Dropping the connection
+/// cancels the reader even if another process inherited the pipe.
+pub struct SshChild {
+    process: Child,
+    stderr: JoinSet<bool>,
+    profile_id: String,
+    app_host_id: Option<String>,
+}
+
+#[cfg(all(test, unix))]
+impl SshChild {
+    /// Wait for SSH to exit before reading a reply still in its pipe.
+    pub(crate) async fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.process.wait().await
+    }
+}
+
+/// Remember just a match, even across reads. Never collect diagnostics,
+/// which may name private files or contain arbitrary server output.
+async fn login_denied(mut stderr: tokio::process::ChildStderr) -> bool {
+    const DENIED: [&[u8]; 2] = [b"Permission denied (", b"Too many authentication failures"];
+    let mut prefixes = [0; DENIED.len()];
+    let mut denied = false;
+    let mut buffer = [0; 4096];
+    while let Ok(n) = stderr.read(&mut buffer).await {
+        if n == 0 {
+            break;
+        }
+        if denied {
+            continue;
+        }
+        denied = DENIED.iter().zip(&mut prefixes).any(|(phrase, matched)| {
+            for &byte in &buffer[..n] {
+                if byte == phrase[*matched] {
+                    *matched += 1;
+                    if *matched == phrase.len() {
+                        return true;
+                    }
+                } else {
+                    *matched = usize::from(byte == phrase[0]);
+                }
+            }
+            false
+        });
+    }
+    denied
+}
+
 pub enum PersistentConnection {
     Local(BufReader<LocalStream>),
     Ssh {
-        child: Box<Child>,
+        child: Box<SshChild>,
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
         materials: Option<ssh_references::PinnedSshReferences>,
@@ -47,12 +96,12 @@ const COMMAND_NOT_FOUND_EXIT_STATUS: i32 = 127;
 /// (`gateway: "notFound"`). That is a hint, not proof that no backend is
 /// there: a dangling link and a missing library end the same way.
 async fn ssh_ended(
-    child: &mut Child,
+    child: &mut SshChild,
     gateway: bool,
     materials: Option<&ssh_references::PinnedSshReferences>,
     message: &str,
 ) -> DureBackendTransportError {
-    let status: Option<ExitStatus> = tokio::time::timeout(ENDED_STATUS_WAIT, child.wait())
+    let status: Option<ExitStatus> = tokio::time::timeout(ENDED_STATUS_WAIT, child.process.wait())
         .await
         .ok()
         .and_then(Result::ok);
@@ -61,7 +110,26 @@ async fn ssh_ended(
     {
         return refusal;
     }
-    let details = match status.and_then(|status| status.code()) {
+    let code = status.and_then(|status| status.code());
+    // Once the first frame released the startup material, login already succeeded.
+    if code == Some(255)
+        && let Some(materials) = materials
+        && matches!(
+            tokio::time::timeout(ENDED_STATUS_WAIT, child.stderr.join_next()).await,
+            Ok(Some(Ok(true)))
+        )
+    {
+        return DureBackendTransportError::with_details(
+            "backend_transport_ssh_failed",
+            &ssh::login_failure(
+                materials.identity_file().is_some(),
+                &child.profile_id,
+                child.app_host_id.as_deref(),
+            ),
+            Some(json!({ "login": "denied" })),
+        );
+    }
+    let details = match code {
         Some(BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1) if gateway => {
             return DureBackendTransportError::backend_replaced();
         }
@@ -72,8 +140,9 @@ async fn ssh_ended(
 }
 
 /// Whether `child` has ended.
-fn has_ended(child: &mut Child) -> Result<bool, DureBackendTransportError> {
+fn has_ended(child: &mut SshChild) -> Result<bool, DureBackendTransportError> {
     child
+        .process
         .try_wait()
         .map(|status| status.is_some())
         .map_err(|_| {
@@ -232,7 +301,7 @@ async fn spawn_ssh(
     only_key: Option<&PinnedKey>,
     after_material_open: impl Fn(&Path),
     arguments: Arguments,
-) -> Result<(Box<Child>, ssh_references::PinnedSshReferences), DureBackendTransportError> {
+) -> Result<(Box<SshChild>, ssh_references::PinnedSshReferences), DureBackendTransportError> {
     let ProfileTransport::Ssh { host, port, .. } = &selected.profile.transport else {
         return Err(DureBackendTransportError::new(
             "backend_transport_endpoint_unsupported",
@@ -269,14 +338,26 @@ async fn spawn_ssh(
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let child = Box::new(command.spawn().map_err(|_| {
+        .stderr(Stdio::piped());
+    let mut process = command.spawn().map_err(|_| {
         DureBackendTransportError::new(
             "backend_transport_ssh_unavailable",
             "the SSH backend transport could not be started",
         )
-    })?);
-    Ok((child, materials))
+    })?;
+    let mut stderr = JoinSet::new();
+    if let Some(pipe) = process.stderr.take() {
+        stderr.spawn(login_denied(pipe));
+    }
+    Ok((
+        Box::new(SshChild {
+            process,
+            stderr,
+            profile_id: selected.profile.id.clone(),
+            app_host_id: selected.app_host_id.clone(),
+        }),
+        materials,
+    ))
 }
 
 /// The most a script's output may be.
@@ -303,8 +384,16 @@ pub async fn run_script_pinned_to(
     let failed =
         |message: &str| DureBackendTransportError::new("backend_transport_ssh_failed", message);
     let ran = async {
-        let mut stdin = child.stdin.take().ok_or_else(|| failed("no SSH input"))?;
-        let stdout = child.stdout.take().ok_or_else(|| failed("no SSH output"))?;
+        let mut stdin = child
+            .process
+            .stdin
+            .take()
+            .ok_or_else(|| failed("no SSH input"))?;
+        let stdout = child
+            .process
+            .stdout
+            .take()
+            .ok_or_else(|| failed("no SSH output"))?;
         let mut printed = Vec::new();
         let written = stdin.write_all(script.as_bytes()).await;
         // Its end is what ends the shell.
@@ -313,7 +402,10 @@ pub async fn run_script_pinned_to(
             .take(MAX_SCRIPT_OUTPUT_BYTES)
             .read_to_end(&mut printed)
             .await;
-        if written.is_err() || read.is_err() || !child.wait().await.is_ok_and(|end| end.success()) {
+        if written.is_err()
+            || read.is_err()
+            || !child.process.wait().await.is_ok_and(|end| end.success())
+        {
             return Err(ssh_ended(
                 &mut child,
                 false,
@@ -384,13 +476,13 @@ impl PersistentConnection {
                     ssh_arguments,
                 )
                 .await?;
-                let stdin = child.stdin.take().ok_or_else(|| {
+                let stdin = child.process.stdin.take().ok_or_else(|| {
                     DureBackendTransportError::new(
                         "backend_transport_ssh_unavailable",
                         "the SSH backend input stream is unavailable",
                     )
                 })?;
-                let stdout = child.stdout.take().ok_or_else(|| {
+                let stdout = child.process.stdout.take().ok_or_else(|| {
                     DureBackendTransportError::new(
                         "backend_transport_ssh_unavailable",
                         "the SSH backend output stream is unavailable",
@@ -562,8 +654,8 @@ impl PersistentConnection {
         } = self
         {
             drop(stdin);
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            let _ = child.process.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.process.wait()).await;
             drop(child);
             before_material_drop();
             drop(materials);

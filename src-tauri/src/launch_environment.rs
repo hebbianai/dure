@@ -83,6 +83,41 @@ pub(crate) fn remove_terminal_scoped_variables() {
     );
 }
 
+/// Lets the terminals and agents this app starts find its own `dure`: the
+/// folder goes last on the app's PATH, so it hides no program of the person's.
+/// On macOS and Linux a terminal's shell gets it instead (`remote_hmux`).
+/// The folder may still be empty; the command line is installed after this.
+#[cfg(windows)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Windows guards its environment itself"
+)]
+pub(crate) fn offer_dure_command(channel: &str) {
+    let Some(folder) =
+        dirs::home_dir().map(|home| crate::dure_cli_install::command_folder(channel, &home))
+    else {
+        return;
+    };
+    if let Some(path) = with_last(std::env::var_os("PATH"), &folder) {
+        std::env::set_var("PATH", path);
+    }
+}
+
+/// `path` with `folder` as its last entry. `None` where it is there already,
+/// as after the updater's relaunch, or can't stand in a PATH.
+#[cfg(any(windows, test))]
+fn with_last(
+    path: Option<std::ffi::OsString>,
+    folder: &std::path::Path,
+) -> Option<std::ffi::OsString> {
+    let mut entries: Vec<_> = path.iter().flat_map(std::env::split_paths).collect();
+    if entries.iter().any(|entry| entry == folder) {
+        return None;
+    }
+    entries.push(folder.to_path_buf());
+    std::env::join_paths(entries).ok()
+}
+
 fn is_one_of<'a>(key: &str, candidates: impl IntoIterator<Item = &'a str>) -> bool {
     candidates.into_iter().any(|candidate| {
         if cfg!(windows) {
@@ -96,6 +131,19 @@ fn is_one_of<'a>(key: &str, candidates: impl IntoIterator<Item = &'a str>) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_folder_comes_last_and_only_once() {
+        let own = std::path::Path::new("own");
+        let path = std::env::join_paths(["first", "second"]).unwrap();
+        let offered = with_last(Some(path), own).unwrap();
+        assert_eq!(
+            offered,
+            std::env::join_paths(["first", "second", "own"]).unwrap()
+        );
+        assert_eq!(with_last(Some(offered), own), None);
+        assert_eq!(with_last(None, own), Some("own".into()));
+    }
 
     const PANE: &[&str] = &[
         "HMUX",
@@ -116,6 +164,7 @@ mod tests {
         "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CODEX_THREAD_ID",
+        "QWEN_CODE",
     ];
     const ACCOUNT_AND_COLOR: &[&str] = &[
         "CLAUDE_CONFIG_DIR",
@@ -227,6 +276,7 @@ mod tests {
                 ("HMUX_SESSION_ID", "fixture-pane"),
                 ("DURE_AGENT_ID", "agent-that-opened-the-app"),
                 ("CLAUDECODE", "1"),
+                ("QWEN_CODE", "1"),
                 ("CLAUDE_CONFIG_DIR", "/fixture/accounts/claude-pane"),
                 ("FORCE_COLOR", "0"),
             ])
@@ -246,6 +296,7 @@ mod tests {
             "HMUX_SESSION_ID",
             "DURE_AGENT_ID",
             "CLAUDECODE",
+            "QWEN_CODE",
             "CLAUDE_CONFIG_DIR",
             "FORCE_COLOR",
         ] {

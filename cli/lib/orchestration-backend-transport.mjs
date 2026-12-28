@@ -12,7 +12,10 @@ function isBackendProfileEndpoint(endpoint) {
   return typeof endpoint === "string" && endpoint.startsWith(PREFIX);
 }
 
-function selectedProfile(endpoint, environment) {
+export function selectedProfile(endpoint, environment) {
+  if (!isBackendProfileEndpoint(endpoint)) {
+    throw new Error("orchestration backend profile endpoint is invalid");
+  }
   const explicitId = endpoint.slice(PREFIX.length) || undefined;
   return selectBackendProfile(loadBackendProfiles({ environment }), {
     explicitId,
@@ -24,7 +27,6 @@ function selectedProfile(endpoint, environment) {
  * `capability`. Any other endpoint, or a catalog that cannot be read, is not
  * known to; a request to it reports why it cannot be reached. */
 export function orchestrationEndpointAdvertises(endpoint, capability, environment = process.env) {
-  if (!isBackendProfileEndpoint(endpoint)) return false;
   try {
     return selectedProfile(endpoint, environment).expected.capabilities.includes(capability);
   } catch {
@@ -46,9 +48,6 @@ export async function requestOrchestrationThroughBackendProfile(
     signal,
   } = {},
 ) {
-  if (!isBackendProfileEndpoint(endpoint)) {
-    throw new Error("orchestration backend profile endpoint is invalid");
-  }
   const profile = selectedProfile(endpoint, environment);
   const response = await requestPastAdmission(() => performRequest(
     profile,

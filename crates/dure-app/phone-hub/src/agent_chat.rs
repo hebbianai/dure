@@ -1635,12 +1635,10 @@ fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
 #[path = "agent_chat_tests.rs"]
 mod tests;
 
-/// Dure's notice in the terms the phone words itself: what became of each
-/// child, by the name it was started under and its outcome's token, who a
-/// remote message is from, or why an account move's turn had stopped; any
-/// other by its summary. None for a remote message without its sender,
-/// which the store never keeps, or a later notice without the summary a
-/// v10 read gives each.
+/// The phone words child outcomes, remote senders and moves in its own
+/// language. Other notices keep their summary. None for a remote message
+/// without its sender or a later notice without the summary a v10 read
+/// gives each.
 fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
     Some(match notice.kind {
         AgentNoticeKindV1::ChildResults => AgentChatItemNotice::ChildResults {
@@ -1669,16 +1667,21 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
                 },
             }
         }
-        // A move to another provider reads by its own sentence, which names
-        // the provider: the phone's account-move line says "another account"
-        // (#2857).
-        AgentNoticeKindV1::AccountMove if notice.provider.is_some() => AgentChatItemNotice::Other {
-            summary: notice.summary.clone()?,
-        },
-        AgentNoticeKindV1::AccountMove => AgentChatItemNotice::AccountMove {
-            stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
-            summary: notice.summary.clone()?,
-        },
+        AgentNoticeKindV1::AccountMove => {
+            let stopped_by = notice.stopped_by.map(|reason| reason.as_token().to_owned());
+            let summary = notice.summary.clone()?;
+            match &notice.provider {
+                Some(provider) => AgentChatItemNotice::ProviderMove {
+                    provider: provider.as_str().to_owned(),
+                    stopped_by,
+                    summary,
+                },
+                None => AgentChatItemNotice::AccountMove {
+                    stopped_by,
+                    summary,
+                },
+            }
+        }
         AgentNoticeKindV1::LostAnswer | AgentNoticeKindV1::CutTurn | AgentNoticeKindV1::Unknown => {
             AgentChatItemNotice::Other {
                 summary: notice.summary.clone()?,

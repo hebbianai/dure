@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 		file: { source: "local", path: "" },
 		reused: false,
 	})),
+	openReceivedVideo: vi.fn(async () => {}),
 	revealItemInDir: vi.fn<
 		typeof import("@tauri-apps/plugin-opener")["revealItemInDir"]
 	>(async () => {}),
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/ipc/system", () => ({
 	saveReceivedFile: mocks.saveReceivedFile,
+	openReceivedVideo: mocks.openReceivedVideo,
 }));
 vi.mock("@/lib/files/localFilePresentation", () => ({
 	presentLocalFile: mocks.presentLocalFile,
@@ -46,6 +48,20 @@ describe("showReceivedFile", () => {
 			{ readOnly: true },
 		);
 		expect(mocks.revealItemInDir).not.toHaveBeenCalled();
+	});
+
+	it("opens a saved video in the default app only on explicit request", async () => {
+		const path = "/tmp/dure-received-x/movie.mp4";
+		mocks.saveReceivedFile.mockResolvedValue({ path, kind: "video" });
+		await showReceivedFile("movie.mp4", new Uint8Array([0]));
+		expect(mocks.openReceivedVideo).not.toHaveBeenCalled();
+		await showReceivedFile("movie.mp4", new Uint8Array([0]), "default");
+		expect(mocks.openReceivedVideo).toHaveBeenCalledExactlyOnceWith({
+			fileName: "movie.mp4",
+			dataB64: "AA==",
+		});
+		expect(mocks.saveReceivedFile).toHaveBeenCalledTimes(1);
+		expect(mocks.presentLocalFile).toHaveBeenCalledTimes(1);
 	});
 
 	it("shows any other kind in its folder and never opens it", async () => {
