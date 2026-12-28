@@ -90,6 +90,34 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_allow_one_mib_without_followers_and_four_with_followers() {
+        let root = tempfile::tempdir().unwrap();
+        fixture_repository(root.path(), "https://github.com/example/app.git");
+        let gh = root.path().join("gh");
+        write_fixture_executable(
+            &gh,
+            "#!/bin/sh\nif [ \"$1\" = auth ]; then echo fixture-token; exit; fi\ncat answer\n",
+        );
+        let forge = GhPullRequestForge::new(Forge::at(gh));
+        let mut query = HeadPullRequestQuery::new(["a"]);
+        for mib in [1, 4] {
+            if mib == 4 {
+                query.follow("a");
+            }
+            for extra in [0, 1] {
+                let mut data =
+                    br#"{"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[]}}}}"#
+                        .to_vec();
+                data.resize(mib * 1024 * 1024 + extra, b' ');
+                std::fs::write(root.path().join("answer"), data).unwrap();
+                let result = forge.head_pull_requests(root.path(), &query).await;
+                assert_eq!(result.is_ok(), extra == 0, "{mib} MiB plus {extra}");
+            }
+        }
+    }
+
     /// The production adapter runs `gh` in the repository's shared Git
     /// directory with the query's arguments and reads its answer.
     #[tokio::test]

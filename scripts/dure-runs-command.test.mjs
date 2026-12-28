@@ -6906,10 +6906,12 @@ describe("dure runs follow-checks", () => {
     const f = following();
     f.backend.profile.expected.capabilities.push("agent_runtime.follow_reviews.v1");
     const link = pr.url + "#pullrequestreview-123";
-    f.entry.followChecks = { enabled: true, outsideReviews: [link], lastReview: { number: 12, state: "queued" } };
+    const botLink = pr.url + "#pullrequestreview-124";
+    f.entry.followChecks = { enabled: true, outsideReviews: [link], botReviews: [botLink], lastReview: { number: 12, state: "queued" } };
     const shown = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
     expect(shown.run.followChecks).toEqual(f.entry.followChecks);
     expect(formatRunsCommand(shown)).toContain("Review without confirmed push access, for a person to check: " + link);
+    expect(formatRunsCommand(shown)).toContain("Bot review, for a person to check: " + botLink);
     expect(formatRunsCommand(shown)).toContain("Review on #12, waiting for the agent");
     expect(formatRunsCommand(shown)).toContain("Follow checks and reviews on");
   });

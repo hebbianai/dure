@@ -30,7 +30,8 @@ use super::{
 };
 use crate::Budget;
 
-const REVIEW_FIELDS: &str = "nodes{url state submittedAt author{login} viewerDidAuthor \
+const REVIEWS_PER_PAGE: usize = 10;
+const REVIEW_FIELDS: &str = "nodes{url state submittedAt author{__typename login} viewerDidAuthor \
     authorCanPushToRepository commit{oid} comments(first:1){totalCount}}";
 
 // An unknown field fails GraphQL validation before *any* resolver runs.
@@ -241,7 +242,7 @@ impl HeadPullRequestQuery {
             variables.push_str(&format!(",$b{index}:String!"));
             let reviews = if reviews_supported && self.followed.contains(&self.branches[index]) {
                 format!(
-                    "author{{login}} reviews(last:10){{{REVIEW_FIELDS}}} latestOpinionatedReviews(last:10,writersOnly:true){{{REVIEW_FIELDS}}} "
+                    "author{{login}} reviews(last:{REVIEWS_PER_PAGE}){{{REVIEW_FIELDS}}} latestOpinionatedReviews(last:{REVIEWS_PER_PAGE},writersOnly:true){{{REVIEW_FIELDS}}} "
                 )
             } else {
                 String::new()
@@ -328,7 +329,12 @@ impl HeadPullRequestQuery {
                     && !pull.is_cross_repository
                     && !denied_reviews.contains(&(alias.as_str(), position as u64))
                 {
-                    pull.reviews = HeadReview::from_node(node);
+                    pull.reviews = HeadReview::from_node(node).map(|nodes| HeadReviews {
+                        nodes,
+                        decisions_complete: node["latestOpinionatedReviews"]["nodes"]
+                            .as_array()
+                            .is_some_and(|rows| rows.len() < REVIEWS_PER_PAGE),
+                    });
                 }
                 pull_requests.push(pull);
             }
@@ -384,7 +390,14 @@ pub struct HeadPullRequest {
     #[serde(skip)]
     pub checks: Option<HeadPullRequestChecks>,
     #[serde(skip)]
-    pub reviews: Option<Vec<HeadReview>>,
+    pub reviews: Option<HeadReviews>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeadReviews {
+    pub nodes: Vec<HeadReview>,
+    /// Only a short page can rule out a standing request by absence.
+    pub decisions_complete: bool,
 }
 
 /// Submitted reviews, including inactive ones that can supersede a request.
@@ -399,6 +412,7 @@ pub struct HeadReview {
     pub opinionated: bool,
     pub feedback: bool,
     pub trusted: bool,
+    pub bot: bool,
 }
 
 impl HeadReview {
@@ -451,7 +465,9 @@ impl HeadReview {
                                 || state == "COMMENTED"
                                 || (state == "APPROVED"
                                     && r["comments"]["totalCount"].as_u64()? > 0)),
-                        trusted: r["authorCanPushToRepository"] == true,
+                        trusted: r["author"]["__typename"] == "User"
+                            && r["authorCanPushToRepository"] == true,
+                        bot: r["author"]["__typename"] == "Bot",
                     })
                 })
                 .collect(),
@@ -565,7 +581,7 @@ mod tests {
     #[test]
     fn ten_outside_reviews_do_not_hide_a_writers_latest_request() {
         let outside: Vec<_> = (1..=10).map(|n| serde_json::json!({
-            "url":format!("pr#pullrequestreview-{n}"),"author":{"login":"outsider"},
+            "url":format!("pr#pullrequestreview-{n}"),"author":{"__typename":"User","login":"outsider"},
             "viewerDidAuthor":false,"authorAssociation":"MEMBER","authorCanPushToRepository":false,
             "state":"COMMENTED","submittedAt":"now","commit":{"oid":"a".repeat(40)}
         })).collect();
@@ -614,6 +630,7 @@ mod tests {
         assert!(text.contains("reviews(last:10)"));
         assert!(text.contains("viewerDidAuthor"));
         assert!(text.contains("authorCanPushToRepository"));
+        assert_eq!(text.matches("author{__typename login}").count(), 2);
         assert!(!text.contains("authorAssociation"));
         assert!(text.contains("latestOpinionatedReviews(last:10,writersOnly:true)"));
         assert!(!text.contains("body") && !text.contains("title"));

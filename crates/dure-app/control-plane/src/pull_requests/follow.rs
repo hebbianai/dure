@@ -9,7 +9,7 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, BackendRequest};
 use dure_app::{AgentIdV1, AgentSpawnWorktreePolicyV1, PullRequestCheckStateV1, PullRequestRefV1};
-use dure_source_control::forge::{HeadPullRequest, HeadReview};
+use dure_source_control::forge::{HeadPullRequest, HeadReview, HeadReviews};
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, PoisonError};
 use tokio::time::Instant;
@@ -97,6 +97,36 @@ struct Answer {
     reviews: BTreeMap<String, HeadReview>,
 }
 
+// After a restart a comment-only review can be missed if ten newer reviews arrived while the agent worked.
+fn update_reviews(known: &mut BTreeMap<String, HeadReview>, page: &HeadReviews) {
+    // A request missing from both pages has lapsed if all decisions fit.
+    if page.decisions_complete {
+        for r in known.values_mut().filter(|r| r.changes) {
+            r.feedback = false;
+        }
+    }
+    for review in &page.nodes {
+        known.insert(review.id.clone(), review.clone());
+    }
+    // A later decision also replaces a request already waiting in an inbox.
+    // Comments leave it standing. Break same-second ties by numeric review ID.
+    let mut latest = BTreeMap::new();
+    for r in known.values().filter(|r| r.opinionated) {
+        if let Some(at) = host_time(&r.submitted_at) {
+            let order = (at, r.id.len(), r.id.clone());
+            let last = latest.entry(r.author.clone()).or_default();
+            if order > *last {
+                *last = order;
+            }
+        }
+    }
+    for r in known.values_mut().filter(|r| r.changes && r.trusted) {
+        if latest.get(&r.author).is_some_and(|(_, _, id)| id != &r.id) {
+            r.feedback = false;
+        }
+    }
+}
+
 impl Answer {
     fn matches(&self, key: &str) -> Option<bool> {
         if self.refused {
@@ -137,32 +167,40 @@ impl Answer {
         let Some(since) = store.review_start(&agent).await? else {
             return Ok(());
         };
-        // Compare only reviews that stood when the switch was set.
-        // Comments leave a request standing until a new decision or dismissal.
-        let mut latest = BTreeMap::new();
-        let mut fresh = Vec::new();
-        for review in self.reviews.values() {
-            let Some(at) = host_time(&review.submitted_at) else {
-                continue;
-            };
-            if at > since + offset {
-                fresh.push(review);
-            } else if review.opinionated {
-                let entry = latest.entry(&review.author).or_insert((at, review));
-                if (at, review.id.len(), &review.id) >= (entry.0, entry.1.id.len(), &entry.1.id) {
-                    *entry = (at, review);
-                }
-            }
-        }
-        fresh.extend(latest.values().filter_map(|(_, r)| r.changes.then_some(*r)));
-        fresh.retain(|r| r.trusted && r.feedback);
+        let mut fresh: Vec<_> = self
+            .reviews
+            .values()
+            .filter(|r| {
+                r.trusted
+                    && r.feedback
+                    && host_time(&r.submitted_at).is_some_and(|at| r.changes || at > since + offset)
+            })
+            .collect();
         if fresh.is_empty() {
             return Ok(());
         }
         // Preserve batch identities across retries, including a crash after
         // inbox delivery but before recording its receipt.
         let mut groups = Vec::new();
-        for (key, status) in store.review_batches(url).await? {
+        for (key, status, attempt) in store.review_batches(url).await? {
+            if !matches!(
+                status.as_str(),
+                "queued" | "told" | "uncertain" | "cancelled" | "withdrawing"
+            ) {
+                // A session inbox can commit while the sender still says waiting.
+                // Regroup only if that exact attempt never reached the inbox.
+                let interaction = ids(url, &key, attempt).interaction_id;
+                if store
+                    .orchestration_message_progress(&interaction)
+                    .await?
+                    .is_empty()
+                {
+                    continue;
+                }
+                store
+                    .record_check_delivery(&agent, url, &key, "told")
+                    .await?;
+            }
             let ids = &key["reviews:".len()..];
             if status == "queued" {
                 // The inbox may have accepted this exact batch before a crash.
@@ -342,6 +380,7 @@ impl Failures {
         for a in answers.values_mut() {
             if host_wide || (a.dir == dir && branches.contains(&a.pr.head_branch)) {
                 a.refused = true;
+                a.reviews.retain(|_, r| r.trusted);
             }
         }
         self.changed.notify_one();
@@ -360,6 +399,7 @@ impl Failures {
             if a.dir == dir && branches.contains(&a.pr.head_branch) {
                 a.failed = None;
                 a.review_offset_ms = None;
+                a.reviews.retain(|_, r| r.trusted);
                 a.refused = false;
             }
         }
@@ -392,9 +432,10 @@ impl Failures {
             if closed {
                 reviews.clear();
             } else if let Some(page) = page {
-                for review in page {
-                    reviews.insert(review.id.clone(), review.clone());
-                }
+                // Another clone can refresh the same URL. Outside links
+                // belong to just this page, regardless of which clone asked.
+                reviews.retain(|_, r| r.trusted);
+                update_reviews(&mut reviews, page);
             }
             answers.insert(
                 pr.url.clone(),
@@ -707,14 +748,19 @@ pub(crate) async fn attach(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let mut outside = Vec::new();
+            let mut bots = Vec::new();
             for pr in prs {
                 if let Some(url) = pr["url"].as_str()
                     && let Some(answer) = answers.get(url)
                 {
                     for r in answer.reviews.values().filter(|r| r.feedback && !r.trusted) {
-                        outside.push(format!("{url}#pullrequestreview-{}", r.id));
+                        let links = if r.bot { &mut bots } else { &mut outside };
+                        links.push(format!("{url}#pullrequestreview-{}", r.id));
                     }
                 }
+            }
+            if !bots.is_empty() {
+                info["botReviews"] = json!(bots);
             }
             if !outside.is_empty() {
                 info["outsideReviews"] = json!(outside);

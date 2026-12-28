@@ -380,6 +380,7 @@ a waiting failure. If that failure returns, Dure can send it again.
 Dure sends links to reviews by people who can push to the repository when
 they ask for changes or leave comments. It skips the pull request author and
 the GitHub account Dure uses. Check other reviews in `dure runs show NAME`.
+Bot reviews appear there and never wake the agent.
 Dure groups new feedback from the ten latest reviews and up to ten reviewers’
 latest approvals or requests for changes. When you turn following on, it
 includes each reviewer’s standing request for changes. A later comment leaves

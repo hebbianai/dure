@@ -412,16 +412,15 @@ impl SqliteDomainStore {
         read().await.map_err(delivery_error)
     }
 
-    /// Only batches already handed over or queued reserve their IDs.
-    /// Regroup other waiting reviews if a page or the switch changes.
+    /// The batch key and attempt identify a message across an inbox write
+    /// and its separate delivery receipt.
     pub async fn review_batches(
         &self,
         url: &str,
-    ) -> Result<Vec<(String, String)>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(String, String, i64)>, DomainStoreErrorV1> {
         sqlx::query_as(
-            "SELECT head_commit, state FROM pull_request_deliveries
-            WHERE url=?1 AND head_commit GLOB 'reviews:*'
-            AND state IN ('told','uncertain','cancelled','withdrawing','queued')",
+            "SELECT head_commit, state, attempt FROM pull_request_deliveries
+            WHERE url=?1 AND head_commit GLOB 'reviews:*' AND state <> 'withdrawn'",
         )
         .bind(url)
         .fetch_all(&self.pool)

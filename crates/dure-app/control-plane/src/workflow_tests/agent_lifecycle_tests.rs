@@ -822,7 +822,26 @@ async fn pull_request_outside_review_is_for_a_person_and_removal_stops_pending_r
         runs[0]["followChecks"]["outsideReviews"],
         json!([format!("{url}#pullrequestreview-45")])
     );
+    let mut bot = review(47, "COMMENTED");
+    bot["author"]["__typename"] = json!("Bot");
+    observe_reviews(&state, json!([bot]), "OPEN").await;
+    crate::pull_requests::follow::attach(store, observations, &lead.runs[..1], &mut runs).await;
+    assert!(runs[0]["followChecks"].get("outsideReviews").is_none());
+    assert_eq!(
+        runs[0]["followChecks"]["botReviews"],
+        json!([format!("{url}#pullrequestreview-47")])
+    );
+    assert!(
+        observations
+            .failures
+            .pending(store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     observe_reviews(&state, json!([review(46, "COMMENTED")]), "OPEN").await;
+    crate::pull_requests::follow::attach(store, observations, &lead.runs[..1], &mut runs).await;
+    assert!(runs[0]["followChecks"].get("botReviews").is_none());
     let due = observations.failures.pending(store).await.unwrap();
     assert_eq!(due.len(), 1);
     stop_and_keep_agent(&state, agent).await;

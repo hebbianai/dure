@@ -1567,3 +1567,83 @@ async fn pull_request_reviews_in_an_uncertain_terminal_batch_are_never_typed_aga
     assert_eq!(prompts.requests().len(), 1);
     assert!(failures.pending(&state.store).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn pull_request_session_inbox_survives_a_crash_before_regrouping_with_a_new_review() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (_root, mut state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    prepare_exact_session_run(&state).await;
+    let agent = child_result_delivery_tests::manage_coordinator(&state).await;
+    state.store.follow_checks(&agent, true).await.unwrap();
+    let url = failed_checks(&state, &agent, "run").await[0]
+        .pull_request
+        .url
+        .clone();
+    let first = review(1, "COMMENTED");
+    observe_reviews(&state, json!([first]), "OPEN").await;
+    let failures = &state.pull_requests.observations().failures;
+    let due = failures.pending(&state.store).await.unwrap();
+    let id = due[0].message().ids.interaction_id;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER lose_receipt BEFORE UPDATE ON pull_request_deliveries WHEN NEW.state='told' BEGIN SELECT RAISE(ABORT,'lost receipt'); END").execute(&db).await.unwrap();
+    failures.pass(&state).await.unwrap();
+    assert_eq!(
+        state
+            .store
+            .check_delivery(&url, "reviews:1")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("waiting")
+    );
+    assert_eq!(
+        state
+            .store
+            .orchestration_message_progress(&id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    sqlx::query("DROP TRIGGER lose_receipt")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    state.store.close().await;
+    let (mut next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    make_fixture_mutation_authority(&mut next);
+    observe_reviews(&next, json!([first, review(2, "COMMENTED")]), "OPEN").await;
+    let failures = &next.pull_requests.observations().failures;
+    let due = failures.pending(&next.store).await.unwrap();
+    assert_eq!(due.len(), 1);
+    let message = due[0].message();
+    assert!(!message.markdown.contains("#pullrequestreview-1"));
+    assert!(message.markdown.contains("#pullrequestreview-2"));
+    failures.pass(&next).await.unwrap();
+    assert!(failures.pending(&next.store).await.unwrap().is_empty());
+    for (key, id) in [("reviews:1", id), ("reviews:2", message.ids.interaction_id)] {
+        assert_eq!(
+            next.store
+                .check_delivery(&url, key)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("told")
+        );
+        assert_eq!(
+            next.store
+                .orchestration_message_progress(&id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}

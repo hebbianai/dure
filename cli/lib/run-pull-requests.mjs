@@ -143,5 +143,8 @@ export function followChecksLine({ followChecks }, reviewsSupported) {
   for (const link of followChecks.outsideReviews ?? []) {
     lines.push(`Review without confirmed push access, for a person to check: ${link}`);
   }
+  for (const link of followChecks.botReviews ?? []) {
+    lines.push(`Bot review, for a person to check: ${link}`);
+  }
   return lines;
 }

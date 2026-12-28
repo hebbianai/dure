@@ -1943,3 +1943,29 @@ async fn pull_request_unreachable_agent_records_failed_checks_before_reviews() {
         Some("unavailable")
     );
 }
+
+#[tokio::test]
+async fn pull_request_approval_after_switch_on_withdraws_a_queued_standing_request() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (chat, _) = sleeping_follower().await;
+    let mut request = review(1, "CHANGES_REQUESTED");
+    request["submittedAt"] = json!("2020-01-01T00:00:00Z");
+    observe_reviews(&chat.state, json!([request]), "OPEN").await;
+    chat.check_pass().await;
+    assert_eq!(chat.check_queue().await.len(), 1);
+    let mut approval = review(2, "APPROVED");
+    approval["author"] = request["author"].clone();
+    observe_reviews(&chat.state, json!([request, approval]), "OPEN").await;
+    chat.check_pass().await;
+    assert!(chat.check_queue().await.is_empty());
+    assert!(
+        chat.state
+            .pull_requests
+            .observations()
+            .failures
+            .pending(&chat.state.store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
