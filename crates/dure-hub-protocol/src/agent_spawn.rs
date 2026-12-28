@@ -91,6 +91,15 @@ pub struct Start {
     pub permission_override: Option<Permission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_claim: Option<ParentIdentity>,
+    /// The phone names the cloud before Send and says where the task went, so
+    /// the start may follow the person's choice for the project (#4429). Sent
+    /// only for a project in the offer's `cloudProjects`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_if_chosen: Option<bool>,
+    /// The key of the start that the cloud refused, whose task this one takes.
+    /// Sent only after an answer with `cloudRefused`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
