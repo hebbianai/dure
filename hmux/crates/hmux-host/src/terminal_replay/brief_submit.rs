@@ -238,6 +238,7 @@ impl TerminalReplay {
     /// of the running agent, with no startup gate or attention standing.
     pub(super) fn enter_reaches_agents_line(&self) -> bool {
         self.keys_reach_line_editor()
+            && !self.menu_open()
             && self.agent_startup_gate().is_none()
             && self.agent_runtime_state.as_ref().is_some_and(|state| {
                 state.lifecycle == AgentRuntimeLifecycle::Running

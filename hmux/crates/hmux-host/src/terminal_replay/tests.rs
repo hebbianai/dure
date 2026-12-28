@@ -3423,6 +3423,7 @@ fn unseeded_session_does_not_invent_default_colors() {
 }
 
 mod agent_progress;
+mod open_menu;
 mod open_review;
 mod program_status;
 mod terminal_dialog;

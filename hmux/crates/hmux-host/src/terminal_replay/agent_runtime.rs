@@ -1214,7 +1214,7 @@ impl TerminalReplay {
     /// Whether the keys are the person's, whatever they typed: the provider
     /// reports a question or approval prompt it has not moved past and the
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
-    /// (`terminal_dialog_open`), a first-run question the provider shows
+    /// (`dialog_holds_keys`), a first-run question the provider shows
     /// before it says anything may be on screen (`start_held`),
     /// what their last Enter opened may stand where the prompt was
     /// (`person_enter_holds_keys`), or the brief they started the agent with is
@@ -1223,7 +1223,7 @@ impl TerminalReplay {
     /// brief.
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
-            || self.terminal_dialog_open()
+            || self.dialog_holds_keys()
             || self.gemini_holds_input()
             || self.start_held()
             || self.person_enter_holds_keys()

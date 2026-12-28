@@ -20,9 +20,15 @@ pub(super) async fn occurrences(
     occurrences: &[ScheduleOccurrenceRecordV2],
     include_runtime: bool,
     progress: bool,
+    cleanup: bool,
 ) -> Value {
     // One shared budget bounds the whole history read, including stale Hosts.
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+    let budget = if cleanup {
+        super::cleanup::TIMEOUT
+    } else {
+        Duration::from_millis(800)
+    };
+    let deadline = tokio::time::Instant::now() + budget;
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);
@@ -50,15 +56,24 @@ pub(super) async fn occurrences(
                 Some(_) => occurrence.launch_state == ScheduleLaunchStateV1::Pending,
                 None => {
                     occurrence.launch_state == ScheduleLaunchStateV1::Started
-                        && !occurrence.run.as_ref().is_some_and(|run| run.completed)
+                        && (cleanup || !occurrence.run.as_ref().is_some_and(|run| run.completed))
                 }
             };
             if !watched {
                 return value;
             }
-            let observed = tokio::time::timeout_at(deadline, runtime(state, &occurrence))
+            let observe = async {
+                let observed = runtime(state, &occurrence).await;
+                let fact = if cleanup {
+                    super::cleanup::inspect(state, &occurrence).await
+                } else {
+                    None
+                };
+                (observed, fact)
+            };
+            let (observed, fact) = tokio::time::timeout_at(deadline, observe)
                 .await
-                .unwrap_or(Err("schedule_runtime_observation_timeout"));
+                .unwrap_or((Err("schedule_runtime_observation_timeout"), None));
             let (mut runtime, turn) = observed
                 .unwrap_or_else(|code| (json!({"state": "unavailable", "errorCode": code}), None));
             // Paused schedules are no longer polled. A requested live read
@@ -70,6 +85,9 @@ pub(super) async fn occurrences(
             }
             runtime["observedAtMs"] = json!(now_ms().unwrap_or(0));
             value["runtime"] = runtime;
+            if let Some(fact) = fact {
+                value["cleanup"] = fact;
+            }
             value
         })
         .buffered(8)

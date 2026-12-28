@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppsPage } from "@/components/settings/AppsPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { mailProjectOptions, mailSupported } from "@/lib/ipc/mailConnections";
 
 const { invoke, open, listen } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), listen: vi.fn() }));
@@ -69,7 +69,7 @@ describe("Apps › Mail", () => {
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: " Work " } });
 		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [] }] });
 		press("settings.mail.chooseFile");
-		await screen.findByText(t("settings.mail.none"));
+		await screen.findByText(t("settings.apps.none"));
 		expect(action).toHaveBeenLastCalledWith("mail_connect", { name: "Work" });
 		expect(action).toHaveBeenCalledTimes(2);
 		expect(screen.getByText(t("settings.mail.another"))).toBeTruthy();
@@ -106,7 +106,7 @@ describe("Apps › Mail", () => {
 		expect(screen.getByText(t("settings.mail.temporary"))).toBeTruthy();
 		action.mockRejectedValueOnce("private diagnostic");
 		press("agents.signIn.again");
-		expect((await screen.findByRole("alert")).textContent).toBe(t("settings.mail.unavailable"));
+		expect((await screen.findByRole("alert")).textContent).toBe(t("settings.apps.unavailable"));
 		expect(action).toHaveBeenCalledWith("mail_reconnect", { id: mail.id });
 	});
 
@@ -130,7 +130,7 @@ describe("Apps › Mail", () => {
 		connections = [{ ...mail, projects: [], needsSignIn: true, removing: true }];
 		show();
 		await screen.findByText(t("settings.mail.removing"));
-		expect(screen.getByText(t("settings.mail.none"))).toBeTruthy();
+		expect(screen.getByText(t("settings.apps.none"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.signIn.again"))).toBeNull();
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		action.mockResolvedValueOnce({ connections: [] });
@@ -142,7 +142,7 @@ describe("Apps › Mail", () => {
 	it.each([true, false])("retries unsaved access changes before any other action (disconnect %s)", async removing => {
 		connections = [{ ...mail, removing, unsaved: true, needsSignIn: true }];
 		show();
-		await screen.findByText(t("settings.mail.unsaved"));
+		await screen.findByText(t("settings.apps.unsaved"));
 		await screen.findByText("Studio");
 		expect(screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Studio" }) })).toBeNull();
 		expect(screen.queryByText(t("settings.mail.finish"))).toBeNull();
@@ -198,7 +198,7 @@ describe("Apps › Mail", () => {
 		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
 		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [] }] });
 		fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: "studio" }) }));
-		await screen.findByText(t("settings.mail.none"));
+		await screen.findByText(t("settings.apps.none"));
 		expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: studio, allow: false });
 		press("common.retry");
 		await screen.findByText(t("settings.mail.add"));
@@ -225,7 +225,7 @@ describe("Apps › Mail", () => {
 		press("common.cancel");
 		action.mockResolvedValueOnce({ connections: [{ ...mail, projects: [] }] });
 		fireEvent.click(screen.getByRole("button", { name: t("settings.mail.remove", { project: "studio (old)" }) }));
-		await screen.findByText(t("settings.mail.none"));
+		await screen.findByText(t("settings.apps.none"));
 		expect(action).toHaveBeenCalledWith("mail_project", { id: mail.id, project: old, allow: false });
 	});
 
@@ -265,5 +265,93 @@ describe("Apps › Mail", () => {
 		});
 		await screen.findByText(t("settings.mail.setup"));
 		expect(screen.queryByText("Studio")).toBeNull();
+	});
+});
+
+describe("Apps › Issue tracker", () => {
+	const issuesHost = "mcp.example.com";
+	const tracker = { ...mail, service: "issues", id: "c".repeat(32), name: "Orchard", address: "Orchard", projects: [garden] };
+
+	it("keeps mail usable on desktops without issue tracker support", async () => {
+		show();
+		await screen.findByText(mail.address);
+		expect(screen.queryByText(t("settings.issues.title"))).toBeNull();
+	});
+
+	it("signs in through the fixed native service and waits for a separate project confirmation", async () => {
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [mail] });
+		show();
+		await screen.findByText(t("settings.issues.browser", { host: issuesHost }));
+		action.mockResolvedValueOnce(null);
+		press("settings.issues.connect");
+		await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+		expect(screen.queryByText(tracker.name)).toBeNull();
+		expect(action).toHaveBeenCalledWith("issues_connect", {});
+		action.mockResolvedValueOnce({ issuesHost, connections: [mail, { ...tracker, projects: [] }] });
+		press("settings.issues.connect");
+		const row = within(await screen.findByRole("region", { name: tracker.name }));
+		expect(row.getByText(t("settings.apps.none"))).toBeTruthy();
+		expect(row.getByText(issuesHost)).toBeTruthy();
+		expect(screen.queryByText(t("settings.issues.connect"))).toBeNull();
+		fireEvent.keyDown(row.getByRole("button", { name: t("settings.mail.add") }), { key: "Enter" });
+		fireEvent.click(await screen.findByRole("menuitem", { name: "Garden" }));
+		const confirm = await row.findByRole("alertdialog");
+		expect(confirm.textContent).toContain(t("settings.issues.grant", { address: tracker.address, project: "Garden" }));
+		expect(action).toHaveBeenCalledTimes(2);
+		action.mockResolvedValueOnce({ issuesHost, connections: [mail, tracker] });
+		fireEvent.click(within(confirm).getByRole("button", { name: t("settings.mail.add") }));
+		await row.findByText("Garden");
+		expect(action).toHaveBeenLastCalledWith("mail_project", { id: tracker.id, project: garden, allow: true });
+		expect(screen.getByText("Studio")).toBeTruthy();
+	});
+
+	it("displays the new workspace without reusing grants when signing in again", async () => {
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, needsSignIn: true }] });
+		show();
+		await screen.findByText(t("settings.issues.endedProjects", { projects: "Garden" }));
+		expect(screen.queryByText("Garden")).toBeNull();
+		expect(screen.queryByRole("button", { name: t("settings.mail.remove", { project: "Garden" }) })).toBeNull();
+		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
+		expect(screen.queryByText(t("settings.mail.another"))).toBeNull();
+		action.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, name: "Lake", address: "Lake", projects: [] }] });
+		press("agents.signIn.again");
+		await screen.findByText("Lake");
+		expect(action).toHaveBeenCalledWith("mail_reconnect", { id: tracker.id });
+		expect(screen.queryByText("Garden")).toBeNull();
+		expect(screen.getByText(t("settings.apps.none"))).toBeTruthy();
+	});
+
+	it("summarizes previous projects only in the expired warning", async () => {
+		const projects = [garden, studio, { ...garden, id: "a" }, { ...garden, id: "b" }];
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, projects, needsSignIn: true }] });
+		show();
+		const names = listOf(["Garden", "Studio", t("settings.issues.more", { count: 2 })]);
+		await screen.findByText(t("settings.issues.endedProjects", { projects: names }));
+		expect(screen.queryByText("Garden")).toBeNull();
+	});
+
+	it("offers to save a renewed sign-in without blocking disconnect", async () => {
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, renewalPending: true }] });
+		show();
+		await screen.findByText(t("settings.issues.renewal"));
+		expect(screen.getByText(t("settings.mail.disconnect"))).toBeTruthy();
+		action.mockResolvedValueOnce({ issuesHost, connections: [tracker] });
+		press("common.retry");
+		await waitFor(() => expect(screen.queryByText(t("settings.issues.renewal"))).toBeNull());
+		expect(action).toHaveBeenCalledWith("mail_retry", { id: tracker.id });
+		press("settings.mail.disconnect");
+		expect(screen.getByRole("alertdialog").textContent).toContain(t("settings.issues.disconnect", { name: tracker.name }));
+		action.mockResolvedValueOnce({ issuesHost, connections: [], missingSignIn: true });
+		press("settings.mail.disconnect");
+		await screen.findByText(t("settings.issues.missingSignIn", { address: tracker.address }));
+		expect(action).toHaveBeenLastCalledWith("mail_disconnect", { id: tracker.id });
+	});
+
+	it("refuses unknown service kinds instead of offering the mail flow", async () => {
+		invoke.mockResolvedValueOnce({ issuesHost, connections: [{ ...tracker, service: "unknown" }] });
+		show();
+		await screen.findByText(t("settings.apps.unavailable"));
+		expect(screen.queryByText(t("settings.mail.add"))).toBeNull();
+		expect(screen.queryByText(t("settings.issues.connect"))).toBeNull();
 	});
 });

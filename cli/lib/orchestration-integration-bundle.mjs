@@ -39,6 +39,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "jev.mjs",
   "dure-cli-channel-launcher.mjs",
   "app-control-mcp-tools.mjs",
+  "apps-mcp-tool.mjs",
   "app-control-client.mjs",
   "loopback-fetch.mjs",
   "app-control-location.mjs",
