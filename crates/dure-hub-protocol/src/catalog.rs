@@ -501,9 +501,10 @@ pub struct SessionPresentation {
     pub waits_for_lead: Option<bool>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
-    /// there), `unlisted` (its account is not on the recovery list) or
-    /// `other_organization` (every other allowed account belongs to another
-    /// organization). A word rather than an enum, so a phone
+    /// there), `unlisted` (its account is not on the recovery list),
+    /// `outside_group` (a recovery group bounds it or every other allowed
+    /// account) or `other_organization` (every other allowed account belongs
+    /// to another organization). A word rather than an enum, so a phone
     /// reads a reason a newer desktop adds as a plain wait instead of
     /// failing the catalog. Absent from older desktops; an older phone
     /// ignores it.

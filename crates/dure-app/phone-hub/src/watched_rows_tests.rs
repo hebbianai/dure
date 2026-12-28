@@ -500,20 +500,23 @@ fn when_recovery_continues_is_served_beside_the_state() {
     rows.read("a", 1, reading(EPOCH, "waiting", "error", 0), T0);
     let waits = Recovery {
         continues_at_ms: [(agent("a"), T0 + 3_600_000)].into(),
+        held: [(agent("a"), ("outside_group".into(), Some("Work".into())))].into(),
         ..Recovery::default()
     };
     let served = rows.served_with("a", T0, &waits).unwrap();
     assert_eq!(served.display_state.as_deref(), Some("error"));
     assert_eq!(served.continues_at_ms, Some(T0 + 3_600_000));
+    assert_eq!(served.held_reason.as_deref(), Some("outside_group"));
+    assert_eq!(served.held_account.as_deref(), Some("Work"));
 
     let another = Recovery {
         continues_at_ms: [(agent("b"), T0 + 3_600_000)].into(),
         ..Recovery::default()
     };
-    assert_eq!(
-        rows.served_with("a", T0, &another).unwrap().continues_at_ms,
-        None
-    );
+    let served_a = rows.served_with("a", T0, &another).unwrap();
+    assert_eq!(served_a.continues_at_ms, None);
+    assert_eq!(served_a.held_reason, None);
+    assert_eq!(served_a.held_account, None);
     // A row a build without live states serves, for its approval.
     rows.asking("b", 1, blocked(), Some(asks("attention-1")), T0);
     let waits_b = Recovery {
