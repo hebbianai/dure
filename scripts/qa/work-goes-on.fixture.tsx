@@ -144,8 +144,10 @@ if (limited) {
 	const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> } }).__TAURI_INTERNALS__;
 	const original = bridge.invoke.bind(bridge);
 	bridge.invoke = async (command, args) => {
-		if (command === "usage_recent")
-			return { claude: {}, codex: {}, claudeLogins: [read("claude-work", 100)], codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
+		if (command === "usage_recent_snapshot") {
+			const report = { claude: {}, codex: {}, claudeLogins: [read("claude-work", 100)], codexLogins: [read("codex-work", 12)], antigravityLogins: [], codexAccounts: [] };
+			return { fiveHours: report, twentyFourHours: report, telemetry: {} };
+		}
 		if (command === "dure_backend_profiles")
 			return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local" }, missingCapabilities: [], protocolSupported: true }] };
 		if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
