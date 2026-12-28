@@ -327,7 +327,7 @@ pub(crate) async fn agent_recovery_held_and_detail(
                 .credential_profiles
                 .observe_group_identities(provider_id, &registered, policy, observed_at_ms)
                 .await;
-            identities.insert_login(&source, source_obs.account.as_deref());
+            identities.insert_login(&source, source_obs.group_identity.as_deref());
             identities
         }
         None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),

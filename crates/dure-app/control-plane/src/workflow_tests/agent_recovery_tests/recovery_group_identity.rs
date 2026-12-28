@@ -503,69 +503,6 @@ fn write_codex_account(
     .unwrap();
 }
 
-async fn record_usage_limit_failure(
-    state: &Arc<ServiceState>,
-    agent_id: &AgentIdV1,
-    sequence: i64,
-) {
-    let binding = state
-        .store
-        .agent_interaction_for_agent(agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let service = AgentConversationService::new(Arc::clone(&state.store));
-    let failed_at = now_ms().unwrap() + sequence;
-    let turn_id = dure_app::AgentTurnIdV1::new(format!("group-limit-turn-{sequence}")).unwrap();
-    let client_id =
-        dure_app::AgentClientMessageIdV1::new(format!("group-limit-input-{sequence}")).unwrap();
-    state
-        .store
-        .record_agent_turn_intent(
-            &AgentStartTurnIntentV1 {
-                schema_version: 1,
-                interaction_session_id: binding.interaction_session_id.clone(),
-                runtime: binding.runtime.clone(),
-                turn_id: turn_id.clone(),
-                client_message_id: client_id.clone(),
-                input: "Continue work".into(),
-                requested_at_ms: failed_at,
-            },
-            None,
-        )
-        .await
-        .unwrap();
-    service
-        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
-            schema_version: 1,
-            interaction_session_id: binding.interaction_session_id,
-            event: dure_app::AgentProviderEventIdentityV1 {
-                runtime: binding.runtime,
-                sequence,
-            },
-            source_fingerprint: format!("group-limit-fixture-{sequence}"),
-            recorded_at_ms: failed_at,
-            mutations: vec![dure_app::AgentTimelineMutationV1::Append {
-                item: dure_app::AgentTimelineItemDraftV1 {
-                    item_id: dure_app::AgentTimelineItemIdV1::new(format!(
-                        "group-limit-failure-{sequence}"
-                    ))
-                    .unwrap(),
-                    turn_id: Some(turn_id),
-                    client_message_id: Some(client_id),
-                    provider_message_id: None,
-                    body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
-                        state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
-                        detail: Some("usage_limit".into()),
-                    },
-                    created_at_ms: failed_at,
-                },
-            }],
-        })
-        .await
-        .unwrap();
-}
-
 /// One person's Claude `accountUuid` in a personal plan must never count as
 /// their company-organization login inside a recovery group: company work on
 /// `work-2` stays on `work-2` with `held: "outside_group"` instead of moving
@@ -573,7 +510,7 @@ async fn record_usage_limit_failure(
 #[tokio::test]
 async fn claude_same_account_different_organization_stays_outside_group() {
     let provider = ProviderIdV1::new("claude").unwrap();
-    let (_root, state, _runtime, agent_id) = recovery_pool_fixture_on(
+    let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
         "claude",
         None,
         &["work-2", "work-1", "personal-1"],
@@ -692,7 +629,16 @@ async fn claude_same_account_different_organization_stays_outside_group() {
         )
         .await
         .unwrap();
-    record_usage_limit_failure(&state, &agent_id, 10).await;
+    let resent = runtime
+        .commands
+        .inputs
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let now = now_ms().unwrap();
+    refuse_at_limit(&state, &resent, 10, now, now + 3_600_000).await;
 
     assert_eq!(
         crate::agent_recovery::advance(&state, &agent_id).await,
@@ -732,7 +678,7 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
     //    `outsider` is `user-3`. An agent on `seat-2` (grouped with `seat-1`)
     //    must stay on `seat-2` with `outside_group` rather than moving to
     //    `outsider`.
-    let (_root, state, _runtime, agent_id) = recovery_pool_fixture_on(
+    let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
         "codex",
         None,
         &["seat-2", "seat-1", "outsider"],
@@ -840,7 +786,16 @@ async fn codex_two_users_in_one_workspace_do_not_share_recovery_group() {
         )
         .await
         .unwrap();
-    record_usage_limit_failure(&state, &agent_id, 10).await;
+    let resent = runtime
+        .commands
+        .inputs
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let now = now_ms().unwrap();
+    refuse_at_limit(&state, &resent, 10, now, now + 3_600_000).await;
 
     assert_eq!(
         crate::agent_recovery::advance(&state, &agent_id).await,
