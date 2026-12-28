@@ -263,6 +263,10 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		agent(12, "A second window can now use the same session."),
 		me(ahead ? 0 : 10, "Please run the tests for both windows."),
 	],
+	"heavy-turn": () => [
+		me(8, "Please run the workspace tests."),
+		agent(6, "Starting the test suite now."),
+	],
 	...ASKED,
 	waiting: () => [held(2, "Can you check why the login test fails on main?")],
 	"waiting-two": () => [
