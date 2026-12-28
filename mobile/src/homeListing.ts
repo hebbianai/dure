@@ -22,7 +22,8 @@ import { t } from "./i18n";
 import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
 import { createModelOfferPresses } from "./modelOfferPresses";
-import type { LaunchNotice, NewResult } from "./newAgent";
+import { UNSAID } from "../../cli/lib/contracts/start-place.mjs";
+import type { LaunchNotice, NewResult, PlaceNotice } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
 import { keepWorkChoices, keptWorkChoices, unconfirmedTalks } from "./personalKept";
@@ -30,12 +31,15 @@ import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
+import { createWorkMessageSearch } from "./workMessageSearch";
 import { workRowState } from "./workList";
 
-/** The person's first message to an agent whose account Dure chose, and why. */
+/** The person's first message to an agent whose account or place Dure chose,
+ * and why. */
 export interface Launch {
 	readonly seq: number;
-	readonly notice: LaunchNotice;
+	readonly notice?: LaunchNotice;
+	readonly place?: { readonly notice: PlaceNotice; readonly providerId?: string; readonly computer: string };
 }
 /** By conversation, while the app runs. */
 const launches = new Map<string, Launch>();
@@ -142,6 +146,8 @@ export function createHomeListing(
 ) {
 	let first: StartedTalk | undefined;
 	let stopMinutes: (() => void) | undefined;
+	/** The list a pull was bound to: one that stands through a render is bound once. */
+	let pulled: HTMLElement | undefined;
 	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
 	const chatRequests = chat
@@ -159,11 +165,15 @@ export function createHomeListing(
 		changed: chat.changed,
 	});
 	const faultChoices = chat && createFaultChoices(chat);
+	const messages = createWorkMessageSearch(personalCommands.hubPersonalQuery);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
 		storage: localStorage,
-		changed: said,
+		changed: (id) => {
+			messages.listed(inbox.sources());
+			said(id);
+		},
 	});
 	const current = () => {
 		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts, lastConversation } = state();
@@ -173,12 +183,15 @@ export function createHomeListing(
 		// Read here, where every draw of the list passes: once it leads no
 		// longer, it doesn't lead again.
 		first = leadingTalk(first, lastConversation, said);
-		return {
+		const sources = {
 			census: reports ? mergeSessions(reports, serverListings) : [],
 			hubs: listings,
 			held,
-			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
+		};
+		return {
+			...sources,
+			layout: mergeLayouts(hubLayouts, sources),
 			firstTalk: first?.key,
 			choices: keptWorkChoices(localStorage),
 			notSent: unconfirmedTalks(localStorage),
@@ -226,6 +239,7 @@ export function createHomeListing(
 	};
 	return {
 		current,
+		messages,
 		hideRemoved(mark: WorkListChoices["hidden"]) {
 			const choices = keptWorkChoices(localStorage);
 			const hidden = { ...choices.hidden };
@@ -253,9 +267,13 @@ export function createHomeListing(
 				: await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" });
 			if ("problem" in found) throw new Error("The new conversation could not be read yet");
 			first = startedTalk(found.key, state().lastConversation, inbox.sources());
-			const notice = result.accountNotice;
+			const notice = result.accountNotice?.name === undefined ? undefined : result.accountNotice;
+			const said = result.placeNotice;
+			const place = said && !UNSAID.has(said.why?.reason ?? "")
+				? { notice: said, providerId: request.providerId, computer: hub ? hubTitle(hub) : "" }
+				: undefined;
 			const seq = result.conversation?.seq;
-			if (seq !== undefined && notice?.name !== undefined) launches.set(found.key, { seq, notice });
+			if (seq !== undefined && (notice || place)) launches.set(found.key, { seq, notice, place });
 			return found;
 		},
 		/** Every row home lists, as it is now. */
@@ -288,7 +306,9 @@ export function createHomeListing(
 			stopMinutes?.();
 			stopMinutes = body && !body.querySelector(".work-results") ? followWorkingMinutes(body) : undefined;
 			ends?.mount(strip);
-			if (body && strip) attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
+			if (!body || !strip || body === pulled) return;
+			pulled = body;
+			attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
 		},
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */
@@ -298,7 +318,9 @@ export function createHomeListing(
 			arrangements.keep(arrangementsOf(now), state().hubs);
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
-			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
+			const places = personalPlaces(paired, hubSessions, now.held.boxes);
+			inbox.observe(places, hubSessions, hubErrors);
+			messages.observe(places, hubSessions, hubErrors, now.held.hubs, now.said);
 			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},
 		/** A conversation of this computer is open, or none. */
@@ -307,6 +329,7 @@ export function createHomeListing(
 		dispose: () => {
 			stopMinutes?.();
 			ends?.dispose();
+			messages.stop();
 			inbox.dispose();
 			chatRequests?.dispose();
 		},

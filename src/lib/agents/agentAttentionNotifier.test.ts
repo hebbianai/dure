@@ -220,6 +220,32 @@ describe("phone push delivery", () => {
     ]);
   });
 
+  it("names only the current unmuted Chat permission with the same event id", () => {
+    const interactionSessionId = "chat-1";
+    const agent = { id: "agent-a", name: "Claude", projectId: "project-a", provider: "claude",
+      interactionProfile: { kind: "structured_protocol", backendProfileId: "local", interactionSessionId } };
+    mocks.storeState.agents = [agent];
+    const notify = (attentionId: string, kind: "approval" | "input" = "approval", session = interactionSessionId) => {
+      const activity = { agentId: agent.id, attention: kind === "approval" ? "approval_required" : "input_required",
+        interactionSessionId: session, attentionId };
+      mocks.storeState.structuredAgentRuntimeTiers = { local: { [agent.id]: activity } };
+      void notifyAgentEvent(agent.id, kind, "Private", { eventId: attentionId });
+    };
+    notify("ask");
+    notify("question", "input");
+    notify("other", "approval", "chat-2");
+    notify("bad/id");
+    notify("files");
+    mocks.storeState.agents = [{ ...agent, notificationsMuted: true }];
+    notify("muted");
+    expect(mocks.pushAgentNotification.mock.calls.map(([event]) => event)).toEqual([
+      { kind: "approval", eventId: "ask", sessionId: agent.id, chatApproval: { interactionSessionId, requestId: "ask" } },
+      { kind: "input", eventId: "question", sessionId: agent.id },
+      ...["other", "bad/id"].map((eventId) => ({ kind: "approval", eventId, sessionId: agent.id })),
+      { kind: "approval", eventId: "files", sessionId: agent.id, chatApproval: { interactionSessionId, requestId: "files" } },
+    ]);
+  });
+
   it("names the pending approval only where the alert's two answers are both offered", () => {
     const runtime = (choices: string[]) => ({
       terminalEpoch: "7",
@@ -402,6 +428,18 @@ describe("diffEpisodeBumps", () => {
 });
 
 describe("desktop notification policy", () => {
+  it("uses approvalRequired independently of exit and message alerts", async () => {
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: false, agentExited: true, agentMessage: true });
+    for (const kind of ["approval", "input", "signIn", "failure"] as const) {
+      const receipt = await notifyAgentEvent("agent-a", kind, "Waiting", { eventId: kind });
+      expect(receipt.desktop).toEqual({ status: "disabled" });
+    }
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: true, agentExited: false, agentMessage: false });
+    expect((await notifyAgentEvent("agent-a", "approval", "Waiting", { eventId: "next" })).desktop)
+      .toEqual({ status: "shown" });
+  });
+
   it("prefers an actual mounted Agent pane over a stale preferred saved Space", () => {
     const api = mountedPane("moved-slot");
     mocks.mountedDockviewEntries.mockReturnValue([["desktop-b", api]]);
@@ -719,6 +757,25 @@ describe("agent messages (dure notify)", () => {
       desktop: { status: "shown" },
       phone: { status: "not_sent", reason: "unsupported" },
     });
+  });
+
+  it("holds back an answer in the agent's pane while the person looks at it (#3242)", async () => {
+    const answer = { eventId: "notify:t.1", inPane: true };
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
+    expect((await notifyAgentEvent("agent-a", "message", "Fixed", answer)).desktop)
+      .toEqual({ status: "not_sent", reason: "visible" });
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+    // The person asked for alerts of visible panes too.
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: false });
+    await notifyAgentEvent("agent-a", "message", "Fixed", answer);
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Fixed", {
+      eventId: "notify:t.1",
+      target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
+    });
+    // Messages from agents are off.
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: false, suppressWhenVisible: false });
+    expect((await notifyAgentEvent("agent-a", "message", "Fixed", answer)).desktop).toEqual({ status: "disabled" });
+    expect(mocks.systemNotify).toHaveBeenCalledOnce();
   });
 
   it("names the Work conversation a message is kept in beside its pane, or alone without one (#3105)", async () => {

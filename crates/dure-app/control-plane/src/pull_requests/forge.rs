@@ -50,7 +50,13 @@ impl PullRequestForge for GhPullRequestForge {
         query: &'a HeadPullRequestQuery,
     ) -> HeadPullRequestsFuture<'a> {
         Box::pin(async move {
-            let budget = Budget::new(REQUEST_TIMEOUT, MAX_ANSWER_BYTES);
+            // Two pages per PR on up to forty followed branches can exceed 1 MiB.
+            let limit = if query.has_followers() {
+                4 * MAX_ANSWER_BYTES
+            } else {
+                MAX_ANSWER_BYTES
+            };
+            let budget = Budget::new(REQUEST_TIMEOUT, limit);
             let directory = repository.to_owned();
             let host = tokio::task::spawn_blocking(move || repository_host(&directory, budget))
                 .await
@@ -81,6 +87,34 @@ mod tests {
                     .status
                     .success()
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_allow_one_mib_without_followers_and_four_with_followers() {
+        let root = tempfile::tempdir().unwrap();
+        fixture_repository(root.path(), "https://github.com/example/app.git");
+        let gh = root.path().join("gh");
+        write_fixture_executable(
+            &gh,
+            "#!/bin/sh\nif [ \"$1\" = auth ]; then echo fixture-token; exit; fi\ncat answer\n",
+        );
+        let forge = GhPullRequestForge::new(Forge::at(gh));
+        let mut query = HeadPullRequestQuery::new(["a"]);
+        for mib in [1, 4] {
+            if mib == 4 {
+                query.follow("a");
+            }
+            for extra in [0, 1] {
+                let mut data =
+                    br#"{"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[]}}}}"#
+                        .to_vec();
+                data.resize(mib * 1024 * 1024 + extra, b' ');
+                std::fs::write(root.path().join("answer"), data).unwrap();
+                let result = forge.head_pull_requests(root.path(), &query).await;
+                assert_eq!(result.is_ok(), extra == 0, "{mib} MiB plus {extra}");
+            }
         }
     }
 
@@ -368,4 +402,45 @@ printf 'HTTP/2.0 200 OK\n\n{"data":{"repository":{"nameWithOwner":"example/app",
             Err(ForgeUnavailable::NotHosted.into())
         );
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn an_older_enterprise_host_rejecting_reviews_gets_the_original_query_on_its_next_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let gh = root.path().join("gh");
+    crate::fixture_executable::write_fixture_executable(
+        &gh,
+        r#"#!/bin/sh
+if [ "$1" = auth ]; then echo fixture-token; exit; fi
+echo "$*" >> requests
+case "$*" in *reviews*) echo '{"errors":[{"extensions":{"code":"undefinedField","fieldName":"viewerDidAuthor"}}]}'; exit 1 ;; esac
+echo '{"data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[{"number":12,"state":"OPEN","createdAt":"now","url":"open","headRefOid":"abc","statusCheckRollup":{"state":"FAILURE"}}]}}}}'
+"#,
+    );
+    let forge = Forge::at(gh);
+    let mut query = HeadPullRequestQuery::new(["agent/a"]);
+    query.follow("agent/a");
+    let ask = || {
+        forge.head_pull_requests_async(
+            root.path(),
+            "old.example",
+            &query,
+            Budget::new(REQUEST_TIMEOUT, MAX_ANSWER_BYTES),
+            tokio::time::sleep,
+        )
+    };
+    assert!(ask().await.is_err());
+    let answer = ask().await.unwrap();
+    assert_eq!(
+        answer.branches[0].1[0].checks.as_ref().unwrap().state,
+        "FAILURE"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("requests"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
 }

@@ -34,22 +34,40 @@ describe("downloadPercent", () => {
 });
 
 describe("modelSize", () => {
-	it("reads in megabytes", () => {
+	it("reads in megabytes below 1 GB and gigabytes from 1 GB up", () => {
+		expect(modelSize(190_085_487)).toBe("181 MB");
 		expect(modelSize(547 * 1024 * 1024)).toBe("547 MB");
+		expect(modelSize(1_081_140_203)).toBe("1.0 GB");
 	});
 });
 
 describe("dictationFailure", () => {
-	it("names the microphone, the permission, the download and the file apart", () => {
+	it("names the microphone, a stopped recording, the permission, the download and the file apart", () => {
 		const { text: microphone } = dictationFailure("microphone_unavailable");
-		expect(dictationFailure("recording_failed").text).toBe(microphone);
+		const stopped = dictationFailure("recording_failed");
+		expect(stopped.text).not.toBe(microphone);
+		expect(stopped.action).toBeUndefined();
 		const permission = dictationFailure("microphone_needs_permission", "macos");
 		const download = dictationFailure("model_download_failed");
+		const downloadBusy = dictationFailure("download_in_progress");
 		const corrupt = dictationFailure("model_corrupt");
 		const reading = dictationFailure("engine_failed");
 		const unsupported = dictationFailure("engine_unsupported");
 		const missing = dictationFailure("microphone_missing");
-		expect(new Set([dictationFailure("model_missing").text, missing.text, unsupported.text, microphone, permission.text, download.text, corrupt.text, reading.text]).size).toBe(8);
+		expect(
+			new Set([
+				dictationFailure("model_missing").text,
+				missing.text,
+				unsupported.text,
+				microphone,
+				stopped.text,
+				permission.text,
+				download.text,
+				downloadBusy.text,
+				corrupt.text,
+				reading.text,
+			]).size,
+		).toBe(10);
 	});
 
 	it("offers the system's settings for a permission, and for nothing else", () => {

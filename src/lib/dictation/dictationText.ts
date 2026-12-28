@@ -20,8 +20,10 @@ export function downloadPercent(status: Pick<DictationStatus, "modelBytes" | "re
 	return Math.min(99, Math.max(0, Math.floor((status.receivedBytes / status.modelBytes) * 100)));
 }
 
-/** A model's length as a person reads it: "547 MB". */
+/** A model's length as a person reads it: "547 MB" or "1.0 GB". */
 export function modelSize(bytes: number): string {
+	const gib = 1024 * 1024 * 1024;
+	if (bytes >= gib) return `${(bytes / gib).toFixed(1)} GB`;
 	return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
@@ -46,12 +48,15 @@ export function dictationFailure(
 		case "microphone_missing":
 			return { text: t("agents.chat.dictation.failure.missing") };
 		case "microphone_unavailable":
-		case "recording_failed":
 			return { text: t("agents.chat.dictation.failure.microphone") };
+		case "recording_failed":
+			return { text: t("agents.chat.dictation.failure.stopped") };
 		case "engine_unsupported":
 			return { text: t("agents.chat.dictation.failure.unsupported") };
 		case "model_download_failed":
 			return { text: t("agents.chat.dictation.failure.download") };
+		case "download_in_progress":
+			return { text: t("agents.chat.dictation.failure.downloadInProgress") };
 		case "model_missing":
 			return { text: t("agents.chat.dictation.failure.modelGone") };
 		case "model_corrupt":

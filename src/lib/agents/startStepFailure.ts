@@ -1,5 +1,5 @@
 // The failed step a start's error carries (#2635). `startStepWords` words it.
-import { startStepDetails, type StartStepFailure } from "@/lib/agents/startStepWords";
+import { providerRefusal, startStepDetails, type StartStepFailure } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
 
@@ -10,11 +10,13 @@ export const START_STEP_FAILED = "agent_run_stage_failed";
 export function startStepFailure(cause: unknown): StartStepFailure | undefined {
 	const error = asRecord(cause);
 	const details = asRecord(error?.details);
-	if (error?.code !== START_STEP_FAILED || typeof details?.errorCode !== "string") return undefined;
+	if (error?.code !== START_STEP_FAILED) return providerRefusal(cause);
+	if (typeof details?.errorCode !== "string") return undefined;
 	const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
 	return {
 		stage: text(details.stage) ?? "",
 		errorCode: details.errorCode,
+		reasonCode: text(details.reasonCode),
 		detail: text(details.detail),
 		providerId: text(details.providerId),
 		branch: text(details.branch),

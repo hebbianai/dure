@@ -171,18 +171,16 @@ impl Opened {
             .await
     }
 
-    /// Whether the person's message `seq` is still there: they have not
-    /// deleted it.
-    pub(crate) async fn input_stands(
+    /// Whether the message `seq` is still there: nobody deleted it.
+    pub(crate) async fn message_stands(
         &self,
         conversation: ResourceId,
         seq: u64,
     ) -> Result<bool, PersonalError> {
-        let person = self.person.clone();
         self.look(move |facts| {
             facts
                 .message(&conversation, seq)
-                .is_some_and(|m| m.author == person && m.deleted_at_ms.is_none())
+                .is_some_and(|message| message.deleted_at_ms.is_none())
         })
         .await
     }
@@ -235,6 +233,40 @@ impl Opened {
                         && message.deleted_at_ms.is_none()
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Whether the agent itself wrote to the person between two times, both
+    /// included. An automatic reply is Dure's, not its own word. A page that
+    /// may leave some of its messages out says it did.
+    pub(crate) async fn agent_wrote_between(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        from_ms: i64,
+        until_ms: i64,
+    ) -> Result<bool, PersonalError> {
+        const PAGE: usize = 200;
+        let person = self.person.clone();
+        self.look(move |facts| {
+            let Some(principal) = facts.agent_principal(&home, &agent) else {
+                return false;
+            };
+            let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
+                return false;
+            };
+            let page = facts.messages(&conversation, Among::All, Range::Latest, PAGE);
+            let partial = page.len() >= PAGE
+                && page
+                    .first()
+                    .is_some_and(|oldest| oldest.created_at_ms > from_ms);
+            partial
+                || page.iter().any(|message| {
+                    message.author == principal
+                        && (from_ms..=until_ms).contains(&message.created_at_ms)
+                        && automatic_reply_to(&message.client_id).is_none()
+                })
         })
         .await
     }

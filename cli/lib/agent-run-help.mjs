@@ -10,10 +10,11 @@ export const SPAWN_USAGE = `Usage: dure spawn preview (--project PROJECT | --pat
 export const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
 Usage:
+  dure run --hand-off [--issue N] [--reporter AGENT ...] (<prompt> | --prompt-file PATH | -)
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --here | --worktree NAME [--base-commit SHA] [--branch REF]]
-           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
+           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --here | --worktree NAME [--base-commit SHA] [--branch REF] [--setup-command COMMAND]]
+           [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
@@ -56,7 +57,8 @@ Codex starts from what's pushed to GitHub. When the project's repository on GitH
 Dure asks the agent to push its changes to a branch that Dure names, unless the task says not
 to publish. Otherwise, also when Dure can't tell, it asks for a push only if the task does.
 For Codex, choosing Always for a repository in the app counts as private does.
---push adds a request to push to the task, --no-push one not to publish.
+--push adds a request to push to the task, --no-push one not to publish. A push to a public
+repository can't be taken back: pass --push there only when your own task calls for it.
 Dure brings the pushed branch into the project when the turn
 ends, without changing its checkout. Otherwise the changes stay in the cloud. --json says what
 Dure asked in summary.cloud.pushRequest, or null when it couldn't read that back. Dure sees
@@ -78,7 +80,9 @@ A person can choose "Use the cloud when possible" for a GitHub repository in the
 names no place and no option that needs a computer then does the same without --cloud-if-possible.
 Only the person can turn that on or off. --here keeps one task on this computer.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
-A branch that already exists is refused before anything starts.
+A branch that already exists is refused before anything starts. Without --worktree a local
+agent works in the project's root folder, beside whoever else edits there: name one whenever
+the agent changes files.
 --name NAME names the agent, in plain words if you like: "Phone messages" gets the handle
 phone-messages, and a name without Latin letters or digits the handle agent. The app titles its
 pane and rows with that name ahead of the provider's title; --worktree NAME without --name names

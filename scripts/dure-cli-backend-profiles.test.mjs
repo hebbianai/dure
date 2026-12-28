@@ -371,12 +371,15 @@ if (mode === "timeout") {
   const response = JSON.stringify({
     schemaVersion: 1,
     apiVersion: "dure.backend-transport/v1",
-    kind: "dure.backend.response",
-    requestId: request.requestId,
+    requestId: mode === "lost_other_reply" ? "another-request" : request.requestId,
     backend,
-    result,
+    ...(mode === "lost_after_refusal"
+      ? { kind: "dure.backend.error", error: { code: "backend_unavailable", message: "Busy" } }
+      : { kind: "dure.backend.response", result }),
   });
-  process.stdout.write(mode === "banner" ? "untrusted banner\\n" + response : response);
+  if (mode.startsWith("lost_")) process.exitCode = 255;
+  if (mode === "lost_during_reply") process.stdout.write(response.slice(0, -1));
+  else process.stdout.write(mode === "banner" ? "untrusted banner\\n" + response : response);
 }
 `,
     { mode: 0o755 },
@@ -1030,6 +1033,22 @@ describe("Dure backend profiles", () => {
     expect(() => parse(remoteProfile({ ssh, auth: { kind: "ssh_agent" } }))).toThrow(BackendProfileError);
   });
 
+  it("keeps a complete profile test reply when SSH loses the exit status", () => {
+    const root = temporaryRoot();
+    writeCatalog(root, catalog([namedRemoteProfile("remote-a")]));
+    writeSshReferenceCatalog(root, ["remote-a"]);
+    const remote = installSshPreflightFixture(root);
+    const result = runCli(root, ["profiles", "test", "remote-a", "--json"], {
+      DURE_PROFILE_TEST_LOG: remote.logPath,
+      DURE_PROFILE_TEST_MODE: "lost_after_reply",
+      PATH: `${remote.bin}${delimiter}${process.env.PATH}`,
+    });
+    if (windows) return expectSshRefusal(result, remote);
+    expect(result.status, result.stdout).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "ready", profile: { id: "remote-a" } });
+    expect(readFileSync(remote.logPath, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
   it("tests exactly one remote profile with its isolated SSH references", () => {
     const root = temporaryRoot();
     writeCatalog(
@@ -1180,6 +1199,9 @@ describe("Dure backend profiles", () => {
     ["wrong_protocol", "backend_transport_protocol_incompatible"],
     ["missing_capability", "backend_transport_capability_missing"],
     ["host_key_rejected", "backend_transport_ssh_failed"],
+    ["lost_during_reply", "backend_transport_ssh_failed"],
+    ["lost_other_reply", "backend_transport_ssh_failed"],
+    ["lost_after_refusal", "backend_transport_remote_error"],
     ["nonzero", "backend_transport_ssh_failed"],
     ["timeout", "backend_transport_timeout"],
     ["banner", "backend_transport_malformed_response"],

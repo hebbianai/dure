@@ -7,9 +7,11 @@
 
 use std::io;
 use std::os::windows::io::AsHandle as _;
+use std::path::Path;
 use std::process::Command;
 
 use dure_provider_adapter::managed_environment::{INHERITED_LAUNCH_KEYS, WindowsLaunch};
+use dure_provider_adapter::program_files::starting;
 use hebbian_bounded_process::windows_job::WindowsJob;
 use tokio::signal::windows::{ctrl_break, ctrl_c};
 
@@ -49,17 +51,20 @@ pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
 }
 
 fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
-    let mut command = Command::new(launch.program);
-    command.args(launch.arguments);
+    let (program, script) = starting(
+        Path::new(launch.program),
+        hebbian_bounded_process::person_launch::search_path().as_deref(),
+    )?;
+    let mut command = Command::new(program);
+    command.args(script).args(launch.arguments);
     for key in INHERITED_LAUNCH_KEYS {
         command.env_remove(key);
     }
     command.env("DURE_APP_CHANNEL", launch.channel);
-    if let Some(directory) = launch.command_directory {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let entries = std::iter::once(directory.into()).chain(std::env::split_paths(&path));
-        let path = std::env::join_paths(entries)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let path = launch
+        .command_path(hebbian_bounded_process::person_launch::search_path())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    if let Some(path) = path {
         command.env("PATH", path);
     }
     Ok(command)

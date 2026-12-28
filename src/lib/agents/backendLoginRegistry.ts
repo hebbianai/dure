@@ -21,7 +21,10 @@ import type { Provider } from "@/types";
 export type BackendLoginRegistry = Pick<
 	RecoverySettingsSnapshot,
 	"profiles" | "policy" | "logins" | "names"
-> & Partial<Pick<RecoverySettingsSnapshot, "agentRan">>;
+> &
+	Partial<
+		Pick<RecoverySettingsSnapshot, "agentRan" | "blockedProfiles" | "goOnWith">
+	>;
 
 interface Entry {
 	readonly readAtMs?: number;

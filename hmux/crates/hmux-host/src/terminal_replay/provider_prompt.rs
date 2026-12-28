@@ -38,7 +38,8 @@
 //! For any other reporter the program may show something else than what the
 //! provider asked, so its dialog closing ends the prompt only after key input
 //! reached the terminal since the attention was raised (the person's keys, or
-//! the Host's own answer), and once the program is `idle` (#1582, #1584).
+//! the Host's own answer), and once the program is `idle` (#1582, #1584)
+//! or Qwen reports working past its approval.
 //! Until then its attention stands, and its keys no longer go to it.
 //!
 //! For every reporter the end of a turn ends the attention when key input may
@@ -930,6 +931,21 @@ impl TerminalReplay {
             && self.agent_startup_gate().is_none()
         {
             self.provider_prompt.episode = PromptEpisode::Left;
+            // Qwen 0.33 runs PreToolUse before asking. Its own OSC 7501
+            // status reports execution after approval, while the next hook
+            // can be minutes away, when the tool finishes.
+            let qwen = super::AgentProvider::QwenCode.as_str();
+            if status.state == ProgramStatusState::Working
+                && status.app.as_deref() == Some(qwen)
+                && self
+                    .provider_conversation_identity()
+                    .is_some_and(|id| id.provider_id == qwen)
+                && self
+                    .reported_prompt()
+                    .is_some_and(|state| state.attention == AgentRuntimeAttention::ApprovalRequired)
+            {
+                published = self.fold_asking_nothing(AgentRuntimeActivity::Working, false, now)?;
+            }
         }
         // What a prompt let go on was interrupted, and the keys that did it
         // have done so.
@@ -1027,6 +1043,7 @@ impl TerminalReplay {
             AskedRequest::Is(prompt.shown_request()),
             false,
             false,
+            None,
             now,
         )
     }

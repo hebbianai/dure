@@ -465,6 +465,45 @@ async fn closing_waits_for_a_renewal_under_way() {
     assert!(!accounts.checks_here());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_refresh_cannot_claim_a_check_before_the_registry_can_be_read() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(accounts_in(root.path()));
+    let providers = [accounts.signals()];
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    let registry = Mutex::new(None);
+    let (close, closing) = watch::channel(false);
+    let test = async {
+        tokio::time::sleep(FAST.authority).await;
+        assert_eq!(
+            refresh_now(Some(&accounts), REFRESH_DEADLINE).await,
+            Err(NOT_CHECKED_HERE)
+        );
+        assert_eq!(reads(&directory), 0);
+
+        *registry.lock().unwrap() = Some(BTreeMap::from([(key, work)]));
+        until("the first check", || reads(&directory) == 1).await;
+        assert_eq!(
+            refresh_now(Some(&accounts), REFRESH_DEADLINE).await,
+            Ok(Round::Read)
+        );
+        assert_eq!(reads(&directory), 1);
+        close.send_replace(true);
+    };
+    tokio::join!(
+        follow(
+            &accounts,
+            &providers,
+            || std::future::ready(registry.lock().unwrap().clone()),
+            || true,
+            closing,
+            FAST,
+        ),
+        test,
+    );
+}
+
 /// A registry it can't read leaves the catalog as it was, readings
 /// included; an account registered later is checked without waiting out
 /// the schedule.
@@ -608,6 +647,7 @@ async fn a_refresh_checks_the_provider_it_names_and_no_other() {
     let default_login = catalog_of::<GrokUsage>(Vec::new(), None);
     grok.sync(default_login).1.unwrap();
     let all = AccountUsage {
+        lead_limits: crate::phone_hub::notice_record::NoticeRecord::lead_limits(root.path()),
         calls: Arc::default(),
         claude: Some(claude),
         codex: Some(Arc::clone(&codex)),

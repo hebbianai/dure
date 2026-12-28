@@ -22,6 +22,9 @@ describe("personalCommands", () => {
 			input: { boxId: vector.requests[0].box_id, query },
 		});
 
+		const search: PersonalQuery = { read: "search", text: "pool timeout", kinds: ["dm"], limit: 50 };
+		expect(vector.queries).toContainEqual(search);
+
 		const naming: PersonalQuery = { read: "timeline", conversation: "cnv-0b", range: "latest", limit: 50, ...messageFeatures([MESSAGES_REPLACE]) };
 		expect(naming.reads).toHaveLength(1);
 		expect(vector.queries).toContainEqual(naming);
@@ -41,8 +44,8 @@ describe("personalCommands", () => {
 		});
 	});
 
-	/** What the conversation's card sends (`talkQuestion.ts`). */
-	it("answers a question in the forms a computer takes", () => {
+	/** What the conversation's card and targeted replies send (`talkQuestion.ts`, `talkView.ts`). */
+	it("answers a question or replies to a message in the forms a computer takes", () => {
 		const answers: PersonalCommand[] = [
 			{ do: "post", conversation: "cnv-0b", body: "", clientId: "c-ans-4", answers: { seq: 7, value: { kind: "select", optionIds: ["o2"] } } },
 			{
@@ -52,9 +55,10 @@ describe("personalCommands", () => {
 				clientId: "c-ans-5",
 				answers: { seq: 7, value: { kind: "fields", values: [{ id: "branch", value: "main" }] } },
 			},
+			{ do: "post", conversation: "cnv-0b", body: "Yes, that one.", clientId: "c-ans-6", answers: { seq: 7 } },
 		];
 		for (const command of answers) expect(vector.commands).toContainEqual(command);
-		expect(vector.catalog.personal).toEqual({ version: 1, answers: true, messagesReplaceV1: true });
+		expect(vector.catalog.personal).toEqual({ version: 1, answers: true, messagesReplaceV1: true, searchV1: true });
 	});
 
 	it("reads the computer's document, its refusal, and why there is none", () => {

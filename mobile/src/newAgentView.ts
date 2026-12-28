@@ -1,6 +1,5 @@
 /** New uses the same persistent chat frame as every phone conversation. */
 import "./newAgentView.css";
-import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { newActionId } from "./actionId";
 import { renderAgentChatScreen } from "./agentChatView";
 import { createChatFrame } from "./chatFrame";
@@ -11,10 +10,13 @@ import {
 	type FolderBrowserScreen,
 } from "./folderBrowserFlow";
 import { folderName } from "./folderBrowser";
+import { keptNote } from "@/lib/work/startOutcome";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
-import { type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
+import { accountName, inherit, permissionLabel, type RunSetting, runChoices } from "./newAgentChoices";
+import { cloudBlocked, cloudTrouble, draftCloud, mayBeThere } from "./newAgentCloud";
+import { newAgentRefusal, type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
 	changedRunSettings,
@@ -73,16 +75,7 @@ export interface NewAgentPorts {
 	back?(action: () => void): () => void;
 }
 
-type Sheet =
-	| "place"
-	| "run"
-	| "computer"
-	| "provider"
-	| "account"
-	| "model"
-	| "effort"
-	| "permissions"
-	| "reports";
+type Sheet = "place" | "run" | "computer" | RunSetting;
 export function createNewAgentView(ports: NewAgentPorts) {
 	let kept = emptyNew("");
 	let offer: NewOffer | undefined;
@@ -134,13 +127,16 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		},
 		settled: () => void send(),
 	});
+	const letsGo = () => !!kept.attempt && mayBeThere(kept.attempt.result, failure ?? kept.attempt.refusal);
 	const canEditRefusal = () =>
-		kept.attempt?.uncertain === false && !!kept.attempt.refusal;
+		!letsGo() && (
+			(kept.attempt?.uncertain === false && !!kept.attempt.refusal) ||
+			kept.attempt?.result?.cloudRefused !== undefined
+		);
 	const computer = () =>
 		ports.computers().find(({ id }) => id === kept.draft.hubId);
 	const defaulted = <K extends keyof NewOffer["defaults"]>(key: K) =>
 		kept.draft[key] ?? offer?.defaults[key];
-	const inherit = () => t("new.inherited");
 	const placeLabel = () => {
 		const place = kept.draft.place;
 		return place.kind === "no_project"
@@ -179,10 +175,6 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		frame.release();
 		redraw();
 	}
-	const accountName = (account: NewOffer["accounts"][number]) =>
-		account.executionProfile.kind === "provider_default"
-			? t("new.providerDefault")
-			: account.label;
 	function accountLabel(): string {
 		const profile = defaulted("executionProfile");
 		const account = offer?.accounts.find(
@@ -197,9 +189,6 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					? t("new.providerDefault")
 					: inherit();
 	}
-	function permissionLabel(value: NewInput["permissionOverride"]): string {
-		return value ? t(`new.permission.${value}`) : inherit();
-	}
 	const providerLabel = () =>
 		offer?.providers.find(
 			({ providerId }) => providerId === defaulted("providerId"),
@@ -210,6 +199,14 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		offer?.models.find(({ id }) => id === defaulted("model"))?.label ??
 		defaulted("model") ??
 		inherit();
+	const cloud = () => draftCloud(kept.draft, offer, defaulted("providerId"));
+	/** The cloud this task goes to when possible. */
+	const cloudFirst = () => {
+		const name = cloud();
+		return name && !kept.draft.here && !cloudBlocked(kept.draft, name)
+			? t("new.cloud.ifPossible", { cloud: name })
+			: undefined;
+	};
 	const reportsTo = () =>
 		offer?.agents.find(
 			({ agentId }) => agentId === kept.draft.parentClaim?.agentId,
@@ -219,16 +216,13 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	 * none does; an action when there is nothing to run on yet.
 	 */
 	function runLine(hub: NewComputer | undefined): {
-		text: string;
+		text: string[];
 		action: boolean;
 	} {
-		if (!hub) return { text: t("new.chooseComputer"), action: true };
-		if (!offer) return { text: hub.label, action: false };
+		if (!hub) return { text: [t("new.chooseComputer")], action: true };
+		if (!offer) return { text: [hub.label], action: false };
 		if (!defaulted("providerId"))
-			return {
-				text: `${hub.label} · ${t("new.chooseProvider")}`,
-				action: true,
-			};
+			return { text: [hub.label, t("new.chooseProvider")], action: true };
 		const labels = {
 			providerId: providerLabel,
 			executionProfile: accountLabel,
@@ -238,7 +232,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				permissionLabel(defaulted("permissionOverride")),
 		};
 		const parent = reportsTo();
+		const first = cloudFirst();
 		const changed = [
+			...(first ? [first] : []),
 			...changedRunSettings(kept.draft, offer.defaults).map((key) =>
 				labels[key](),
 			),
@@ -248,7 +244,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			text: [
 				hub.label,
 				...(changed.length ? changed : [t("new.defaultSettings")]),
-			].join(" · "),
+			],
 			action: false,
 		};
 	}
@@ -297,7 +293,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			named.replaceChildren(button);
 		}
 		const line = runLine(hub);
-		run.textContent = line.text;
+		run.replaceChildren(
+			...drawParts(line.text.flatMap((text, at) => [...(at ? [{ text: " · " }] : []), { text, whole: true as const }])),
+		);
 		run.classList.toggle("new-agent__run--action", line.action);
 		run.hidden = !!hub?.reachable && !hub.offered;
 		const target =
@@ -320,12 +318,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			loading ||
 			!defaulted("providerId");
 		feedback.replaceChildren();
-		const said = trouble();
+		const error = failure ?? kept.attempt?.refusal;
+		const said = trouble() ?? (notice === undefined && error ? newAgentRefusal(error, hub?.label ?? "", kept.attempt?.input.providerId ?? defaulted("providerId")) : undefined);
 		const text =
 			said?.next ??
 			(typeof notice === "string" ? notice : undefined) ??
-			failure?.message ??
-			kept.attempt?.refusal?.message ??
 			(busy
 				? t("new.checking")
 				: !hub?.reachable
@@ -355,7 +352,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					ports.showQuestion(kept.draft.hubId, question),
 				),
 			);
-		} else if (!busy && (frozen() || !hub?.reachable)) {
+		} else if (!busy && (frozen() || !hub?.reachable) && kept.attempt?.result?.cloudRefused === undefined) {
 			feedback.append(
 				button(
 					t(frozen() ? "new.checkAgain" : "new.reconnect"),
@@ -365,6 +362,20 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		}
 		if (failure && !frozen() && !busy && hub?.reachable) {
 			feedback.append(button(t("new.checkAgain"), () => void refresh()));
+		}
+		if (letsGo() && !busy) {
+			feedback.append(
+				button(t("new.cloud.newNote"), () => {
+					const { hubId, place, placeLabel, note } = kept.draft;
+					// Emptied only where the agent's conversation holds the words.
+					const held = kept.attempt?.result && keptNote(kept.attempt.result);
+					kept = emptyNew(hubId);
+					failure = undefined;
+					notice = undefined;
+					edit({ place, placeLabel, note: held ? "" : note });
+					redraw();
+				}),
+			);
 		}
 		if (canEditRefusal() && !busy) {
 			feedback.append(
@@ -383,7 +394,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			failure = undefined;
 			notice = undefined;
 		} else {
-			notice = startNotice(result.receipt, computer()?.label ?? "");
+			notice = cloudTrouble(result) ?? startNotice(result.receipt, computer()?.label ?? "");
 			// The first conversation on a computer has no watch yet.
 			if (result.receipt && !awaitsStart(notice)) void ports.refresh(hubId);
 		}
@@ -401,6 +412,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			) {
 				kept = { version: 1, draft: kept.draft };
 				failure = undefined;
+				notice = undefined;
+				save();
+				sheet = "run";
+			} else if ("result" in answer && answer.result.cloudRefused !== undefined) {
+				const { idempotencyKey: insteadOf } = attempt.input;
+				kept = { ...kept, draft: { ...kept.draft, here: true, insteadOf }, attempt: undefined };
 				notice = undefined;
 				save();
 				sheet = "run";
@@ -439,6 +456,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					? {
 							...cached.value,
 							accounts: [],
+							cloudProjects: undefined,
 							models: [],
 							efforts: [],
 							defaults: {},
@@ -541,6 +559,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					attempt: freezeNew(
 						{ ...kept.draft, providerId: defaulted("providerId") },
 						newActionId(),
+						cloudFirst() ? true : undefined,
 					),
 				};
 			}
@@ -562,7 +581,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			else if (removed(answer.result)) {
 				kept = { version: 1, draft: kept.draft };
 				save();
-				notice = t("new.notStarted");
+				notice = cloudTrouble(answer.result) ?? t("new.notStarted");
 			} else {
 				if (attempt.input.providerId)
 					rememberNewProvider(
@@ -572,7 +591,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					);
 				// Only the start itself says which account Dure chose, not a status read later.
 				const accountNotice = answer.result.accountNotice ?? attempt.result?.accountNotice;
-				const result = { ...answer.result, accountNotice };
+				const placeNotice = answer.result.placeNotice ?? attempt.result?.placeNotice;
+				const result = { ...answer.result, accountNotice, placeNotice };
 				kept = {
 					...kept,
 					attempt: { ...kept.attempt!, result, refusal: undefined },
@@ -612,6 +632,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							effort: undefined,
 							permissionOverride: undefined,
 							parentClaim: undefined,
+							here: undefined,
+							insteadOf: undefined,
 						}
 					: {}),
 			});
@@ -647,7 +669,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			.moveToLead(hub.id, target.agentId, kept.draft.note, { name: target.name, label: hub.label })
 			.then(() => {
 				ports.storage.removeItem(NEW_DRAFT_KEY);
-				kept = { ...kept, draft: { ...kept.draft, note: "" } };
+				kept = { ...kept, draft: { ...kept.draft, note: "", insteadOf: undefined } };
 			})
 			.catch(() => {
 				notice = t("new.moveFailed");
@@ -709,7 +731,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			});
 		} else if (active === "run") {
 			const rows: [Sheet, string][] = [
-				["computer", computer()?.label ?? t("new.chooseComputer")],
+				["computer", cloudFirst() ?? computer()?.label ?? t("new.chooseComputer")],
 				["account", accountLabel()],
 				["provider", providerLabel()],
 				["model", modelLabel()],
@@ -729,8 +751,19 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				panel.append(row);
 			}
 		} else if (active === "computer") {
-			for (const hub of ports.computers())
+			const name = cloud();
+			const blocked = name && cloudBlocked(kept.draft, name);
+			for (const hub of ports.computers()) {
+				if (name && hub.id === kept.draft.hubId) {
+					choose(t("new.cloud.ifPossible", { cloud: name }), () => selected({ here: undefined }));
+					const entry = panel.lastElementChild as HTMLButtonElement;
+					entry.classList.add("new-agent__choice--two");
+					entry.disabled ||= blocked !== undefined;
+					entry.append(element("span", "new-agent__value", blocked ?? t("new.cloud.otherwise", { computer: hub.label })));
+				}
 				choose(hub.label, () => {
+					// The computer it is on already: only the place can change.
+					if (hub.id === kept.draft.hubId) return selected({ here: name ? true : undefined });
 					preselect = true;
 					selected(
 						{
@@ -742,81 +775,16 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							effort: undefined,
 							permissionOverride: undefined,
 							parentClaim: undefined,
+							here: undefined,
+							insteadOf: undefined,
 						},
 						true,
 					);
 				});
-		} else if (active === "provider") {
-			if (offer?.defaults.providerId)
-				choose(inherit(), () =>
-					selected(
-						{
-							providerId: undefined,
-							executionProfile: undefined,
-							model: undefined,
-							effort: undefined,
-						},
-						true,
-					),
-				);
-			for (const provider of offer?.providers ?? [])
-				choose(provider.label, () =>
-					selected(
-						{
-							providerId: provider.providerId,
-							executionProfile: undefined,
-							model: undefined,
-							effort: undefined,
-						},
-						true,
-					),
-				);
-		} else if (active === "account") {
-			choose(inherit(), () => selected({ executionProfile: undefined }, true));
-			const activeProviderId = defaulted("providerId");
-			for (const account of offer?.accounts ?? [])
-				choose(
-					[
-						accountName(account),
-						account.availability === "signed_out"
-							? account.signedOut
-								? signedOutText(account.signedOut, activeProviderId)
-								: t("new.account.signed_out")
-							: undefined,
-						account.availability !== "signed_out" ? account.usage : undefined,
-						account.availability &&
-						account.availability !== "unknown" &&
-						account.availability !== "signed_out"
-							? t(`new.account.${account.availability}`)
-							: undefined,
-						account.availability !== "signed_out"
-							? (loginExpiryText(account.loginExpiresAtMs) ?? undefined)
-							: undefined,
-					]
-						.filter(Boolean)
-						.join(" · "),
-					() => selected({ executionProfile: account.executionProfile }, true),
-				);
-		} else if (active === "model") {
-			choose(inherit(), () => selected({ model: undefined }));
-			for (const model of offer?.models ?? [])
-				choose(model.label, () => selected({ model: model.id }));
-		} else if (active === "effort") {
-			choose(inherit(), () => selected({ effort: undefined }));
-			for (const effort of offer?.efforts ?? [])
-				choose(effort, () => selected({ effort }));
-		} else if (active === "permissions") {
-			choose(inherit(), () => selected({ permissionOverride: undefined }));
-			for (const permission of offer?.permissions ?? [])
-				choose(permissionLabel(permission), () =>
-					selected({ permissionOverride: permission }),
-				);
+			}
 		} else {
-			choose(t("new.nobody"), () => selected({ parentClaim: undefined }));
-			for (const agent of offer?.agents.filter(({ current }) => current) ?? [])
-				choose(agent.name, () =>
-					selected({ parentClaim: { agentId: agent.agentId } }),
-				);
+			for (const { label, change, reload } of runChoices(active, offer, defaulted("providerId")))
+				choose(label, () => selected(change, reload));
 		}
 		if (offer?.truncated)
 			panel.append(element("p", "new-agent__truncated", t("new.truncated")));

@@ -155,6 +155,13 @@ pub struct HubPersonal {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub messages_replace_v1: bool,
+    /// The phone may search the person's direct conversations.
+    #[serde(
+        default,
+        rename = "searchV1",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub search_v1: bool,
 }
 
 impl HubPersonal {
@@ -165,6 +172,7 @@ impl HubPersonal {
         secret_v1: false,
         secret_until_v1: false,
         messages_replace_v1: true,
+        search_v1: true,
     };
 
     /// Whether a phone of this build reads what it serves.
@@ -191,6 +199,12 @@ pub enum PersonalQuery {
         /// The `next` of the page before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<RecentAfter>,
+    },
+    /// An empty list of kinds would search every kind on the backend.
+    Search {
+        text: String,
+        kinds: [PersonalKind; 1],
+        limit: u32,
     },
     /// The messages of one conversation.
     Timeline {
@@ -265,9 +279,10 @@ pub enum PersonalCommand {
         /// The files it carries, by the ids their uploads gave.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
-        /// The message it answers, and what the person chose or filled in for
-        /// that message's question. The backend checks it against the
-        /// question; the hub reads nothing in it.
+        /// The message it answers or refers to, and optionally what the person
+        /// chose or filled in for that message's question. Without a value,
+        /// the post replies in words to that message (#4837). The backend
+        /// checks it against the message; the hub reads nothing in it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<PersonalAnswers>,
     },
@@ -299,9 +314,10 @@ pub enum PersonalCommand {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonalAnswers {
     pub seq: u64,
-    /// What was chosen or filled in for its question. Words alone are a
-    /// plain post.
-    pub value: PersonalAnswerValue,
+    /// What was chosen or filled in for its question, or none when the post
+    /// replies in words to that message (#4837).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<PersonalAnswerValue>,
 }
 
 /// What the person chose or filled in. A phone never says a secret was given:
@@ -715,6 +731,12 @@ mod tests {
         let mut catalog: HubCatalog = serde_json::from_value(vector["catalog"].clone()).unwrap();
         assert_eq!(catalog.personal, Some(HubPersonal::SERVED));
         assert_eq!(serde_json::to_value(&catalog).unwrap(), vector["catalog"]);
+        assert!(catalog.personal.unwrap().search_v1);
+        let mut earlier = vector["catalog"]["personal"].clone();
+        earlier.as_object_mut().unwrap().remove("searchV1");
+        let older: HubPersonal = serde_json::from_value(earlier.clone()).unwrap();
+        assert!(older.readable() && !older.search_v1);
+        assert_eq!(serde_json::to_value(older).unwrap(), earlier);
         // A computer from before answers says only its version.
         let before: HubCatalog =
             serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
@@ -735,6 +757,53 @@ mod tests {
         assert!(written.get("personal").is_none(), "{written}");
         let read: HubCatalog = serde_json::from_value(written).unwrap();
         assert_eq!(read.personal, None);
+    }
+
+    /// A hub that predates word-only replies refuses `{ "seq": 7 }` whole
+    /// instead of dropping `answers` and posting a plain message (#4837).
+    #[test]
+    fn an_older_hub_refuses_a_targeted_reply_whole() {
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct OlderAnswers {
+            #[allow(dead_code)]
+            seq: u64,
+            #[allow(dead_code)]
+            value: PersonalAnswerValue,
+        }
+        #[derive(Debug, Deserialize)]
+        #[serde(
+            tag = "do",
+            rename_all = "snake_case",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        enum OlderCommand {
+            Post {
+                #[allow(dead_code)]
+                conversation: String,
+                #[allow(dead_code)]
+                body: String,
+                #[allow(dead_code)]
+                client_id: String,
+                #[serde(default)]
+                #[allow(dead_code)]
+                answers: Option<OlderAnswers>,
+            },
+        }
+        let reply = PersonalCommand::Post {
+            conversation: "cnv-0b".into(),
+            body: "Yes, that one.".into(),
+            client_id: "c-ans-6".into(),
+            read_through: None,
+            attachments: Vec::new(),
+            answers: Some(PersonalAnswers {
+                seq: 7,
+                value: None,
+            }),
+        };
+        let wire = serde_json::to_vec(&reply).unwrap();
+        assert!(serde_json::from_slice::<OlderCommand>(&wire).is_err());
     }
 
     /// A hub that predates the kinds knows that it doesn't know them.

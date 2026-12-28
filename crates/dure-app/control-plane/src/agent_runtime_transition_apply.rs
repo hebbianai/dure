@@ -35,7 +35,7 @@ mod admission;
 mod at_rest;
 pub(crate) use at_rest::{
     AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest, holding as at_rest_holding,
-    try_locked as try_at_rest_locked,
+    settle_restarts, try_locked as try_at_rest_locked,
 };
 mod inspection;
 pub(crate) mod left_work;
@@ -59,13 +59,17 @@ mod replacement;
 pub(super) use replacement::retry_parked_chat;
 pub(super) mod schedule_notice;
 mod session_settings;
-pub(crate) use session_settings::{api_error, limit_message, provider_home};
+pub(crate) use session_settings::{
+    api_error, limit_message, provider_home, running_model, successor_model, terminal_conversation,
+};
 pub(super) mod source_background_work;
 mod successor_prompt;
 pub(crate) use provider_handover::newest_step;
+pub(crate) use provider_move::takes_agent;
 pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
+pub(crate) use successor_prompt::tell_moved_target;
 pub(crate) use successor_prompt::tell_restored_session;
 mod workspace;
 use admission::validate_replay;

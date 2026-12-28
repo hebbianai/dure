@@ -21,6 +21,10 @@ pub(crate) struct Input {
     pub(crate) origin: InputOrigin,
     /// Provider acceptance, separate from a prepared timeline input.
     pub(crate) taken: bool,
+    /// On chat: marked as the person's own in `agent_person_inputs`.
+    /// On terminal: no send/wake marker on the prompt (the Host's
+    /// `last_turn_by_person` is the primary authority for terminal turns).
+    pub(crate) by_person: bool,
 }
 
 /// What Claude answered to messages of a turn that then went on, because
@@ -60,7 +64,6 @@ pub(crate) fn native_provider_supports_auto_reply(provider_id: &str) -> bool {
     dure_provider_profile::transcript::turn_parser(provider_id).is_some()
 }
 
-#[cfg(test)]
 pub(crate) async fn read(
     state: &ServiceState,
     agent: &AgentIdV1,
@@ -179,6 +182,7 @@ impl Source {
                                 .into_iter()
                                 .map(|origin| Input {
                                     client_message_id: None,
+                                    by_person: origin == InputOrigin::Unattributed,
                                     origin,
                                     taken: true,
                                 })
@@ -390,7 +394,7 @@ async fn read_row(
     item: &AgentTimelineItemDraftV1,
     turn: &mut Completed,
 ) -> Result<(), BackendDispatchError> {
-    let origin = match &item.body {
+    match &item.body {
         AgentTimelineItemBodyV1::Lifecycle {
             state: AgentTimelineLifecycleStateV1::TurnStarted,
             ..
@@ -398,32 +402,62 @@ async fn read_row(
             // The runtime can repeat TurnStarted after the kept user input.
             // The first one is where the turn began.
             turn.started_at_ms.get_or_insert(item.created_at_ms);
-            return Ok(());
+            Ok(())
         }
         AgentTimelineItemBodyV1::Message {
             role: AgentTimelineMessageRoleV1::Assistant,
             markdown,
         } => {
             turn.response = Some(markdown.clone());
-            return Ok(());
+            Ok(())
         }
         AgentTimelineItemBodyV1::Message {
             role: AgentTimelineMessageRoleV1::User,
             markdown,
-        } => dure_provider_profile::transcript::final_turn::input_origin(markdown),
+        } => {
+            let taken = taken(state, binding, item).await?;
+            let by_person = by_person(state, binding, item).await?;
+            turn.inputs.push(Input {
+                client_message_id: item
+                    .client_message_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
+                origin: dure_provider_profile::transcript::final_turn::input_origin(markdown),
+                taken,
+                by_person,
+            });
+            Ok(())
+        }
         AgentTimelineItemBodyV1::Notice { .. }
-        | AgentTimelineItemBodyV1::GoalContinuation { .. } => InputOrigin::Provider,
-        _ => return Ok(()),
+        | AgentTimelineItemBodyV1::GoalContinuation { .. } => {
+            turn.inputs.push(Input {
+                client_message_id: item
+                    .client_message_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned()),
+                origin: InputOrigin::AgentMessage,
+                taken: taken(state, binding, item).await?,
+                by_person: false,
+            });
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn by_person(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &dure_app::AgentTimelineItemDraftV1,
+) -> Result<bool, BackendDispatchError> {
+    let Some(id) = &item.client_message_id else {
+        return Ok(false);
     };
-    turn.inputs.push(Input {
-        client_message_id: item
-            .client_message_id
-            .as_ref()
-            .map(|id| id.as_str().to_owned()),
-        origin,
-        taken: taken(state, binding, item).await?,
-    });
-    Ok(())
+    state
+        .store
+        .agent_input_is_the_persons(&binding.interaction_session_id, id)
+        .await
+        .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))
 }
 
 async fn taken(

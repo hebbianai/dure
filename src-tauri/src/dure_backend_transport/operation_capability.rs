@@ -144,6 +144,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
+    // Accounts of other providers an agent goes on with at a limit (#2857);
+    // such a backend has the two below too. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("goOnWith").is_some(),
+        capability: "account_recovery.go_on_with.v1",
+    },
     // A backend with recovery groups also has account recovery and
     // continuing after a reset.
     BodyCapability {
@@ -825,6 +832,7 @@ mod tests {
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_choice",
                 "agent_spawn.cloud_environments",
+                "agent_spawn.cloud_offer",
                 "client_link.consent.ask",
                 "client_link.consent.put",
                 "client_link.consent.remove",
@@ -877,6 +885,7 @@ mod tests {
             "agent_runtime.native_session.resolve.v1",
             "agent_spawn.choose_place.v1",
             "agent_spawn.cloud_choice.v1",
+            "agent_spawn.cloud_offer.v1",
             "client_link.v1",
             "client_link.relay.v1",
             "provider_credential_profile.clear_name.v1",
@@ -1444,6 +1453,14 @@ mod tests {
                 &serde_json::json!({"continueAfterReset": true, "groups": []})
             ),
             Some("account_recovery.boundary.v1")
+        );
+        // Going on with another provider is newer than both.
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"continueAfterReset": true, "groups": [], "goOnWith": []})
+            ),
+            Some("account_recovery.go_on_with.v1")
         );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {

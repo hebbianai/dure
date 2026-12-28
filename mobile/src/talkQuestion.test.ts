@@ -6,7 +6,8 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { t } from "./i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "./personalCommands";
 import type { QuestionDraft } from "./talkQuestion";
-import { createTalkView, type TalkController } from "./talkView";
+import { createTalkView } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 import type { TalkViewOptions } from "./talkViewOptions";
 
 const AT = new Date(2026, 11, 22, 9, 30).getTime();
@@ -299,6 +300,26 @@ describe("talkQuestion", () => {
 		expect(card().querySelector(".glyph")).not.toBeNull();
 	});
 
+	it("does not ask to resend when the conversation confirms the answer before the post times out", async () => {
+		await open();
+		let finish!: (outcome: PersonalOutcome) => void;
+		command.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+		await pick("Keep the old login");
+
+		const answers = { seq: 2, value: { kind: "select", optionIds: ["o1"] } };
+		query.mockResolvedValue(page(
+			asking(choice(), "answered", { settledBy: 3 }),
+			mine(3, "Keep the old login", { clientId: "answer-1", answers }),
+		));
+		view!.told();
+		await settle();
+		expect(options()[0].getAttribute("aria-current")).toBe("true");
+		finish({ failed: "unavailable" });
+		await settle();
+		expect(note()).toBeUndefined();
+		expect(card().querySelector("button")).toBeNull();
+	});
+
 	it("says nothing more of an answer another device gave first, and reads the conversation again", async () => {
 		command.mockResolvedValue({ result: { schemaVersion: 1, refused: { refused: "invalid_answer", why: "settled" } } });
 		await open();
@@ -306,6 +327,27 @@ describe("talkQuestion", () => {
 		await pick("Keep the old login");
 		expect(note()).toBeUndefined();
 		expect(query.mock.calls.length).toBeGreaterThan(reads);
+	});
+
+	it("shows the other device's answer when the question is on an older page", async () => {
+		const updates = Array.from({ length: 50 }, (_, index) => message(index + 3, "Update"));
+		const more = (...messages: object[]) => ({ result: { answer: { answer: "messages", with: { messages, more: true } } } });
+		query.mockResolvedValue(more(...updates));
+		await open();
+		query.mockResolvedValueOnce(page(mine(1, "Fix the login."), asking(choice())));
+		host.querySelector<HTMLButtonElement>(".agent-chat__older")!.click();
+		await settle();
+
+		const answer = mine(53, "Move to the new one", { answers: { seq: 2, value: { kind: "select", optionIds: ["o2"] } } });
+		query.mockImplementation(async (asked) =>
+			asked.read === "timeline" && asked.range !== "latest" && "after" in asked.range && asked.range.after === 1
+				? more(asking(choice(), "answered", { settledBy: 53 }), ...updates.slice(0, 49))
+				: more(...updates.slice(1), answer),
+		);
+		command.mockResolvedValue({ result: { refused: { refused: "invalid_answer", why: "settled" } } });
+		await pick("Keep the old login");
+		expect(card().querySelector("button")).toBeNull();
+		expect(card().querySelector('[aria-current="true"]')?.textContent).toBe("Move to the new one");
 	});
 
 	it("says when the computer can't be reached and keeps the choice to send again", async () => {

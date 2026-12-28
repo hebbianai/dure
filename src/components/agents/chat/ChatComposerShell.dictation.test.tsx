@@ -3,17 +3,24 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposerSendButton, ChatComposerShell } from "@/components/agents/chat/ChatComposerShell";
+import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
+import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import { pastedPicture } from "@/test/webkitPaste";
 import { t } from "@/lib/i18n";
 
 const ipc = vi.hoisted(() => ({
 	recording: null as number | null,
+	words: null as { settled: string; provisional: string } | null,
+	ended: null as "full" | "gone" | null,
 	calls: [] as string[],
+	text: "",
 	/** What the reading waits for. */
 	read: Promise.resolve(),
 }));
 
 vi.mock("@/lib/ipc/dictation", () => ({
-	dictationStatus: async () => ({
+	dictationStatus: async (turn?: number) => ({
+		words: turn === ipc.recording ? ipc.words : null,
 		model: "ready",
 		modelBytes: 1,
 		onGraphicsChip: true,
@@ -21,7 +28,7 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		downloadFailure: null,
 		recording: ipc.recording,
 		level: 0.3,
-		ended: null,
+		ended: ipc.ended,
 	}),
 	dictationModelDownload: async () => undefined,
 	dictationStart: async (turn: number) => {
@@ -36,18 +43,42 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		ipc.calls.push("finish");
 		ipc.recording = null;
 		await ipc.read;
-		return { text: " 테스트 돌려줘", language: "ko" };
+		return { text: ipc.text, language: "ko" };
 	},
 }));
 
-function Composer({ onKeyDown }: { onKeyDown?: () => void }) {
+function Composer({ onKeyDown, sent, scope = "A", target, composition }: {
+	onKeyDown?: () => void;
+	sent?: (draft: string) => void;
+	scope?: string;
+	target?: string;
+	composition?: () => void;
+}) {
 	const [draft, setDraft] = useState("");
+	const [files, setFiles] = useState<DroppedFilePayload[]>([{ fileName: "notes.pdf", dataB64: "AQ==" }]);
+	const submit = () => sent?.(draft);
+	const attachments = usePromptAttachments({
+		attachments: files,
+		setAttachments: setFiles,
+		scope,
+		submitTarget: target,
+		onError: () => {},
+		onReadyToSubmit: submit,
+	});
 	return (
 		<ChatComposerShell
+			key={scope}
 			floating
-			onSubmit={() => {}}
-			input={{ value: draft, onValueChange: setDraft, onKeyDown }}
-			action={<ChatComposerSendButton disabled={false} />}
+			onSubmit={submit}
+			holdSubmit={attachments.holdSubmit}
+			header={files.map((file) => <span key={file.fileName}>{file.fileName}</span>)}
+			input={{
+				value: draft, onValueChange: setDraft, onKeyDown,
+				onCompositionStart: composition, onCompositionEnd: composition,
+				...attachments.inputProps,
+			}}
+			controls={<button type="button" onClick={() => setDraft((v) => `${v}\nqueued`)}>Restore</button>}
+			action={<ChatComposerSendButton disabled={false} empty={!draft} />}
 		/>
 	);
 }
@@ -64,7 +95,10 @@ describe("the composer's microphone", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		ipc.recording = null;
+		ipc.ended = null;
+		ipc.words = null;
 		ipc.calls = [];
+		ipc.text = " 테스트 돌려줘";
 		ipc.read = Promise.resolve();
 	});
 
@@ -77,6 +111,204 @@ describe("the composer's microphone", () => {
 	it("is not in a page with no app behind it", () => {
 		render(<Composer />);
 		expect(microphone()).toBeNull();
+	});
+
+	it("replaces the guess at the cursor, announces only new settled phrases and keeps the attachment", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		fireEvent.change(draft(), { target: { value: "먼저 다음" } });
+		draft().setSelectionRange(2, 2);
+		ipc.words = { settled: "", provisional: "미리" };
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(draft().value).toBe("먼저 미리 다음");
+		expect(screen.getByText("미리", { selector: "span" }).classList.contains("text-muted-foreground")).toBe(true);
+		expect(screen.getAllByRole("status").some((el) => el.textContent?.includes("미리"))).toBe(false);
+		expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe("");
+		draft().setSelectionRange(0, 0);
+		ipc.words = { settled: "테스트", provisional: "돌려" };
+		await act(async () => vi.advanceTimersByTimeAsync(120));
+		expect(draft().value).toBe("먼저 테스트 돌려 다음");
+		expect(draft().selectionStart).toBe(0);
+		expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe("테스트");
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(draft().value).toBe("먼저 테스트 돌려줘 다음");
+		expect(draft().selectionStart).toBe(0);
+		expect(screen.getByText("notes.pdf")).toBeTruthy();
+	});
+
+	it("removes only the dictation when Escape interrupts a requested send", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		render(<Composer sent={sent} />);
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		ipc.words = { settled: "테스트", provisional: "돌려" };
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.change(draft(), { target: { value: "테스트 돌려 keep" } });
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		expect(ipc.calls).toEqual(["start", "finish"]);
+		fireEvent.keyDown(draft(), { key: "Escape" });
+		await settle();
+		finish();
+		await settle();
+		expect(sent).not.toHaveBeenCalled();
+		expect(draft().value).toBe(" keep");
+		expect(screen.getByText("notes.pdf")).toBeTruthy();
+	});
+
+	it("sends once through the latest draft after the last words, even from an empty draft", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		render(<Composer sent={sent} />);
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		const send = screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		expect(send.getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(send.getAttribute("aria-disabled")).not.toBe("true");
+		fireEvent.click(send);
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		expect(ipc.calls).toEqual(["start", "finish"]);
+		expect(sent).not.toHaveBeenCalled();
+		fireEvent.change(draft(), { target: { value: "please" } });
+		finish();
+		await settle();
+		expect(sent.mock.calls).toEqual([["please 테스트 돌려줘"]]);
+	});
+
+	it("keeps text restored to the draft during a reading", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		ipc.words = { settled: "테스트", provisional: "돌려" };
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.click(screen.getByText("Restore"));
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(draft().value).toBe("테스트 돌려줘\nqueued");
+	});
+
+	it("leaves the new recipient out of a Send waiting for speech", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		const view = render(<Composer sent={sent} />);
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		view.rerender(<Composer sent={sent} scope="B" />);
+		finish();
+		await settle();
+		expect(sent).not.toHaveBeenCalled();
+		expect(draft().value).toBe("");
+	});
+
+	it("keeps the draft and requires another Send after the target changes", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		const view = render(<Composer sent={sent} target="one" />);
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		view.rerender(<Composer sent={sent} target="two" />);
+		finish();
+		await settle();
+		expect(sent).not.toHaveBeenCalled();
+		expect(draft().value).toBe("테스트 돌려줘");
+		expect(screen.getByText("notes.pdf")).toBeTruthy();
+	});
+
+	it("waits for a pasted picture even if speech finishes first in silence", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		render(<Composer sent={sent} />);
+		ipc.text = "";
+		let finish!: (bytes: ArrayBuffer) => void;
+		fireEvent.change(draft(), { target: { value: "keep" } });
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.paste(draft(), pastedPicture(() => new Promise((resolve) => (finish = resolve))));
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		expect(sent).not.toHaveBeenCalled();
+		finish(new Uint8Array([4]).buffer);
+		await settle();
+		expect(screen.getByText("image.png")).toBeTruthy();
+		expect(sent.mock.calls).toEqual([["keep"]]);
+	});
+
+	it("does not send without a file that failed before the last words arrived", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const sent = vi.fn();
+		render(<Composer sent={sent} />);
+		let finish = () => {};
+		ipc.read = new Promise((resolve) => (finish = resolve));
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.paste(draft(), pastedPicture(() => Promise.reject(new Error("gone"))));
+		fireEvent.keyDown(draft(), { key: "Enter" });
+		await settle();
+		finish();
+		await settle();
+		expect(sent).not.toHaveBeenCalled();
+		expect(draft().value).toBe("테스트 돌려줘");
+	});
+
+	it("announces two identical phrases separately", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		ipc.words = { settled: "go", provisional: "" };
+		fireEvent.click(microphone()!);
+		await settle();
+		const first = screen.getByText("go", { selector: '[aria-live="polite"] span' });
+		ipc.words = { settled: "go go", provisional: "" };
+		await act(async () => vi.advanceTimersByTimeAsync(120));
+		expect(screen.getByText("go", { selector: '[aria-live="polite"] span' })).not.toBe(first);
+	});
+
+	it("keeps the whole pasted replacement of a guess on Escape", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		ipc.words = { settled: "", provisional: "cat" };
+		fireEvent.click(microphone()!);
+		await settle();
+		draft().select();
+		fireEvent(draft(), new InputEvent("beforeinput", { inputType: "insertFromPaste" }));
+		fireEvent.change(draft(), { target: { value: "car" } });
+		fireEvent.keyDown(draft(), { key: "Escape" });
+		await settle();
+		expect(draft().value).toBe("car");
+	});
+
+	it("defers new guesses while the input method composes", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const composition = vi.fn();
+		const own = vi.fn();
+		render(<Composer composition={composition} onKeyDown={own} />);
+		fireEvent.click(microphone()!);
+		await settle();
+		fireEvent.compositionStart(draft());
+		fireEvent.change(draft(), { target: { value: "말" } });
+		ipc.words = { settled: "", provisional: "테스트" };
+		await act(async () => vi.advanceTimersByTimeAsync(120));
+		expect(draft().value).toBe("말");
+		fireEvent.keyDown(draft(), { key: "Escape", isComposing: true });
+		fireEvent.compositionEnd(draft());
+		expect(composition).toHaveBeenCalledTimes(2);
+		expect(own).not.toHaveBeenCalled();
+		await settle();
+		expect(draft().value).toBe("말 테스트");
 	});
 
 	it("adds what was said to what was typed while it listened", async () => {
@@ -146,6 +378,21 @@ describe("the composer's microphone", () => {
 		expect(ipc.calls).toEqual(["start", "cancel"]);
 		expect(own).not.toHaveBeenCalled();
 		expect(draft().value).toBe("keep");
+		expect(microphone()?.getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("puts what was heard before a real stop into the message box", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		render(<Composer />);
+		fireEvent.change(draft(), { target: { value: "먼저" } });
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		ipc.ended = "gone";
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(150);
+		});
+		expect(ipc.calls).toEqual(["start", "finish"]);
+		expect(draft().value).toBe("먼저 테스트 돌려줘");
 		expect(microphone()?.getAttribute("aria-pressed")).toBe("false");
 	});
 

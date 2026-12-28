@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
+import { storageSmokeIdentifiers } from "./lib/webkit-store-registry.mjs";
 import {
   readOwnedProcessGroup,
   readOwnedProcessLedgerForRetirement,
@@ -57,10 +58,10 @@ async function run() {
   assert.equal(origin.hostname, "127.0.0.1");
   assert.ok(origin.port);
   // Neither process store is held open by the initial Dure app's WebViews.
-  const processIdentifier = createHash("sha256").update(`${stateRoot}:process`).digest().subarray(0, 16);
+  const { restart, isolatedRestart } = storageSmokeIdentifiers(stateRoot, Buffer.from(expected).toString("hex"));
   const processReceipts = [];
   for (const phase of ["seed", "restored", "isolated"]) {
-    const identifier = phase === "isolated" ? Buffer.from(processIdentifier.map((byte) => byte ^ 0xff)) : processIdentifier;
+    const identifier = Buffer.from(phase === "isolated" ? isolatedRestart : restart, "hex");
     const descriptorPath = path.join(stateRoot, `storage-${phase}-process.json`);
     const supervisorPid = await command(process.execPath, [
       process.argv[1], "--native-process", descriptorPath, binary, origin.href, phase,

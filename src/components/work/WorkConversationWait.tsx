@@ -4,6 +4,8 @@ import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { useBackendStarting, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { backendWaitWords, type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
@@ -49,6 +51,28 @@ function useConversationWait(profile: string | undefined, onAgain?: () => void) 
 	const starting = useReadAtBackendStart(here, wait.is !== "reading", again);
 	const ofServer = "server" in wait && wait.server !== undefined;
 	return { wait: starting && !ofServer ? ({ is: "reading" } as const) : wait, again };
+}
+
+/** Either the conversation list or the backend check can notice an outage first.
+ * Subscribe only to this computer's answer and its display name, not every message. */
+export function useUnreachableComputer(profile: string | undefined) {
+	const backend = useBackendCompatibilityStore(saidUnreachable(profile));
+	const starting = useBackendStarting(profile);
+	const list = directConversations();
+	const away = useSyncExternalStore(list.subscribe, () => {
+		if (!profile) return undefined;
+		const source = list.getState().sources.find((each) => each.profile === profile);
+		if (!backend && (starting || source?.state !== "unreachable")) return undefined;
+		// null means unreachable without a server name, including this computer.
+		return source?.server ?? null;
+	});
+	return { unreachable: away !== undefined, server: away ?? undefined };
+}
+
+/** Keep the box at the foot of the column even when we can't tell what's here. */
+export function WorkConversationEmpty({ profile }: { profile: string }) {
+	const { unreachable } = useUnreachableComputer(profile);
+	return <PaneEmptyState title={unreachable ? null : t("work.conversation.nothingYet")} />;
 }
 
 /** Missing from the recent page does not mean this agent has never written.

@@ -4,7 +4,7 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { flattenRows, type HubSessions } from "./allSessions";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
-import { behindKey, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
+import { behindKey, conversationBehind, createWorkspace, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import type { WorkItem, WorkList } from "./workList";
 
 const now = 1_700_000_000_000;
@@ -138,17 +138,215 @@ describe("behindKey", () => {
 	});
 });
 
-describe("drawerParts", () => {
+describe("createWorkspace", () => {
+	const conversation = (open = vi.fn()) => ({ title: "login-fix", machine: "Alpha Mac", open });
+
 	it("keeps the conversation inert under the list, and its edge closes the list onto it", () => {
+		const workspace = createWorkspace();
 		const page = document.createElement("section");
 		const open = vi.fn();
-		const { behind, peek } = drawerParts(page, "login-fix", open);
-		expect(behind.inert).toBe(true);
-		expect(behind.getAttribute("aria-hidden")).toBe("true");
-		expect(behind.contains(page)).toBe(true);
+		workspace.showList(conversation(open), page);
+		expect(page.inert).toBe(true);
+		expect(page.getAttribute("aria-hidden")).toBe("true");
+		const peek = workspace.node.querySelector<HTMLButtonElement>(".workspace__peek")!;
 		expect(peek.getAttribute("aria-label")).toBe(t("work.peek", { name: "login-fix" }));
-		(peek as HTMLButtonElement).click();
+		peek.click();
 		expect(open).toHaveBeenCalledTimes(1);
+	});
+
+	it("moves no page that stands on both screens, and lifts its cover as it opens", () => {
+		const workspace = createWorkspace();
+		const page = document.createElement("section");
+		workspace.showScreen([page]);
+		const moved = vi.fn();
+		const watch = new MutationObserver(moved);
+		watch.observe(workspace.node, { childList: true, subtree: true });
+		workspace.showList(conversation(), page);
+		workspace.showScreen([page]);
+		const touched = watch.takeRecords().flatMap(({ addedNodes, removedNodes }) => [...addedNodes, ...removedNodes]);
+		expect(touched).not.toContain(page);
+		expect(page.inert).toBe(false);
+		expect(page.hasAttribute("aria-hidden")).toBe(false);
+		expect(workspace.node.querySelector(".workspace__peek")).toBeNull();
+	});
+});
+
+describe("sliding the Work drawer", () => {
+	/** The list, 350 px wide, over a conversation that `close` opens. */
+	function stand(close: () => void | Promise<void>) {
+		const { node, sidebar, showList, swipe } = createWorkspace();
+		sidebar.append(document.createElement("pre"));
+		Object.defineProperty(sidebar, "offsetWidth", { value: 350 });
+		const redraw = () => showList({ title: "login-fix", machine: "Alpha Mac", open: close }, document.createElement("section"));
+		redraw();
+		swipe({ close });
+		document.body.replaceChildren(node);
+		return { redraw, workspace: node, peek: node.querySelector<HTMLButtonElement>(".workspace__peek")! };
+	}
+
+	function drawer() {
+		const close = vi.fn();
+		const { workspace, peek, redraw } = stand(close);
+		return { workspace, peek, redraw, close, code: workspace.querySelector("pre")! };
+	}
+
+	function move(node: Element, type: string, x: number, at: number) {
+		const event = new Event(type, { bubbles: true, cancelable: true });
+		Object.defineProperties(event, {
+			touches: { value: type === "touchend" ? [] : [{ clientX: x, clientY: 100 }] },
+			timeStamp: { value: at },
+		});
+		node.dispatchEvent(event);
+		return event.defaultPrevented;
+	}
+
+	it("follows left from the list or edge, reverses and cleans up on cancel", () => {
+		const { workspace, code, peek, close } = drawer();
+		move(code, "touchstart", 300, 0);
+		expect(move(code, "touchmove", 170, 200)).toBe(true);
+		// 130 px, less the 10 that only said which way it goes, of the list's 350.
+		expect(Number(workspace.style.getPropertyValue("--work-progress"))).toBeCloseTo(1 - 120 / 350);
+		move(code, "touchmove", 270, 300);
+		expect(Number(workspace.style.getPropertyValue("--work-progress"))).toBeCloseTo(1 - 20 / 350);
+		move(code, "touchcancel", 270, 350);
+		expect(workspace.className).toBe("workspace workspace--drawer");
+		expect(workspace.style.cssText).toBe("");
+		expect(close).not.toHaveBeenCalled();
+		move(peek, "touchstart", 370, 0);
+		move(peek, "touchmove", 330, 40);
+		move(peek, "touchend", 330, 50);
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("follows the next touch after the row under the last one was drawn again", () => {
+		const { workspace, code, peek, close, redraw } = drawer();
+		move(code, "touchstart", 300, 0);
+		move(code, "touchmove", 170, 200);
+		// Its row is gone, so nothing says that this touch ended.
+		redraw();
+		expect(workspace.className).toBe("workspace workspace--drawer");
+		move(peek, "touchstart", 370, 1000);
+		expect(move(peek, "touchmove", 200, 1200)).toBe(true);
+		move(peek, "touchend", 200, 1210);
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("abandons a close on a second touch or a resize to two columns", () => {
+		const { workspace, code, close } = drawer();
+		const width = window.innerWidth;
+		try {
+			for (const interrupt of ["finger", "resize"]) {
+				move(code, "touchstart", 300, 0);
+				expect(move(code, "touchmove", 150, 160)).toBe(true);
+				if (interrupt === "finger") {
+					const event = new Event("touchmove", { bubbles: true });
+					Object.defineProperty(event, "touches", { value: [{}, {}] });
+					code.dispatchEvent(event);
+				} else window.innerWidth = 840;
+				expect(move(code, "touchmove", 80, 240)).toBe(false);
+				move(code, "touchend", 80, 250);
+				expect(workspace.style.cssText).toBe("");
+				expect(workspace.className).toBe("workspace workspace--drawer");
+				expect(close).not.toHaveBeenCalled();
+			}
+		} finally {
+			window.innerWidth = width;
+		}
+	});
+
+	it("ignores a tap on the invisible peek until the slide is cancelled", () => {
+		const { code, peek, close } = drawer();
+		move(code, "touchstart", 300, 0);
+		move(code, "touchmove", 170, 200);
+		peek.click();
+		expect(close).not.toHaveBeenCalled();
+		move(code, "touchcancel", 170, 210);
+		peek.click();
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("lets a closing drag start within a fractional pixel of the right edge", () => {
+		const { code, close } = drawer();
+		code.style.overflowX = "auto";
+		Object.defineProperties(code, { scrollWidth: { value: 400 }, clientWidth: { value: 200 } });
+		code.scrollLeft = 199.5;
+		move(code, "touchstart", 300, 0);
+		expect(move(code, "touchmove", 170, 200)).toBe(true);
+		move(code, "touchend", 170, 220);
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("lets a code scroller move left until it reaches its far end", () => {
+		const { code, close } = drawer();
+		code.style.overflowX = "scroll";
+		Object.defineProperties(code, { scrollWidth: { value: 400 }, clientWidth: { value: 200 } });
+		for (const left of [0, 200]) {
+			code.scrollLeft = left;
+			move(code, "touchstart", 300, 0);
+			expect(move(code, "touchmove", 170, 200)).toBe(left === 200);
+			move(code, "touchend", 170, 220);
+		}
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("removes the settling touch shield before awaiting an async commit", async () => {
+		let release!: () => void;
+		let settlingDuringCommit: boolean | undefined;
+		const close = vi.fn(() => new Promise<void>((resolve) => {
+			settlingDuringCommit = document.querySelector(".workspace")!.classList.contains("workspace--settling");
+			release = resolve;
+		}));
+		const { workspace, peek } = stand(close);
+		move(peek, "touchstart", 370, 0);
+		move(peek, "touchmove", 330, 40);
+		move(peek, "touchend", 330, 50);
+		expect(close).toHaveBeenCalledOnce();
+		expect(settlingDuringCommit).toBe(false);
+		expect(workspace.classList.contains("workspace--settling")).toBe(false);
+		release();
+		await Promise.resolve();
+		expect(workspace.classList.contains("workspace--sliding")).toBe(false);
+	});
+
+	it("leaves a newer slide alone when an older one's navigation ends late", async () => {
+		let release!: () => void;
+		const { node, showList, showScreen, swipe } = createWorkspace();
+		const under = { title: "login-fix", machine: "Alpha Mac", open: () => {} };
+		const page = document.createElement("section");
+		showList(under, page);
+		swipe({ close: () => new Promise<void>((resolve) => { release = resolve; }) });
+		document.body.replaceChildren(node);
+		move(node, "touchstart", 300, 0);
+		move(node, "touchmove", 100, 200);
+		move(node, "touchend", 100, 210);
+		// The page landed, connecting, and is being swiped away again.
+		showScreen([page]);
+		swipe({ open: () => {} });
+		move(page, "touchstart", 20, 300);
+		move(page, "touchmove", 120, 500);
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(node.classList.contains("workspace--sliding")).toBe(true);
+		expect(Number(node.style.getPropertyValue("--work-progress"))).toBeGreaterThan(0);
+	});
+
+	it("uses the 840px layout breakpoint even when the narrow sidebar has a box", () => {
+		const { workspace, code, close } = drawer();
+		Object.defineProperty(code.parentElement!, "getClientRects", { value: () => [new DOMRect()] });
+		const width = window.innerWidth;
+		try {
+			window.innerWidth = 839;
+			expect(wideWorkspace()).toBe(false);
+			window.innerWidth = 840;
+			expect(wideWorkspace()).toBe(true);
+			move(code, "touchstart", 300, 0);
+			expect(move(code, "touchmove", 170, 200)).toBe(false);
+			move(code, "touchend", 170, 220);
+			expect(close).not.toHaveBeenCalled();
+			expect(workspace.style.cssText).toBe("");
+		} finally {
+			window.innerWidth = width;
+		}
 	});
 });
 

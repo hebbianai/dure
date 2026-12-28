@@ -1581,6 +1581,43 @@ mod tests {
     }
 
     #[test]
+    fn backend_reconnects_to_the_qwen_conversation_the_host_followed_while_detached() {
+        let mut host = host();
+        let fence = host.current_fence().clone();
+        let identity = |id| {
+            ProviderConversationIdentityObservation::new(
+                "qwen-code",
+                id,
+                crate::local_protocol::ProviderConversationIdentitySource::ProviderEvent,
+            )
+        };
+        let (_, backend) = host
+            .grant_control(&fence, host.controller_generation())
+            .unwrap();
+        host.report_provider_conversation_identity(&fence, identity("first"))
+            .unwrap();
+        let (_, detached) = host.release_control(&fence, backend).unwrap();
+        let mut next = identity("second");
+        next.previous_conversation_id = Some("first".into());
+        host.report_provider_conversation_identity(&fence, next)
+            .unwrap();
+        host.grant_control(&fence, detached).unwrap();
+        let (snapshot, _) = host.inspect(&fence).unwrap();
+        let resume = snapshot.provider_conversation_identity.unwrap();
+        assert_eq!(resume.conversation_id, "second");
+        let completed = host
+            .complete_provider(&fence, exit_status(ProviderExitKind::Normal))
+            .unwrap();
+        assert_eq!(
+            completed
+                .tombstone
+                .provider_conversation_identity
+                .as_deref(),
+            Some(resume.as_ref())
+        );
+    }
+
+    #[test]
     fn completion_retains_the_latest_verified_conversation_without_a_client() {
         let mut host = host();
         let current = fence("runner-1", 1, "terminal-1");

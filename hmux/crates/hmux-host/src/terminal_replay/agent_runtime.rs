@@ -1248,6 +1248,7 @@ impl TerminalReplay {
         }) {
             self.interrupt_requested = true;
             self.queued_turn_interrupted();
+            self.turn_origin.clear_current();
         }
         // Escape requests cancellation. Keep the submit and stop fence
         // until the next clear look at the box confirms the line is gone.
@@ -1597,6 +1598,19 @@ impl TerminalReplay {
         write: SubmitWrite,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_controller_submit_with_origin(write, read, None)
+    }
+
+    /// Like [`Self::record_controller_submit`], with an explicit authorship
+    /// override (for example, `Some(true)` for a person prompt delivered over
+    /// the phone Chat tab's `AgentPrompt` lane, or `Some(false)` for scripted
+    /// ordinary input like `hmux send-keys`).
+    pub fn record_controller_submit_with_origin(
+        &mut self,
+        write: SubmitWrite,
+        read: ProgramStatusRead,
+        person_override: Option<bool>,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let (submitted, write) = match write {
@@ -1629,6 +1643,7 @@ impl TerminalReplay {
             }
         }
         let pressed_at = self.enter_reached_line(write);
+        self.record_turn_origin_submit(write, submitted, person_override);
         self.follow_sent_message(write, pressed_at.as_ref());
         if self.submits_a_persons_line(write) {
             self.person_line_past_start(Instant::now());
@@ -1810,6 +1825,7 @@ impl TerminalReplay {
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
+        self.turn_origin_acknowledge(acknowledgement);
     }
 
     /// A provider or orchestration report applied after the submit, which
@@ -1862,17 +1878,23 @@ impl TerminalReplay {
         held_before && !self.held_agent_prompts.holds_any()
     }
 
+    /// A launcher starts before its child can take input. Check the editor
+    /// both while waiting and immediately before writing the first byte.
+    pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
+        !self.synchronized_update.is_open()
+            && self.terminal.cursor_visible()
+            && self
+                .cursor_row()
+                .is_ok_and(|row| row.at_launch_prompt(agent))
+    }
+
     /// The hook may run before folder trust is answered or after the editor
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
         self.provider_conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-            && (self.synchronized_update.is_open()
-                || !self.terminal.cursor_visible()
-                || !self
-                    .cursor_row()
-                    .is_ok_and(|row| row.at_framed_prompt_start()))
+            && !self.shows_startup_editor(AgentProvider::QwenCode)
     }
 
     pub(super) fn follow_startup_editor(&mut self) {

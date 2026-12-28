@@ -252,6 +252,11 @@ export interface TeamReaction {
 	by: readonly PrincipalId[];
 }
 
+export interface AttachmentStream {
+	src: string;
+	release(): void;
+}
+
 export interface TeamAttachment {
 	id: string;
 	name: string;
@@ -425,6 +430,14 @@ export interface TeamAnswers {
 /** Only a hint to inspect the private card. The holder decides whether it exists. */
 export function isSentSecret(message: TeamMessage): boolean {
 	return !message.answers?.value && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
+}
+
+/** Whether a message asks for a password, key or code (`secret` or
+ * `secretElsewhere`), whatever its state. Its card is the only place for a
+ * value, so neither desktop nor phone offers Reply on it (#4837). */
+export function isSecretAsk(message: Pick<TeamMessage, "ask">): boolean {
+	const kind = message.ask?.response?.kind;
+	return kind === "secret" || kind === "secretElsewhere";
 }
 
 export interface TeamMessage {
@@ -738,9 +751,11 @@ export interface TeamChannelsActions {
 		seq: number,
 		limit: number,
 	): Promise<{ bytes: Uint8Array; whole: boolean }>;
+	/** A selected video in Work. The player owns the stream until it closes. */
+	streamVideo?(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<AttachmentStream>;
 	/** Puts one attachment of message `seq` in front of the person. Rejects
 	 * when it can't; its chip says so. */
-	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
+	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number, target?: "default"): Promise<void>;
 	createChannel(
 		organization: OrganizationId,
 		channel: TeamChannelDraft,

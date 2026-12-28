@@ -2,7 +2,8 @@
 
 use super::{
     GitCheckoutInstanceError, GitCheckoutPhysicalRemovalError, ValidatedGitCheckoutInstance,
-    path_string, remove_git_checkout_instance_at_classified, reobserve_git_checkout_instance_at,
+    path_string, remove_git_checkout_instance_at_classified,
+    remove_git_checkout_instance_with_ignored_classified, reobserve_git_checkout_instance_at,
 };
 use dure_app_protocol::{
     GIT_CHECKOUT_SCHEMA_VERSION_V1, GIT_CHECKOUT_USE_SCHEMA_VERSION_V1,
@@ -42,7 +43,7 @@ mod removal;
 mod state;
 use git_ref::*;
 use reducer::*;
-pub(crate) use registration::{ReclaimMembership, reclaim_membership};
+pub(crate) use registration::{ReclaimMembership, ReclaimSnapshot, reclaim_membership};
 pub use registration::{
     capture_git_checkout_registration, claim_git_checkout_registration, read_git_checkout_claims,
     release_git_checkout_registration,

@@ -802,6 +802,68 @@ while IFS= read -r _line; do :; done
     assert!(!material_owner.exists());
 }
 
+#[tokio::test]
+async fn a_complete_reply_survives_ssh_exiting_before_the_read() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root.path());
+    write_catalog(root.path(), remote_profile("remote-a", true));
+    let config = RuntimeConfig {
+        ssh_command: root.path().join("ssh-fixture"),
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root.path(), &config, Some("remote-a")).unwrap();
+    let expected = &selected.profile.expected;
+    let reply = response_for(
+        &json!({ "requestId": "last" }),
+        &expected.backend_id,
+        &expected.generation,
+    );
+    write_owner_file(
+        &config.ssh_command,
+        format!(
+            "#!/bin/sh\nIFS= read -r line || exit 1\nprintf '%s' '{}'\nexit 255\n",
+            String::from_utf8(reply).unwrap()
+        )
+        .as_bytes(),
+        true,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let required = &[PERSISTENT_CAPABILITY, "client_view.authority.read"];
+    let request = serialize_request(
+        &selected,
+        "last",
+        "client_view.authority.read",
+        &json!({
+            "schemaVersion": 1,
+            "namespace": { "tenantId": "tenant-1", "userId": "user-1", "clientId": "desktop" }
+        }),
+        required,
+        None,
+    )
+    .unwrap();
+    connection.write_request(&request).await.unwrap();
+    // The link dropped after the reply reached the pipe, before our task resumed.
+    let PersistentConnection::Ssh { child, .. } = &mut connection else {
+        unreachable!()
+    };
+    let status = tokio::time::timeout_at(deadline, child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(255));
+    let frame = connection.read_frame().await.unwrap();
+    parse_response(&frame, "last", &selected, required).unwrap();
+    assert_eq!(
+        connection.read_frame().await.unwrap_err().code,
+        "backend_transport_ssh_failed"
+    );
+    connection.close().await;
+}
+
 /// The server here answers only once it was told that this side is there, and
 /// sends a frame in two parts, further apart than the signs of life (#4448).
 #[tokio::test]
@@ -1168,6 +1230,10 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
 
 /// What one request over an SSH child that exits with `status` fails with.
 async fn ended_ssh(endpoint: ProfileEndpoint, status: &str) -> DureBackendTransportError {
+    ended_ssh_script(endpoint, &format!("exit {status}")).await
+}
+
+async fn ended_ssh_script(endpoint: ProfileEndpoint, script: &str) -> DureBackendTransportError {
     let temporary = tempfile::Builder::new()
         .prefix("dure-persistent-ssh-ended-")
         .tempdir_in("/tmp")
@@ -1175,14 +1241,11 @@ async fn ended_ssh(endpoint: ProfileEndpoint, status: &str) -> DureBackendTransp
     let root = temporary.path();
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let fake_ssh = root.join("ssh-exit");
-    write_owner_file(
-        &fake_ssh,
-        format!("#!/bin/sh\nexit {status}\n").as_bytes(),
-        true,
-    );
+    write_owner_file(&fake_ssh, format!("#!/bin/sh\n{script}\n").as_bytes(), true);
     let known_hosts = root.join("known-hosts");
     write_owner_file(&known_hosts, b"fixture-host key\n", false);
     let mut selected = ssh_selected(endpoint);
+    selected.app_host_id = Some("my-server".into());
     selected.ssh_references.as_mut().unwrap().known_hosts_file =
         ssh_references::material_identity_with_hook(known_hosts, || {}).unwrap();
     let config = RuntimeConfig {
@@ -1256,6 +1319,37 @@ async fn a_script_runs_on_the_machine_with_the_pinned_key_alone() {
 
 async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {
     ended_ssh(endpoint, status).await.code
+}
+
+#[tokio::test]
+async fn ssh_drains_stderr_but_only_reports_a_login_refusal_on_status_255() {
+    for status in [1, 255] {
+        let endpoint = ProfileEndpoint::UnixSocket {
+            path: "/srv/dure/backend/control-plane.sock".into(),
+        };
+        let script = format!(
+            "head -c 131072 /dev/zero >&2\n\
+            printf '/private/hidden: Permission den' >&2\n\
+            printf 'ied (publickey).\\n' >&2\nexit {status}"
+        );
+        let error = ended_ssh_script(endpoint, &script).await;
+        assert_eq!(error.code, "backend_transport_ssh_failed");
+        assert_eq!(error.message.contains("Key file"), status == 255);
+        assert!(!error.message.contains("hidden"));
+        assert_eq!(
+            error.details,
+            (status == 255).then(|| json!({"login": "denied"}))
+        );
+        if status == 255 {
+            assert!(
+                error
+                    .message
+                    .contains("dure profiles add remote-build --host my-server"),
+                "{}",
+                error.message
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -1442,12 +1536,28 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
         )
         .collect();
     assert_eq!(arguments[..fixed.len()], fixed);
-    assert!(arguments.contains(&"IdentityFile=none".into()));
+    assert!(!arguments.iter().any(|arg| arg.starts_with("IdentityFile=")));
     assert!(arguments.contains(&"IdentitiesOnly=no".into()));
     assert!(arguments.contains(&"127.0.0.1:4681".into()));
     assert_eq!(
         arguments.last().map(String::as_str),
         Some("build.example.test")
+    );
+}
+
+#[test]
+fn forwards_an_ipv6_backend_with_a_bracketed_address() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "2001:db8::1".into(),
+        port: 4681,
+    });
+    validate_profile(&selected.profile).unwrap();
+    let references = selected.ssh_references.as_ref().unwrap();
+    let arguments =
+        ssh_arguments(&selected, &references.known_hosts_file.path, None, None).unwrap();
+    assert_eq!(
+        &arguments[arguments.len() - 4..],
+        ["-W", "[2001:db8::1]:4681", "--", "build.example.test"]
     );
 }
 
@@ -1529,16 +1639,47 @@ fn a_followed_alias_dials_the_saved_name_through_its_route_command() {
 }
 
 #[test]
-fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
+fn a_change_to_an_agent_socket_or_default_key_changes_the_login_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let ssh = home.join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    let socket = home.join("agent.sock");
+    let inputs = || ssh_login_files_at(Some(socket.as_os_str()), Some(home));
+    let empty = inputs();
+    std::fs::write(ssh.join("unrelated"), "ignored").unwrap();
+    assert_eq!(inputs(), empty);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let agent = inputs();
+    assert_ne!(agent, empty);
+    std::fs::remove_file(&socket).unwrap();
+    let _replacement = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert_ne!(inputs(), agent);
+    drop(listener);
+    let before = inputs();
+    let key = ssh.join("id_ed25519");
+    std::fs::write(&key, "key").unwrap();
+    let present = inputs();
+    assert_ne!(present, before);
+    assert_eq!(present, inputs());
+    std::fs::write(&key, "changed key").unwrap();
+    assert_ne!(present, inputs());
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(inputs(), before);
+}
+
+#[test]
+fn auto_needs_an_agent_socket_or_a_readable_default_key() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
         port: 4681,
     });
     assert!(matches!(selected.profile.auth, ProfileAuth::SshAgent));
     let directory = tempfile::tempdir().unwrap();
+    let home = Some(directory.path());
     let socket = directory.path().join("agent.sock");
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    assert!(require_ssh_agent_at(&selected, Some(socket.as_os_str())).is_ok());
+    assert!(require_ssh_login_at(&selected, Some(socket.as_os_str()), home).is_ok());
     let file = directory.path().join("not-a-socket");
     std::fs::write(&file, "").unwrap();
     let gone = directory.path().join("gone.sock");
@@ -1548,9 +1689,28 @@ fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
         Some(file.as_os_str()),
         Some(gone.as_os_str()),
     ] {
-        let error = require_ssh_agent_at(&selected, missing).unwrap_err();
+        let error = require_ssh_login_at(&selected, missing, home).unwrap_err();
         assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
+        assert!(error.message.contains("No ssh-agent") && error.message.contains("~/.ssh"));
     }
+    let ssh = directory.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    std::fs::create_dir(ssh.join("id_rsa")).unwrap();
+    std::fs::write(ssh.join("id_ed25519.pub"), "public").unwrap();
+    let key = ssh.join("id_ed25519");
+    std::fs::write(&key, "possibly encrypted").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can read even mode 000.
+    if std::fs::File::open(&key).is_err() {
+        assert_eq!(
+            require_ssh_login_at(&selected, None, home)
+                .unwrap_err()
+                .code,
+            SSH_AGENT_UNAVAILABLE_CODE
+        );
+    }
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(require_ssh_login_at(&selected, None, home).is_ok());
 }
 
 #[test]
@@ -1570,6 +1730,11 @@ fn a_single_request_has_the_same_envelope_without_persistence_and_never_grows_pa
     regular.as_object_mut().unwrap().remove("connection");
     assert!(serde_json::from_slice::<Value>(&request.0).unwrap() == regular);
     assert!(regular["body"] == body);
+    let scoped =
+        serialize_request_alone_in_scope(&selected, "one", operation, &body, &[], Some("chosen"))
+            .unwrap();
+    regular["expected"]["scopeId"] = json!("chosen");
+    assert!(serde_json::from_slice::<Value>(&scoped.0).unwrap() == regular);
     let large = json!({"value":"x".repeat(MAX_REQUEST_BYTES)});
     assert!(serialize_request_alone(&selected, "two", operation, &large, &[]).is_err());
 }

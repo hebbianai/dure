@@ -3,7 +3,7 @@ import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
+import { offerStands, startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -52,7 +52,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { useFindWorkConversation, WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useFindWorkConversation, WorkConversationAway, WorkConversationEmpty, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -61,6 +61,7 @@ import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
+import { WorkCloudOffer } from "@/components/work/WorkCloudOffer";
 import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
 import { WorkFirstDraftLeftover, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
@@ -326,6 +327,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					<WorkWriteFirst
 						profile={row.agent.profile}
 						agentId={row.agent.app.id}
+						reviewAction={review.action}
 						name={name}
 						now={now}
 						fileContext={fileContext}
@@ -375,16 +377,13 @@ const runsInTerminal = (agent: Agent) => agentSessionWindowTarget(agent)?.kind =
  * when asked (About or Team). Its terminal shows in the session's place, not
  * beside it: the column may show it already, and one terminal is never drawn
  * twice here. */
-function AgentWork({
-	row,
-	agent,
-	name,
-}: {
+function AgentWork({ row, agent, name }: {
 	row: WorkRow;
 	agent: Agent;
 	name: string;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const review = useWorkReview(row, undefined, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const shell = useWorkPersonalShell(row);
@@ -454,7 +453,7 @@ function AgentWork({
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
-					firstMessage={row.agent && { profile: row.agent.profile, name }}
+					firstMessage={row.agent && { profile: row.agent.profile, name, reviewAction: review.action }}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}
@@ -470,6 +469,7 @@ function AgentWork({
 					agent={agent}
 					personalTerminalTarget={shell.target}
 					hasWork={false}
+					review={review.panel}
 					hasFiles={false}
 					onOpenShell={shell.target && shell.open}
 					tab={side.tab}
@@ -783,9 +783,9 @@ function DirectTimeline({
 		() => (failedStart && read ? undelivered(read, snapshot.viewer, failedStart) : read),
 		[read, failedStart, snapshot.viewer],
 	);
+	const startedIt = started?.profile === profile && started.conversation === conversationOf(key).conversation;
 	const startedHere =
-		started?.profile === profile &&
-		started.conversation === conversationOf(key).conversation &&
+		startedIt &&
 		!(messages ?? []).some((message) =>
 			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
@@ -823,7 +823,7 @@ function DirectTimeline({
 				messages === undefined ? (
 					<WorkConversationWait profile={profile} onAgain={readAgain} />
 				) : (
-					<PaneEmptyState title={t("work.conversation.nothingYet")} />
+					<WorkConversationEmpty profile={profile} />
 				)
 			) : (
 				<TeamTimeline
@@ -855,6 +855,7 @@ function DirectTimeline({
 					notice={notice || undefined}
 				/>
 			)}
+			{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}

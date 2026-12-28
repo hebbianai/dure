@@ -646,10 +646,17 @@ pub(crate) fn validate_project_authority(
     receipt: &AgentSpawnJournalReceiptV1,
     project: &ProjectAuthority,
 ) -> Result<(), String> {
+    validate_authority(&receipt.plan.authority, project)
+}
+
+pub(crate) fn validate_authority(
+    authority: &dure_app::AgentSpawnAuthorityV1,
+    project: &ProjectAuthority,
+) -> Result<(), String> {
     let projection = project.projection();
-    if projection.id != receipt.plan.authority.project_id.as_str()
-        || projection.root_id != receipt.plan.authority.root_id
-        || projection.repository_id != receipt.plan.authority.repository_id
+    if projection.id != authority.project_id.as_str()
+        || projection.root_id != authority.root_id
+        || projection.repository_id != authority.repository_id
     {
         return Err("agent_spawn_project_authority_changed".into());
     }
@@ -2190,7 +2197,8 @@ async fn amp_login_confirmed(
         dure_provider_adapter::managed_environment::managed_launch_program(&command)
             .map(PathBuf::from)
             .filter(|program| {
-                program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")
+                let name = if cfg!(windows) { "amp.exe" } else { "amp" };
+                program.is_absolute() && program.file_name().is_some_and(|own| own == name)
             })
     else {
         return false;

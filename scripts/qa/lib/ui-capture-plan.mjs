@@ -63,7 +63,7 @@ const launchAccount = {
 
 const cloudStepScenes = ["waiting", "other", "sent"]
   .flatMap((state) => ["", "-ko"].map((lang) => `cloud_environment_unavailable-${state}-narrow${lang}`))
-const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused"]
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused", "busy", "also", "kept"]
   .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
 
 const paneHealthHover = {
@@ -72,6 +72,12 @@ const paneHealthHover = {
     ["stopped-known", "stopped-unknown", "error-known", "error-unknown", "recovering-known", "stopped-nothing"].map(
       (scene) => `${scene}${lang}`,
     )),
+};
+
+const settingsStorage = {
+  page: "scripts/qa/settings-storage.fixture.html",
+  scenes: ["en", "ko", "fr"].flatMap((lang) =>
+    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
 };
 
 /**
@@ -96,6 +102,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...accountsSetup,
     scenes: ["en", "ko", "fr"],
     viewport: { width: 320, height: 680 },
+  },
+  mail: {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 740, height: 600 },
+    scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
+    about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
@@ -123,7 +135,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/first-start.fixture.html",
     viewport: { width: 440, height: 500 },
     scenes: startPlaceScenes,
-    about: "Where Dure started an agent for the cloud if possible, and why, in a narrow pane",
+    about: "Where Dure started an agent for the cloud if possible, and why, and the question whether a repository's tasks may use the cloud, in a narrow pane",
   },
   "launch-account": {
     ...launchAccount,
@@ -147,7 +159,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "changed-windows", "missing", "mode", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "pane-health-hover": {
@@ -174,6 +186,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
+  },
+  "backend-login-denied": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 780, height: 560 },
+    scenes: ["login-denied-en", "login-denied-ko"],
+    about: "Settings → Servers with a backend whose server accepted none of this computer's SSH keys",
   },
   "chat-ended": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -239,8 +257,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",
     viewport: { width: 900, height: 560 },
-    scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions"],
-    about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
+    scenes: [
+      "waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions",
+      "claude-menu", "claude-turn-menu", "claude-turn-picked", "claude-confirmed", "claude-narrow",
+    ],
+    about: "A Codex or Claude Chat that takes a pick of its model and effort without a restart: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
   },
   "grok-model-catalog": {
     page: "scripts/qa/grok-model-catalog.fixture.html",
@@ -294,6 +315,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "An agent pane's toolbar, a form selector and the chat composer",
   },
+  "settings-storage": {
+    ...settingsStorage,
+    viewport: { width: 760, height: 760 },
+    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
+  },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",
     viewport: { width: 1000, height: 800 },
@@ -338,6 +364,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 460, height: 360 },
     scenes: ["one", "few", "many", "one-ko", "few-ko"],
     about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
+  },
+  "account-folder-conflict": {
+    page: "scripts/qa/account-folder-conflict.fixture.html",
+    viewport: { width: 480, height: 640 },
+    scenes: ["menu", "empty", "few", "many", "few-ko"],
+    about: "Account switcher disclosing an occupied target folder (Folder in use) and offering an alternative account and separate sign-in",
   },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },
@@ -437,6 +469,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1200, height: 760 },
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
+  },
+  "settings-dictation": {
+    page: "scripts/qa/settings-dictation.fixture.html",
+    viewport: { width: 760, height: 760 },
+    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko"],
+    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, and fresh install",
+  },
+  "settings-dictation-narrow": {
+    page: "scripts/qa/settings-dictation.fixture.html",
+    viewport: { width: 320, height: 760 },
+    scenes: ["ready", "ready-ko", "downloading", "failed"],
+    about: "Settings › Appearance & language › Dictation speech model picker in a narrow layout",
   },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",

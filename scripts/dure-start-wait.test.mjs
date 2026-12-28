@@ -1,5 +1,6 @@
 // What a command that started an agent says of a start that waits on a person.
 import { describe, expect, it, vi } from "vitest";
+import { formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { runReceiptSummary } from "../cli/lib/run-presentation.mjs";
 import { startWait, startWaitLines, watchStart, withReceiptStartWait } from "../cli/lib/start-wait.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
@@ -97,10 +98,28 @@ describe("withReceiptStartWait", () => {
       expect(report.startWait).toEqual(seen);
       expect(runReceiptSummary(report).startupGate).toBe("login");
     }
-    const terminal = runReceiptSummary({ receipt: held, startWait: { ...seen, on: "terminal" } });
-    expect(terminal.startupGate).toBeNull();
-    // startWait's own lines say that the agent runs and doesn't work yet.
-    expect(terminal.error.message).toBe("Dure holds the task and types it once the agent takes one: do not send the task again.");
+  });
+
+  it("shows how to finish first setup on the selected backend without resending a held task", () => {
+    const report = { kind: "dure.agent_spawn.apply", found: true, source: { profileId: "server" },
+      receipt: { ...held, plan: { ...held.plan, request: { ...held.plan.request, providerId: "claude" } } } };
+    for (const startWait of [{ ...seen, on: "terminal" }, undefined]) {
+      const run = { ...report, startWait };
+      const summary = runReceiptSummary(run);
+      expect(summary.startupGate).toBeNull();
+      const { sessionId, workspaceId } = startWait ?? session;
+      for (const text of [formatAgentRun(run), summary.error.message]) {
+        expect(text).toContain("may still ask");
+        expect(text).toContain("theme");
+        expect(text).toContain("security notes");
+        expect(text).toContain(`dure attach ${sessionId} --workspace ${workspaceId} --backend server`);
+        expect(text.match(/dure attach/g)).toHaveLength(1);
+        expect(text).toContain("do not send the task again");
+      }
+    }
+    const login = runReceiptSummary({ ...report, startWait: seen });
+    expect(login.error.message).toContain("not signed in");
+    expect(login.error.message).not.toContain("theme");
   });
 
   it("asks nothing of a delivered brief, a gate the receipt names or a start that failed", async () => {

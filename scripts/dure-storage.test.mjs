@@ -691,4 +691,237 @@ describe("dure storage refusals", () => {
     expect(applied.text).toContain("Removed 2 worktrees and 1 build output folder");
     expect(fake.requests.some((request) => request.operation === "storage.reclaim" && request.body.buildOutputs?.length === 1)).toBe(true);
   });
+
+  it("keeps worktrees with non-regenerable ignored files on --yes alone and removes them only with --include-ignored (#4806)", async () => {
+    expect(parseStorageCommand(["reclaim", "--include-ignored", "--yes"])).toEqual({
+      action: "reclaim",
+      includeIgnored: true,
+      yes: true,
+    });
+    expect(() => parseStorageCommand(["--include-ignored"])).toThrow(/Unknown option/);
+
+    const withIgnored = structuredClone(inspected);
+    const digest = "a".repeat(64);
+    const hasEnv = {
+      path: "/work/app/.worktrees/has-env",
+      branch: "has-env",
+      main: false,
+      buildOutputBytes: 4 * GIB,
+      reclaim: {
+        instance: instance("has-env"),
+        branch: "has-env",
+        hold: "ignored_files",
+        sizeBytes: 5 * GIB,
+        ignoredFiles: { entries: [".env", "output/"], more: 2, digest },
+      },
+      reclaimReason: null,
+      reclaimableBuildOutputs: [
+        { checkoutPath: "/work/app/.worktrees/has-env", relativePath: "target", sizeBytes: 4 * GIB },
+      ],
+    };
+    const unknownHold = linked("future", 1 * GIB, { hold: "future_reason" });
+    withIgnored.repositories[0].storage.checkouts.push(hasEnv, unknownHold);
+
+    const inspectedText = formatStorage(withIgnored, { all: true, backendId: "local" });
+    expect(inspectedText).toContain(".worktrees/has-env");
+    expect(inspectedText).toContain("ignored files: .env, output/ and 2 more");
+    expect(inspectedText).toContain("Kept for ignored files 1 worktree, 5.0 GiB");
+    expect(inspectedText).toContain("future_reason");
+
+    const fake = backend(withIgnored);
+    fake.requestBackend = vi.fn(async (_profile, request) => {
+      fake.requests.push(request);
+      if (request.operation === "storage.inspect") return { result: withIgnored };
+      if (request.operation === "storage.reclaim" && request.body.buildOutputs) {
+        return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 4 * GIB }] } };
+      }
+      return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 5 * GIB }] } };
+    });
+
+    const preview = await run(["reclaim"], fake);
+    expect(preview.status).toBe(0);
+    expect(preview.text).toContain("Kept for ignored files 1 worktree, 5.0 GiB");
+    expect(preview.text).toContain("ignored files: .env, output/ and 2 more");
+    expect(preview.text).toContain("--include-ignored");
+
+    const previewJson = await run(["reclaim", "--json"], fake);
+    expect(JSON.parse(previewJson.text).keptForIgnoredFiles).toEqual([
+      {
+        projectId: "app",
+        path: "/work/app/.worktrees/has-env",
+        branch: "has-env",
+        sizeBytes: 5 * GIB,
+        ignoredFiles: { entries: [".env", "output/"], more: 2, digest },
+      },
+    ]);
+
+    // --yes alone never removes the ignored-files worktree.
+    fake.requests.length = 0;
+    const yesOnly = await run(["reclaim", "--yes"], fake);
+    expect(yesOnly.status).toBe(0);
+    expect(
+      fake.requests.filter(
+        (request) =>
+          request.operation === "storage.reclaim" &&
+          request.body.instances?.some((item) => item.instanceToken === "dwt1_has-env"),
+      ),
+    ).toEqual([]);
+    expect(yesOnly.text).toContain("Kept 1 worktree with ignored files");
+
+    // --include-ignored without --yes is still a dry run.
+    fake.requests.length = 0;
+    const dryIgnored = await run(["reclaim", "--include-ignored"], fake);
+    expect(dryIgnored.status).toBe(0);
+    expect(fake.requests.every((request) => request.operation === "storage.inspect")).toBe(true);
+
+    // --include-ignored --yes sends the shown digest in includeIgnored only for
+    // the ignored-files worktree and skips reclaiming its build output separately.
+    fake.requests.length = 0;
+    const withFlag = await run(["reclaim", "--include-ignored", "--yes"], fake);
+    expect(withFlag.status).toBe(0);
+    const reclaimCalls = fake.requests.filter((request) => request.operation === "storage.reclaim");
+    expect(reclaimCalls).toHaveLength(3);
+    const hasEnvCall = reclaimCalls.find((call) => call.body.instances?.[0]?.instanceToken === "dwt1_has-env");
+    expect(hasEnvCall?.body.includeIgnored).toEqual([digest]);
+    const cleanCalls = reclaimCalls.filter((call) => call.body.instances?.[0]?.instanceToken !== "dwt1_has-env");
+    expect(cleanCalls.every((call) => call.body.includeIgnored === undefined)).toBe(true);
+    expect(reclaimCalls.some((call) => call.body.buildOutputs)).toBe(false);
+
+    // If the backend reports a changed digest, the CLI prints the new ignored file names.
+    const changed = backend(withIgnored);
+    changed.requestBackend = vi.fn(async (_profile, request) => {
+      if (request.operation === "storage.inspect") return { result: withIgnored };
+      if (request.body.instances?.[0]?.instanceToken === "dwt1_has-env") {
+        return {
+          result: {
+            schemaVersion: 1,
+            outcomes: [
+              {
+                outcome: "kept",
+                hold: "ignored_files",
+                ignoredFiles: { entries: [".env", ".env.local"], more: 3, digest: "b".repeat(64) },
+              },
+            ],
+          },
+        };
+      }
+      return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 31 * GIB }] } };
+    });
+    const stale = await run(["reclaim", "--include-ignored", "--yes"], changed);
+    expect(stale.status).toBe(0);
+    expect(stale.text).toContain("kept .worktrees/has-env: ignored files: .env, .env.local and 3 more");
+  });
+
+  it("offers and removes worktrees whose size was not measured in time without printing 0 KiB", async () => {
+    const partial = structuredClone(inspected);
+    partial.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("sized", 0, { reason: "merged", sizeBytes: 12 * GIB }),
+      linked("unsized", 0, { reason: "no_session", sizeBytes: null }),
+    ];
+    partial.repositories.pop();
+    const { text: plan } = await run(["reclaim"], backend(partial));
+    expect(plan).toContain("Reclaimable 2 worktrees, at least 12.0 GiB");
+    expect(plan).toContain("   12.0 GiB  .worktrees/sized    merged");
+    expect(plan).toContain("          —  .worktrees/unsized  no session");
+    expect(plan).not.toContain("0 KiB");
+
+    const allUnsized = structuredClone(partial);
+    allUnsized.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+    ];
+    const { text: storageText } = await run([], backend(allUnsized));
+    expect(storageText).toContain("  Reclaimable 1 worktree\n");
+    expect(storageText).not.toContain("Reclaimable 1 worktree, 0 KiB");
+
+    const { text: unsizedPlan } = await run(["reclaim"], backend(allUnsized));
+    expect(unsizedPlan).toContain("Reclaimable 1 worktree\n          —  .worktrees/unsized  merged");
+
+    const { text: jsonPlan } = await run(["reclaim", "--json"], backend(allUnsized));
+    expect(JSON.parse(jsonPlan).reclaimable[0].sizeBytes).toBeNull();
+
+    const fake = backend(allUnsized);
+    const { status, text: removed } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(0);
+    expect(removed).toContain("removed .worktrees/unsized (31.0 GiB)");
+    expect(fake.requests[1].operation).toBe("storage.reclaim");
+  });
+
+  it("negotiates partialBuildOutput and uses neutral incomplete wording without blaming a timeout", async () => {
+    const unknownOnly = structuredClone(inspected);
+    unknownOnly.repositories.pop();
+    unknownOnly.repositories[0].storage.unmeasured = [];
+    unknownOnly.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 0,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    // Backend advertising `storage.partial_build_output.v1` receives `partialBuildOutput: true`.
+    const capable = backend(unknownOnly, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1", "projects.list"],
+    });
+    const { text: unknownText } = await run(["--all"], capable);
+    expect(capable.requests[0]).toEqual({
+      operation: "storage.inspect",
+      body: { schemaVersion: 1, timeLimitMs: 150_000, partialBuildOutput: true },
+      requiredCapabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1"],
+    });
+    expect(unknownText).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(unknownText).not.toContain("time ran out");
+    expect(unknownText).not.toContain("NaN");
+    expect(unknownText).toContain("Build output unknown; 2 of 2 checkouts not measured in full");
+    expect(unknownText).toMatch(/—  \(main checkout\)\s+not measured/u);
+    expect(unknownText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(unknownText).not.toContain("0 KiB in 0 of 2 checkouts");
+
+    // Without `timeLimitMs` (e.g. a read error on a backend without time limits),
+    // `formatStorage` never prints `NaN seconds` or claims the deadline expired.
+    const withoutLimit = formatStorage(unknownOnly, { all: true, backendId: "local" });
+    expect(withoutLimit).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(withoutLimit).not.toContain("NaN");
+    expect(withoutLimit).not.toContain("time ran out");
+
+    const partial = structuredClone(inspected);
+    partial.repositories.pop();
+    partial.repositories[0].storage.unmeasured = [];
+    partial.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 12 * GIB,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    // Older backend without `storage.partial_build_output.v1` is never sent `partialBuildOutput`.
+    const legacy = backend(partial);
+    const { text: partialText } = await run(["--all"], legacy);
+    expect(legacy.requests[0].body.partialBuildOutput).toBeUndefined();
+    expect(legacy.requests[0].requiredCapabilities).toEqual(["storage.v1", "storage.time_limit.v1"]);
+    expect(partialText).toContain("Build output at least 12.0 GiB; 2 of 2 checkouts not measured in full");
+    expect(partialText).toMatch(/≥12\.0 GiB  \(main checkout\)\s+not measured in full/u);
+    expect(partialText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(partialText).toContain("Reclaimable 1 worktree");
+  });
 });

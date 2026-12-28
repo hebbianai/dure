@@ -244,6 +244,8 @@ describe("New's account preview", () => {
 				const started = await startNewAgent(sent);
 				expect(started.cloud).toBeUndefined();
 				expect(started.placeNotice).toBeUndefined();
+				// Only the yes was missing, so New may ask for it.
+				expect(started.cloudOffer).toEqual({ provider: sent.provider, body: fixture.lasting.mock.calls[0]?.[0] });
 			});
 
 			it("says why the choice left the task here, unless New never showed it", async () => {
@@ -253,13 +255,15 @@ describe("New's account preview", () => {
 				expect((await startNewAgent(shown)).placeNotice?.place).toEqual({ kind: "here", why: { reason: "unchecked" } });
 				const unseen = asked({ cloudIfPossible: undefined, accountChoice: "fixed" });
 				fixture.request.mockResolvedValue(planned(unseen, work));
-				expect((await startNewAgent(unseen)).placeNotice).toBeUndefined();
+				const quiet = await startNewAgent(unseen);
+				expect(quiet.placeNotice).toBeUndefined();
+				expect(quiet.cloudOffer).toBeUndefined();
 			});
 
 			it("asks nothing once the person picked this computer", async () => {
 				const sent = asked({ cloudIfPossible: undefined, placeChosen: true, accountChoice: "fixed" });
 				fixture.request.mockResolvedValue(planned(sent, work));
-				await startNewAgent(sent);
+				expect((await startNewAgent(sent)).cloudOffer).toBeUndefined();
 				expect(fixture.lasting).not.toHaveBeenCalled();
 			});
 		});
@@ -689,6 +693,8 @@ describe("New's shared start adapter", () => {
 		expect(start?.[1].place).toEqual(place);
 		expect(preview?.[1]).not.toHaveProperty("parentClient");
 		expect(start?.[1]).not.toHaveProperty("parentClient");
+		expect(preview?.[1]).not.toHaveProperty("startedByAgent");
+		expect(start?.[1]).not.toHaveProperty("startedByAgent");
 	});
 	it("passes an exact folder and explicit parent and never derives a branch from the name", async () => {
 		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];
@@ -1240,6 +1246,13 @@ describe("New's shared start adapter", () => {
 		expect(started.conversation).toBe("dm-1");
 		expect(fixture.open).toHaveBeenCalledExactlyOnceWith("local", "agent-1");
 		expect(fixture.listAgent).not.toHaveBeenCalled();
+	});
+	it("cannot start on an SSH host without a backend and never falls back to local", async () => {
+		fixture.route.mockResolvedValueOnce(undefined);
+		await expect(startNewAgent(request({ hostId: "box-1", folderPath: "/repo" })))
+			.rejects.toThrow(t("work.new.backendRequired"));
+		expect(fixture.route).toHaveBeenCalledExactlyOnceWith({ kind: "ssh", sshHostId: "box-1" });
+		expect(fixture.request).not.toHaveBeenCalled();
 	});
 	it("does not call the local agent lister for remote SSH starts", async () => {
 		const remoteRoute = testDureBackendRouteAuthority(

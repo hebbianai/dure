@@ -51,6 +51,54 @@ the data apart. The shared runners give every run its own roots:
 Stop only the processes you started, by the process or process-group ID you
 recorded. The runners do the same for theirs.
 
+## Reclaim native QA WebKit stores on macOS
+
+On macOS, WebKit uses the account's Library even when the runner or app has
+a temporary `HOME`. Before launch the app runner records each identifier in
+`~/Library/Application Support/Dure QA/WebKit/`. This private directory
+(mode 700) holds the latest 1,024 identifier files (mode 600), including the
+extra identifiers used by the storage restart smoke. The runner waits for
+verified process exit before removing its own store and matching caches on
+success, failure or interruption. It allows up to three seconds for WebKit's
+networking process to release open files.
+
+To review leftovers after a crash or an inconclusive check, run the first
+command. Run the second to recheck and remove eligible directories.
+
+```sh
+pnpm qa:webkit:gc
+pnpm qa:webkit:gc --apply
+```
+
+The plan lists paths relative to the Library. It checks UUID directories under
+`WebKit/dure/WebsiteDataStore` and the storage smoke's native fixture, plus
+matching per-UUID WebKit directories under `Caches/<app>`. It skips default
+and shared directories, installed and development bundle IDs, and live
+runners. The onboarding launcher uses a development instance so its journal
+survives restarts.
+
+An unrecorded store needs at least one known origin and at least seven days
+since the newest file write across the store and all of its paired caches
+(checked again after claiming, before removal; recorded stores need no wait).
+All recognized LocalStorage and IndexedDB names and WebKit `origin` records,
+including both origins in a binary record, must resolve to `127.0.0.1`,
+`localhost` or `[::1]`.
+An unrecorded cache alone is insufficient. Symlinks, ambiguous origins, an
+open file in either directory or an inconclusive `lsof` check preserve the
+pair. The command scans the live open-file table once for planning and
+rechecks isolated directories in small batches before deletion. Applying a
+plan also needs Python 3 for the shared directory removal helper.
+
+If removal is interrupted, the next preview includes recoverable directories
+from `~/Library/.dure-reclaim`. Run `pnpm qa:webkit:gc --apply` to recheck
+and finish them. A failed removal leaves other groups eligible and sets a
+nonzero exit status. Run `pnpm qa:webkit:gc --help` for the command options.
+
+For fixtures, supply absolute physical directories outside the checkout with
+`--library DIR --registry DIR` or set `DURE_QA_WEBKIT_LIBRARY` and
+`DURE_QA_WEBKIT_REGISTRY` for both the runner and the command. The registry
+defaults to the private directory above inside the selected Library.
+
 ## Native WebKit evidence on a hosted Mac
 
 For a background smoke that needs a real WebView, start on a disposable
@@ -127,11 +175,13 @@ Every smoke through the app runner builds it.
 | | `pnpm test:hmux-claude-approval-dialogs` | Apple silicon or Linux x86_64 | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in. It also checks that Claude takes answers to its questions from a hook, in default and bypass mode; naming only those cases (`one-choice`, …) needs no Rust |
 | | `pnpm test:codex-permission-settings` | macOS or Linux | `codex` on `PATH`; it starts the real app-server in a disposable home with a stand-in model, so no sign-in |
 | | `pnpm test:codex-turn-settings` | macOS or Linux | `codex` on `PATH`; it asks the real app-server, in a disposable home with a stand-in model, whether a Chat takes a model and effort from its next turn and confirms them |
+| | `pnpm test:claude-turn-settings` | macOS or Linux | `claude` on `PATH` and Claude driver deps (`pnpm --dir crates/dure-app/control-plane/provider-drivers/claude install --frozen-lockfile --ignore-scripts`); it asks the real Claude Code, in a disposable home with a stand-in model, whether a Chat takes model and effort picks in place (between turns and mid-turn) without modifying `settings.json` and records them in its transcript |
 | | `pnpm test:hmux-claude-project-move`: a Claude Terminal conversation moves to another project, and only when Claude runs neither it nor a copy of it in its background | Linux; macOS untested | `claude` 2.1.285 or later on `PATH`, and Hmux and backend programs you built, in `DURE_QA_HMUX_BIN`, `DURE_QA_HMUX_RUNTIME` and `DURE_QA_CONTROL_PLANE_BIN`; stand-in login and model, so no sign-in |
 | | `pnpm test:hmux-claude-unattended-start`: with Code Mode on, a Claude agent that another agent, a schedule or a script starts asks nobody about it, and one that a person starts at a terminal asks until the account said yes | Linux; macOS untested | as `pnpm test:hmux-claude-project-move`, with `claude` 2.1.358 or later |
 | | `pnpm test:hmux-managed-claude-hook` | Apple silicon, app runner | `claude` on `PATH`, or `DURE_QA_CLAUDE_BIN` |
 | | `pnpm test:hmux-opencode`, `pnpm test:hmux-pi`: every test named `live_opencode…` or `live_pi…`, with the provider's own program and a stand-in model, so no sign-in | macOS or Linux | Rust, a Hmux runtime you built in `DURE_QA_HMUX_RUNTIME`, and network for the provider's pinned release, or that release in `DURE_QA_OPENCODE_BIN` or `DURE_QA_PI_BIN`. It builds the backend, but not what `DURE_QA_CONTROL_PLANE_BIN` or `DURE_QA_CONTROL_PLANE_TEST_BINARY` names |
-| | `pnpm test:hmux-gemini`, `pnpm test:hmux-qwen`, `pnpm test:hmux-openclaude`, `pnpm test:hmux-opencode-activity`, `pnpm test:hmux-kilo-activity` | macOS; Linux untested | the provider CLI at a version the script accepts, in `DURE_QA_<PROVIDER>_BIN`, and Hmux programs you built, in `DURE_QA_HMUX_RUNTIME` and, where the script reads it, `DURE_QA_HMUX_BIN` |
+| | `pnpm test:hmux-qwen` | macOS or Linux | set `DURE_QA_HMUX_RUNTIME`, `DURE_QA_HMUX_BIN` and `DURE_QA_QWEN_BIN` to the built runtime, Hmux CLI and Qwen Code 0.33.1. For the 0.24.0 compatibility run, also set `DURE_QA_QWEN_VERSION=0.24.0`. The model server runs locally. |
+| | `pnpm test:hmux-gemini`, `pnpm test:hmux-openclaude`, `pnpm test:hmux-opencode-activity`, `pnpm test:hmux-kilo-activity` | macOS; Linux untested | the provider CLI at a version the script accepts, in `DURE_QA_<PROVIDER>_BIN`, and Hmux programs you built, in `DURE_QA_HMUX_RUNTIME` and, where the script reads it, `DURE_QA_HMUX_BIN` |
 | | `node scripts/qa/antigravity-background-work-smoke.mjs --bin DIR [--agy FILE]`: drives the real `agy` CLI against a local stand-in Gemini server (no sign-in) and checks that a turn ending beside a running background command reports `background_work: true`, refuses a quiescence-fenced stop, and wakes on a message, and that an idle turn does the same | macOS; Linux untested | `agy` on `PATH` (or `--agy`), and `dure-control-plane`, `hmux` and `hmux-runtime` in `--bin` |
 | | `pnpm test:hmux-session-conversion` | Apple silicon, app runner | signed-in `codex` and `claude`, and a Codex home with test-account credentials in `HEBBIAN_QA_REAL_CODEX_HOME` |
 | SSH and remote | `pnpm test:hmux-ssh-registration` | Apple silicon, app runner | the system `sshd`, which it starts on 127.0.0.1 |

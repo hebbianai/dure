@@ -120,6 +120,10 @@ impl Answers for Desktop {
 struct KeepsNone;
 
 impl PersonalBackend for KeepsNone {
+    fn supports_search(&self) -> bool {
+        true
+    }
+
     fn has_any(&self) -> bool {
         false
     }
@@ -250,6 +254,71 @@ fn an_app_is_told_what_a_phone_reads_only_where_it_takes_that() {
         assert_eq!(body.get("reads").cloned(), told);
         assert!(body["query"].get("reads").is_none(), "{body}");
     }
+}
+
+/// A targeted reply to a server goes only to an app that checks the server's
+/// `conversations.ask.v1` capability; an older app is not sent it (#4837).
+#[test]
+fn a_targeted_reply_on_a_server_goes_only_to_an_app_that_checks_answers() {
+    struct Newer(Desktop);
+    impl Answers for Newer {
+        fn serves(&self) -> Vec<String> {
+            let mut serves = self.0.serves();
+            serves.push(wire::SERVER_MESSAGES_ANSWERS.into());
+            serves
+        }
+        fn answer(&self, serves: &str, stream: UnixStream) {
+            self.0.answer(serves, stream);
+        }
+        fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String> {
+            self.0.remote_rows(host_id, within)
+        }
+        fn terminal_widths(&self, widths: Snapshot) {
+            self.0.terminal_widths(widths);
+        }
+    }
+    let reply = json!({
+        "do": "post",
+        "conversation": "cnv-1",
+        "body": "Yes, that one.",
+        "clientId": "c-reply-1",
+        "answers": { "seq": 2 }
+    });
+    let hub = Hub::hosting();
+    // Disconnected screen stays distinct from an unsupported older app.
+    let disconnected = answered(&phones(&hub), command(), &reply);
+    assert_eq!(
+        disconnected,
+        HubPersonalAnswer::failed(PersonalFailure::Unavailable)
+    );
+
+    let older_server = Arc::new(Server::default());
+    let _older_screen = hub.attach(Arc::new(Desktop(Arc::clone(&older_server), true)));
+    let refused = answered(&phones(&hub), command(), &reply);
+    assert_eq!(
+        refused,
+        HubPersonalAnswer::failed(PersonalFailure::InvalidRequest)
+    );
+    assert!(older_server.asked().is_empty());
+
+    // An older app that lacks server-messages altogether still reports RemoteUnsupported.
+    let ancient_server = Arc::new(Server::default());
+    let _ancient_screen = hub.attach(Arc::new(Desktop(Arc::clone(&ancient_server), false)));
+    let unsupported = answered(&phones(&hub), command(), &reply);
+    assert_eq!(
+        unsupported,
+        HubPersonalAnswer::failed(PersonalFailure::RemoteUnsupported)
+    );
+    assert!(ancient_server.asked().is_empty());
+
+    let hub = Hub::hosting();
+    let newer_server = Arc::new(Server::default());
+    let _newer_screen = hub.attach(Arc::new(Newer(Desktop(Arc::clone(&newer_server), true))));
+    let ok = answered(&phones(&hub), command(), &reply);
+    assert_eq!(ok, HubPersonalAnswer::result(said()));
+    let asked = newer_server.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].2["command"]["answers"], json!({ "seq": 2 }));
 }
 
 #[test]

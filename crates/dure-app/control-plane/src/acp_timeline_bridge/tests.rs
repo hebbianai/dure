@@ -1,8 +1,8 @@
 use std::sync::Mutex as StdMutex;
 
+use dure_backend_client::local_stream::LocalListener;
 use futures_util::{SinkExt, StreamExt};
 use tempfile::TempDir;
-use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -11,7 +11,7 @@ use super::*;
 use crate::provider_timeline_journal::HydratedTimeline;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, conversation_with_reference, newest_page,
-    outlive_the_first_receipt, turn_ends,
+    outlive_the_first_receipt, replace_runtime, turn_ends,
 };
 
 const SESSION: &str = "acp-session-1";
@@ -22,10 +22,13 @@ struct Agent {
     /// The mode the agent reports, and whether it refuses to change it.
     mode: String,
     keeps_mode: bool,
+    without_modes: bool,
     /// The updates `session/load` replays before its answer.
     replay: Vec<Value>,
     /// The session's `configOptions`, if it lists any.
     options: Option<Value>,
+    /// The options it lists once its model is set, if they change.
+    options_of_model: Option<Value>,
     /// The requests the driver says the agent still waits on.
     open: Vec<Value>,
     /// The driver's prompt receipts, by client message ID.
@@ -52,6 +55,9 @@ impl Agent {
             return Vec::new();
         };
         let mut session = json!({"sessionId": SESSION, "modes": {"currentModeId": self.mode}});
+        if self.without_modes {
+            session["modes"].take();
+        }
         if let Some(options) = &self.options {
             session["configOptions"] = options.clone();
         }
@@ -81,7 +87,10 @@ impl Agent {
                     .unwrap_or_else(|| json!({"status": "missing"}))
             }
             "_dure/open_requests" => json!({"requests": self.open}),
-            "session/set_config_option" => json!({}),
+            "session/set_config_option" => match self.options_of_model.clone() {
+                Some(options) => json!({"configOptions": options}),
+                None => json!({}),
+            },
             "session/prompt" => {
                 self.prompt = Some(id);
                 return Vec::new();
@@ -140,13 +149,13 @@ struct FakeAcp {
 }
 
 impl FakeAcp {
-    fn start(listener: UnixListener, agent: Agent) -> Self {
+    fn start(listener: LocalListener, agent: Agent) -> Self {
         let agent = Arc::new(StdMutex::new(agent));
         let (to_bridge, mut outgoing) = mpsc::unbounded_channel::<Value>();
         let server = tokio::spawn({
             let agent = Arc::clone(&agent);
             async move {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = crate::fixture_stream::accepted(&listener).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 loop {
                     let replies = tokio::select! {
@@ -314,8 +323,8 @@ async fn attach_again(
     agent: Agent,
     settings: ProviderTurnSettings,
 ) -> (FakeAcp, Result<AttachedProviderConnection, Error>) {
-    let endpoint = temporary.path().join(socket);
-    let acp = FakeAcp::start(UnixListener::bind(&endpoint).unwrap(), agent);
+    let endpoint = crate::fixture_stream::endpoint(temporary.path(), socket);
+    let acp = FakeAcp::start(LocalListener::bind(&endpoint).unwrap(), agent);
     let login = AttachLogin::Serves {
         home: None,
         running: false,
@@ -339,13 +348,30 @@ async fn send(
     attached: &AttachedProviderConnection,
     number: usize,
 ) {
+    send_text(
+        service,
+        binding,
+        attached,
+        number,
+        &format!("Prompt {number}"),
+    )
+    .await;
+}
+
+async fn send_text(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+    attached: &AttachedProviderConnection,
+    number: usize,
+    text: &str,
+) {
     let intent = AgentStartTurnIntentV1 {
         schema_version: 1,
         interaction_session_id: binding.interaction_session_id.clone(),
         runtime: binding.runtime.clone(),
         turn_id: AgentTurnIdV1::new(format!("turn-{number}")).unwrap(),
         client_message_id: AgentClientMessageIdV1::new(format!("client-{number}")).unwrap(),
-        input: format!("Prompt {number}"),
+        input: text.into(),
         requested_at_ms: now_ms().unwrap(),
     };
     service
@@ -386,9 +412,9 @@ async fn a_conversation_opens_with_dures_tools_for_its_agent() {
     for (reference, method) in [(None, "session/new"), (Some(SESSION), "session/load")] {
         let (temporary, service, binding) =
             conversation_with_reference("antigravity", reference).await;
-        let endpoint = temporary.path().join("agent.sock");
+        let endpoint = crate::fixture_stream::endpoint(temporary.path(), "agent.sock");
         let acp = FakeAcp::start(
-            UnixListener::bind(&endpoint).unwrap(),
+            LocalListener::bind(&endpoint).unwrap(),
             Agent::in_mode("default"),
         );
         let _attached = attach_inner(
@@ -671,6 +697,90 @@ fn a_terminal_turn_left_out_before_hides_no_chat_turn_after_it() {
     ];
     assert_eq!(added(&replay[..4], &rows), Vec::<String>::new());
     assert_eq!(added(&replay, &rows), ["Three", "New"]);
+}
+
+/// The rows that Dure 0.3.93 and older wrote name OpenCode's messages, so the
+/// first replay over ACP adds only the turns after them. What OpenCode told
+/// the model itself is no turn, and a prompt in parts is one.
+#[test]
+fn opencodes_older_rows_hold_their_turns() {
+    let part = |message: &str, text: &str| json!({"sessionUpdate": "user_message_chunk", "messageId": message, "content": {"type": "text", "text": text}});
+    let mut internal = part("msg_5", "Continue if you have next steps");
+    internal["content"]["annotations"] = json!({"audience": ["assistant"]});
+    let replay = [
+        part("msg_1", "One"),
+        reply("msg_2", "Done"),
+        part("msg_3", "Two, "),
+        part("msg_3", "in parts"),
+        reply("msg_4", "Summary"),
+        internal,
+        reply("msg_6", "Done too"),
+    ];
+    let mut row = held(1, "older", sent("One"));
+    row.item.provider_message_id = Some(AgentProviderMessageIdV1::new("opencode-msg_1").unwrap());
+    let new = ["Two, in parts", "Summary", "Done too"];
+    assert_eq!(added(&replay, &[row.clone()]), new);
+    row.item.provider_message_id = Some(AgentProviderMessageIdV1::new("opencode-msg_6").unwrap());
+    assert_eq!(added(&replay, &[row.clone()]), Vec::<String>::new());
+    // The same prompt again in a terminal, after that turn ended.
+    row.item.provider_message_id = Some(AgentProviderMessageIdV1::new("opencode-msg_1").unwrap());
+    let again = [
+        part("msg_1", "One"),
+        reply("msg_2", "Done"),
+        part("msg_3", "One"),
+        reply("msg_4", "Done again"),
+    ];
+    assert_eq!(added(&again, &[row.clone()]), ["One", "Done again"]);
+    // Rows before Dure 0.2.72 name only the prompt, one Dure sent or not.
+    row.item.provider_message_id = None;
+    row.item.client_message_id = Some(AgentClientMessageIdV1::new("opencode-user-msg_1").unwrap());
+    assert_eq!(added(&replay, &[row.clone()]), new);
+    let sent_by_dure = format!("msg_dure_{}", digest("client-1"));
+    let replay = [part(&sent_by_dure, "One"), reply("msg_2", "Done")];
+    row.item.client_message_id = Some(AgentClientMessageIdV1::new("client-1").unwrap());
+    assert_eq!(added(&replay, &[row]), Vec::<String>::new());
+}
+
+/// A terminal that undoes a turn and runs another puts it in the same place.
+#[test]
+fn a_turn_in_the_place_of_an_undone_one_is_added() {
+    let turn = |id: &str, text: &str| {
+        let mut prompt = prompted(text);
+        prompt["messageId"] = json!(id);
+        [
+            prompt,
+            reply(&format!("{id}-reply"), &format!("{text} done")),
+        ]
+    };
+    let before = [turn("a", "One"), turn("b", "Two")].concat();
+    let rows = replayed(&before, &HydratedTimeline::default());
+    let rows: Vec<_> = (1..).zip(rows).map(|(at, row)| row_at(at, row)).collect();
+    let after = [turn("a", "One"), turn("c", "Three")].concat();
+    assert_eq!(added(&after, &rows), ["Three", "Three done"]);
+}
+
+/// OpenCode records a turn's prompt once more when it compacts during it.
+#[test]
+fn a_prompt_repeated_after_a_compaction_is_no_turn_of_its_own() {
+    let named = |id: &str, text: &str| {
+        let mut prompt = prompted(text);
+        prompt["messageId"] = json!(id);
+        prompt
+    };
+    let mut replay = vec![named("a", "Go"), reply("b", "Summary"), named("c", "Go")];
+    assert_eq!(added(&replay, &[]), ["Go", "Summary"]);
+    let start = |replay: &[Value]| {
+        let replay: Vec<_> = replay
+            .iter()
+            .map(|shown| update(shown)["params"].clone())
+            .collect();
+        history::newest_turn(SESSION, replay.iter(), &HydratedTimeline::default())
+    };
+    assert_eq!(start(&replay), Some(0));
+    replay.push(reply("d", "Gone"));
+    assert_eq!(start(&replay), Some(0));
+    replay.push(named("e", "Next"));
+    assert_eq!(start(&replay), Some(4));
 }
 
 /// Back in a conversation after another one, its rows are new ones: the store
@@ -1099,16 +1209,23 @@ async fn a_stopped_turn_ends_canceled_and_a_failed_one_says_what_the_agent_said(
     send(&service, &binding, &attached, 3).await;
     acp.end_prompt(json!({"error": {"code": -32000, "message": "Quota exhausted"}}))
         .await;
-    let page = until(&service, &binding, |page| turn_ends(page).len() == 3).await;
+    until(&service, &binding, |page| turn_ends(page).len() == 3).await;
+    // OpenCode names the provider's refusal after JSON-RPC's own words.
+    send(&service, &binding, &attached, 4).await;
+    acp.end_prompt(json!({"error": {"code": -32603, "message": "Internal error: No such key"}}))
+        .await;
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 4).await;
 
     assert_eq!(
         turn_ends(&page),
         [
             "TurnCanceled",
             "TurnFailed authentication_failed",
+            "TurnFailed provider_error",
             "TurnFailed provider_error"
         ]
     );
+    assert!(said(&page).contains(&"Error provider_error: No such key".into()));
     assert!(said(&page).contains(&"Error authentication_failed: Authentication required".into()));
     assert!(said(&page).contains(&"Error provider_error: Quota exhausted".into()));
 }
@@ -1167,6 +1284,290 @@ async fn only_a_mode_that_asks_before_less_than_chosen_refuses_the_launch() {
             json!({"sessionId": SESSION, "configId": "thought_level", "value": "low"}),
         ]
     );
+}
+
+/// OpenCode has no permission modes, lists the thinking levels of the model
+/// that is set, and opens a conversation in the mode a terminal left it in.
+#[tokio::test]
+async fn a_conversation_a_terminal_left_planning_builds_in_chat() {
+    let option = |category: &str, value: &str| json!({"id": category, "category": category, "currentValue": value});
+    let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let agent = Agent {
+        options: Some(json!([option("model", "one"), option("mode", "plan")])),
+        options_of_model: Some(json!([
+            {"id": "model", "category": "model", "currentValue": "fixture/two", "options": [
+                {"value": "fixture/one", "name": "Fixture/One"},
+                {"value": "fixture/two", "name": "Fixture/Two"},
+            ]},
+            option("mode", "build"),
+            {"id": "thought_level", "category": "thought_level", "currentValue": "low", "options": [
+                {"value": "low"}, {"value": "high"}, {"value": "default"},
+            ]},
+        ])),
+        without_modes: true,
+        ..Agent::default()
+    };
+    let chosen = ProviderTurnSettings::new(
+        ProviderPermissionModeV1::Default,
+        Some(AgentSpawnModelSelectionV1::parse("fixture/two").unwrap()),
+        Some(AgentSpawnEffortSelectionV1::parse("high").unwrap()),
+    );
+    let (acp, started) =
+        attach_again(&temporary, &service, &binding, "open.sock", agent, chosen).await;
+    let attached = started.unwrap();
+    let sent = acp.agent().sent.clone();
+    let set: Vec<_> = sent
+        .iter()
+        .filter(|message| message["method"] == "session/set_config_option")
+        .map(|message| (&message["params"]["configId"], &message["params"]["value"]))
+        .collect();
+    assert_eq!(
+        set,
+        [
+            (&json!("mode"), &json!("build")),
+            (&json!("model"), &json!("fixture/two")),
+            (&json!("thought_level"), &json!("high")),
+        ]
+    );
+    assert!(
+        sent.iter()
+            .all(|message| message["method"] != "session/set_mode")
+    );
+
+    // OpenCode answers a turn stopped while it waits to ask the model again
+    // as if it had finished.
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    let stop = AgentInterruptTurnRequestV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-1").unwrap(),
+        interrupt_request_id: "stop-1".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    let commands = &attached.commands;
+    commands.interrupt_turn(&binding, &stop).await.unwrap();
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    let page = until(&service, &binding, |page| !turn_ends(page).is_empty()).await;
+    assert_eq!(turn_ends(&page), ["TurnCanceled"]);
+    let models = page.rows.iter().find_map(|row| match &row.item.body {
+        AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+            if kind == "provider_catalog" =>
+        {
+            Some(&value["models"])
+        }
+        _ => None,
+    });
+    let model = |value: &str, name: &str, efforts: &[&str]| json!({"value": value, "displayName": name, "supportsEffort": !efforts.is_empty(), "supportedEffortLevels": efforts});
+    assert_eq!(
+        models,
+        Some(&json!([
+            model("fixture/one", "One", &[]),
+            model("fixture/two", "Two", &["low", "high"]),
+        ]))
+    );
+}
+
+/// An OpenCode of Dure 0.3.93 went on with a turn after the update that left
+/// it running, so its replacement closed the turn. The rest of the turn is on
+/// the timeline once, after the rows the older Dure stored, and an answered
+/// turn ends as completed, so the agent isn't told that it was cut. The same
+/// prompt sent again in Chat is a turn of its own, also where a restart finds
+/// it running.
+#[tokio::test]
+async fn a_turn_an_older_dure_left_to_opencode_shows_its_rest() {
+    let part = |key: &str, body| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(format!("opencode-{}", digest(key))).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+        client_message_id: Some(AgentClientMessageIdV1::new("client-1").unwrap()),
+        provider_message_id: Some(
+            AgentProviderMessageIdV1::new(format!("opencode-{key}")).unwrap(),
+        ),
+        body,
+        created_at_ms: 1,
+    };
+    let old_tool = |id: &str, state| AgentTimelineItemBodyV1::Tool {
+        tool_call_id: id.into(),
+        name: "bash".into(),
+        state,
+        input: None,
+        output: None,
+    };
+    let mut prompt = prompted("Prompt 1");
+    prompt["messageId"] = json!(format!("msg_dure_{}", digest("client-1")));
+    let replay = vec![
+        prompt,
+        reply("msg_2", "OK"),
+        tool("t1", "First", "pending"),
+        tool("t1", "First", "completed"),
+        tool("t2", "Second", "pending"),
+        tool("t2", "Second", "completed"),
+        reply("msg_3", "OK"),
+        tool("t3", "Third", "pending"),
+        reply("msg_4", "Done"),
+    ];
+    let held = [
+        "User: Prompt 1",
+        "Assistant: OK",
+        "Tool bash Running",
+        "Tool bash Completed",
+        "Tool bash Running",
+    ];
+    for (through, rest, ends) in [
+        (
+            9,
+            vec![
+                "Tool Second Completed",
+                "Assistant: OK",
+                "Tool Third Running",
+                "Tool Third Completed",
+                "Assistant: Done",
+            ],
+            vec!["TurnFailed runtime_replaced", "TurnCompleted"],
+        ),
+        // One that was cut off inside a tool is still the cut turn it was.
+        (
+            8,
+            vec![
+                "Tool Second Completed",
+                "Assistant: OK",
+                "Tool Third Running",
+            ],
+            vec!["TurnFailed runtime_replaced"],
+        ),
+        // OpenCode did nothing after the rows that are stored.
+        (5, vec![], vec!["TurnFailed runtime_replaced"]),
+    ] {
+        let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+        let agent = |replay: &[Value]| Agent {
+            without_modes: true,
+            replay: replay.to_vec(),
+            ..Agent::default()
+        };
+        let mode = || settings(ProviderPermissionModeV1::Default);
+        let (acp, attached) =
+            attach_again(&temporary, &service, &binding, "a.sock", agent(&[]), mode()).await;
+        let attached = attached.unwrap();
+        send(&service, &binding, &attached, 1).await;
+        until_agent(&acp, |agent| agent.prompt.is_some()).await;
+        drop(acp);
+        drop(attached);
+        let current = || async {
+            let id = &binding.interaction_session_id;
+            service.binding(id).await.unwrap().unwrap()
+        };
+        let binding = current().await;
+        let cursor = service
+            .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+            .await
+            .unwrap();
+        let stored = [
+            part(
+                "prt_1",
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown: "OK".into(),
+                },
+            ),
+            part("prt_2", old_tool("t1", AgentTimelineToolStateV1::Running)),
+            part(
+                "prt_2:end",
+                old_tool("t1", AgentTimelineToolStateV1::Completed),
+            ),
+            part("prt_3", old_tool("t2", AgentTimelineToolStateV1::Running)),
+        ];
+        service
+            .commit_provider_event(&AgentProviderEventCommitV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                event: AgentProviderEventIdentityV1 {
+                    runtime: binding.runtime.clone(),
+                    sequence: cursor.committed_through_sequence + 1,
+                },
+                source_fingerprint: "older-rows".into(),
+                mutations: stored
+                    .into_iter()
+                    .map(|item| AgentTimelineMutationV1::Append { item })
+                    .collect(),
+                recorded_at_ms: binding.updated_at_ms,
+            })
+            .await
+            .unwrap();
+        let binding = replace_runtime(&service, &binding, "newer").await;
+
+        // The second attach finds the rest on the timeline.
+        for socket in ["b.sock", "c.sock"] {
+            let agent = agent(&replay[..through]);
+            let (_acp, attached) =
+                attach_again(&temporary, &service, &binding, socket, agent, mode()).await;
+            let _attached = attached.unwrap();
+            let page = newest_page(&service, &binding).await;
+            assert_eq!(said(&page), [&held[..], &rest[..]].concat(), "{through}");
+            assert_eq!(turn_ends(&page), ends, "{through}");
+            assert!(page.active_turn.is_none());
+        }
+
+        let (acp, attached) = attach_again(
+            &temporary,
+            &service,
+            &binding,
+            "d.sock",
+            agent(&replay[..through]),
+            mode(),
+        )
+        .await;
+        let attached = attached.unwrap();
+        send_text(&service, &binding, &attached, 2, "Prompt 1").await;
+        until_agent(&acp, |agent| agent.prompt.is_some()).await;
+        acp.update(tool("t5", "Again", "pending"));
+        acp.update(tool_done("t5"));
+        until(&service, &binding, |page| {
+            said(page).last().unwrap() == "Tool Again Completed"
+        })
+        .await;
+        drop(acp);
+        drop(attached);
+        let mut again = prompted("Prompt 1");
+        again["messageId"] = json!("msg_6");
+        let sent_again = [
+            again,
+            tool("t5", "Again", "completed"),
+            reply("msg_7", "Done again"),
+        ];
+        let replay = [&replay[..through], &sent_again].concat();
+        let answered =
+            json!({"status": "answered", "answer": {"result": {"stopReason": "end_turn"}}});
+        for socket in ["e.sock", "f.sock"] {
+            let binding = current().await;
+            let agent = Agent {
+                receipts: BTreeMap::from([("client-2".into(), answered.clone())]),
+                ..agent(&replay)
+            };
+            let (_acp, attached) =
+                attach_again(&temporary, &service, &binding, socket, agent, mode()).await;
+            let _attached = attached.unwrap();
+            let page = until(&service, &binding, |page| page.active_turn.is_none()).await;
+            let own = [
+                "User: Prompt 1",
+                "Tool Again Running",
+                "Tool Again Completed",
+                "Assistant: Done again",
+            ];
+            assert_eq!(
+                said(&page),
+                [&held[..], &rest[..], &own].concat(),
+                "{through}"
+            );
+            assert_eq!(
+                turn_ends(&page),
+                [&ends[..], &["TurnCompleted"]].concat(),
+                "{through}"
+            );
+        }
+    }
 }
 
 /// An approval shows on the permission card, whose answer picks the agent's
@@ -1507,7 +1908,7 @@ async fn a_turn_the_agent_never_received_asks_to_send_it_again() {
     let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
     assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
     assert!(said(&page).contains(
-        &"Error provider_error: The agent never received this message. Send it again.".into()
+        &"Error provider_error: The agent stopped before it answered this message. Send it again.".into()
     ));
 }
 

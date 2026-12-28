@@ -20,7 +20,7 @@ pub(super) struct NativeRecovery {
     pub(super) agent_id: AgentIdV1,
     pub(super) source: WorkflowSessionGenerationV1,
     pub(super) accounts: Vec<ProviderRecoveryAccountV1>,
-    prompts: FakePromptDeliverer,
+    pub(super) prompts: FakePromptDeliverer,
 }
 
 /// A running terminal Agent on account A of a recovery pool [A, B], whose
@@ -215,6 +215,7 @@ async fn native_recovery_running(key: &str, adopted: Adopted, provider: &str) ->
                 accounts: accounts.clone(),
                 continue_after_reset: false,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             // An hour ago, so a test can stage a failure seen before now.
             now_ms().unwrap() - 60 * 60 * 1000,
@@ -328,7 +329,7 @@ pub(super) async fn current_generation(
 
 /// Turns account switching off and continuing after a reset on, so a limit
 /// has no account to move to.
-async fn continue_after_reset_only(state: &ServiceState, key: &str) {
+pub(super) async fn continue_after_reset_only(state: &ServiceState, key: &str) {
     state
         .store
         .put_provider_recovery_policy(
@@ -341,6 +342,7 @@ async fn continue_after_reset_only(state: &ServiceState, key: &str) {
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -411,7 +413,7 @@ async fn signed_out_switches(state: &ServiceState) -> serde_json::Value {
         .clone()
 }
 
-async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
+pub(super) async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
     state
         .store
         .agent_native_recovery_candidates(None, 128)
@@ -2147,6 +2149,7 @@ impl ClaudeAtALimit {
                     accounts,
                     continue_after_reset: true,
                     groups: Vec::new(),
+                    go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -2244,6 +2247,7 @@ pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtA
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             now - 60 * 60 * 1000,
         )

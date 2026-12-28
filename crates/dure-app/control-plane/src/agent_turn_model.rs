@@ -337,7 +337,25 @@ fn ran_another_model(selection: &AgentRuntimeSelectionV1, run: &ProviderTurnRun)
 
 /// The names Claude Code takes for the newest model of a family. It takes
 /// others too, such as `opusplan`, that no single model answers to.
-const CLAUDE_FAMILIES: [&str; 4] = ["fable", "haiku", "opus", "sonnet"];
+pub(crate) const CLAUDE_MODEL_FAMILIES: [&str; 4] = ["fable", "haiku", "opus", "sonnet"];
+
+/// Splits a trailing context-window qualifier (`[1m]`) from a model identifier.
+pub(crate) fn split_model_window_suffix(model: &str) -> (&str, &str) {
+    match model.find('[') {
+        Some(index) => (&model[..index], &model[index..]),
+        None => (model, ""),
+    }
+}
+
+/// Whether `candidate` is an 8-digit dated release of `canonical`
+/// (`claude-haiku-5-5-20261001` for `claude-haiku-5-5`).
+pub(crate) fn is_claude_dated_release(canonical: &str, candidate: &str) -> bool {
+    canonical.starts_with("claude-")
+        && candidate.strip_prefix(canonical).is_some_and(|rest| {
+            rest.strip_prefix('-')
+                .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
 
 /// Whether the model a provider reports as `ran` is what `selected` asks
 /// for. A selection that doesn't say which model it means counts as met.
@@ -349,21 +367,16 @@ fn names_model(provider: &str, selected: &str, ran: &str) -> bool {
     if provider != "claude" {
         return selected == ran;
     }
-    // Claude reports a model without its context-window suffix (`[1m]`).
-    let selected = selected.split('[').next().unwrap_or(selected);
-    if CLAUDE_FAMILIES.contains(&selected) {
+    // Claude reports `message.model` without its context-window suffix (`[1m]`).
+    let (selected, _) = split_model_window_suffix(selected);
+    if CLAUDE_MODEL_FAMILIES.contains(&selected) {
         return ran.split('-').any(|part| part == selected);
     }
     if !selected.starts_with("claude-") {
         return true;
     }
     // It may report the dated release of the model that was asked for.
-    ran.strip_prefix(selected).is_some_and(|rest| {
-        rest.is_empty()
-            || rest
-                .strip_prefix('-')
-                .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
-    })
+    selected == ran || is_claude_dated_release(selected, ran)
 }
 
 #[cfg(test)]

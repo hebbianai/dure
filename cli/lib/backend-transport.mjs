@@ -17,11 +17,11 @@ import {
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
-import { ownerOnly } from "./owner-file.mjs";
-import { lstatSync, readFileSync } from "node:fs";
-import { localReply } from "./backend-local-reply.mjs";
+import { readFileSync } from "node:fs";
+import { gatewayArguments, localReply, ownerOnlySocket } from "./backend-local-reply.mjs";
 import { isAbsolute } from "node:path";
 import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
@@ -243,22 +243,28 @@ export function createBackendTransportRequest(
     requiredCapabilities = [],
     scopeId,
     inputOrigin,
+    connection,
   },
 ) {
   validateProfile(profile);
+  const persistent = connection !== undefined;
   if (
     !validToken(requestId) || !validToken(operation) || !record(body) ||
     !Array.isArray(requiredCapabilities) ||
     (scopeId !== undefined && !validToken(scopeId)) ||
-    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities)))
+    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities))) ||
+    (persistent && (!record(connection) || Object.keys(connection).length !== 1 || connection.mode !== "persistent_v1"))
   ) {
     fail("backend_transport_invalid_request");
   }
+  const withScope = scopeId === undefined || requiredCapabilities.includes("backend.scope.v1")
+    ? requiredCapabilities
+    : [...requiredCapabilities, "backend.scope.v1"];
   const required = normalizeRequiredCapabilities(
     profile,
-    scopeId === undefined || requiredCapabilities.includes("backend.scope.v1")
-      ? requiredCapabilities
-      : [...requiredCapabilities, "backend.scope.v1"],
+    persistent && !withScope.includes("backend.connection.persistent")
+      ? [...withScope, "backend.connection.persistent"]
+      : withScope,
   );
   const request = {
     schemaVersion: BACKEND_TRANSPORT_SCHEMA_VERSION,
@@ -267,6 +273,7 @@ export function createBackendTransportRequest(
     requestId,
     operation,
     ...(inputOrigin === undefined ? {} : { inputOrigin }),
+    ...(persistent ? { connection: { mode: "persistent_v1" } } : {}),
     expected: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,
@@ -538,7 +545,8 @@ function buildSshTransportArgv(
       `IdentityFile=${resolvedReferences.identityFile}`,
     );
   } else if (profile.auth.kind === "ssh_agent") {
-    argv.push("-o", "IdentitiesOnly=no", "-o", "IdentityFile=none");
+    // With -F /dev/null, omitting IdentityFile lets ssh try its defaults after the agent.
+    argv.push("-o", "IdentitiesOnly=no");
   } else {
     fail("backend_transport_invalid_request");
   }
@@ -578,10 +586,6 @@ export function buildSshStdinShellArgv(
   return buildSshCommandArgv(profile, resolvedReferences, SSH_STDIN_SHELL, options);
 }
 
-function gatewayArguments(path, generation) {
-  return ["gateway", "--socket-hex", Buffer.from(path, "utf8").toString("hex"), "--expected-generation", generation];
-}
-
 export function buildBackendSshArgv(
   profile,
   resolvedReferences,
@@ -610,7 +614,7 @@ export function buildBackendSshArgv(
 }
 
 export async function exchangeLocalBackendRequest(endpoint, input, {
-  connect, clearResponse = false, deadlineMs, lstat = lstatSync, platform = process.platform,
+  connect, clearResponse = false, deadlineMs, lstat, platform = process.platform,
   maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES, signal, generation,
   environment = process.env, spawnProcess, onStdout,
 }) {
@@ -656,17 +660,6 @@ export async function exchangeLocalBackendRequest(endpoint, input, {
   });
 }
 
-function ownerOnlySocket(pathname, lstat) {
-  const expectedUid = process.geteuid?.();
-  if (!Number.isSafeInteger(expectedUid)) return false;
-  try {
-    const metadata = lstat(pathname);
-    return !metadata.isSymbolicLink() && metadata.isSocket() && ownerOnly(metadata, process.platform, expectedUid);
-  } catch {
-    return false;
-  }
-}
-
 export function exchangeSshBackendRequest(
   argv,
   input,
@@ -705,7 +698,7 @@ function mapExchangeFailure(result, transportKind) {
   if (transportKind === "ssh") {
     if (result.kind === "unavailable") fail("backend_transport_ssh_unavailable");
     fail("backend_transport_ssh_failed", {
-      details: { context: describeSshFailure(result) },
+      details: { context: describeSshFailure(result), ...(result.loginDenied && { login: "denied" }) },
     });
   }
   if (result.code === GATEWAY_OTHER_RIGHTS_STATUS) fail("backend_transport_other_rights");
@@ -802,8 +795,12 @@ export async function performBackendProfileRequest(
   } else {
     fail("backend_transport_endpoint_unsupported");
   }
+  // SSH can lose the remote exit status after delivering the whole answer.
+  // Only a validated result or refusal settles the request in that case.
+  const lostStatus = profile.transport.kind === "ssh" && exchange?.kind === "nonzero" &&
+    exchange.code === 255 && exchange.stdout?.length > 0;
   try {
-    if (exchange?.kind !== "success") {
+    if (exchange?.kind !== "success" && !lostStatus) {
       if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
       // A partial reply must not trigger recovery for an absent endpoint.
       if (profile.transport.kind === "local" && exchange?.kind === "nonzero" && exchange.stdout?.length) {
@@ -821,6 +818,11 @@ export async function performBackendProfileRequest(
       requiredCapabilities,
       maxResponseBytes,
     });
+  } catch (error) {
+    if (lostStatus && error.code !== "backend_transport_remote_error") {
+      mapExchangeFailure(exchange, "ssh");
+    }
+    throw error;
   } finally {
     if (clearResponse && Buffer.isBuffer(exchange?.stdout)) exchange.stdout.fill(0);
   }
@@ -850,6 +852,9 @@ export function backendTransportErrorReport(error, profile) {
         : {}),
       ...(validToken(typed.details?.reasonCheck)
         ? { reasonCheck: typed.details.reasonCheck }
+        : {}),
+      ...(isDureDomainIdV1(typed.details?.alternative)
+        ? { alternative: typed.details.alternative }
         : {}),
       ...(validToken(typed.details?.reasonLogin)
         ? { reasonLogin: typed.details.reasonLogin }

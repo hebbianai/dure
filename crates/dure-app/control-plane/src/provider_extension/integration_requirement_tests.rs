@@ -1,26 +1,16 @@
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use ProviderRuntimeIntegrationRequirement as Requirement;
 
 const CHANNEL: &str = "dev-integration-fixture";
 
 fn write_owner_file(path: &Path, contents: &[u8]) {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap();
-    std::io::Write::write_all(&mut file, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::private_record::write_bytes(path, contents).unwrap();
 }
 
 fn owner_directory(path: &Path) {
-    fs::create_dir_all(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(path).unwrap();
 }
 
 /// A channel directory with a published Codex notify script and Claude
@@ -96,11 +86,14 @@ fn a_refused_integration_names_the_unmet_requirement() {
     assert!(source.inspect(&claude()).is_ok());
     assert_eq!(source.refusal(&claude()), None);
 
-    fs::set_permissions(&control_dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_refused(&source, Requirement::Directory, &channel_document);
-    fs::set_permissions(&control_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&control_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_refused(&source, Requirement::Directory, &channel_document);
+        fs::set_permissions(&control_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 
-    fs::set_permissions(&document, fs::Permissions::from_mode(0o644)).unwrap();
+    dure_backend_client::test_support::for_everyone(&document);
     assert_refused(&source, Requirement::DocumentUnsafe, &channel_document);
 
     write_owner_file(&document, b"{\"schemaVersion\":");

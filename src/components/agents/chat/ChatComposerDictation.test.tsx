@@ -206,6 +206,18 @@ describe("composer dictation", () => {
 		expect(off()).toBe(false);
 	});
 
+	it("returns to idle quietly when a download was cancelled from Settings", async () => {
+		const { provider, state } = fakeProvider({ model: "downloading" });
+		render(<Composer provider={provider} />);
+		await press();
+		state.status = { ...state.status, model: "missing", downloadFailure: "model_download_cancelled" };
+		await wait(600);
+		expect(toasts).toEqual([]);
+		expect(line()).toBeUndefined();
+		expect(off()).toBe(false);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this");
+	});
+
 	it("says the microphone could not be used, and goes back to idle", async () => {
 		const { provider, state } = fakeProvider();
 		state.refuse = "microphone_unavailable";
@@ -327,6 +339,26 @@ describe("composer dictation", () => {
 			"info",
 			t("agents.chat.dictation.full"),
 		]);
+	});
+
+	it("says the recording stopped instead of blaming the microphone when nothing was heard before it ended", async () => {
+		const { provider, state, calls } = fakeProvider();
+		state.said = "";
+		render(<Composer provider={provider} />);
+		await press();
+		state.status = { ...state.status, ended: "gone" };
+		await wait(150);
+		expect(calls).toEqual(["start", "finish"]);
+		expect(button()?.getAttribute("aria-pressed")).toBe("false");
+		expect(toasts.map((toast) => [toast.severity, toast.text])).toEqual([
+			["error", t("agents.chat.dictation.failure.stopped")],
+		]);
+		expect(toasts[0]?.text).not.toBe(t("agents.chat.dictation.failure.microphone"));
+
+		// Pressing the microphone starts a new recording cleanly.
+		await press();
+		expect(calls).toEqual(["start", "finish", "start"]);
+		expect(button()?.getAttribute("aria-pressed")).toBe("true");
 	});
 
 	it("goes quiet when the app ended the recording itself", async () => {

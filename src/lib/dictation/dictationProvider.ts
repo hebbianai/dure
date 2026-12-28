@@ -19,7 +19,7 @@ export interface DictationProvider {
 	/** Whether this app can dictate at all; a composer without it shows no
 	 * control. */
 	available(): boolean;
-	status(): Promise<DictationStatus>;
+	status(turn?: number): Promise<DictationStatus>;
 	/** Starts fetching what `status` reports as missing and resolves at
 	 * once; `status` says how far it is. */
 	prepare(): Promise<void>;

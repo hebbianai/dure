@@ -108,8 +108,10 @@ pub fn reclaim_worktrees(
     repo: String,
     instances: Vec<GitCheckoutInstanceV1>,
     protected_roots: Vec<std::path::PathBuf>,
+    include_ignored: Option<Vec<String>>,
 ) -> Result<Vec<GitCheckoutReclaimOutcome>, GitCheckoutInstanceError> {
-    if instances.len() > MAX_RECLAIM_BATCH {
+    let include_ignored = include_ignored.unwrap_or_default();
+    if instances.len() > MAX_RECLAIM_BATCH || include_ignored.len() > MAX_RECLAIM_BATCH {
         return Err(GitCheckoutInstanceError {
             code: "worktree_request_invalid",
             message: "too many checkouts in one reclaim request".to_owned(),
@@ -118,7 +120,14 @@ pub fn reclaim_worktrees(
     let repository = std::path::Path::new(&repo);
     let outcomes = instances
         .iter()
-        .map(|instance| dure_git_checkout::reclaim_checkout(repository, instance, &protected_roots))
+        .map(|instance| {
+            dure_git_checkout::reclaim_checkout(
+                repository,
+                instance,
+                &protected_roots,
+                &include_ignored,
+            )
+        })
         .collect();
     prune_worktree_trust();
     Ok(outcomes)

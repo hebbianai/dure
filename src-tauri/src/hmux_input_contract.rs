@@ -3,9 +3,9 @@ use std::time::Duration;
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1};
 use dure_provider_adapter::NativeProviderLaunch;
 use hmux_client::{
-    ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector,
-    TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
-    TerminalCommandInputReceipt, TerminalSurfaceAttachment,
+    ClientError, FreshAgentPromptDelivery, SessionFence, SessionSelector, TerminalAgentPromptError,
+    TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
+    TerminalSurfaceAttachment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,10 @@ pub(crate) struct HmuxCommandInputRequest {
     /// unsubmitted draft; absent for the user's own UI actions.
     #[serde(default)]
     pub(crate) draft_guard_wait_ms: Option<u32>,
+    /// True for input sent by a CLI, pane action, or automation rather than a
+    /// person typing or clicking a send button (#3242).
+    #[serde(default)]
+    pub(crate) automated: bool,
 }
 
 /// The first prompt for a fresh managed agent, fenced to its generation.
@@ -297,14 +301,21 @@ mod tests {
 
     #[test]
     fn provider_adapter_is_the_only_fresh_prompt_target_authority() {
-        assert_eq!(
-            provider_fresh_prompt_target(NativeProviderLaunch::Direct, "qwen-code"),
-            AgentProviderPromptTargetV1::LaunchArgument
-        );
-        assert_eq!(
-            provider_fresh_prompt_target(NativeProviderLaunch::Managed, "qwen-code"),
-            AgentProviderPromptTargetV1::ProviderEvent
-        );
+        for provider_id in ["qwen-code", "pi"] {
+            assert_eq!(
+                provider_fresh_prompt_target(NativeProviderLaunch::Direct, provider_id),
+                AgentProviderPromptTargetV1::LaunchArgument
+            );
+            // A managed launch on Windows has no hook that reports.
+            assert_eq!(
+                provider_fresh_prompt_target(NativeProviderLaunch::Managed, provider_id),
+                if cfg!(windows) {
+                    AgentProviderPromptTargetV1::LaunchArgument
+                } else {
+                    AgentProviderPromptTargetV1::ProviderEvent
+                }
+            );
+        }
         for launch in [NativeProviderLaunch::Managed, NativeProviderLaunch::Direct] {
             assert_eq!(
                 provider_fresh_prompt_target(launch, "codex"),

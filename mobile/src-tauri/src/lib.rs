@@ -3046,6 +3046,9 @@ fn describe(
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
+        personal_search_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.search_v1),
         messages_replace_v1: catalog
             .personal
             .is_some_and(|served| served.readable() && served.messages_replace_v1),
@@ -3205,6 +3208,8 @@ pub struct HubProbe {
     /// (`HubPersonal::answers`): the phone offers the choices only here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub personal_answers: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_search_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -3755,6 +3760,7 @@ pub fn run() {
             push::sync_push_notifications,
             push::push_activations,
             push::push_alert_actions,
+            push::prepare_chat_alert,
             ssh_file_diff,
             hub_scm_write,
             hub_commit_detail,
@@ -3943,6 +3949,7 @@ mod tests {
             secret_until_v1: false,
             answers: true,
             messages_replace_v1: true,
+            search_v1: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
@@ -3969,6 +3976,11 @@ mod tests {
             assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
             assert_eq!(
                 value.get("personal_answers").cloned(),
+                answers,
+                "{personal:?}"
+            );
+            assert_eq!(
+                value.get("personal_search_v1").cloned(),
                 answers,
                 "{personal:?}"
             );
@@ -4221,7 +4233,7 @@ mod tests {
     #[test]
     fn catalog_answer_clock_reaches_the_phone_only_when_sent() {
         let catalog = catalog_with_a_chat_agent();
-        let older = serde_json::to_value(probe_of(&catalog)).unwrap();
+        let mut older = serde_json::to_value(probe_of(&catalog)).unwrap();
         assert!(older.get("now_unix_ms").is_none());
         let mut wire = serde_json::to_value(catalog).unwrap();
         wire["now_unix_ms"] = serde_json::json!(1_750_000_000_000_u64);
@@ -4229,6 +4241,15 @@ mod tests {
         let mut shown = serde_json::to_value(probe_of(&newer)).unwrap();
         assert_eq!(shown["now_unix_ms"].take(), 1_750_000_000_000_u64);
         shown.as_object_mut().unwrap().remove("now_unix_ms");
+        // The host label revision is one counter for the whole process, and
+        // tests running beside this one rename hosts and move it on between
+        // the two descriptions; it is not what the catalog's clock changes.
+        for description in [&mut older, &mut shown] {
+            description
+                .as_object_mut()
+                .unwrap()
+                .remove("host_labels_revision");
+        }
         assert_eq!(shown, older);
     }
 

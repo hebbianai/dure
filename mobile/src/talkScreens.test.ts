@@ -102,7 +102,7 @@ function computer(personal = true) {
 				return [];
 			case "hub_open":
 				if (state.failure) throw { code: state.failure, message: state.failure };
-				return { ...probe(personal), sessions: [state.session] };
+				return { ...probe(personal), personal_answers: true, sessions: [state.session] };
 			case "hub_agent_approval_answer":
 				state.approved.push(input);
 				return { state: "written_to_pty", record_id: "record-1" };
@@ -219,7 +219,7 @@ describe("a conversation with an agent, from home to the answer", () => {
 
 	describe("the live listing in a conversation (#4125)", () => {
 		const reads = () => native.invoke.mock.calls.filter(([command]) => command === "hub_open").length;
-		const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+		const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta .talk__terminal");
 		const waiting = [{ agent: AGENT, limit: "delivery.waiting" }];
 		const resting = { ...session, ready: false, presentation: { ...session.presentation, restingSinceMs: Date.now() } };
 
@@ -333,7 +333,7 @@ describe("a conversation with an agent, from home to the answer", () => {
 			kept.notify?.("changed");
 			await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Please check"));
 			root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
-			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta button");
+			const button = () => root.querySelector<HTMLButtonElement>(".talk .chat__meta .talk__terminal");
 			await vi.waitFor(() => expect(button()?.textContent).toBe(t("chat.openTerminal")));
 			const before = button()!;
 			if (change === "Chat") kept.session = { ...session, agent_chat: true };
@@ -628,6 +628,150 @@ describe("the Work list over the last conversation", () => {
 		root.remove();
 	});
 
+	function touch(target: Element, type: string, x: number, at: number, fingers = 1) {
+		const event = new Event(type, { bubbles: true, cancelable: true });
+		const point = { clientX: x, clientY: 150 };
+		Object.defineProperties(event, {
+			touches: { value: type === "touchend" ? [] : Array(fingers).fill(point) },
+			changedTouches: { value: [point] },
+			timeStamp: { value: at },
+		});
+		target.dispatchEvent(event);
+		return event.defaultPrevented;
+	}
+
+	it("pauses reads while sliding and lets native Back open the drawer after cancellation", async () => {
+		const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+		try {
+			const kept = await open();
+			root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+			await vi.waitFor(() => expect(kept.read).toBe(1));
+			const scroll = root.querySelector(".chat__scroll")!;
+			touch(scroll, "touchstart", 10, 0);
+			touch(scroll, "touchmove", 370, 200);
+			kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "Next" });
+			kept.notify!("changed");
+			await settled();
+			expect(kept.read).toBe(1);
+			touch(scroll, "touchcancel", 370, 250);
+			await vi.waitFor(() => expect(kept.read).toBe(2));
+			native.back!();
+			expect(root.querySelector(".workspace--drawer .chat__scroll")).toBe(scroll);
+		} finally {
+			agent.mockRestore();
+		}
+	});
+
+	it("keeps the row under a closing finger until release even as messages arrive", async () => {
+		localStorage.setItem(LAST, JSON.stringify({ talk }));
+		const kept = await open();
+		const row = root.querySelector(".work-row__open")!;
+		touch(row, "touchstart", 300, 0);
+		touch(row, "touchmove", 130, 200);
+		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "Next" });
+		kept.notify!("changed");
+		await settled();
+		expect(row.isConnected).toBe(true);
+		expect(kept.read).toBe(0);
+		touch(row, "touchmove", 280, 300);
+		touch(row, "touchend", 280, 320);
+		await vi.waitFor(() => expect(root.querySelector(".workspace--drawer .work-row__words")?.textContent).toBe("Next"));
+		expect(kept.read).toBe(0);
+	});
+
+	it("peeks without changing the conversation, and keeps both reading positions, files and the answer to a message", async () => {
+		const kept = await open();
+		const body = () => root.querySelector<HTMLElement>(".home__body")!;
+		body().scrollTop = 115;
+		expect(touch(body(), "touchstart", 280, 0)).toBe(false);
+		expect(touch(body(), "touchmove", 90, 200)).toBe(false);
+		touch(body(), "touchend", 90, 220);
+		expect(kept.read).toBe(0);
+		Object.assign(kept.messages[0], {
+			ask: { state: "open", response: { kind: "fields", fields: [{ id: "branch", label: "Which branch?" }] } },
+		});
+		root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+		await vi.waitFor(() => expect(kept.read).toBe(1));
+		const field = root.querySelector<HTMLTextAreaElement>(".talk textarea")!;
+		const answer = () => root.querySelector<HTMLInputElement>(".talk-question input")!;
+		const type = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+			input.value = value;
+			input.dispatchEvent(new Event("input"));
+		};
+		type(answer(), "feature");
+		type(field, "B, please");
+		const picker = root.querySelector<HTMLInputElement>(".talk input[type=file]")!;
+		Object.defineProperty(picker, "files", { value: [new File(["notes"], "plan.txt")] });
+		picker.dispatchEvent(new Event("change"));
+		await vi.waitFor(() => expect(root.querySelector(".chat__picture-name")?.textContent).toBe("plan.txt"));
+		const scroll = root.querySelector<HTMLElement>(".talk .chat__scroll")!;
+		Object.defineProperty(scroll, "scrollHeight", { value: 900 });
+		scroll.scrollTop = 215;
+		scroll.dispatchEvent(new Event("scroll"));
+		const check = () => {
+			expect(root.querySelector(".talk .chat__scroll")).toBe(scroll);
+			expect(scroll.scrollTop).toBe(215);
+			expect(root.querySelector(".talk textarea")).toBe(field);
+			expect(field.value).toBe("B, please");
+			expect(root.querySelector(".chat__picture-name")?.textContent).toBe("plan.txt");
+			expect(answer().value).toBe("feature");
+			expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ talk });
+		};
+		const workspace = root.querySelector<HTMLElement>(".workspace--detail")!;
+		// How far the page went: a finger's first 10 px only say which way it goes.
+		const travelled = (node: HTMLElement) => Number(node.style.getPropertyValue("--work-progress")) * window.innerWidth;
+		const session = root.querySelector(".session");
+		let slid: HTMLElement | undefined;
+		for (const finish of ["short", "reverse", "touchcancel", "second finger", "open"]) {
+			touch(scroll, "touchstart", 20, 0);
+			expect(touch(scroll, "touchmove", 55, 150)).toBe(true);
+			expect(travelled(workspace)).toBeCloseTo(25);
+			if (finish !== "short") {
+				touch(scroll, "touchmove", 220, 300);
+				expect(travelled(workspace)).toBeCloseTo(190);
+			}
+			expect(root.querySelector(".session")).toBe(session);
+			const list = body();
+			expect(list.isConnected).toBe(true);
+			slid = list;
+			if (finish === "second finger") touch(scroll, "touchstart", 220, 310, 2);
+			if (finish === "reverse") touch(scroll, "touchmove", 35, 380);
+			const end = finish === "short" ? 55 : finish === "reverse" ? 35 : 220;
+			touch(scroll, finish === "touchcancel" ? finish : "touchend", end, 400);
+			await settled();
+			if (finish !== "open") {
+				expect(root.querySelector(".workspace--detail")).toBe(workspace);
+				expect(workspace.style.cssText).toBe("");
+				expect(workspace.className).toBe("workspace workspace--detail");
+				check();
+			}
+		}
+		// The slide ends in the very nodes it moved: the page and the list drawn as it began.
+		expect(root.querySelector(".workspace--drawer")).toBe(workspace);
+		expect(root.querySelector(".workspace__behind")).toBe(session);
+		expect(body()).toBe(slid);
+		expect(body().scrollTop).toBe(115);
+		body().scrollTop = 162;
+		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "Still here" });
+		kept.notify!("changed");
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Still here"));
+		const row = root.querySelector(".work-row__open")!;
+		const drawer = root.querySelector<HTMLElement>(".workspace--drawer")!;
+		touch(row, "touchstart", 300, 0);
+		expect(touch(row, "touchmove", 155, 190)).toBe(true);
+		expect(travelled(drawer)).toBeCloseTo(window.innerWidth - 135);
+		expect(root.querySelector(".workspace__behind .chat__scroll")).toBe(scroll);
+		expect(kept.read).toBe(1);
+		touch(row, "touchend", 155, 210);
+		await vi.waitFor(() => expect(kept.read).toBe(2));
+		check();
+		root.querySelector<HTMLButtonElement>(".list-back")!.click();
+		expect(body().scrollTop).toBe(162);
+		root.querySelector<HTMLButtonElement>(".workspace__peek")!.click();
+		await settled();
+		check();
+	});
+
 	it("opens on it, under the list as a drawer, and reads nothing there until it is opened", async () => {
 		localStorage.setItem(LAST, JSON.stringify({ talk }));
 		const kept = await open();
@@ -718,6 +862,140 @@ describe("the Work list over the last conversation", () => {
 		root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`)?.click();
 		await vi.waitFor(() => expect(root.querySelector(".workspace--drawer .workspace__behind .talk")).not.toBeNull());
 		expect(root.querySelector(".work-row--current")).not.toBeNull();
+	});
+
+	it.each(["press", "slide"])("holds the search row during a %s and marks only the person's words on release", async (gesture) => {
+		localStorage.setItem(LAST, JSON.stringify({ talk }));
+		const kept = computer();
+		const invoke = native.invoke.getMockImplementation()!;
+		let answer!: (value: unknown) => void;
+		const pending = new Promise((resolve) => { answer = resolve; });
+		const asked = vi.fn();
+		native.invoke.mockImplementation(async (command, args) => {
+			if (command === "hub_open") return { ...probe(true), personal_search_v1: true, sessions: [kept.session] };
+			if ((args as { input?: { query?: { read: string } } })?.input?.query?.read === "search") {
+				asked();
+				return pending;
+			}
+			return invoke(command, args);
+		});
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.notify).toBeDefined());
+		kept.notify?.("changed");
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("A or B?"));
+		root.querySelector<HTMLButtonElement>(".work-search")!.click();
+		const input = root.querySelector<HTMLInputElement>(".work-search__input")!;
+		input.value = "login";
+		input.dispatchEvent(new Event("input"));
+		await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+		const row = root.querySelector(".work-row__open")!;
+		if (gesture === "press") row.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+		else {
+			touch(row, "touchstart", 300, 0);
+			expect(touch(row, "touchmove", 180, 200)).toBe(true);
+		}
+		answer({ result: { answer: { answer: "found", with: { hits: [
+			{ ...kept.messages[0], body: "Check login", author: "person" },
+			{ ...kept.messages[0], id: "m-2", seq: 2, body: "Fixed login" },
+		], complete: true } } } });
+		await settled();
+		expect(row.isConnected).toBe(true);
+		expect(root.querySelector(".work-match")).toBeNull();
+		if (gesture === "press") row.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+		else touch(row, "touchcancel", 180, 300);
+		const excerpts = () => [...root.querySelectorAll(".work-match__excerpt")];
+		await vi.waitFor(() => expect(excerpts()).toHaveLength(2));
+		expect(root.querySelector(".work-search__input")).toBe(input);
+		expect(excerpts().map((node) => node.textContent)).toEqual([t("work.conversations.yours", { text: "Check login" }), "Fixed login"]);
+		expect(excerpts()[0].querySelector("mark")?.textContent).toBe("login");
+	});
+
+	it("opens an older Work match in an ended conversation and returns to the same results", async () => {
+		const kept = computer();
+		const first = kept.messages[0];
+		kept.messages.push({ ...first, id: "m-2", seq: 2, body: "Check the **pool timeout**." });
+		for (let seq = 3; seq <= 90; seq++) kept.messages.push({ ...first, id: `m-${seq}`, seq, body: `Reply ${seq}` });
+		const invoke = native.invoke.getMockImplementation()!;
+		const searches: unknown[] = [];
+		native.invoke.mockImplementation(async (command, args) => {
+			if (command === "hub_open") return { ...probe(true), personal_search_v1: true, sessions: [] };
+			const query = (args as { input?: { query?: { read: string; range: "latest" | { after: number } } } })?.input?.query;
+			if (query?.read === "search") {
+				searches.push(query);
+				return { result: { answer: { answer: "found", with: { hits: [kept.messages[1]], complete: true } } } };
+			}
+			if (query?.read === "timeline") {
+				const start = query.range === "latest" ? 40 : query.range.after;
+				const messages = kept.messages.slice(start, start + 50);
+				return { result: { answer: { answer: "messages", with: { messages, more: true } } } };
+			}
+			if (query?.read === "recent") {
+				const recent = await invoke(command, args) as { result: { answer: { with: { items: { with: object[] }[] } } } };
+				Object.assign(recent.result.answer.with.items[0].with[0], { here: false, project: "Atlas" });
+				return recent;
+			}
+			return invoke(command, args);
+		});
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.notify).toBeDefined());
+		kept.notify?.("changed");
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Reply 90"));
+		root.querySelector<HTMLButtonElement>(".work-search")!.click();
+		const input = () => root.querySelector<HTMLInputElement>(".work-search__input")!;
+		input().value = "pool timeout";
+		input().dispatchEvent(new Event("input"));
+		const match = () => root.querySelector<HTMLButtonElement>(".work-match");
+		await vi.waitFor(() => expect(match()?.textContent).toContain("Check the pool timeout."));
+		expect(match()?.querySelector("mark")?.textContent).toBe("pool");
+		expect(match()?.textContent).toContain("Atlas");
+		expect(match()?.textContent).toContain("Laptop");
+		const list = () => root.querySelector<HTMLElement>(".home__body")!;
+		list().scrollTop = 318;
+		match()!.click();
+		const target = () => root.querySelector('.talk [data-seq="2"]');
+		await vi.waitFor(() => expect(target()?.classList.contains("talk__match")).toBe(true));
+		expect(document.activeElement).toBe(target());
+		expect(root.querySelector(".talk")?.textContent).toContain("A or B?");
+		expect(root.querySelector(".talk")?.textContent).toContain("Reply 3");
+		expect(root.querySelector(".talk textarea")).toBeNull();
+		expect(native.invoke.mock.calls.map(([name]) => name)).not.toContain("hub_personal_command");
+		expect(native.invoke.mock.calls.map(([name]) => name)).not.toContain("attach_hub_session");
+		root.querySelector<HTMLButtonElement>(".list-back")!.click();
+		expect(input().value).toBe("pool timeout");
+		expect(list().scrollTop).toBe(318);
+		expect(match()?.textContent).toContain("Check the pool timeout.");
+		list().scrollTop = 215;
+		const row = match()!;
+		touch(row, "touchstart", 300, 0);
+		expect(touch(row, "touchmove", 110, 180)).toBe(true);
+		touch(row, "touchend", 110, 210);
+		await vi.waitFor(() => expect(root.querySelector(".workspace--detail")).not.toBeNull());
+		expect(target()?.classList.contains("talk__match")).toBe(true);
+		const scroll = root.querySelector(".talk .chat__scroll")!;
+		touch(scroll, "touchstart", 20, 0);
+		expect(touch(scroll, "touchmove", 245, 180)).toBe(true);
+		const sliding = list();
+		touch(scroll, "touchend", 245, 210);
+		await vi.waitFor(() => expect(root.querySelector(".workspace--drawer")).not.toBeNull());
+		expect(list()).toBe(sliding);
+		expect(input().value).toBe("pool timeout");
+		expect(list().scrollTop).toBe(215);
+		expect(match()?.textContent).toContain("Check the pool timeout.");
+		expect(native.invoke.mock.calls.map(([name]) => name)).not.toContain("hub_personal_command");
+		expect(searches).toEqual([{ read: "search", text: "pool timeout", kinds: ["dm"], limit: 50 }]);
+	});
+
+	it("still filters rows and names the older computer without sending it a search", async () => {
+		await open();
+		root.querySelector<HTMLButtonElement>(".work-search")!.click();
+		const input = root.querySelector<HTMLInputElement>(".work-search__input")!;
+		input.value = "login";
+		input.dispatchEvent(new Event("input"));
+		expect(root.querySelector(".work-row__name")?.textContent).toBe("login-fix");
+		await vi.waitFor(() => expect(root.querySelector(".work-results [role=status]")?.textContent).toContain("Laptop"));
+		expect(native.invoke.mock.calls).not.toContainEqual(["hub_personal_query", expect.objectContaining({
+			input: expect.objectContaining({ query: expect.objectContaining({ read: "search" }) }),
+		})]);
 	});
 
 	it("leaves Search for the list when a row is opened from it", async () => {

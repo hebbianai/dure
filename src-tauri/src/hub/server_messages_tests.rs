@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use dure_team::host::feature::MESSAGES_REPLACE;
+use dure_team::host::feature::{CONVERSATIONS_ASK, MESSAGES_REPLACE};
 
 use super::super::backend_hub::BackendHubError;
 use super::*;
@@ -215,6 +215,27 @@ fn a_server_that_keeps_messages_is_asked_the_phones_question() {
     assert_eq!(asked[1].1["query"], list()["query"]);
 }
 
+#[test]
+fn a_server_without_search_is_only_asked_for_its_status() {
+    let server = server(|operation, _| {
+        assert_eq!(operation, "team.status");
+        Ok(keeping())
+    });
+    let search = json!({
+        "schemaVersion": 1,
+        "query": { "read": "search", "text": "timeout", "kinds": ["dm"], "limit": 50 }
+    });
+    let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Query, search));
+    assert_eq!(
+        answer.unwrap(),
+        json!({ "schemaVersion": 1, "refused": { "reason": "unsupported" } })
+    );
+    assert_eq!(
+        sent_to(&server),
+        [("team.status", json!({ "schemaVersion": 1 }))]
+    );
+}
+
 /// Of what the phone reads of a message, a server is told what it lists and
 /// this app knows. A name that either doesn't know never stops the question.
 #[test]
@@ -239,6 +260,43 @@ fn a_server_is_told_what_a_phone_reads_only_where_it_and_the_app_know_it() {
         assert_eq!(answer.expect("an answer")["answer"]["answer"], "recent");
         assert_eq!(sent_to(&server)[1].1.get("reads"), told);
     }
+}
+
+/// A server that keeps messages is asked for a targeted reply only when it
+/// lists `conversations.ask.v1`: an older server would otherwise ignore
+/// `answers` and store a plain message (#4837).
+#[test]
+fn a_targeted_reply_stops_at_the_app_when_the_server_is_too_old() {
+    let reply = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post",
+            "conversation": "cnv-1",
+            "body": "Yes, that one.",
+            "clientId": "c-reply-1",
+            "answers": { "seq": 2 }
+        }
+    });
+    let older = server(|_, _| Ok(keeping()));
+    let refused =
+        tauri::async_runtime::block_on(older.ask(PersonalOperation::Command, reply.clone()));
+    assert_eq!(refused.unwrap_err().code, "team_request_invalid");
+    assert_eq!(sent_to(&older).len(), 1, "only its status");
+
+    let supports = status(Some("p-person"), &[NEEDED[0], NEEDED[1], CONVERSATIONS_ASK]);
+    let posted = json!({ "schemaVersion": 1, "reply": { "reply": "posted", "seq": 3 } });
+    let newer = server(move |operation, _| match operation {
+        "team.status" => Ok(supports.clone()),
+        "team.personal_command" => Ok(posted.clone()),
+        _ => panic!("unexpected {operation}"),
+    });
+    let answer =
+        tauri::async_runtime::block_on(newer.ask(PersonalOperation::Command, reply)).unwrap();
+    assert_eq!(answer["reply"]["reply"], "posted");
+    let asked = sent_to(&newer);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].0, "team.personal_command");
+    assert_eq!(asked[1].1["command"]["answers"], json!({ "seq": 2 }));
 }
 
 /// Asking would make it a place to keep messages in, or a release from before

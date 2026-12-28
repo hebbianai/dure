@@ -1,4 +1,5 @@
-//! Streams the one video or PDF the presentation window shows.
+//! Streams the video or PDF in the presentation window. Work uses the same
+//! range responses with separate, per-window attachment grants (hub::work_video).
 //!
 //! The window reads the presented file through `read_presented_file`. For a
 //! video or PDF that read opens the file once (canonical, regular, read-only)
@@ -16,9 +17,8 @@ use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::Manager;
 
 use crate::files::{classify, read_local, FileContent};
-
-/// Must match FILE_PRESENTATION_WINDOW_LABEL in the frontend's window module.
-pub(crate) const PRESENTATION_WINDOW_LABEL: &str = "win-presentation";
+pub(crate) use crate::full_window::PRESENTATION_WINDOW_LABEL;
+use crate::hub::work_video::{self, WorkVideos};
 /// Must match PRESENTED_MEDIA_SCHEME in the frontend.
 pub(crate) const PRESENTED_MEDIA_SCHEME: &str = "dure-media";
 /// One range response at most; media elements ask for the next range.
@@ -60,7 +60,7 @@ impl PresentedMedia {
     }
 }
 
-fn tokens_match(expected: &str, candidate: &str) -> bool {
+pub(crate) fn tokens_match(expected: &str, candidate: &str) -> bool {
     expected.len() == candidate.len()
         && expected
             .bytes()
@@ -223,7 +223,7 @@ fn read_exact_at(file: &File, offset: u64, len: u64) -> std::io::Result<Vec<u8>>
     Ok(buffer)
 }
 
-fn empty(status: StatusCode) -> Response<Vec<u8>> {
+pub(crate) fn empty(status: StatusCode) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CACHE_CONTROL, "no-store")
@@ -239,10 +239,6 @@ fn respond(
     webview_label: &str,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
-    let method = request.method();
-    if *method != Method::GET && *method != Method::HEAD {
-        return empty(StatusCode::METHOD_NOT_ALLOWED);
-    }
     let token = request.uri().path().trim_start_matches('/');
     let grant = match (
         webview_label == PRESENTATION_WINDOW_LABEL,
@@ -255,12 +251,35 @@ fn respond(
         Ok(metadata) => metadata.len(),
         Err(_) => return empty(StatusCode::NOT_FOUND),
     };
+    serve_ranges(
+        request,
+        len,
+        grant.mime,
+        RANGE_CHUNK_BYTES,
+        WHOLE_RESPONSE_MAX_BYTES,
+        |start, length| read_exact_at(&grant.file, start, length).ok(),
+    )
+}
+
+/// Keep byte ranges, media headers and transport limits alike across both readers.
+pub(crate) fn serve_ranges(
+    request: &Request<Vec<u8>>,
+    len: u64,
+    mime: &'static str,
+    max_part: u64,
+    max_whole: u64,
+    read: impl FnOnce(u64, u64) -> Option<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    let method = request.method();
+    if *method != Method::GET && *method != Method::HEAD {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
     let range = request
         .headers()
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok());
     let response = Response::builder()
-        .header(header::CONTENT_TYPE, grant.mime)
+        .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
@@ -274,7 +293,7 @@ fn respond(
                 .expect("range response headers are valid");
         }
         RangeRequest::Partial { start, end } => {
-            let end = end.min(start.saturating_add(RANGE_CHUNK_BYTES - 1));
+            let end = end.min(start.saturating_add(max_part - 1));
             (
                 response
                     .status(StatusCode::PARTIAL_CONTENT)
@@ -283,7 +302,7 @@ fn respond(
                 end - start + 1,
             )
         }
-        RangeRequest::Whole if len > WHOLE_RESPONSE_MAX_BYTES => {
+        RangeRequest::Whole if *method != Method::HEAD && len > max_whole => {
             return empty(StatusCode::PAYLOAD_TOO_LARGE);
         }
         RangeRequest::Whole => (response.status(StatusCode::OK), 0, len),
@@ -292,9 +311,9 @@ fn respond(
     let body = if *method == Method::HEAD {
         Vec::new()
     } else {
-        match read_exact_at(&grant.file, start, length) {
-            Ok(body) => body,
-            Err(_) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
+        match read(start, length) {
+            Some(body) => body,
+            None => return empty(StatusCode::INTERNAL_SERVER_ERROR),
         }
     };
     response
@@ -307,32 +326,42 @@ fn respond(
 pub(crate) fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
         .manage(PresentedMedia::default())
+        .manage(WorkVideos::default())
         .register_asynchronous_uri_scheme_protocol(
             PRESENTED_MEDIA_SCHEME,
             |context, request, responder| {
                 let app = context.app_handle().clone();
                 let label = context.webview_label().to_string();
                 tauri::async_runtime::spawn_blocking(move || {
-                    responder.respond(respond(&app.state::<PresentedMedia>(), &label, &request));
+                    let response = if label == PRESENTATION_WINDOW_LABEL {
+                        respond(&app.state::<PresentedMedia>(), &label, &request)
+                    } else {
+                        work_video::respond(&app, &label, &request)
+                    };
+                    responder.respond(response);
                 });
             },
         )
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("presented-media")
                 .on_page_load(|webview, payload| {
-                    if webview.label() == PRESENTATION_WINDOW_LABEL
-                        && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
-                    {
-                        webview.state::<PresentedMedia>().revoke();
+                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                        if webview.label() == PRESENTATION_WINDOW_LABEL {
+                            webview.state::<PresentedMedia>().revoke();
+                        } else {
+                            webview.state::<WorkVideos>().revoke(webview.label(), None);
+                        }
                     }
                 })
                 .build(),
         )
         .on_window_event(|window, event| {
-            if window.label() == PRESENTATION_WINDOW_LABEL
-                && matches!(event, tauri::WindowEvent::Destroyed)
-            {
-                window.state::<PresentedMedia>().revoke();
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if window.label() == PRESENTATION_WINDOW_LABEL {
+                    window.state::<PresentedMedia>().revoke();
+                } else {
+                    window.state::<WorkVideos>().revoke(window.label(), None);
+                }
             }
         })
 }

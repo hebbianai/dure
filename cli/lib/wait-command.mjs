@@ -47,7 +47,9 @@ when the condition already holds, otherwise 124 with the observation.
 
 Response: waits for the next Host-reported completed-turn count after the initial
 snapshot. For a fast response or resuming a wait, use --after-turn and --terminal-epoch
-from an earlier 'dure inspect <session> --workspace ID --json' or wait result.
+from an earlier 'dure inspect <session> --workspace ID --json'
+(session.runtime.agentRuntimeState.turnCompletedCount and
+session.runtime.generation.terminalEpoch) or wait result.
 Names resolve once, to the agent that runs now. A session ID works alone, whole or
 shortened as dure ls prints it; with --workspace it needs no app registry.
 One a chat-runtime agent runs in waits for that agent, as its Agent ID does.
@@ -106,6 +108,34 @@ function invalid(message) {
   throw Object.assign(new Error(message), { code: "wait_arguments_invalid" });
 }
 
+/** Each thing a wait can wait for, as it is written. */
+const WAIT_FORMS = {
+  response: "dure wait AGENT", first_prompt: "dure wait SESSION --workspace ID --first-prompt EPOCH",
+  message: "dure wait --message RECEIPT_PATH", run: "dure wait --operation-id ID",
+  task: "dure wait --task ID --dispatch ID --generation N", children: "dure wait --children next|any|all",
+};
+const WAIT_TARGET_OPTIONS = ["first-prompt", "children", "message", "operation-id", "task"];
+
+/** What is wrong with the choice of what to wait for, or null. `stray` are
+ * the options given that the chosen form doesn't take. */
+function waitTargetProblem(subject, stray, positionals, selectedFields) {
+  const form = WAIT_FORMS[subject];
+  if (stray.length > 0) {
+    const targets = WAIT_TARGET_OPTIONS.filter((key) => stray.includes(key) || selectedFields[subject][0] === key || (subject === "first_prompt" && key === "first-prompt"));
+    if (targets.length > 1) return `A wait has one target: give one of ${targets.map((key) => `--${key}`).join(", ")}.`;
+    const owners = Object.keys(selectedFields).filter((owner) => selectedFields[owner].includes(stray[0]) || (owner === "message" && stray[0] === "until"));
+    return `--${stray[0]} goes with ${owners.map((owner) => WAIT_FORMS[owner]).join(" or ")}, not with ${form}.`;
+  }
+  if (subject === "children") return positionals.length > 1 ? "dure wait --children takes one parent at most." : null;
+  if (subject === "response") {
+    if (positionals.length === 0) return "Say what to wait for: an agent's name or ID, or --message, --children, --operation-id or --task. See dure wait --help.";
+    return positionals.length > 1 ? `dure wait takes one agent or session, not ${positionals.length}.` : null;
+  }
+  if (subject === "first_prompt") return positionals.length === 1 ? null : `--first-prompt needs one Session ID: ${form}.`;
+  return positionals.length === 0 ? null
+    : `${form} takes no agent${subject === "message" ? ": the tracking file names it" : ""}. Leave out ${JSON.stringify(positionals[0])}.`;
+}
+
 export function parseWaitArguments(args) {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true,
@@ -125,8 +155,8 @@ export function parseWaitArguments(args) {
     response: ["workspace", "after-turn", "terminal-epoch"], children: ["children", "workspace", "after"],
   };
   const allowed = new Set([...selectedFields[subject], "backend", "timeout", "deadline-ms", "json", ...(subject === "message" ? ["until"] : [])]);
-  if (Object.keys(values).some((key) => !allowed.has(key)) ||
-      (subject === "children" ? positionals.length > 1 : positionals.length !== (["response", "first_prompt"].includes(subject) ? 1 : 0))) invalid("Choose exactly one wait target. See dure wait --help.");
+  const target = waitTargetProblem(subject, Object.keys(values).filter((key) => !allowed.has(key)), positionals, selectedFields);
+  if (target) invalid(target);
   if (subject === "children" && (!CHILDREN_WAIT_MODES.includes(values.children) ||
       (positionals[0] !== undefined && !boundedString(positionals[0])) ||
       (values.workspace !== undefined && (positionals[0] === undefined || !boundedString(values.workspace))))) invalid("Use --children next, any or all; --workspace needs a parent Session ID.");
@@ -185,7 +215,12 @@ async function runTarget(selector, scope) {
   const run = await agentRun(selector, scope);
   if (!run) return {};
   const conversation = await observeRun({ backend, operationId: run.operationId, deadlineMs });
-  if (conversation) return { run, conversation, target: { agentId: run.agentId, operationId: run.operationId } };
+  if (conversation) {
+    const target = { agentId: run.agentId, operationId: run.operationId };
+    // Resolving the agent already saw a snapshot. A turn can finish before the next read.
+    if (conversation.state === "observed") pinConversation(target, conversation);
+    return { run, conversation, target };
+  }
   const { observation } = await inspectAgentRuntime({ backend, requestBackend, deadlineMs }, run.agentId).catch(() => ({}));
   const current = agentRuntimeTerminalSession(observation);
   const session = current ?? run;
@@ -290,6 +325,12 @@ async function listRunsWithin({ backend, cursor, selector, deadlineMs }) {
   } catch (error) {
     return { error: { code: error.code ?? "wait_observation_failed", message: error.message } };
   }
+}
+
+function pinConversation(target, conversation) {
+  target.interactionSessionId = conversation.interactionSessionId;
+  target.timelineEpoch = conversation.timelineEpoch;
+  target.afterTurnSequence = conversation.turnCompletedSequence;
 }
 
 /** A finished turn after the one the wait started from. The position only
@@ -578,7 +619,9 @@ export async function collectWait(options, {
         observation = report.receipt;
         const met = options.until === "turn_started" ? observation.wakeTurnStarted : observation[options.until];
         if (met) return result("completed", 0);
-        diagnostic = deferredWake(observation.deliveries) ?? undefined;
+        // Progress wraps each delivery with read times. A read can leave its old wake on the receipt.
+        const pending = observation.deliveries?.filter((entry) => entry.observedAtMs == null);
+        diagnostic = deferredWake(pending?.map((entry) => entry.delivery ?? entry)) ?? undefined;
         if (options.until === "turn_started" && observation.runtimeObservation === "generation_changed") return result("unknown", 2, "wait_generation_changed", "Provider evidence belongs to a replaced generation; inbox facts remain queryable.");
       } else if (subject === "run") {
         if (!report.receipt) return result("unknown", 2, "wait_operation_not_found", "No receipt was found for this exact execution request.");
@@ -608,9 +651,7 @@ export async function collectWait(options, {
           if (target.interactionSessionId !== undefined &&
               (target.interactionSessionId !== conversation.interactionSessionId ||
                 target.timelineEpoch !== conversation.timelineEpoch)) return result("unknown", 2, "wait_generation_changed", "The agent's conversation was replaced. The old response is not completed by a replacement.");
-          target.interactionSessionId ??= conversation.interactionSessionId;
-          target.timelineEpoch ??= conversation.timelineEpoch;
-          if (target.afterTurnSequence === undefined) target.afterTurnSequence = conversation.turnCompletedSequence;
+          if (target.interactionSessionId === undefined) pinConversation(target, conversation);
           observation = conversation;
           if (turnAdvanced(conversation.turnCompletedSequence, target.afterTurnSequence)) return result("completed", 0);
           if (conversation.attention !== "none") return result("unknown", 2, "wait_response_attention_required", "The agent requests attention; inspect its input, approval or error before continuing.");
@@ -665,13 +706,23 @@ function nextChildrenWait(options, cursor) {
     ...(options.backendSpecified ? ["--backend", options.backend] : [])]);
 }
 
+/** The tracking file at `path`; one that isn't there is said as that. */
+function trackingFile(path) {
+  try {
+    return readMessageTracking(path);
+  } catch (error) {
+    if (!["ENOENT", "ENOTDIR"].includes(error?.code)) throw error;
+    return invalid(`No tracking file at ${path}: --message takes the receiptPath that dure send --track printed.`);
+  }
+}
+
 export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal, output = (text) => process.stdout.write(text) }) {
   let options;
   let report;
   try {
     options = parseWaitArguments(args);
     if (options.help) { output(WAIT_HELP); return 0; }
-    const tracking = options.subject === "message" ? readMessageTracking(options.messagePath) : undefined;
+    const tracking = options.subject === "message" ? trackingFile(options.messagePath) : undefined;
     if (tracking) {
       if (options.backendSpecified && options.backend !== tracking.backendId) invalid("Receipt backend mismatch");
       options.backend = tracking.backendId; options.backendSpecified = true;
