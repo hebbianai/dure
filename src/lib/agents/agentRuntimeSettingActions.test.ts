@@ -196,6 +196,41 @@ describe("shared runtime setting actions", () => {
 		).toEqual([{ inPlace: true }, undefined, { permission: true }]);
 	});
 
+	it("treats picks as restarting when another change already waits for the agent's rest (#2718)", async () => {
+		const launch = { ...fixture().launch, effort: "ultra", restartWaiting: true as const };
+		const betweenTurns = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			takesTurnSettings: true,
+		});
+		expect(
+			betweenTurns.modelOptions.some((option) => "restarts" in option),
+		).toBe(false);
+		expect(
+			await betweenTurns.actions["settings.model"]({ value: "gpt-5.6-luna" }),
+		).toMatchObject({ outcome: "applied" });
+		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toBeUndefined();
+
+		const duringTurn = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+			takesTurnSettings: true,
+		});
+		expect(
+			await duringTurn.actions["settings.effort"]({ value: "low" }),
+		).toMatchObject({
+			outcome: "refused",
+			error: { code: "pane_action_busy" },
+		});
+	});
+
 	it("between turns, marks a model whose pick restarts a runtime that takes the others from its next turn", () => {
 		const launch = { ...fixture().launch, effort: "ultra" };
 		const options = (takesTurnSettings: boolean) =>
