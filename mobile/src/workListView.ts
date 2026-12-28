@@ -319,6 +319,9 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// reader hears its state beside its name, as the desktop's row says it.
 	const away = workItemAway(item);
 	const lost = !item.failedStart && deliveryUnconfirmed(item);
+	// Its words are read whole also where the row calls nobody, as a stopped
+	// agent's does.
+	if (lost) item$.classList.add("work-row--unconfirmed");
 	if (away && (!away.inPlace || lost)) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
 	// Nor do such words say that its turn failed.
 	else if (lost && workItemStop(item, model.now) === "stopped" && !limitSaid(item, model.now))
