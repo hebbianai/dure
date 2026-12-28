@@ -116,6 +116,7 @@ mod tests {
         "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CODEX_THREAD_ID",
+        "QWEN_CODE",
     ];
     const ACCOUNT_AND_COLOR: &[&str] = &[
         "CLAUDE_CONFIG_DIR",
@@ -227,6 +228,7 @@ mod tests {
                 ("HMUX_SESSION_ID", "fixture-pane"),
                 ("DURE_AGENT_ID", "agent-that-opened-the-app"),
                 ("CLAUDECODE", "1"),
+                ("QWEN_CODE", "1"),
                 ("CLAUDE_CONFIG_DIR", "/fixture/accounts/claude-pane"),
                 ("FORCE_COLOR", "0"),
             ])
@@ -246,6 +248,7 @@ mod tests {
             "HMUX_SESSION_ID",
             "DURE_AGENT_ID",
             "CLAUDECODE",
+            "QWEN_CODE",
             "CLAUDE_CONFIG_DIR",
             "FORCE_COLOR",
         ] {

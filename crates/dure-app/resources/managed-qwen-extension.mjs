@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // This versioned extension is shared by Dure channels. Each launch selects its
 // own reporter, so installing another channel cannot redirect a running session.
 const name = "dure-lifecycle-v1";
+// Keep exec here. The reporter identifies the Qwen process by its parent PID.
 const command = 'if [ -n "$DURE_QWEN_HOOK_PATH" ]; then exec node "$DURE_QWEN_HOOK_PATH"; else printf "{}"; fi';
 const hooks = Object.fromEntries(["SessionStart", "UserPromptSubmit", "PreToolUse",
   "PostToolUse", "PostToolUseFailure", "Notification", "PermissionDenied", "Stop",
@@ -22,6 +23,15 @@ export function prepareQwenExtension(directory, environment = process.env) {
   const home = environment.QWEN_HOME || path.join(environment.HOME || os.homedir(), ".qwen");
   if (!path.isAbsolute(home)) throw new Error("Qwen home must be absolute");
   prepareHookExtension(directory, path.join(home, "extensions"), files);
+  // A normal exit has no following start to consume its end. Retire only
+  // our own records from earlier days, outside the shared extension.
+  const cutoff = Date.now() - 86_400_000;
+  for (const entry of fs.readdirSync(directory)) {
+    if (!/^managed-qwen-hook\.mjs\.[\da-f]{64}\.ended$/u.test(entry)) continue;
+    const file = path.join(directory, entry);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.uid === process.getuid() && stat.mtimeMs < cutoff) fs.rmSync(file, { force: true });
+  }
   return path.join(directory, "managed-qwen-hook.mjs");
 }
 
