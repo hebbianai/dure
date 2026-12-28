@@ -27,6 +27,7 @@ mod agent_manager;
 mod agent_mute;
 mod agent_name;
 mod agent_operation_lock;
+mod agent_process;
 mod agent_read;
 mod agent_runtime_api;
 mod agent_runtime_at_rest;
@@ -4530,6 +4531,12 @@ async fn dispatch_authorized(
     authority: BackendRequestAuthority,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
+    if matches!(
+        request.operation.as_str(),
+        pull_requests::review::REVIEW | pull_requests::review::ANSWER
+    ) {
+        return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
+    }
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
@@ -5422,7 +5429,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let mut stream = stream.check().await?;
         // Which process connected, and when it started: an agent's secret goes
         // only to its own session (#2843).
-        let peer = phone_hub::personal_secret::peer_of(&stream);
+        let peer = agent_process::peer_of(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
         io::Result::Ok((stream, peer))
     };
@@ -5541,14 +5548,26 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
                         let peer = peer.clone().filter(|peer| {
-                            (serve_secret || (mail && alone))
-                                && phone_hub::personal_secret::peer_of(reader.get_ref()).as_ref()
-                                    == Some(peer)
+                            (serve_secret
+                                || (alone
+                                    && (mail
+                                        || request.operation == pull_requests::review::ANSWER)))
+                                && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
                                 // caller's process is known.
+                                if request.operation == pull_requests::review::ANSWER {
+                                    return boxed_operation(|| {
+                                        pull_requests::review::dispatch(
+                                            &dispatch_state,
+                                            &request,
+                                            peer.as_ref(),
+                                        )
+                                    })
+                                    .await;
+                                }
                                 if mail {
                                     return apps::read(&dispatch_state, peer.as_ref(), &request)
                                         .await;

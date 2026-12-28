@@ -617,6 +617,63 @@ pub(super) fn restored_session_notice(
     )
 }
 
+/// Names `prompts` by the provider's ids, with when each fires.
+fn named_prompts(prompts: &[AgentRuntimeScheduledPromptV1]) -> String {
+    prompts
+        .iter()
+        .map(|prompt| {
+            let repeats = if prompt.recurring {
+                "recurring"
+            } else {
+                "once"
+            };
+            match &prompt.schedule {
+                Some(schedule) => format!("{} ({schedule}, {repeats})", prompt.id),
+                None => format!("{} ({repeats})", prompt.id),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// What a move to another provider ended: that provider has none of the
+/// source's schedules (#2857).
+pub(super) fn ended_work_notice(
+    prompts: &[AgentRuntimeScheduledPromptV1],
+    wakeup: Option<&PendingWakeup>,
+    workflows: &[CutOffWorkflow],
+) -> String {
+    let mut ended = String::new();
+    if !prompts.is_empty() {
+        ended += &format!(
+            " These prompts you had scheduled ended with the earlier session: {}.",
+            named_prompts(prompts)
+        );
+    }
+    if let Some(wakeup) = wakeup {
+        let at = i64::try_from(wakeup.due_unix_ms)
+            .ok()
+            .and_then(utc)
+            .unwrap_or_default();
+        ended += &format!(" The wakeup you had set for {at}");
+        // As JSON, so that no character of it reaches the terminal as a key.
+        let prompt = serde_json::Value::from(wakeup.prompt.as_str()).to_string();
+        if prompt.len() <= MAX_WAKEUP_CALL_BYTES && !prompt.chars().any(char::is_control) {
+            ended += &format!(", to do this: {prompt},");
+        }
+        ended += " ended with the earlier session.";
+    }
+    if !ended.is_empty() {
+        ended += " Tell the person if the work needs them.";
+    }
+    ended += &cut_off_workflows_notice(workflows);
+    if ended.is_empty() {
+        ended
+    } else {
+        format!("\n\n{}", ended.trim_start())
+    }
+}
+
 /// What a gap adds after the jobs: one that carried over still missed a run
 /// that came due while the conversation had no session.
 const MISSED_RUN: &str = " If one came due in that time, check whether its work still needs doing.";
@@ -632,21 +689,7 @@ fn carried_over_notice(
     workflows: &[CutOffWorkflow],
     now_unix_ms: u64,
 ) -> String {
-    let named = prompts
-        .iter()
-        .map(|prompt| {
-            let repeats = if prompt.recurring {
-                "recurring"
-            } else {
-                "once"
-            };
-            match &prompt.schedule {
-                Some(schedule) => format!("{} ({schedule}, {repeats})", prompt.id),
-                None => format!("{} ({repeats})", prompt.id),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
+    let named = named_prompts(prompts);
     let carried_over = if named.is_empty() {
         "Any cron job you had scheduled carried over.".to_owned()
     } else {

@@ -109,6 +109,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-narrow": {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 390, height: 780 },
+    scenes: ["connect", "tracker", "expired", "renewal"].flatMap((scene) => [scene, `${scene}-ko`]),
+    about: "Settings › Apps with mail and an issue tracker before and after sign-in",
+  },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },
@@ -443,6 +449,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
     about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
+  },
+  "work-goes-on-with": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

@@ -31,6 +31,7 @@ mod build_output_reclaim;
 mod checkout_fixture;
 mod disk_usage;
 mod disposable;
+mod review;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, unix))]
 #[path = "../../control-plane/src/fixture_executable.rs"]
@@ -57,6 +58,7 @@ pub use reclaim::{
     GitCheckoutReclaimCandidate, GitCheckoutReclaimHold, GitCheckoutReclaimOutcome,
     GitCheckoutReclaimScan, reclaim_checkout, scan_reclaimable_checkouts,
 };
+pub use review::clean_review_merge;
 pub use storage::{
     GitCheckoutListing, GitCheckoutReclaimReason, GitCheckoutStorage, GitCheckoutStorageEntry,
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,

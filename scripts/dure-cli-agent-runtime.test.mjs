@@ -994,6 +994,17 @@ describe("exact runtime account switch", () => {
       expectedSourceRevision: 1, targetExecutionProfile, targetProviderId: "codex" });
   });
 
+  it("asks for a terminal's move only a backend that takes one", async () => {
+    const calls = [];
+    await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "terminal"],
+      account: "codex-work", credentialGeneration: "gen-1", provider: "codex", expectedRevision: 1,
+      resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async (_profile, request) => { calls.push(request); return { result: {} }; } });
+    expect(calls[0].requiredCapabilities).toEqual(["agent_runtime.transition",
+      "agent_runtime.transition.provider_move.terminal.v1"]);
+    expect(calls[0].body).toMatchObject({ targetInteractionProfile: "native_cli", targetProviderId: "codex" });
+  });
+
   it("refuses a provider move's answer that names another provider", async () => {
     const { result } = codexMove("claude");
     const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],
@@ -1004,10 +1015,9 @@ describe("exact runtime account switch", () => {
 
   it.each([
     { args: ["switch", "agent-1", "chat"], provider: "codex" },
-    { args: ["switch", "agent-1", "terminal"], provider: "codex", account: "codex-work", credentialGeneration: "gen-1", expectedRevision: 1 },
     { args: ["switch", "agent-1", "chat"], provider: "", account: "codex-work", credentialGeneration: "gen-1", expectedRevision: 1 },
     { args: ["get", "agent-1"], provider: "codex" },
-  ])("refuses a provider move without an account, or not to a Chat, before transport: %j", async (input) => {
+  ])("refuses a provider move without an account before transport: %j", async (input) => {
     const report = await collectAgentRuntimeCommand({ ...input,
       resolveBackend: async () => { throw new Error("must not contact backend"); } });
     expect(report).toMatchObject({ ok: false, error: { code: "runtime_command_invalid" } });

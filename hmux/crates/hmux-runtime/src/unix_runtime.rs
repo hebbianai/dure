@@ -2592,6 +2592,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
             silenced: false,
+            menu_row: dure_provider_hooks::program_status::menu_row,
         },
     )?;
     if let Some(start) = provider_start::expected(
