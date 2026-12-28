@@ -1144,6 +1144,7 @@ export const en: Record<string, string> = {
   "work.cloud.install": "Install {provider} CLI {version} or later to run on {name}.",
   "work.cloud.update": "Update {provider} CLI to {version} or later to run on {name}.",
   "work.cloud.taskLimit": "Codex Cloud can't take more tasks on this login right now.",
+  "work.cloud.loginWithRoom": "Login “{account}” has room.",
   "work.cloud.notResumable": "This agent cannot resume without its cloud thread ID. Check the thread in {provider}.",
   "agents.chat.lifecycle.turn_failed": "Turn failed",
   "agents.chat.turnFailure.usageLimit": "This account has reached its usage limit.",

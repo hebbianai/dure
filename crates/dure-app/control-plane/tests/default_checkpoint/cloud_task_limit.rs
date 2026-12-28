@@ -239,6 +239,102 @@ exit 1"#
 }
 
 #[test]
+fn only_complete_status_lines_count_even_after_the_stderr_prefix() {
+    let _lock = process_fixture_lock();
+    let cloud = Cloud::new();
+    let login = json!({"kind":"provider_default"});
+    let late = format!("printf '%9000s\\n' '' >&2; printf '%s' '{LIMIT}' >&2; exit 1");
+    let receipt = cloud.start("late", &login, &late);
+    assert_eq!(receipt["recovery"]["error_code"], "cloud_task_limit");
+}
+
+#[test]
+fn extra_closing_braces_do_not_identify_the_limit() {
+    let _lock = process_fixture_lock();
+    let cloud = Cloud::new();
+    let malformed = LIMIT.replace(".. }", ".. } another status }");
+    let receipt = cloud.start(
+        "malformed",
+        &json!({"kind":"provider_default"}),
+        &format!("echo '{malformed}' >&2; exit 1"),
+    );
+    assert_eq!(receipt["recovery"]["error_code"], "cloud_turn_failed");
+}
+
+#[test]
+fn a_cooling_default_refuses_preview_with_a_wire_code_and_spares_registered_logins() {
+    let _lock = process_fixture_lock();
+    let cloud = Cloud::new();
+    let default = json!({"kind":"provider_default"});
+    let receipt = cloud.start("default", &default, &format!("echo '{LIMIT}' >&2; exit 1"));
+    assert_eq!(receipt["recovery"]["error_code"], "cloud_task_limit");
+    let registered = cloud.register("fresh");
+    let preview = |key: &str, login: Value| {
+        backend_request(
+            cloud.root.path(),
+            &cloud.backend,
+            "agent_spawn.preview",
+            &["agent_spawn.preview.v2", "agent_spawn.cloud.v1"],
+            json!({
+                "schemaVersion":1, "idempotencyKey":key, "agentName":key, "projectId":"fixture",
+                "providerId":"codex", "executionProfile":login, "worktree":{"kind":"cloud"},
+                "promptDigest": dure_app::AgentSpawnPromptDigestV1::sha256("Check the task")
+            }),
+        )
+    };
+    let other = preview(
+        "registered",
+        json!({"kind":"credential_reference","reference_id":"fresh",
+        "credential_generation":registered["credentialGeneration"]}),
+    );
+    assert!(other["result"]["receipt"].is_object(), "{other}");
+    let answer = preview("cooling", default);
+    let error = &answer["error"];
+    assert_eq!(error["code"], "cloud_task_limit", "{answer}");
+    assert_eq!(error["message"], FULL);
+    assert_eq!(error["details"]["disposition"], "terminal");
+    assert_eq!(error["details"].get("alternative"), Some(&Value::Null));
+}
+
+#[test]
+fn a_follow_up_without_proof_of_rejection_remains_unconfirmed() {
+    let _lock = process_fixture_lock();
+    for end in ["exit 0", "kill -TERM $$"] {
+        let cloud = Cloud::new();
+        let receipt = cloud.start(
+            "first",
+            &json!({"kind":"provider_default"}),
+            &format!("echo '{LIMIT}' >&2; exit 1"),
+        );
+        let inspected = cloud.request(
+            "agent_conversation.inspect",
+            "agent_conversation.inspect",
+            json!({"schemaVersion":1, "agentId":receipt["plan"]["agentId"]}),
+        );
+        let binding = &inspected["binding"];
+        fs::write(
+            cloud.root.path().join("scenario"),
+            format!("echo '{LIMIT}' >&2; {end}"),
+        )
+        .unwrap();
+        let answer = backend_request(
+            cloud.root.path(),
+            &cloud.backend,
+            "agent_conversation.start_turn",
+            &["agent_conversation.start_turn"],
+            json!({"schemaVersion":1, "interactionSessionId":binding["interactionSessionId"],
+                "runtime":binding["runtime"],"turnId":"follow-up", "clientMessageId":"next",
+                "input":"Check again", "requestedAtMs":receipt["updatedAtMs"]}),
+        );
+        assert_eq!(
+            answer["error"]["details"]["providerCode"],
+            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+            "{end}: {answer}"
+        );
+    }
+}
+
+#[test]
 fn a_diagnostic_without_a_failing_exit_does_not_prove_refusal() {
     let _lock = process_fixture_lock();
     let cloud = Cloud::new();
@@ -370,4 +466,15 @@ fn the_next_task_uses_another_proven_login_but_a_fixed_account_only_gets_advice(
             .count(),
         4
     );
+    let repeated = cloud.place("refused", &login(0), false);
+    assert_eq!(repeated["refused"]["alternative"], "home");
+    let second = cloud.start("second", &login(1), &format!("echo '{LIMIT}' >&2; exit 1"));
+    assert_eq!(second["recovery"]["error_detail"], FULL);
+    let blocked = preview("fixed");
+    assert_eq!(blocked["error"]["code"], "cloud_task_limit");
+    assert_eq!(
+        blocked["error"]["details"].get("alternative"),
+        Some(&Value::Null)
+    );
+    assert_eq!(cloud.place("later", &login(0), false)["kind"], "here");
 }

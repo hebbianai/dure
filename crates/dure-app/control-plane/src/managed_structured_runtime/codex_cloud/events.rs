@@ -27,6 +27,24 @@ fn busy_line(line: &str) -> bool {
         || line.eq_ignore_ascii_case("Error: remote thread already has an active turn")
 }
 
+// Only the start RPC's own status counts. The JSON-RPC code alone
+// carries no information about the gRPC failure.
+fn task_limit_line(line: &str) -> bool {
+    let Some(status) = line
+        .trim()
+        .strip_prefix("Error: thread/start failed: gRPC failed")
+    else {
+        return false;
+    };
+    let status = status
+        .strip_prefix("; request outcome may be unknown")
+        .unwrap_or(status);
+    let status = status.strip_suffix(" (code -32000)").unwrap_or(status);
+    status.starts_with(": RpcStatus { code: 8,") && status.find('}') == Some(status.len() - 1)
+}
+
+const DIAGNOSTIC_BYTES: usize = 8192;
+
 /// Bound the retained diagnostics as before, but check complete lines
 /// across read boundaries, including after the diagnostic buffer fills.
 #[derive(Default)]
@@ -34,24 +52,34 @@ pub(super) struct Diagnostics {
     prefix: Vec<u8>,
     line: Vec<u8>,
     busy: bool,
+    task_limit: bool,
 }
 
 impl Diagnostics {
     pub fn push(&mut self, bytes: &[u8]) {
         self.prefix
-            .extend_from_slice(&bytes[..bytes.len().min(8192 - self.prefix.len())]);
+            .extend_from_slice(&bytes[..bytes.len().min(DIAGNOSTIC_BYTES - self.prefix.len())]);
         for chunk in bytes.split_inclusive(|c| *c == b'\n') {
-            let n = chunk.len().min(256 - self.line.len());
+            let n = chunk.len().min(DIAGNOSTIC_BYTES - self.line.len());
             self.line.extend_from_slice(&chunk[..n]);
             if chunk.ends_with(b"\n") {
                 self.busy |= self.is_busy_line();
+                self.task_limit |= self.complete_line().is_some_and(task_limit_line);
                 self.line.clear();
             }
         }
     }
 
+    fn complete_line(&self) -> Option<&str> {
+        // A truncated line may look like a complete diagnostic.
+        if self.line.len() == DIAGNOSTIC_BYTES {
+            return None;
+        }
+        std::str::from_utf8(&self.line).ok()
+    }
+
     fn is_busy_line(&self) -> bool {
-        self.line.len() < 256 && std::str::from_utf8(&self.line).is_ok_and(busy_line)
+        self.line.len() < 256 && self.complete_line().is_some_and(busy_line)
     }
 
     pub fn failure(&self, before_start: bool) -> Failure {
@@ -62,22 +90,8 @@ impl Diagnostics {
         }
     }
 
-    // Only the start RPC's own status counts. In particular -32000 alone
-    // carries no information about the gRPC failure.
     pub fn task_limit(&self) -> bool {
-        String::from_utf8_lossy(&self.prefix).lines().any(|line| {
-            let Some(status) = line
-                .trim()
-                .strip_prefix("Error: thread/start failed: gRPC failed")
-            else {
-                return false;
-            };
-            let status = status
-                .strip_prefix("; request outcome may be unknown")
-                .unwrap_or(status);
-            let status = status.strip_suffix(" (code -32000)").unwrap_or(status);
-            status.starts_with(": RpcStatus { code: 8,") && status.ends_with('}')
-        })
+        self.task_limit || self.complete_line().is_some_and(task_limit_line)
     }
 
     pub fn is_ambiguous(&self) -> bool {

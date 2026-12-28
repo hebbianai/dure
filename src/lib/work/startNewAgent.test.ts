@@ -342,6 +342,51 @@ describe("New's account preview", () => {
 				expect(fixture.request.mock.lastCall?.[1]).toMatchObject({ executionProfile: work, worktree: other });
 			});
 
+			it.each([
+				["cloud_usage_limit", "agents.chat.turnFailure.usageLimit"],
+				["cloud_rate_limit", "agents.chat.turnFailure.rateLimit"],
+				["cloud_task_limit", "work.cloud.taskLimit"],
+			])("keeps a proven %s on the second cloud login without starting again", async (code, key) => {
+				const sent = asked();
+				const limited = { ...refusal, refused: { ...refusal.refused, code: "cloud_task_limit" } };
+				const other = { ...cloud, executionProfile: work };
+				const last = { ...other, refused: { ...refusal.refused, code, executionProfile: work, alternative: "spare" } };
+				const second = failed({ ...sent, requestId: hereKey(sent.requestId) }, code, work);
+				backend(sent, [], failed(sent, limited.refused.code));
+				fixture.request.mockResolvedValueOnce({ ...cloud, executionProfile: home })
+					.mockResolvedValueOnce(failed(sent, limited.refused.code))
+					.mockResolvedValueOnce(limited).mockResolvedValueOnce(limited)
+					.mockResolvedValueOnce(other).mockResolvedValueOnce(second).mockResolvedValueOnce(last);
+				const error = await startNewAgent(sent).catch((cause: Error) => cause.message);
+				expect(error).toContain(t(key));
+				expect(error).not.toContain(t("work.place.unknown", { cloud: "Codex Cloud" }));
+				if (code === "cloud_task_limit") expect(error).toContain("spare");
+				expect(operations().filter((op) => op === "agent_spawn.start")).toHaveLength(2);
+				expect(readNewAgentAttempt()?.afterRefusal).toBe(true);
+				fixture.status.mockResolvedValue(second);
+				backend(sent, [last]);
+				await expect(startNewAgent(sent)).rejects.toThrow(t(key));
+				expect(steps).not.toContain("start here");
+			});
+
+			it("keeps an unproven second cloud delivery uncertain on replay", async () => {
+				const sent = asked();
+				const second = { ...sent, requestId: hereKey(sent.requestId) };
+				const limited = { ...refusal, refused: { ...refusal.refused, code: "cloud_task_limit" } };
+				const other = { ...cloud, executionProfile: work };
+				const unconfirmed = failed(second, "cloud_task_limit", work);
+				fixture.request.mockResolvedValueOnce({ ...cloud, executionProfile: home })
+					.mockResolvedValueOnce(failed(sent, limited.refused.code))
+					.mockResolvedValueOnce(limited).mockResolvedValueOnce(limited)
+					.mockResolvedValueOnce(other).mockResolvedValueOnce(unconfirmed).mockResolvedValueOnce(other);
+				const unknown = t("work.place.unknown", { cloud: "Codex Cloud" });
+				await expect(startNewAgent(sent)).rejects.toThrow(unknown);
+				fixture.status.mockResolvedValue(unconfirmed);
+				backend(sent, [other]);
+				await expect(startNewAgent(sent)).rejects.toThrow(unknown);
+				expect(steps).not.toContain("start here");
+			});
+
 			it("ends that agent and goes on here once, with the account that was selected", async () => {
 				const sent = asked({ reportsTo: "agent-lead" });
 				backend(sent, [{ ...cloud, executionProfile: home }, refusal, refusal]);

@@ -3,13 +3,13 @@
 // there, and the same command always finds the same agent here.
 import { collectRunRecordRemoval } from "./agent-remove-command.mjs";
 import { resolveAgentRunInterface, runDestination } from "./agent-run.mjs";
-import { agentSpawnErrorReport, agentSpawnQueryExitCode } from "./agent-spawn-query.mjs";
+import { agentSpawnErrorReport, agentSpawnQueryExitCode, collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { chosenPlace, hereKey, refusedStart } from "./contracts/start-place.mjs";
 import { requestChildResultPolicy } from "./run-child-results.mjs";
-import { CLOUDS, here } from "./run-place.mjs";
+import { CLOUDS, here, refusal } from "./run-place.mjs";
 
 /** Failures of a first message that say nothing about where it is. The others
  * name a step or a reason, and their own words follow. */
@@ -20,7 +20,8 @@ const UNANSWERED = new Set([undefined, null, "agent_conversation_turn_unconfirme
 function unknownOutcome({ action, receipt }, cloud, executionProfile) {
   const recovery = receipt?.recovery;
   const stage = recovery?.stage ?? recovery?.inputs?.stage;
-  if (action !== "apply" || (receipt && stage !== "structured_prompt_delivery")) return undefined;
+  if (action !== "apply" && action !== "status") return undefined;
+  if (receipt && stage !== "structured_prompt_delivery") return undefined;
   const code = recovery?.error_code;
   if (cloudStep(code, executionProfile)) return undefined;
   return `${UNANSWERED.has(code) ? `${cloud} gave no answer, so Dure doesn't know` : "Dure doesn't know"} whether ` +
@@ -69,7 +70,21 @@ async function startHere(options, choice, removeAgent, first) {
       // proven environment can follow it to the new start.
       const key = hereKey(idempotencyKey);
       const other = chosenPlace(await choice.ask(key));
+      const prior = refusedStart(other);
+      if (prior) return { kept: { code: prior.code, message: refusal(prior, cloud, backend) } };
       const login = other?.executionProfile;
+      // A planned cloud place alone can't distinguish a fresh choice from
+      // a second start whose delivery is still unconfirmed.
+      if (!first && other?.kind !== "here") {
+        const status = await collectAgentSpawnQuery({ action: "status", idempotencyKey: key, backend, requestBackend });
+        const recovery = status.receipt?.recovery;
+        const stage = recovery?.stage ?? recovery?.inputs?.stage;
+        if (!status.complete || (!other && status.receipt) ||
+            (stage === "structured_prompt_delivery" && recovery.kind !== "continue")) {
+          return { kept: { code: "agent_run_start_pending", message: unknownOutcome(status, cloud, login) ??
+            "Dure couldn't confirm the second cloud start. Check it before you start the task again." } };
+        }
+      }
       if (other?.kind === "cloud" && login?.kind === "credential_reference" &&
           login.credential_generation && login.credential_generation !== refused.executionProfile?.credential_generation) {
         return { next: { ...options, idempotencyKey: key, executionProfile: login, appSelected: false,
@@ -101,7 +116,14 @@ export async function startWhereTaken(options, start, removeAgent = collectRunRe
   const first = refusedStart(choice.destination) ? undefined : await start(options);
   if (first && (agentSpawnQueryExitCode(first.report) === 0 || first.report.error?.remoteCode === "cloud_task_limit")) return first;
   const { next, kept, proven } = await startHere(options, choice, removeAgent, first);
-  if (next) return start(next);
+  if (next) {
+    const second = await start(next);
+    if (next.worktree?.kind === "cloud" && agentSpawnQueryExitCode(second.report) !== 0) {
+      const said = unknownOutcome(second.report, CLOUDS[choice.context.providerId], next.executionProfile);
+      if (said && !refusedStart(chosenPlace(await choice.ask(next.idempotencyKey)))) warn(said + "\n");
+    }
+    return second;
+  }
   if (proven) return first;
   if (first) {
     const said = kept?.message ?? unknownOutcome(first.report, CLOUDS[choice.context.providerId], options.executionProfile);

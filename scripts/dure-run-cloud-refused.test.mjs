@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { request, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { CHOOSE_PLACE, hereKey } from "../cli/lib/contracts/start-place.mjs";
 import { CHILD_RESULT_POLICY_CAPABILITY } from "../cli/lib/run-child-results.mjs";
@@ -15,13 +16,18 @@ const failed = (error_code, stage = "structured_prompt_delivery") => ({ report: 
   receipt: { state: "retry_required", recovery: { kind: "retry_required", stage, error_code } } } });
 
 /** A run whose place question is answered with `answers`, one after another. */
-async function run(answers, { results = [], flags = [], removed = { ok: true }, key = "key-1", parent } = {}) {
+async function run(answers, { results = [], flags = [], status, removed = { ok: true }, key = "key-1", parent } = {}) {
   const opts = parseOpts(["--project", "dure", "--cloud-if-possible", ...flags, "Do it"], { run: true });
   const steps = [];
   const requestBackend = vi.fn(async (_profile, { operation, body }) => {
     if (operation === "agent_spawn.child_result_policy.put") {
       steps.push(`tell ${body.notify} of ${body.operationId}`);
       return { result: { schemaVersion: 1, operationId: body.operationId, agentId: "agent-cloud", notify: body.notify, updatedAtMs: 1 } };
+    }
+    if (operation === "agent_spawn.status") {
+      steps.push("status " + body.idempotencyKey);
+      return { result: { schemaVersion: 1, receipt: status ?? null },
+        backend: { id: "test", generation: "generation-1", protocol: { major: 1, minor: 0 }, capabilities: [], observedAtMs: 1 } };
     }
     if (operation !== "agent_spawn.choose_place") return { result: { schemaVersion: 1, projects: [] } };
     steps.push("ask");
@@ -130,6 +136,65 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
     expect(replaced.starts).toHaveLength(1);
     const changed = await run([cloud, limit, cloud], { results: [failed("cloud_task_limit")] });
     expect(changed.starts).toHaveLength(1);
+  });
+
+  describe("a second cloud login", () => {
+    const limit = refused("cloud_task_limit");
+    const login = { ...work, credential_generation: "work-3" };
+    const other = { kind: "cloud", executionProfile: login, environmentId: "asenvcfg_work" };
+    const rejected = { ...other, refused: { code: "cloud_task_limit", executionProfile: login,
+      agentId: "agent-work", operationId: "run-work", alternative: "spare" } };
+
+    it("keeps a refusal on the second key when the original command is repeated", async () => {
+      const { starts, result } = await run([limit, limit, limit, rejected], { results: [ok] });
+      expect(starts).toEqual([]);
+      expect(result.report.error).toMatchObject({ code: "cloud_task_limit" });
+      expect(result.report.error.message).toContain("spare");
+    });
+
+    it("checks the second key for proof and warns if delivery is unconfirmed", async () => {
+      const last = failed("cloud_task_limit");
+      const { starts, result, warned, steps } = await run([cloud, limit, limit, other, other],
+        { results: [failed("cloud_task_limit"), last] });
+      expect(result).toBe(last);
+      expect(starts).toHaveLength(2);
+      expect(warned).toContain("doesn't know whether Codex Cloud has the task");
+      expect(steps.at(-1)).toBe("ask");
+    });
+
+    it("does not warn of an unknown outcome after a proven second refusal", async () => {
+      const { warned, starts } = await run([cloud, limit, limit, other, rejected],
+        { results: [failed("cloud_task_limit"), failed("cloud_task_limit")] });
+      expect(starts).toHaveLength(2);
+      expect(warned).toBe("");
+    });
+
+    it("allows a fresh second key when replay finds no prior receipt", async () => {
+      const { starts, steps } = await run([limit, limit, limit, other], { results: [ok] });
+      expect(steps).toContain("status key-1-here");
+      expect(starts.map(({ idempotencyKey }) => idempotencyKey)).toEqual(["key-1-here"]);
+    });
+
+    it("starts nothing if both the place and status of the second key are unavailable", async () => {
+      const { starts, result } = await run([limit, limit, limit, undefined], { status: {}, results: [ok] });
+      expect(starts).toEqual([]);
+      expect(result.report.error.code).toBe("agent_run_start_pending");
+    });
+
+    it.each([
+      ["agent_conversation_turn_unconfirmed", "it"],
+      ["cloud_task_limit", "Codex Cloud"],
+    ])("does not resubmit a second start with unconfirmed %s on replay", async (code, subject) => {
+      const status = succeededStructuredReceipt(request({ idempotencyKey: "key-1-here", executionProfile: login,
+        worktree: { kind: "cloud", environmentId: other.environmentId } }));
+      const { inputs, stage } = status.completed.pop();
+      status.state = "retry_required";
+      status.recovery = { kind: "retry_required", stage, inputs, failed_attempt: 1, error_code: code };
+      const { starts, result, steps } = await run([limit, limit, limit, other], { status, results: [ok] });
+      expect(starts).toEqual([]);
+      expect(steps).toContain("status key-1-here");
+      expect(result.report.error.message).toContain("doesn't know whether " + subject + " has the task");
+    });
   });
 
   it("never switches a named login or starts locally on its task limit", async () => {

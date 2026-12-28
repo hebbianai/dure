@@ -449,7 +449,7 @@ pub(crate) async fn candidate(
                     .store
                     .codex_cloud_task_limited(&target, now)
                     .await
-                    .unwrap_or(false)
+                    .unwrap_or(true)
             {
                 excluded.push(account.profile);
                 continue;

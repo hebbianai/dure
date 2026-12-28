@@ -87,10 +87,8 @@ pub(super) async fn preview_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: &Value,
-) -> Result<Value, String> {
-    preview_agent_spawn_at(state, authority, body, None)
-        .await
-        .map_err(|error| error.message)
+) -> Result<Value, BackendDispatchError> {
+    preview_agent_spawn_at(state, authority, body, None).await
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -318,12 +316,12 @@ pub(crate) async fn preview_agent_spawn_at(
     let account_notice = if cloud
         && existing.is_none()
         && request.provider_id.as_str() == "codex"
-        && let Ok(now) = now_ms()
+        && let now = now_ms().map_err(|_| "agent_spawn_clock_unavailable")?
         && state
             .store
             .codex_cloud_task_limited(&request.execution_profile, now)
             .await
-            .unwrap_or(false)
+            .map_err(agent_spawn_support::store_error)?
     {
         Some(
             account::after_task_limit(

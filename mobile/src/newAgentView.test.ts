@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answered, newFailed, newOffer, newResult, newUncertain } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
 import { keepNew, NEW_DRAFT_KEY, type NewResult, readNew } from "./newAgent";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { currentLanguage, t } from "./i18n";
 
 const settle = async () => {
@@ -998,6 +999,21 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		openPlaces(view.root);
 		expect(view.root.querySelector(".new-agent__choice--two")).toBeNull();
 		expect(view.root.textContent).not.toContain("if possible");
+	});
+
+	it.each(["en", "ko"] as const)("localizes a fixed login refusal in %s using the offered account label", async (language) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const error = { code: "cloud_task_limit", disposition: "terminal" as const,
+			message: "Logins with room include demo-personal.", details: { alternative: "demo-personal" } };
+		const start = vi.fn(async () => ({ hub_agent_spawn_version: 1 as const, error }));
+		const view = await shown({ start }, { executionProfile: newOffer.accounts[0].executionProfile });
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain(t("work.cloud.taskLimit"));
+		expect(view.root.textContent).toContain("Personal");
+		expect(view.root.textContent).not.toContain("demo-personal");
+		expect(view.root.textContent).not.toContain(error.message);
+		expect(start).toHaveBeenCalledOnce();
 	});
 
 	it("explains a task limit without asking the person to set up the cloud", async () => {

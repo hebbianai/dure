@@ -103,6 +103,7 @@ export function readNewAgentAttempt(
 		if (
 			value?.schemaVersion !== 1 ||
 			typeof value.uncertain !== "boolean" ||
+			(value.afterRefusal !== undefined && value.afterRefusal !== true) ||
 			!request ||
 			typeof request.requestId !== "string" ||
 			!request.requestId ||

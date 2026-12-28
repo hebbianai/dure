@@ -162,8 +162,7 @@ async fn choose(
         let refusal = (state.store.refused_cloud_start(&planned).await)
             .map_err(crate::agent_spawn_support::store_error)?;
         let original = &planned.plan.request;
-        let alternative = if request.account_fixed && refusal.as_deref() == Some("cloud_task_limit")
-        {
+        let alternative = if refusal.as_deref() == Some("cloud_task_limit") {
             state
                 .credential_profiles
                 .cloud_task_advice(&original.provider_id, &original.execution_profile)
@@ -276,7 +275,7 @@ async fn check(
                 .store
                 .codex_cloud_task_limited(login, now)
                 .await
-                .unwrap_or(false))
+                .unwrap_or(true))
     {
         Some(Why::Room)
     } else {
@@ -397,7 +396,7 @@ async fn blocked_account(
                 .store
                 .codex_cloud_task_limited(&login, now)
                 .await
-                .unwrap_or(false)
+                .unwrap_or(true)
         {
             let id = login.reference_id()?.to_owned();
             return Some(Why::Account { id });

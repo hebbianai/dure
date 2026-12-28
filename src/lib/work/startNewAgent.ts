@@ -277,7 +277,12 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 			const here = await goOnHere(attempt, status, prepare).catch((cause: unknown) => {
 				throw agentRunTransportError(cause);
 			});
-			if (here) return sendOnHere(here);
+			if (here) return sendOnHere(here, attempt, status);
+			const recovery = asRecord(asRecord(status.result.receipt)?.recovery);
+			if (attempt.afterRefusal && attempt.prepared.chosenPlace?.kind === "cloud" &&
+				(recovery?.stage ?? asRecord(recovery?.inputs)?.stage) === "structured_prompt_delivery" &&
+				recovery?.kind !== "continue")
+				return completeStart(request, attempt.prepared, status, true);
 			if (removedRun(status)) return unlock(attempt, new Error(whyEnded(status)));
 		}
 	} else {
@@ -356,12 +361,17 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 	const settled = await folderAnswered(attempt, call);
 	// Without an answer Dure doesn't know that the cloud refused it.
 	const here = await goOnHere(attempt, settled, prepare).catch(() => undefined);
-	if (here) return sendOnHere(here);
+	if (here) return sendOnHere(here, attempt, settled);
 	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
 	return completeStart(request, attempt.prepared, settled, attempt.prepared.chosenPlace?.kind === "cloud");
 }
 
-function sendOnHere(here: { next: NewAgentAttempt } | { said: string }): Promise<StartedNewAgent> {
+function sendOnHere(
+	here: NonNullable<Awaited<ReturnType<typeof goOnHere>>>,
+	attempt: NewAgentAttempt,
+	answer: DureBackendResponse,
+): Promise<StartedNewAgent> {
+	if ("proven" in here) return completeStart(attempt.request, attempt.prepared, answer, false);
 	if ("said" in here) throw new Error(here.said);
 	return sendKept(here.next.request, here.next);
 }

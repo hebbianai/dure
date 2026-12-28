@@ -65,7 +65,7 @@ export async function goOnHere(
 	attempt: NewAgentAttempt,
 	answer: DureBackendResponse,
 	prepare: (request: StartNewAgentRequest) => Promise<PreparedNewAgent>,
-): Promise<{ next: NewAgentAttempt } | { said: string } | undefined> {
+): Promise<{ next: NewAgentAttempt } | { said: string } | { proven: true } | undefined> {
 	const refused = await refusedThere(attempt, answer);
 	if (!refused) return;
 	const { request, prepared } = attempt;
@@ -73,7 +73,7 @@ export async function goOnHere(
 	const limited = refused.code === "cloud_task_limit";
 	if (limited && (request.accountChoice !== "app_selected" || attempt.afterRefusal))
 		return { said: cloudTaskLimit(refused.alternative, useStore.getState().accounts) };
-	if (attempt.afterRefusal) return;
+	if (attempt.afterRefusal) return { proven: true };
 	try {
 		const here = { ...request, requestId: hereKey(request.requestId) };
 		const local = await prepare(here);

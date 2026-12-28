@@ -4,7 +4,7 @@
 // start that follows is an ordinary one with --cloud or without it (#4429).
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { startPlace } from "./agent-start-query.mjs";
-import { cloudStep, TASK_LIMIT } from "./cloud-steps.mjs";
+import { cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { hostName } from "./run-host-check.mjs";
 import { CHOOSE_PLACE, CLOUD_CHOICE, chosenPlace } from "./contracts/start-place.mjs";
@@ -78,8 +78,8 @@ function whyHere(why, { providerId, executionProfile, backend }) {
 
 const account = (executionProfile) => executionProfile?.reference_id === undefined ? "its account" : `account “${executionProfile.reference_id}”`;
 
-function refusal({ code, executionProfile }, cloud, backend) {
-  if (code === "cloud_task_limit") return TASK_LIMIT;
+export function refusal({ code, executionProfile, alternative }, cloud, backend) {
+  if (code === "cloud_task_limit") return taskLimit(alternative);
   if (code === "cloud_usage_limit") return `${cloud} refused the task, because ${account(executionProfile)} reached its limit.`;
   if (code === "cloud_rate_limit") return `${cloud} refused the task, because it is limiting ${account(executionProfile)} for now.`;
   const step = cloudStep(code, executionProfile, backend?.profile?.id);
