@@ -593,7 +593,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What is on screen was read. One that fails is told with the next read. */
 	async function markRead(): Promise<void> {
-		if (visible && !stale && document.visibilityState !== "hidden") {
+		if (!disposed && visible && !stale && document.visibilityState !== "hidden") {
 			seenThrough = Math.max(seenThrough, newestSaid());
 		}
 		const seq = seenThrough;
