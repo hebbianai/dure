@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use hmux_client::{
-    ConnectionInterrupt, ConnectionOptions, FrameBody, LocalSessionCatalog, SessionFence,
-    SessionSelector,
+    ClientError, ConnectionInterrupt, ConnectionOptions, FrameBody, LocalSessionCatalog,
+    SessionFence, SessionSelector,
 };
 use hmux_session_protocol::{
     AGENT_RUNTIME_STATE_ONLY_CAPABILITY, PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
@@ -21,9 +21,9 @@ use crate::agent_runtime_native_io::authority_fence;
 // opening and retiring readers too, even if discovery or a handshake stalls.
 const LIMIT: usize = 100;
 const RESYNC: Duration = Duration::from_secs(300);
-// No heartbeat: even a healthy idle agent may send nothing. Check the Host
-// independently every RESYNC and retire a silent stream after two windows.
-const SILENCE: Duration = Duration::from_secs(600);
+// No heartbeat. Allow two resync windows so one lost or late probe
+// cannot tear down a quiet stream just as the next check falls due.
+const SILENCE: Duration = Duration::from_secs(2 * RESYNC.as_secs());
 
 pub(super) struct Subscriptions {
     pub(super) nudges: Option<Nudges>,
@@ -47,6 +47,7 @@ struct Slot {
     fence: SessionFence,
     signal: Arc<Signal>,
     last: Option<Cached>,
+    retry: bool,
 }
 
 struct Cached {
@@ -122,6 +123,7 @@ impl Subscriptions {
                     fence,
                     signal,
                     last: None,
+                    retry: false,
                 });
             }
         }
@@ -152,8 +154,18 @@ impl Subscriptions {
         authority_fence(&target.authority).is_ok_and(|fence| {
             self.slots
                 .iter()
-                .any(|s| s.fence == fence && s.signal.state().healthy)
+                .any(|s| s.fence == fence && !s.retry && s.signal.state().healthy)
         })
+    }
+
+    // A healthy stream may never send the missed change again. Even a
+    // failed batch must leave it dirty until an exact reading arrives.
+    pub(super) fn restore_missed(&mut self, target: &Target) -> bool {
+        let Some(slot) = self.slot(target).filter(|slot| slot.retry) else {
+            return false;
+        };
+        slot.signal.state().changed = true;
+        true
     }
 
     pub(super) fn changes(&self) -> BTreeSet<String> {
@@ -167,10 +179,17 @@ impl Subscriptions {
     // Only a listed pass can replay. A nudge always asks the exact Host.
     // Clear the flag BEFORE I/O: a frame racing the probe invalidates its
     // result for the next pass, even if the queue is already full.
-    pub(super) fn prepare(&mut self, target: &Target, listed: bool) -> Option<ProbeReceipt> {
-        let slot = self.slot(target)?;
+    pub(super) fn prepare(
+        &mut self,
+        target: &Target,
+        listed: bool,
+    ) -> (Option<ProbeReceipt>, bool) {
+        let Some(slot) = self.slot(target) else {
+            return (None, false);
+        };
         let mut state = slot.signal.state();
-        if !std::mem::take(&mut state.changed)
+        let changed = std::mem::take(&mut state.changed);
+        if !changed
             && listed
             && state.healthy
             && state.identity
@@ -181,18 +200,23 @@ impl Subscriptions {
             // almost a whole interval to the maximum.
             && last.at.elapsed() < RESYNC - PASS_INTERVAL
         {
-            return Some(last.receipt.clone());
+            return (Some(last.receipt.clone()), false);
         }
         slot.last = None;
-        None
+        // Only a real reading clears this, including when the query fails
+        // before it can return any receipts. Older Hosts keep their pace.
+        slot.retry = changed || state.healthy;
+        (None, changed)
     }
 
-    pub(super) fn remember(&mut self, target: &Target, receipt: &ProbeReceipt) {
+    pub(super) fn remember(&mut self, target: &Target, receipt: &ProbeReceipt, cacheable: bool) {
         let Some(slot) = self.slot(target) else {
             return;
         };
-        let state = slot.signal.state();
-        if state.healthy && state.identity && !state.changed {
+        slot.retry = false;
+        let mut state = slot.signal.state();
+        state.last_probe = Some(Instant::now());
+        if cacheable && state.healthy && state.identity && !state.changed {
             slot.last = Some(Cached {
                 authority: target.authority.clone(),
                 receipt: receipt.clone(),
@@ -252,8 +276,8 @@ impl Attempt {
         }
         connection.set_completion_timeout(Some(PROBE_BUDGET));
         self.signal.listen(id, &nudges, |timeout| {
-            connection.set_read_timeout(Some(timeout)).ok()?;
-            connection.read_body().ok()
+            connection.set_read_timeout(Some(timeout))?;
+            connection.read_body()
         });
     }
 }
@@ -268,6 +292,7 @@ struct Status {
     healthy: bool,
     identity: bool,
     changed: bool,
+    last_probe: Option<Instant>,
     retry_at: Option<Instant>,
     delay: Duration,
 }
@@ -283,28 +308,53 @@ impl Signal {
         &self,
         session: &str,
         nudges: &Nudges,
-        mut read: impl FnMut(Duration) -> Option<FrameBody>,
+        mut read: impl FnMut(Duration) -> Result<FrameBody, ClientError>,
     ) {
         let attached = Instant::now();
         let mut timeout = PROBE_BUDGET;
+        let mut previous = None;
+        self.state().last_probe = None;
         while !self.state().closed {
             match read(timeout) {
-                Some(FrameBody::AgentRuntimeState(_)) => {
-                    self.changed(session, nudges);
+                Ok(FrameBody::AgentRuntimeState(mut runtime)) => {
+                    // Progress can advance every couple of seconds. Readers
+                    // need fresh revisions on the next pass, but no reader
+                    // acts on progress itself. Compare everything else.
+                    runtime.progress = None;
+                    runtime.revision = 0;
+                    runtime.observed_through_output_seq = 0;
+                    if previous.as_ref() == Some(&runtime) {
+                        self.state().changed = true;
+                    } else {
+                        previous = Some(runtime);
+                        self.changed(session, nudges);
+                    }
                     timeout = SILENCE;
                 }
-                Some(FrameBody::ProviderConversationIdentity(_)) => {
+                Ok(FrameBody::ProviderConversationIdentity(_)) => {
                     let mut state = self.state();
                     if !state.closed {
                         state.changed = true;
                         nudges.nudge(session);
                     }
                 }
+                // Only a first-byte timeout leaves the stream readable.
+                // A probe can extend an established stream, never seed it.
+                Err(ClientError::Io { source, .. })
+                    if previous.is_some() && source.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    let Some(last) = self.state().last_probe.take() else {
+                        break;
+                    };
+                    timeout = SILENCE.saturating_sub(last.elapsed());
+                    if timeout.is_zero() {
+                        break;
+                    }
+                }
                 _ => break,
             }
         }
-        // A long quiet connection expiring normally must not ratchet the
-        // retry delay up every time an idle Host goes through this cycle.
+        // A long-lived connection earns a fresh retry budget.
         if attached.elapsed() >= RESYNC {
             self.state().delay = Duration::ZERO;
         }
@@ -360,6 +410,7 @@ impl HostPass {
             fence,
             signal: signal.clone(),
             last: None,
+            retry: false,
         });
         let nudges = nudges.clone();
         move || signal.changed(&session, &nudges)

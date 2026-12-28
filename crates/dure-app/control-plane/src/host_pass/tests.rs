@@ -485,6 +485,13 @@ pub(crate) fn usage_limit(attention: &str) -> Value {
     })
 }
 
+pub(crate) fn between_reader() -> impl HostReader {
+    Recorder {
+        between: true,
+        ..Recorder::widening()
+    }
+}
+
 /// Reads every Agent it is offered and keeps what each pass read.
 #[derive(Default)]
 struct Recorder {
@@ -1617,4 +1624,158 @@ async fn ten_minutes_of_rest_replay_every_pass_and_probe_three_times() {
             "tick {tick}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_change_without_a_taker_waits_for_a_reader_without_starting_a_probe() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut runtime = resting(1);
+    runtime["terminal_epoch"] = "a-terminal".into();
+    hosts.show("a", runtime);
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    change();
+    pass.read_nudged(&hosts.state, &mut [&mut ProviderConversations], &nudges)
+        .await
+        .unwrap();
+    assert!(hosts.probes().is_empty());
+    assert!(pass.subscriptions.changes().contains("a-session"));
+
+    let mut reader = Recorder::widening();
+    pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+    assert_eq!(reader.last(), (true, names(&["a"])));
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert!(pass.subscriptions.changes().is_empty());
+}
+
+#[tokio::test]
+async fn a_burst_during_the_gap_reads_the_last_state_once() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    let mut reader = between_reader();
+    hosts.show("a", working());
+    change();
+    pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    tokio::time::pause();
+    change();
+    {
+        let mut read = std::pin::pin!(pass.read_nudged(&hosts.state, &mut readers, &nudges));
+        assert!(futures_util::poll!(&mut read).is_pending());
+        assert!(nudges.waits(), "the queue is still open during the gap");
+        for _ in 0..9 {
+            change();
+        }
+        hosts.print(Some(
+            &json!({ "results": [healthy("a", resting(12))] }).to_string(),
+        ));
+        tokio::time::advance(CHANGE_GAP).await;
+        tokio::time::resume();
+        read.await.unwrap();
+    }
+    pass.read_nudged(&hosts.state, &mut readers, &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert!(pass.working.is_empty(), "the last state was resting");
+}
+
+#[tokio::test]
+async fn a_missed_nudged_read_retries_at_the_quick_pace_until_it_answers() {
+    for initial in [working(), resting(1)] {
+        let mut hosts = FakeHosts::new().await;
+        let agent = hosts.add("a", OTHER).await;
+        let mut pass = HostPass::default();
+        let nudges = Nudges::default();
+        let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+        let mut reader = Recorder {
+            between: true,
+            ..Recorder::widening()
+        };
+        hosts.show("a", initial);
+        pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+        hosts.silence("a");
+        change();
+        pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+            .await
+            .unwrap();
+        assert!(pass.needs_quick());
+        assert!(pass.subscriptions.changes().contains("a-session"));
+        assert!(!nudges.waits());
+        hosts.show("a", working());
+        pass.read_working(&hosts.state, &mut [&mut reader])
+            .await
+            .unwrap();
+        assert_eq!(reader.last(), (false, names(&["a"])));
+        assert_eq!(hosts.probes(), [["a"], ["a"], ["a"]]);
+        assert!(!pass.needs_quick());
+    }
+}
+
+#[tokio::test]
+async fn a_change_during_the_phone_lookup_also_reaches_the_child_reader() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    hosts.show("a", resting(1));
+    let state = &hosts.state;
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let change = pass.subscribed_host(state, &agent, &nudges).await;
+    let mut phone = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut child = state.child_hosts.reader();
+    state.child_hosts.watch_uninspected([agent.clone()].into());
+    child.finish(true);
+    state.child_hosts.take_due();
+    nudges.nudge("a-session");
+    let mut readers = [&mut phone as &mut dyn HostReader, &mut child];
+    let mut read = std::pin::pin!(pass.read_nudged(state, &mut readers, &nudges));
+    assert!(futures_util::poll!(&mut read).is_pending());
+    assert!(!nudges.waits(), "the phone nudge was taken");
+    change();
+    read.await.unwrap();
+    assert_eq!(state.child_hosts.take_due(), Due::These([agent].into()));
+    assert_eq!(hosts.probes(), [["a"]]);
+}
+
+#[tokio::test]
+async fn a_change_only_reader_gets_the_retry_even_if_it_skips_ordinary_quick_reads() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    hosts
+        .state
+        .child_hosts
+        .watch_uninspected([agent.clone()].into());
+    let mut child = hosts.state.child_hosts.reader();
+    child.finish(true);
+    hosts.state.child_hosts.take_due();
+    change();
+    pass.read_nudged(&hosts.state, &mut [&mut child], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert!(pass.needs_quick());
+    hosts.show("a", resting(2));
+    pass.read_working(&hosts.state, &mut [&mut child])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert_eq!(
+        hosts.state.child_hosts.take_due(),
+        Due::These([agent].into())
+    );
+    assert!(!pass.needs_quick());
 }

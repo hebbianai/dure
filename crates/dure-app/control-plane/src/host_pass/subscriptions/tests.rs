@@ -1,4 +1,12 @@
 use super::*;
+use crate::host_pass::tests::{FakeHosts, OTHER, resting};
+
+fn timeout_error() -> ClientError {
+    ClientError::Io {
+        operation: "wait for Hmux frame",
+        source: std::io::ErrorKind::TimedOut.into(),
+    }
+}
 
 fn fence(index: usize) -> SessionFence {
     SessionFence {
@@ -81,14 +89,14 @@ fn silence_before_or_after_the_seed_and_a_broken_read_restore_polling() {
         signal.listen("s", &nudges, |timeout| {
             if std::mem::take(&mut seed) {
                 assert_eq!(timeout, PROBE_BUDGET);
-                return Some(FrameBody::AgentRuntimeState(
+                return Ok(FrameBody::AgentRuntimeState(
                     serde_json::from_value(crate::host_pass::tests::resting(1)).unwrap(),
                 ));
             }
             assert_eq!(signal.state().healthy, seeded);
             assert_eq!(nudges.take().len(), usize::from(seeded));
             assert_eq!(timeout, if seeded { SILENCE } else { PROBE_BUDGET });
-            None
+            Err(timeout_error())
         });
         assert!(!signal.state().healthy);
         assert_eq!(nudges.take().len(), 1);
@@ -170,7 +178,6 @@ fn only_an_exact_advertised_host_is_asked_and_a_refusal_nudges_the_pass() {
 
 #[tokio::test]
 async fn missing_identity_a_racing_change_or_a_disconnect_prevents_replay() {
-    use crate::host_pass::tests::{FakeHosts, OTHER, resting};
     let mut hosts = FakeHosts::new().await;
     let agent = hosts.add("a", OTHER).await;
     let mut runtime = resting(1);
@@ -208,18 +215,176 @@ async fn missing_identity_a_racing_change_or_a_disconnect_prevents_replay() {
     let receipt = pass
         .subscriptions
         .prepare(&target, true)
+        .0
         .expect("both projections");
     // A new state arrives after the probe starts and before its answer.
-    assert!(pass.subscriptions.prepare(&target, false).is_none());
+    assert!(pass.subscriptions.prepare(&target, false).0.is_none());
     change();
-    pass.subscriptions.remember(&target, &receipt);
-    assert!(pass.subscriptions.prepare(&target, true).is_none());
-    pass.subscriptions.remember(&target, &receipt);
-    assert!(pass.subscriptions.prepare(&target, true).is_some());
+    pass.subscriptions.remember(&target, &receipt, true);
+    assert!(pass.subscriptions.prepare(&target, true).0.is_none());
+    pass.subscriptions.remember(&target, &receipt, true);
+    assert!(pass.subscriptions.prepare(&target, true).0.is_some());
 
     pass.working.push(target);
     assert!(!pass.needs_quick());
     signal.failed(Some((&nudges, "a-session")));
     assert!(pass.needs_quick());
-    assert!(pass.subscriptions.prepare(&pass.working[0], true).is_none());
+    assert!(
+        pass.subscriptions
+            .prepare(&pass.working[0], true)
+            .0
+            .is_none()
+    );
+}
+
+impl HostPass {
+    // Feed real wire projections through listen. Wait for the next read so
+    // each send gives the pass a chance to start a separate batch.
+    pub(crate) async fn host_stream(
+        &mut self,
+        state: &ServiceState,
+        agent: &AgentIdV1,
+        nudges: &Nudges,
+    ) -> impl Fn(FrameBody) + use<> {
+        let _ = self.subscribed_host(state, agent, nudges).await;
+        let slot = self.subscriptions.slots.last().unwrap();
+        let signal = slot.signal.clone();
+        let session = slot.fence.session_id.clone();
+        let nudges = nudges.clone();
+        let (send, frames) = std::sync::mpsc::channel();
+        let (ready, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            signal.listen(&session, &nudges, |_| {
+                ready.send(()).map_err(|_| timeout_error())?;
+                frames.recv().map_err(|_| ClientError::Io {
+                    operation: "read frame",
+                    source: std::io::ErrorKind::UnexpectedEof.into(),
+                })
+            });
+        });
+        read.recv().unwrap();
+        move |frame| {
+            send.send(frame).unwrap();
+            read.recv().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn identity_always_nudges_even_after_a_revision_only_frame() {
+    use hmux_session_protocol::{
+        ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+    };
+    let hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let send = pass.host_stream(&hosts.state, &agent, &nudges).await;
+    let slot = &pass.subscriptions.slots[0];
+    let runtime = |rev| FrameBody::AgentRuntimeState(serde_json::from_value(resting(rev)).unwrap());
+    send(runtime(1));
+    assert!(nudges.take().contains_key("a-session"));
+    slot.signal.state().changed = false;
+    send(runtime(2));
+    assert!(slot.signal.state().changed);
+    assert!(!nudges.waits());
+    send(FrameBody::ProviderConversationIdentity(
+        ProviderConversationIdentityProjection {
+            fence: slot.fence.clone(),
+            revision: 1,
+            observed_through_output_seq: 9,
+            provider_id: OTHER.into(),
+            conversation_id: "next".into(),
+            source: ProviderConversationIdentitySource::ProviderEvent,
+        },
+    ));
+    assert!(nudges.take().contains_key("a-session"));
+}
+
+#[tokio::test]
+async fn a_working_agent_above_the_limit_keeps_the_quick_pace_while_the_seed_waits() {
+    let mut hosts = FakeHosts::new().await;
+    let mut all = Vec::new();
+    for name in ["a", "b"] {
+        let agent = hosts.add(name, OTHER).await;
+        let mut runtime = resting(1);
+        runtime["activity"] = "working".into();
+        hosts.show(name, runtime);
+        let authority = hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent)
+            .await
+            .unwrap()
+            .unwrap();
+        all.push(authority_fence(&authority).unwrap());
+    }
+    all.splice(1..1, (1..LIMIT).map(fence));
+    let state = &hosts.state;
+    let mut pass = HostPass::default();
+    let occupied = pass.subscriptions.due(all);
+    assert_eq!(occupied.len(), LIMIT);
+    let nudges = Nudges::default();
+    occupied[0].signal.changed("a-session", &nudges);
+    pass.read_nudged(state, &mut [&mut ProviderConversations], &nudges)
+        .await
+        .unwrap();
+    let mut reader = crate::host_pass::tests::between_reader();
+    pass.read(state, &mut [&mut reader]).await.unwrap();
+    pass.read_working(state, &mut [&mut reader]).await.unwrap();
+    assert_eq!(hosts.probes(), [vec!["a", "b"], vec!["b"]]);
+}
+
+#[test]
+fn ten_quiet_minutes_with_successful_resyncs_keep_one_stream() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut hosts = rt.block_on(FakeHosts::new());
+    let agent = rt.block_on(hosts.add("a", OTHER));
+    let mut runtime = resting(1);
+    runtime["terminal_epoch"] = "a-terminal".into();
+    hosts.show("a", runtime.clone());
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let _ = rt.block_on(pass.subscribed_host(&hosts.state, &agent, &nudges));
+    let signal = pass.subscriptions.slots[0].signal.clone();
+    let mut seed = Some(FrameBody::AgentRuntimeState(
+        serde_json::from_value(runtime).unwrap(),
+    ));
+    let mut waited = false;
+    let mut continued = false;
+    let _clock = rt.enter();
+    signal.listen("a-session", &nudges, |timeout| {
+        if let Some(seed) = seed.take() {
+            return Ok(seed);
+        }
+        if waited {
+            assert!(timeout > RESYNC && timeout < SILENCE);
+            continued = true;
+            return Err(timeout_error());
+        }
+        assert_eq!(timeout, SILENCE);
+        waited = true;
+        nudges.take();
+        rt.block_on(async {
+            for tick in 0..=40 {
+                if tick > 0 {
+                    tokio::time::pause();
+                    tokio::time::advance(PASS_INTERVAL).await;
+                    tokio::time::resume();
+                }
+                pass.read(&hosts.state, &mut [&mut ProviderConversations])
+                    .await
+                    .unwrap();
+            }
+        });
+        assert_eq!(hosts.probes(), [["a"], ["a"], ["a"]]);
+        Err(timeout_error())
+    });
+    assert!(
+        continued,
+        "a timeout after successful probes must continue the same read loop"
+    );
 }
