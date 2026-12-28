@@ -975,6 +975,7 @@ async fn retry_round(
                 if error.code == "orchestration_generation_conflict"
                     && error
                         .details
+                        .as_ref()
                         .is_some_and(|details| details["reasonCode"] == "hmux_session_exited") =>
             {
                 exited.insert(session);
