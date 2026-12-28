@@ -1,8 +1,8 @@
-name: Claude Code dialogs
+name: Claude Code checks
 
-# A card answers an approval only in a dialog of Claude Code that Dure knows; a
-# release that draws one otherwise leaves the answer to the terminal. This asks
-# the newest release each day, so a reworded dialog fails here first.
+# Checks the newest Claude Code release each day for what Dure counts on:
+# approval dialog wording (so a reworded dialog fails here before leaving
+# answers to the terminal) and in-place Chat model/effort picks (#2718).
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -74,9 +74,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: |
-          corepack enable
-          node scripts/ci-prepare-pnpm.mjs
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install Claude Code
         env:
           VERSION: ${{ inputs.version || 'latest' }}

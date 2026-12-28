@@ -11,6 +11,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -22,6 +23,9 @@ const PINNED_SDK_PATH = path.join(
   "crates/dure-app/control-plane/provider-drivers/claude/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs",
 );
 const ANSWER_MS = 30_000;
+const TEARDOWN_MS = 5_000;
+const TRANSCRIPT_POLL_MS = 2_000;
+const TRANSCRIPT_POLL_STEP_MS = 50;
 
 /** The account's own settings, which a pick must leave alone. */
 const ACCOUNT = { model: "claude-haiku-4-5-20251001", effortLevel: "low" };
@@ -30,17 +34,51 @@ const ACCOUNT = { model: "claude-haiku-4-5-20251001", effortLevel: "low" };
 const STARTED = { model: "claude-sonnet-4-6", effort: "low" };
 const BETWEEN_TURNS = { model: "opus", effort: "xhigh", ultracode: true };
 const MID_TURN = { model: "claude-sonnet-4-6", effort: "high", ultracode: false };
+const CLAUDE_FAMILIES = new Set(["fable", "haiku", "opus", "sonnet"]);
 
 const named = ({ model, effort }) => `${model ?? "no model"} at ${effort ?? "no effort"}`;
 
-function matchesModel(expected, actual) {
-  if (!actual) return false;
-  const baseActual = actual.split("[", 1)[0];
-  if (expected === actual || expected === baseActual) return true;
-  if (["fable", "haiku", "opus", "sonnet"].includes(expected)) {
-    return baseActual.startsWith("claude-") && baseActual.split("-").includes(expected);
+function splitWindowSuffix(model) {
+  const index = model.indexOf("[");
+  return index === -1 ? [model, ""] : [model.slice(0, index), model.slice(index)];
+}
+
+function isClaudeFamilyAlias(alias, canonical) {
+  return (
+    CLAUDE_FAMILIES.has(alias) &&
+    canonical.startsWith("claude-") &&
+    canonical.split("-").includes(alias)
+  );
+}
+
+function isDatedRelease(canonical, candidate) {
+  return (
+    canonical.startsWith("claude-") &&
+    candidate.startsWith(`${canonical}-`) &&
+    /^\d{8}$/u.test(candidate.slice(canonical.length + 1))
+  );
+}
+
+export function matchesModel(expected, actual) {
+  if (typeof expected !== "string" || typeof actual !== "string" || !expected || !actual) {
+    return false;
   }
-  return baseActual.startsWith(`${expected}-`) && /^\d{8}$/u.test(baseActual.slice(expected.length + 1));
+  if (expected === actual) return true;
+  const [expectedBase, expectedSuffix] = splitWindowSuffix(expected);
+  const [actualBase, actualSuffix] = splitWindowSuffix(actual);
+  if (expectedSuffix !== actualSuffix) {
+    return (
+      (expectedSuffix === "" && isClaudeFamilyAlias(expectedBase, actualBase)) ||
+      (actualSuffix === "" && isClaudeFamilyAlias(actualBase, expectedBase))
+    );
+  }
+  return (
+    expectedBase === actualBase ||
+    isClaudeFamilyAlias(expectedBase, actualBase) ||
+    isClaudeFamilyAlias(actualBase, expectedBase) ||
+    isDatedRelease(expectedBase, actualBase) ||
+    isDatedRelease(actualBase, expectedBase)
+  );
 }
 
 function sameSettings(actual, expected) {
@@ -52,6 +90,7 @@ class InputQueue {
   #waiters = [];
   #done = false;
   push(item) {
+    if (this.#done) return;
     if (this.#waiters.length > 0) this.#waiters.shift().resolve({ value: item, done: false });
     else this.#items.push(item);
   }
@@ -66,64 +105,126 @@ class InputQueue {
         if (this.#done) return Promise.resolve({ value: undefined, done: true });
         return new Promise((resolve) => this.#waiters.push({ resolve }));
       },
+      return: () => {
+        this.close();
+        return Promise.resolve({ value: undefined, done: true });
+      },
     };
   }
 }
 
 function withTimeout(promise, ms, what) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${what}: timed out after ${ms}ms`)), ms);
+  let timer;
+  const raced = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what}: timed out after ${ms}ms`)), ms);
     promise.then(
-      (value) => { clearTimeout(timer); resolve(value); },
-      (error) => { clearTimeout(timer); reject(error); },
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
     );
   });
+  return raced;
 }
 
 async function standInMessagesApi(onRequest) {
   const requests = [];
+  const requestsById = new Map();
   let sequence = 0;
   const server = http.createServer((request, response) => {
-    let body = "";
-    request.on("data", (chunk) => { body += chunk; });
+    const chunks = [];
+    request.on("data", (chunk) => { chunks.push(chunk); });
     request.on("end", async () => {
-      if (!request.url?.includes("/v1/messages")) {
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ ok: true }));
-        return;
+      try {
+        const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+        if (pathname === "/v1/messages/count_tokens") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ input_tokens: 1 }));
+          return;
+        }
+        if (pathname !== "/v1/messages") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const parsed = JSON.parse(raw || "{}");
+        const seq = ++sequence;
+        const id = `msg_turn_settings_${seq}`;
+        const record = {
+          sequence: seq,
+          id,
+          model: parsed.model ?? null,
+          effort: parsed.output_config?.effort ?? null,
+          hasTools: Array.isArray(parsed.tools) && parsed.tools.length > 0,
+        };
+        requests.push(record);
+        requestsById.set(id, record);
+        const reply = onRequest ? await onRequest(record, parsed) : null;
+        const content = reply?.content ?? [{ type: "text", text: `reply-${record.sequence}` }];
+        const stopReason = reply?.stopReason ?? "end_turn";
+        const model = parsed.model || STARTED.model;
+        if (parsed.stream) {
+          replyClaudeMessage(response, model, content, stopReason, id);
+        } else {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({
+            id,
+            type: "message",
+            role: "assistant",
+            model,
+            content,
+            stop_reason: stopReason,
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 12 },
+          }));
+        }
+      } catch (error) {
+        if (!response.headersSent) {
+          response.writeHead(500, { "content-type": "application/json" });
+          response.end(JSON.stringify({
+            type: "error",
+            error: { type: "api_error", message: error.message },
+          }));
+        } else {
+          response.destroy(error);
+        }
       }
-      const parsed = JSON.parse(body || "{}");
-      sequence += 1;
-      const id = `msg_turn_settings_${sequence}`;
-      const record = {
-        sequence,
-        id,
-        model: parsed.model ?? null,
-        effort: parsed.output_config?.effort ?? null,
-      };
-      requests.push(record);
-      const reply = onRequest ? await onRequest(record, parsed) : null;
-      const content = reply?.content ?? [{ type: "text", text: `reply-${sequence}` }];
-      const stopReason = reply?.stopReason ?? "end_turn";
-      replyClaudeMessage(response, parsed.model || STARTED.model, content, stopReason, id);
     });
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
   return {
     port: server.address().port,
     requests,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    requestsById,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      }),
   };
 }
 
 /** Main-thread `assistant` transcript record for `messageId`, read as Dure's
- * `claude_timeline_bridge/turn_settings.rs` reads it. */
+ * `claude_turn_settings` in `crates/dure-app/provider-transcript/src/lib.rs`
+ * reads it: the newest matching non-sidechain, non-error, non-synthetic record
+ * is authoritative. */
 function transcriptSettingsForMessage(configDir, messageId) {
   const projects = path.join(configDir, "projects");
   if (!fs.existsSync(projects)) return undefined;
-  for (const entry of fs.readdirSync(projects, { recursive: true })) {
-    const file = path.join(projects, String(entry));
-    if (!file.endsWith(".jsonl") || !fs.statSync(file).isFile()) continue;
+  for (const entry of fs.readdirSync(projects, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+    const file = path.join(entry.parentPath, entry.name);
     const lines = fs.readFileSync(file, "utf8").split("\n").reverse();
     for (const line of lines) {
       if (!line.includes(messageId)) continue;
@@ -144,10 +245,23 @@ function transcriptSettingsForMessage(configDir, messageId) {
       const effort = typeof record.effort === "string" && record.effort.trim()
         ? record.effort.trim()
         : null;
-      if (model !== null || effort !== null) return { model, effort };
+      return model !== null || effort !== null ? { model, effort } : undefined;
     }
   }
   return undefined;
+}
+
+async function waitForTranscriptSettings(configDir, messageId, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const found = transcriptSettingsForMessage(configDir, messageId);
+    if (found || Date.now() >= deadline) return found;
+    await new Promise((resolve) => setTimeout(resolve, TRANSCRIPT_POLL_STEP_MS));
+  }
+}
+
+function shellQuote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 async function loadPinnedSdkStartup() {
@@ -170,13 +284,15 @@ async function loadPinnedSdkStartup() {
 export async function claudeTurnSettingsProblems(
   executable,
   root,
-  { answerMs = ANSWER_MS, startup: injectedStartup } = {},
+  { answerMs = ANSWER_MS, transcriptPollMs = TRANSCRIPT_POLL_MS, startup: injectedStartup } = {},
 ) {
   const problems = [];
   const home = path.join(root, "home");
   const configDir = path.join(root, "claude-config");
   const workspace = path.join(root, "workspace");
-  for (const folder of [home, configDir, workspace]) {
+  const tmpDir = path.join(root, "tmp");
+  const sentinelPath = path.join(root, "mid-turn-applied");
+  for (const folder of [home, configDir, workspace, tmpDir]) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   }
   const settingsPath = path.join(configDir, "settings.json");
@@ -185,13 +301,15 @@ export async function claudeTurnSettingsProblems(
 
   let turn2FirstCall = true;
   let turnIndex = 0;
-  const standIn = await standInMessagesApi(async () => {
-    // Turn 2's first call returns a tool_use so Claude executes the tool and
-    // makes a second Messages API call inside the same turn.
-    if (turnIndex === 2 && turn2FirstCall) {
+  const standIn = await standInMessagesApi(async (record) => {
+    // Turn 2's first main-thread call (with tools) returns a Bash tool_use
+    // gated on `sentinelPath`, so Claude runs step 2 only after the mid-turn
+    // `applyFlagSettings` finishes.
+    if (turnIndex === 2 && turn2FirstCall && record.hasTools) {
       turn2FirstCall = false;
+      const command = `while [ ! -f ${shellQuote(sentinelPath)} ]; do sleep 0.05; done; echo ok`;
       return {
-        content: [{ type: "tool_use", id: "toolu_turn_settings_1", name: "Bash", input: { command: "echo ok" } }],
+        content: [{ type: "tool_use", id: "toolu_turn_settings_1", name: "Bash", input: { command } }],
         stopReason: "tool_use",
       };
     }
@@ -199,23 +317,45 @@ export async function claudeTurnSettingsProblems(
   });
 
   const input = new InputQueue();
+  const abortController = new AbortController();
+  let warm;
   let sdkQuery;
   let pump;
+  let turnWaiter = null;
+  let toolWaiter = null;
+  let pumpFailure = null;
+  let pumpDone = false;
+
+  const failPendingWaiters = (error) => {
+    if (toolWaiter) {
+      const waiter = toolWaiter;
+      toolWaiter = null;
+      waiter.reject(error);
+    }
+    if (turnWaiter) {
+      const waiter = turnWaiter;
+      turnWaiter = null;
+      waiter.reject(error);
+    }
+  };
+
   try {
     const startSdk = injectedStartup ?? await loadPinnedSdkStartup();
     const env = {
       PATH: process.env.PATH,
       HOME: home,
+      TMPDIR: tmpDir,
       CLAUDE_CONFIG_DIR: configDir,
       ANTHROPIC_API_KEY: "sk-ant-dure-qa-stand-in",
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${standIn.port}`,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_AUTOUPDATER: "1",
     };
-    const warm = await withTimeout(
+    warm = await withTimeout(
       startSdk({
         initializeTimeoutMs: answerMs,
         options: {
+          abortController,
           cwd: workspace,
           env,
           pathToClaudeCodeExecutable: executable,
@@ -227,17 +367,23 @@ export async function claudeTurnSettingsProblems(
           effort: STARTED.effort,
         },
       }),
-      answerMs,
+      answerMs + 1_000,
       "Claude SDK startup",
     );
     sdkQuery = warm.query(input);
 
     let sessionId = "";
-    let turnDoneResolve = null;
-    let toolSeenResolve = null;
     const assistantIdsByTurn = new Map();
-    const waitTurn = () => new Promise((resolve) => { turnDoneResolve = resolve; });
-    const waitTool = () => new Promise((resolve) => { toolSeenResolve = resolve; });
+    const waitTurn = () => {
+      if (pumpFailure) return Promise.reject(pumpFailure);
+      if (pumpDone) return Promise.reject(new Error("Claude SDK query stream ended before turn completed"));
+      return new Promise((resolve, reject) => { turnWaiter = { resolve, reject }; });
+    };
+    const waitTool = () => {
+      if (pumpFailure) return Promise.reject(pumpFailure);
+      if (pumpDone) return Promise.reject(new Error("Claude SDK query stream ended before tool_use"));
+      return new Promise((resolve, reject) => { toolWaiter = { resolve, reject }; });
+    };
 
     pump = (async () => {
       for await (const message of sdkQuery) {
@@ -250,15 +396,28 @@ export async function claudeTurnSettingsProblems(
             assistantIdsByTurn.set(turnIndex, ids);
           }
           if (Array.isArray(message.message?.content) && message.message.content.some((block) => block.type === "tool_use")) {
-            toolSeenResolve?.();
-            toolSeenResolve = null;
+            const waiter = toolWaiter;
+            toolWaiter = null;
+            waiter?.resolve();
           }
         } else if (message.type === "result") {
-          turnDoneResolve?.(message);
-          turnDoneResolve = null;
+          if (toolWaiter) {
+            const waiter = toolWaiter;
+            toolWaiter = null;
+            waiter.reject(new Error(`turn ${turnIndex} finished without a tool_use step`));
+          }
+          const waiter = turnWaiter;
+          turnWaiter = null;
+          waiter?.resolve(message);
         }
       }
-    })();
+      pumpDone = true;
+      failPendingWaiters(new Error("Claude SDK query stream ended unexpectedly"));
+    })().catch((error) => {
+      pumpFailure = error;
+      pumpDone = true;
+      failPendingWaiters(error);
+    });
 
     const sendPrompt = (text) => {
       const done = waitTurn();
@@ -271,7 +430,10 @@ export async function claudeTurnSettingsProblems(
       return withTimeout(done, answerMs, `turn ${turnIndex}`);
     };
 
-    const checkStep = (label, request, expected) => {
+    const requestForAssistantId = (messageId) =>
+      typeof messageId === "string" ? standIn.requestsById.get(messageId) : undefined;
+
+    const checkStep = async (label, request, expected) => {
       if (!request) {
         problems.push(`${label} asked the model nothing`);
         return;
@@ -279,7 +441,7 @@ export async function claudeTurnSettingsProblems(
       if (!sameSettings(request, expected)) {
         problems.push(`${label} asked the model for ${named(request)}, not ${named(expected)}`);
       }
-      const recorded = transcriptSettingsForMessage(configDir, request.id);
+      const recorded = await waitForTranscriptSettings(configDir, request.id, transcriptPollMs);
       if (!recorded) {
         problems.push(`${label} left no requestedModel/effort in Claude's transcript for ${request.id}, by which Dure confirms a pick`);
       } else if (!sameSettings(recorded, expected)) {
@@ -289,9 +451,12 @@ export async function claudeTurnSettingsProblems(
 
     // 1. First turn runs at the launch model and effort.
     turnIndex = 1;
-    const beforeTurn1 = standIn.requests.length;
-    await sendPrompt("turn 1");
-    checkStep("The Chat's first turn", standIn.requests[beforeTurn1], STARTED);
+    const turn1Result = await sendPrompt("turn 1");
+    if (turn1Result?.is_error === true) {
+      problems.push(`The Chat's first turn failed (${turn1Result.subtype ?? "error"})`);
+    }
+    const turn1Ids = assistantIdsByTurn.get(1) ?? [];
+    await checkStep("The Chat's first turn", requestForAssistantId(turn1Ids[0]), STARTED);
 
     // 2. Between-turns pick via applyFlagSettings (alias + ultracode).
     if (typeof sdkQuery.applyFlagSettings !== "function") {
@@ -308,12 +473,14 @@ export async function claudeTurnSettingsProblems(
       "between-turns applyFlagSettings",
     );
 
-    // 3. Turn 2 runs step 1 at BETWEEN_TURNS, returns tool_use, receives a
-    // mid-turn applyFlagSettings pick, and runs step 2 at MID_TURN.
+    // 3. Turn 2 runs step 1 at BETWEEN_TURNS, returns a sentinel-gated Bash
+    // tool_use, receives a mid-turn applyFlagSettings pick, releases the
+    // sentinel, and runs step 2 at MID_TURN.
     turnIndex = 2;
-    const beforeTurn2 = standIn.requests.length;
     const toolReady = withTimeout(waitTool(), answerMs, "turn 2 tool_use");
     const turn2Done = sendPrompt("turn 2");
+    // Suppress unhandled rejection if toolReady or applyFlagSettings fails first.
+    turn2Done.catch(() => {});
     await toolReady;
     await withTimeout(
       sdkQuery.applyFlagSettings({
@@ -324,11 +491,15 @@ export async function claudeTurnSettingsProblems(
       answerMs,
       "mid-turn applyFlagSettings",
     );
-    await turn2Done;
+    fs.writeFileSync(sentinelPath, "ok\n");
+    const turn2Result = await turn2Done;
+    if (turn2Result?.is_error === true) {
+      problems.push(`The Chat's second turn failed (${turn2Result.subtype ?? "error"})`);
+    }
 
-    const turn2Requests = standIn.requests.slice(beforeTurn2);
-    checkStep("A turn after a between-turns pick", turn2Requests[0], BETWEEN_TURNS);
-    checkStep("The next step after a mid-turn pick", turn2Requests[1], MID_TURN);
+    const turn2Ids = assistantIdsByTurn.get(2) ?? [];
+    await checkStep("A turn after a between-turns pick", requestForAssistantId(turn2Ids[0]), BETWEEN_TURNS);
+    await checkStep("The next step after a mid-turn pick", requestForAssistantId(turn2Ids[1]), MID_TURN);
 
     // 4. Account settings.json must stay untouched.
     if (fs.readFileSync(settingsPath, "utf8") !== accountSettings) {
@@ -337,22 +508,34 @@ export async function claudeTurnSettingsProblems(
   } catch (error) {
     problems.push(`The check could not finish: ${error.message}`);
   } finally {
+    try { fs.writeFileSync(sentinelPath, "stop\n"); } catch {}
     input.close();
     sdkQuery?.close();
-    await pump?.catch(() => {});
+    abortController.abort();
+    failPendingWaiters(new Error("Claude turn settings check closed"));
+    if (pump) await withTimeout(pump, TEARDOWN_MS, "Claude SDK pump close").catch(() => {});
+    if (typeof warm?.[Symbol.asyncDispose] === "function") {
+      await withTimeout(warm[Symbol.asyncDispose](), TEARDOWN_MS, "Claude SDK process exit").catch(() => {});
+    }
     await standIn.close();
   }
   return problems;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const executable = process.argv[2] ?? "claude";
-  const parent = path.join(repository, "output/playwright");
-  fs.mkdirSync(parent, { recursive: true });
-  const root = fs.mkdtempSync(path.join(parent, "claude-turn-settings-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-turn-settings-"));
   try {
-    const disposable = { PATH: process.env.PATH, HOME: root, CLAUDE_CONFIG_DIR: path.join(root, ".claude") };
-    const { stdout } = await promisify(execFile)(executable, ["--version"], { env: disposable });
+    const disposable = {
+      PATH: process.env.PATH,
+      HOME: root,
+      TMPDIR: root,
+      CLAUDE_CONFIG_DIR: path.join(root, ".claude"),
+    };
+    const { stdout } = await promisify(execFile)(executable, ["--version"], {
+      env: disposable,
+      timeout: ANSWER_MS,
+    });
     const problems = await claudeTurnSettingsProblems(executable, root);
     if (problems.length > 0) {
       console.error(`${stdout.trim()} no longer does what Dure counts on:\n${problems.map((one) => `- ${one}`).join("\n")}`);
