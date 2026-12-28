@@ -184,9 +184,8 @@ pub(crate) fn frame_child_result(
         | ClientOutboxChildOutcomeV1::DialogOpen
         | ClientOutboxChildOutcomeV1::HeldPrompts
         | ClientOutboxChildOutcomeV1::ApprovalRequired => format!(
-            "It waits for a person, and `dure send` doesn't answer it: ask the user to, in the Dure app. \
-             Read a chat child with `dure transcript {child} --backend {profile_id}`; \
-             for a terminal child, `dure runs show {child} --backend {profile_id}` names the Session and workspace for `dure read <session> --workspace <workspace> --backend {profile_id}`."
+            "Read it with `dure read {child} --backend {profile_id}`. Ask the user to answer in the app. `dure send` cannot answer for them. \
+             For a terminal child, they can also run `dure tui --backend {profile_id}` and select the agent to answer there."
         ),
     };
     body.push_str(&format!(

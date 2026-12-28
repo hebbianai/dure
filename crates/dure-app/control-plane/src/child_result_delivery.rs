@@ -2312,7 +2312,7 @@ impl StartWait {
                 "is asking once whether to turn on Code Mode, and only a person decides that"
             }
             Self::Unnamed => {
-                "has not said that it started: something in its terminal waits for a person"
+                "has not reported a start. Even after folder trust, a new account may still ask the user to choose a theme and review the security notes"
             }
         }
     }
