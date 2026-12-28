@@ -1526,16 +1526,34 @@ where
         else {
             return false;
         };
-        let home = match &registration {
-            Some(registered) => registered.directory.canonical_path.as_path(),
+        self.first_setup_at(
+            provider,
+            registration
+                .as_ref()
+                .map(|r| r.directory.canonical_path.as_path()),
+        )
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Both Accounts and the launch check read the login on the host that
+    /// owns it. A registered login already has a resolved directory.
+    pub(crate) async fn first_setup_at(
+        &self,
+        provider: &ProviderIdV1,
+        directory: Option<&Path>,
+    ) -> Option<bool> {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
+            return None;
+        }
+        let home = match directory {
+            Some(directory) => directory,
             // The inherited launcher variable can redirect the default login.
             None if std::env::var_os(agy.state_variable()).is_some_and(|dir| !dir.is_empty()) => {
-                return false;
+                return None;
             }
-            None => match self.launch_preparer.platform_home() {
-                Some(home) => home,
-                None => return false,
-            },
+            None => self.launch_preparer.platform_home()?,
         };
         let [folder, login] = agy.login_directories(home);
         tokio::task::spawn_blocking(move || {
@@ -1545,10 +1563,11 @@ where
             // Windows files carry no user number to compare.
             #[cfg(windows)]
             let owner = None;
-            dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], owner)
+            dure_provider_hooks::start::first_setup_status(agy.provider(), [&folder, &login], owner)
         })
         .await
-        .unwrap_or(false)
+        .ok()
+        .flatten()
     }
 
     /// A Run can check for conflicts before it acquires a workspace. This
@@ -2485,6 +2504,9 @@ where
             observed_at_ms,
         );
         let generation = &profile.credential_generation;
+        let first_setup_open = self
+            .first_setup_at(provider_id, Some(resolved.directory()))
+            .await;
         let observation = |sign_in: &ListedSignIn| {
             let renewed_at_ms = sign_in.written_at_ms.max(login.usage.captured_at_ms);
             let check_signed_out = login.signed_out.filter(|detail| {
@@ -2509,6 +2531,7 @@ where
                 usage.signed_out = None;
             }
             RegisteredLoginObservationV1 {
+                first_setup_open,
                 credential_generation: generation.clone(),
                 signed_in: sign_in.signed_in,
                 signed_out,

@@ -985,6 +985,7 @@ fn a_window_read_before_it_started_is_unknown_one_length_after_the_reading() {
 fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let captured = NOW_S - 60;
     let login = RegisteredLoginObservationV1 {
+        first_setup_open: None,
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
         signed_out: None,

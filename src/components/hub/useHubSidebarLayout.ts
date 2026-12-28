@@ -285,7 +285,8 @@ export function useHubSidebarLayoutForSpaces(
 				...publishedWait(
 					recoveryWaits[agent.id],
 					recoveryFaults[agent.id],
-					runtimeStates[agent.sessionId]?.attention === "error",
+					// A Chat's wait is listed only while its failure is the latest.
+					agent.interactionProfile !== undefined || runtimeStates[agent.sessionId]?.attention === "error",
 					Date.now(),
 				),
 				limitResetsAtMs:

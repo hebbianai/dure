@@ -15,8 +15,10 @@ use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
     AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _,
     AgentRecoveryWaitV1, AgentRuntimeSelectionV1, AgentTurnFailureCauseV1,
-    AgentTurnFailureReasonV1, DomainStore, DomainStoreErrorV1,
+    AgentTurnFailureReasonV1, DomainStore, DomainStoreErrorV1, PASSING_FAULT_DECIDED_WITHIN_MS,
+    PASSING_FAULT_REPAIRED_WITHIN_MS, PASSING_FAULT_TAKEN_WITHIN_MS, repairs_terminal_faults,
 };
+use dure_provider_profile::codex_base_url;
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 
 use super::limit_episodes::{AgentFaultOutcomeV1, AgentFaultOverV1};
@@ -27,28 +29,14 @@ use crate::agent_runtime_transition_apply::source_background_work::last_turn_fin
 use crate::agent_runtime_transition_apply::{self, native_source_conversation};
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
-/// What the agent is told as it goes on.
-pub(super) const CONTINUATION: &str = "Your last answer was cut off by a lost connection or a \
-    fault at the provider. Continue where you left off; before you run a command again that you \
-    had started, check what it has done.";
-/// How long after it a fault is still taken up. The work has moved on from an
-/// older one, such as one from before Dure went on by itself.
-const TAKEN_WITHIN_MS: i64 = 60 * 60 * 1_000;
 /// How soon a provider that did not answer is asked again.
 pub(super) const UNREACHED_RECHECK_MS: i64 = 15_000;
 const REACH_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long recovery gets to take up a new fault: a Host pass, and the time
-/// Claude gets to write its record.
-const DECIDES_WITHIN_MS: i64 = 45_000;
 /// How long the turn of an agent told to go on gets to start.
 const STARTS_WITHIN_MS: i64 = 60_000;
-/// How long after a try was due its error stays no news, by the time this
-/// backend ran. One that still waits for the provider then goes on waiting,
-/// but whoever started the agent may have a way to go on without it.
-const REPAIRS_WITHIN_MS: i64 = 60 * 60 * 1_000;
 
-/// The provider error `attention_id` the Host shows, when Claude's records
-/// say that it passes.
+/// The provider error `attention_id` the Host shows, when it passes: as
+/// Claude's records say, or as Codex's driver only reports one that does.
 pub(super) async fn observe(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -59,20 +47,31 @@ pub(super) async fn observe(
 ) -> NativeObservationV1 {
     let (agent_id, epoch) = (&source.agent_id, &inspection.terminal_epoch);
     let conversation = native_source_conversation(authority, inspection);
-    let recorded = match &conversation {
-        Some(conversation) => {
-            agent_runtime_transition_apply::api_error(state, source, conversation).await
-        }
-        None => None,
+    // The cause where it is known, once the fault was found to pass.
+    let found = if !writes_api_errors(source.provider_id.as_str()) {
+        let since_ms = inspection
+            .attention_since_unix_ms()
+            .and_then(|at| i64::try_from(at).ok());
+        Some(
+            since_ms
+                .is_none_or(|at| is_recent(at, observed_at_ms))
+                .then_some(None),
+        )
+    } else if let Some(conversation) = &conversation {
+        agent_runtime_transition_apply::api_error(state, source, conversation)
+            .await
+            .map(|error| passing(&error, observed_at_ms).map(Some))
+    } else {
+        None
     };
-    let decision = match recorded {
-        Some(error) if let Some(cause) = passing(&error, observed_at_ms) => {
+    let decision = match found {
+        Some(Some(cause)) => {
             // The attempt owns the episode now.
             state.native_limits.forget(agent_id);
             state
                 .native_limits
                 .note_fault(agent_id, epoch, attention_id, |fault| {
-                    fault.cause = Some(cause);
+                    fault.cause = cause;
                 });
             let last_turn_finished_at_ms = match &conversation {
                 Some(conversation) => last_turn_finished_at(state, source, conversation).await,
@@ -94,7 +93,7 @@ pub(super) async fn observe(
                 policy_revision: None,
             };
         }
-        Some(_) => LimitDecisionV1::NeverALimit,
+        Some(None) => LimitDecisionV1::NeverALimit,
         None => unread(
             state
                 .native_limits
@@ -108,9 +107,13 @@ pub(super) async fn observe(
     NativeObservationV1::Nothing
 }
 
+fn is_recent(cut_at_ms: i64, observed_at_ms: i64) -> bool {
+    observed_at_ms.saturating_sub(cut_at_ms) <= PASSING_FAULT_TAKEN_WITHIN_MS
+}
+
 fn passing(error: &ApiError, observed_at_ms: i64) -> Option<AgentPassingFaultCauseV1> {
     let written_at_ms = i64::try_from(error.written_at_ms?).ok()?;
-    if observed_at_ms.saturating_sub(written_at_ms) > TAKEN_WITHIN_MS {
+    if !is_recent(written_at_ms, observed_at_ms) {
         return None;
     }
     AgentTurnFailureCauseV1 {
@@ -132,7 +135,7 @@ pub(crate) async fn is_repaired(
     now_ms: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
     if host.settled_turn_failure() != Some(AgentTurnFailureReasonV1::ProviderError)
-        || !writes_api_errors(&host.provider_id)
+        || !repairs_terminal_faults(&host.provider_id)
     {
         return Ok(false);
     }
@@ -143,11 +146,11 @@ pub(crate) async fn is_repaired(
     Ok(match attempt {
         Some(attempt) => {
             attempt.stopped.is_none()
-                && attempt
-                    .resume_at_ms
-                    .is_some_and(|at| now_ms.saturating_sub(at.max(since_ms)) < REPAIRS_WITHIN_MS)
+                && attempt.resume_at_ms.is_some_and(|at| {
+                    now_ms.saturating_sub(at.max(since_ms)) < PASSING_FAULT_REPAIRED_WITHIN_MS
+                })
         }
-        None => now_ms.saturating_sub(since_ms) < DECIDES_WITHIN_MS,
+        None => now_ms.saturating_sub(since_ms) < PASSING_FAULT_DECIDED_WITHIN_MS,
     })
 }
 
@@ -225,7 +228,7 @@ pub(crate) async fn calls_person(
     now_ms: i64,
 ) -> Result<FaultCallV1, DomainStoreErrorV1> {
     let agent = state.store.agent(agent_id).await?;
-    if !agent.is_some_and(|agent| writes_api_errors(agent.provider_id.as_str())) {
+    if !agent.is_some_and(|agent| repairs_terminal_faults(agent.provider_id.as_str())) {
         return Ok(FaultCallV1::Now);
     }
     if let Some(record) = attempt_after(state, agent_id, terminal_epoch, attention_id).await? {
@@ -240,11 +243,13 @@ pub(crate) async fn calls_person(
             && over.terminal_epoch == terminal_epoch
             && over.attention_id == attention_id
     });
-    Ok(if lasts || age_ms >= DECIDES_WITHIN_MS.unsigned_abs() {
-        FaultCallV1::Now
-    } else {
-        FaultCallV1::NotYet
-    })
+    Ok(
+        if lasts || age_ms >= PASSING_FAULT_DECIDED_WITHIN_MS.unsigned_abs() {
+            FaultCallV1::Now
+        } else {
+            FaultCallV1::NotYet
+        },
+    )
 }
 
 /// The latest error of each Agent that recovery is done with, beside the
@@ -255,15 +260,30 @@ pub(crate) async fn over(
     now_ms: i64,
 ) -> Result<Vec<AgentFaultOverV1>, DomainStoreErrorV1> {
     let mut over = state.native_limits.over();
-    for record in state.store.settled_passing_faults().await? {
-        let Some(outcome) = outcome(state, &record, now_ms) else {
-            continue;
-        };
-        let settled = AgentFaultOverV1 {
-            agent_id: record.agent_id,
-            terminal_epoch: record.native_failure.terminal_epoch,
-            attention_id: record.native_failure.attention_id,
-            outcome,
+    for attempt in state.store.settled_passing_faults().await? {
+        let settled = match attempt {
+            AgentRecoveryAttemptV1::Native(record) => {
+                let Some(outcome) = outcome(state, &record, now_ms) else {
+                    continue;
+                };
+                AgentFaultOverV1 {
+                    agent_id: record.agent_id,
+                    terminal_epoch: record.native_failure.terminal_epoch,
+                    attention_id: record.native_failure.attention_id,
+                    outcome,
+                }
+            }
+            // A Chat's own state says that its fault lasts. Only the person's
+            // choice is news.
+            AgentRecoveryAttemptV1::Conversation(record) => AgentFaultOverV1 {
+                terminal_epoch: format!(
+                    "{}:{}",
+                    record.source.interaction_session_id, record.source.timeline_epoch
+                ),
+                attention_id: record.failure.item_id.as_str().to_owned(),
+                agent_id: record.source.agent_id,
+                outcome: AgentFaultOutcomeV1::Left,
+            },
         };
         match over
             .iter_mut()
@@ -299,8 +319,15 @@ pub(crate) async fn settle(
         .store
         .settle_passing_fault(agent_id, attempt_id, go_on, now_ms)
         .await?;
-    if settled && go_on {
-        state.goal_wakeup.notify_one();
+    if settled {
+        if go_on {
+            state.goal_wakeup.notify_one();
+        }
+        // A Chat shows its attempt; a reader that misses this reads it later.
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(agent_id)
+            .await;
     }
     Ok(settled)
 }
@@ -310,22 +337,33 @@ pub(crate) async fn settle(
 /// first requests there often fail as the one before did. Any HTTP answer
 /// will do: nothing is asked, and no login is sent. Each look connects anew,
 /// since a connection kept open may belong to the network it left.
-pub(super) async fn reaches_provider() -> bool {
+pub(super) async fn reaches_provider(
+    state: &ServiceState,
+    attempt: &AgentRecoveryAttemptV1,
+) -> bool {
     BackendHttp::with_timeout(REACH_TIMEOUT)
-        .answers(&provider_url())
+        .answers(&provider_url(state, attempt).await)
         .await
 }
 
-/// Where the Claude Code this backend starts sends its requests.
-fn provider_url() -> String {
+/// Where the CLI this backend starts for the attempt's agent sends its
+/// requests: Codex's settings can name another address.
+async fn provider_url(state: &ServiceState, attempt: &AgentRecoveryAttemptV1) -> String {
     #[cfg(test)]
     if let Some(url) = PROVIDER.with_borrow(Clone::clone) {
         return url;
     }
-    std::env::var("ANTHROPIC_BASE_URL")
-        .ok()
-        .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| "https://api.anthropic.com".to_owned())
+    let variable = |name: &str| std::env::var(name).ok().filter(|url| !url.is_empty());
+    if attempt.provider_id().as_str() != "codex" {
+        return variable("ANTHROPIC_BASE_URL")
+            .unwrap_or_else(|| "https://api.anthropic.com".to_owned());
+    }
+    let login = attempt.source_login();
+    agent_runtime_transition_apply::provider_home(state, attempt.provider_id(), &login)
+        .await
+        .and_then(|home| codex_base_url(&home))
+        .or_else(|| variable("OPENAI_BASE_URL"))
+        .unwrap_or_else(|| "https://chatgpt.com".to_owned())
 }
 
 #[cfg(test)]

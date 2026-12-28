@@ -61,6 +61,7 @@ async fn long_failed_input_survives_pagination_and_store_reopen() {
         created_at_ms: 331,
         reason: AgentTurnFailureReasonV1::UsageLimit,
         user_input: Some(intent.input),
+        held_until_ms: None,
     };
     let recent = read_page(&store, AgentTimelineReadDirectionV1::Tail, None, 1).await;
     assert_eq!(recent.rows.len(), 1);

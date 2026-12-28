@@ -10,7 +10,8 @@
 //! as the last four items below say; nothing else lets them. The one key
 //! they ever lead the Host to write is an Enter for a sender: a brief's the
 //! program never read (`brief_submit`, below), or that of a message still on
-//! its line, where any status will do (`left_message`). The Host reads them in eleven places:
+//! its line, where any status will do, or none from a program that this
+//! terminal silences (`left_message`). The Host reads them in eleven places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -112,10 +113,14 @@ pub struct ProgramStatusAdapter {
     /// The status says that the program's turn is over, though the provider
     /// may never report its end (`unreported_end`).
     pub ends_turn: ProgramStatusCheck,
+    /// The program reports a status, but this terminal keeps it from doing so,
+    /// so its silence does not set it apart (`left_message`).
+    pub silenced: bool,
 }
 
 pub(super) struct ProgramStatus {
     ends_turn: ProgramStatusCheck,
+    silenced: bool,
     scanner: OscScanner,
     open_reviews: OpenReviews,
     records: ProgramStatusRecords,
@@ -153,6 +158,7 @@ impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
             ends_turn: |_| false,
+            silenced: false,
             scanner: OscScanner::new(FILTERS),
             open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
@@ -193,6 +199,7 @@ impl ProgramStatus {
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
             ends_turn: _,
+            silenced: _,
             scanner,
             open_reviews,
             records,
@@ -435,6 +442,13 @@ impl TerminalReplay {
     pub fn read_program_status_with(&mut self, adapter: ProgramStatusAdapter) {
         self.program_status.open_reviews.is_one = adapter.is_open_review;
         self.program_status.ends_turn = adapter.ends_turn;
+        self.program_status.silenced = adapter.silenced;
+    }
+
+    /// Whether the program is one that reports its status: it has, or only
+    /// this terminal keeps it from doing so.
+    pub(super) fn program_speaks_status(&self) -> bool {
+        self.program_status.silenced || self.program_state().is_some()
     }
 
     /// What the program last reported about itself, if anything.

@@ -10,7 +10,8 @@
 # Reads DURE_QA_CLAUDE_VERSION and DURE_QA_CODEX_VERSION (npm versions or tags,
 # default latest) and DURE_QA_IMAGE (default the pinned Node image below).
 # DURE_QA_RUN names another run of scripts/qa on the same bundle, such as
-# chat-restart-smoke.mjs (default account-switch-acceptance.mjs).
+# chat-restart-smoke.mjs or lost-connection-smoke.mjs (default
+# account-switch-acceptance.mjs).
 # Needs Docker. Exits as the run does: 0 only when every case passed.
 set -euo pipefail
 umask 022
@@ -20,7 +21,7 @@ work=${2:?usage: account-switch-acceptance-container.sh <backend bundle> <work f
 shift 2
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 # The repository's Node version (.node-version), on Debian with git and openssl.
-image=${DURE_QA_IMAGE:-node:24.15.0-bookworm@sha256:f22d6a1f082c02f292e86929b5b0442ac2e5eaf438a5dea9b1566601c3e05940}
+image=${DURE_QA_IMAGE:-node:24.24.0-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f}
 
 mkdir "$work"
 work=$(realpath "$work")

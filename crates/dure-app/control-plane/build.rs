@@ -9,6 +9,10 @@
 //! 45 MiB of the backend and now take 11, and the backend refuses an
 //! executable over 256 MiB as its identity, its own included (#1578).
 //! Backtraces still read them.
+//!
+//! On Windows, the main thread gets the 8 MiB of stack it has on macOS and
+//! Linux. Windows gives 1 MiB, and a program that needs more ends without a
+//! word.
 
 fn main() {
     const PLIST: &str = "resources/Info.plist";
@@ -19,6 +23,9 @@ fn main() {
         && std::env::var("PROFILE").as_deref() == Ok("debug")
     {
         println!("cargo:rustc-link-arg=-Wl,--compress-debug-sections=zlib");
+    }
+    if target("ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:{}", 8 * 1024 * 1024);
     }
     if target("OS").as_deref() != Ok("macos") {
         return;

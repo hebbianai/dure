@@ -1,36 +1,40 @@
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use tokio::net::UnixListener;
+use dure_backend_client::local_stream::LocalListener;
 
 use crate::ControlPlaneError;
 
 /// The socket a backend listens on, whose path goes with it.
 pub(super) struct BoundSocket {
-    listener: Option<UnixListener>,
+    listener: Option<LocalListener>,
     path: Option<PathBuf>,
 }
 
 impl BoundSocket {
     pub(super) fn bind(path: PathBuf) -> Result<Self, ControlPlaneError> {
+        // A pipe leaves nothing behind, and one that is there is served.
+        #[cfg(unix)]
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(&path)?,
             Ok(_) => return Err(ControlPlaneError::Invalid("socket path is not a socket")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let listener = UnixListener::bind(&path)?;
+        let listener = LocalListener::bind(&path)?;
         let socket = Self {
             listener: Some(listener),
             path: Some(path),
         };
+        #[cfg(unix)]
         fs::set_permissions(socket.path(), fs::Permissions::from_mode(0o600))?;
         Ok(socket)
     }
 
-    pub(super) fn listener(&self) -> &UnixListener {
+    pub(super) fn listener(&self) -> &LocalListener {
         self.listener
             .as_ref()
             .expect("bound control-plane socket listens while serving")
@@ -54,6 +58,10 @@ impl BoundSocket {
         let Some(path) = self.path.take() else {
             return Ok(());
         };
+        // A pipe is gone with its listener.
+        if cfg!(windows) {
+            return Ok(());
+        }
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

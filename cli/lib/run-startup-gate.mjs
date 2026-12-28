@@ -37,7 +37,7 @@ const PROMPT_HELD = "agent_spawn_prompt_held";
 export const holdsPrompt = (receipt) => receipt?.state !== "succeeded" && receipt?.recovery?.error_code === PROMPT_HELD;
 
 /** The evidence of the Run's runtime launch. */
-const launchEvidence = (receipt) => Array.isArray(receipt?.completed)
+export const launchEvidence = (receipt) => Array.isArray(receipt?.completed)
   ? receipt.completed.find((stage) => stage?.stage === "runtime_launch")?.evidence : undefined;
 
 /** The gate a prompt delivery's failure code names, or null. */

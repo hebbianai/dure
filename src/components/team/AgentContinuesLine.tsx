@@ -29,14 +29,21 @@ function faultText(atMs: number, { cause, unreached }: RecoveryFault): string {
 }
 
 export function AgentContinuesLine({ atMs, fault }: { atMs: number; fault?: RecoveryFault }) {
-	const agent = useIndexedAgent(fault?.agentId ?? "");
 	return (
 		<NowLine wraps>
-			<span className="min-w-0">
-				{fault ? faultText(atMs, fault) : agentRecoveryText({ continuesAtMs: atMs })}
-			</span>
-			{fault && agent && <FaultChoice key={fault.attemptId} agent={agent} fault={fault} />}
+			{fault ? <FaultWait atMs={atMs} fault={fault} /> : <span className="min-w-0">{agentRecoveryText({ continuesAtMs: atMs })}</span>}
 		</NowLine>
+	);
+}
+
+/** That line's words and choices, for a line of the surface's own. */
+export function FaultWait({ atMs, fault }: { atMs: number; fault: RecoveryFault }) {
+	const agent = useIndexedAgent(fault.agentId);
+	return (
+		<>
+			<span className="min-w-0">{faultText(atMs, fault)}</span>
+			{agent && <FaultChoice key={fault.attemptId} agent={agent} fault={fault} />}
+		</>
 	);
 }
 

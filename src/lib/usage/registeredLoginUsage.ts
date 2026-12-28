@@ -92,6 +92,8 @@ export interface RegisteredLoginReading {
 	 * agent that found it signed out since its last reading outranks a
 	 * stored login that still looks valid. */
 	signedIn: boolean | null;
+	/** Absent when the host could not tell or does not report setup. */
+	firstSetupOpen?: boolean;
 	/** When and how this login was observed signed out, when signed out. */
 	signedOut?: SignedOutDetail | null;
 	/** Epoch milliseconds when the provider says this sign-in ends, when known
@@ -303,6 +305,7 @@ export function registeredLoginReadings(
 			signedIn,
 			...(signedOut ? { signedOut } : {}),
 			...(loginExpiresAtMs !== null ? { loginExpiresAtMs } : {}),
+			...(typeof login?.firstSetupOpen === "boolean" ? { firstSetupOpen: login.firstSetupOpen } : {}),
 			usage,
 		});
 	}

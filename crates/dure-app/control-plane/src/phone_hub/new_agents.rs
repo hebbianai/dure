@@ -483,6 +483,7 @@ async fn observe_accounts_for_offer<S: ProviderCredentialProfileStore>(
             .observe_profile_login(provider, &execution, now_ms)
             .await;
         let mut entry = crate::provider_login_observation::RegisteredLoginObservationV1 {
+            first_setup_open: None,
             credential_generation: profile.credential_generation.clone(),
             signed_in: observed.as_ref().and_then(|login| login.signed_in),
             signed_out: observed

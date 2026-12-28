@@ -58,8 +58,9 @@ function TerminalOffer({ agent }: { agent: Agent }) {
 function useOffer(agentId: string, press: GoOnWithModel | undefined): void {
 	const run = useRef(press?.run);
 	run.current = press?.run;
-	// While something else replaces its runtime there is nothing to press.
-	const { group, stop, model, name, moving, outcome } = (press?.blocked ? undefined : press) ?? {};
+	// While something else replaces its runtime, or the model waits to change,
+	// there is nothing to press.
+	const { group, stop, model, name, moving, outcome } = (press?.blocked || press?.waits !== undefined ? undefined : press) ?? {};
 	useEffect(() => {
 		if (group === undefined || stop === undefined || model === undefined || name === undefined) return;
 		return offerModel(agentId, {
