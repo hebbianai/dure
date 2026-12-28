@@ -235,6 +235,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_subscribed_session_flushes_a_queued_wake_on_the_first_ready_revision() {
+        let mut hosts = FakeHosts::new().await;
+        let agent = hosts.add("a", OTHER).await;
+        let watch = Arc::new(QueuedWakeWatch::default());
+        let mut reader = watch.reader();
+        let target = session("a", OTHER);
+        assert!(watch.watch_session(&target));
+        let mut pass = HostPass::default();
+        let nudges = crate::host_pass::Nudges::default();
+        let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+        hosts.show("a", state("a", 1, "working", 0, Some("provider_event")));
+        pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+        assert!(!notified(&watch).await);
+        hosts.show("a", state("a", 2, "waiting", 1, Some("provider_event")));
+        change();
+        pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+            .await
+            .unwrap();
+        assert!(notified(&watch).await);
+        assert_eq!(
+            watch.take_flush_due(),
+            BTreeSet::from([SessionWatchKey::of_session(&target)])
+        );
+        assert_eq!(hosts.probes(), [["a"], ["a"]]);
+    }
+
+    #[tokio::test]
     async fn working_session_is_flushed_at_quick_pace_as_soon_as_its_turn_ends() {
         let mut hosts = FakeHosts::new().await;
         hosts.add("a", OTHER).await;

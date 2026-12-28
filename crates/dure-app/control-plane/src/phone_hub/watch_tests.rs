@@ -2910,3 +2910,25 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
         assert!(events.try_recv().is_err());
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscribed_approval_reaches_the_phone_before_the_next_pass() {
+    let mut watched = Watched::new().await;
+    let agent = watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", state("a-terminal", 0, None));
+    assert_eq!(watched.pass().await, []);
+    let nudges = watched.hosts.state.phone_hub.nudges();
+    let change = watched
+        .pass
+        .subscribed_host(&watched.hosts.state, &agent, &nudges)
+        .await;
+    watched.hosts.show("a", approval("a-terminal", 0, "ask"));
+    change();
+    assert_eq!(
+        watched.nudged().await,
+        [alert("approval", "a", "a-terminal:attention:ask")]
+    );
+    assert_eq!(watched.hosts.probes(), [["a"], ["a"]]);
+    assert_eq!(watched.pass().await, []);
+    assert!(watched.hosts.probes().is_empty());
+}

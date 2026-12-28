@@ -1547,3 +1547,74 @@ async fn host_pass_hands_converged_conversation_to_readers_in_the_same_pass() {
         .unwrap();
     assert_eq!(capture.0, vec![Some("conv-fresh".into())]);
 }
+
+#[tokio::test]
+async fn a_subscription_nudges_once_for_the_seed_and_coalesces_changes_without_quick_probes() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    hosts.show("a", working());
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let mut reader = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    pass.read(&hosts.state, &mut readers).await.unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    change();
+    pass.read_nudged(&hosts.state, &mut readers, &nudges)
+        .await
+        .unwrap();
+    pass.read_working(&hosts.state, &mut readers).await.unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])], "only the seed");
+
+    hosts.show("a", resting(12));
+    for _ in 0..10 {
+        change();
+    }
+    tokio::time::timeout(QUICK_INTERVAL, async {
+        nudges.nudged().await;
+        pass.read_nudged(&hosts.state, &mut readers, &nudges)
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(reader.last(), (false, names(&["a"])));
+    assert!(pass.working.is_empty());
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+}
+
+#[tokio::test]
+async fn ten_minutes_of_rest_replay_every_pass_and_probe_three_times() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut runtime = resting(1);
+    runtime["terminal_epoch"] = "a-terminal".into();
+    hosts.show("a", runtime);
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    change();
+    let mut reader = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    for tick in 0..=40 {
+        if tick != 0 {
+            tokio::time::pause();
+            tokio::time::advance(PASS_INTERVAL).await;
+            tokio::time::resume();
+        }
+        pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+        assert_eq!(reader.last(), (true, names(&["a"])));
+        assert_eq!(
+            hosts.probes().len(),
+            usize::from(matches!(tick, 0 | 19 | 38)),
+            "tick {tick}"
+        );
+    }
+}

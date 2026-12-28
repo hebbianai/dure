@@ -343,6 +343,10 @@ impl HostReader for AlertWatch {
         self.runs && Shown::of(reading).is_some()
     }
 
+    fn defers_nudges(&self) -> bool {
+        self.runs && self.behind.load(Ordering::Acquire)
+    }
+
     fn reads_working(&self) -> bool {
         self.runs
     }
