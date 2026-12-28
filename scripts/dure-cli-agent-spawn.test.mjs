@@ -4198,7 +4198,8 @@ describe("dure run and spawn CLI", () => {
     const text = await run(false);
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
     expect(text.stdout).toContain(
-      "pane\tbackground (worker_column_full); the Run continues without a pane. dure runs open AGENT --space ID gives it one.",
+      "pane\tbackground (worker_column_full); the Run continues without a pane. " +
+        "dure runs open agent-0123456789abcdef0123456789abcdef --space ID gives it one.",
     );
   });
 

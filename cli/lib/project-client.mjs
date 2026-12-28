@@ -101,9 +101,9 @@ export async function collectProjectCommand({
   const problem = !["list", "register", "show"].includes(action) ? "Unknown project command."
     : action === "register" && !isDureSlugV1(projectId) ? `A project ID is ${DURE_SLUG_RULE}.`
     : action === "show" && !isDureSlugV1(projectId)
-      ? `${JSON.stringify(projectId ?? "")} is not a project ID, and names no project that could be read. dure projects list shows the projects there are.`
+      ? `${JSON.stringify(projectId ?? "")} is not a project ID, and no project of that name was found. dure projects list shows the projects there are.`
     : action === "register" && !validProjectPath(projectPath)
-      ? "--path must be an absolute path on the selected backend: at most 4,096 bytes, without control characters."
+      ? "The project's folder (--path, or the current directory) must be an absolute path on the selected backend: at most 4,096 bytes, without control characters."
     : action === "register" && !boundedText(displayName, 256) ? "--name takes 1 to 256 bytes on one line, without control characters."
     : !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > maxDeadlineMs
       ? `--deadline-ms is a whole number from 1 to ${maxDeadlineMs}.`

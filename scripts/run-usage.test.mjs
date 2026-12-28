@@ -49,15 +49,16 @@ describe("what dure run says about options it can't take", () => {
     [{ worktreeSpecified: true, worktree: "" }, "--worktree needs a name."],
     [{ worktreeSpecified: true, worktree: "Fix_12!" },
       "--worktree takes a name of 1 to 64 lowercase letters, digits, dots, underscores or hyphens, beginning and ending with a letter or digit."],
-    [{ branch: "fix/12" }, "--base-commit and --branch only go with --worktree NAME."],
-    [{ worktreeSpecified: true, worktree: false, baseCommit: "abc123" }, "--base-commit and --branch only go with --worktree NAME."],
-    [{ setupCommand: "pnpm install" }, "--setup-command needs a command, and --worktree NAME to run it in."],
-    [{ worktreeSpecified: true, worktree: "fix-12", setupCommand: "" }, "--setup-command needs a command, and --worktree NAME to run it in."],
+    [{ branch: "fix/12" }, "--branch only goes with --worktree NAME."],
+    [{ worktreeSpecified: true, worktree: false, baseCommit: "abc123" }, "--base-commit only goes with --worktree NAME."],
+    [{ baseCommit: "abc123", branch: "fix/12" }, "--base-commit and --branch only go with --worktree NAME."],
+    [{ setupCommand: "pnpm install" }, "--setup-command runs in a new worktree: add --worktree NAME."],
+    [{ worktreeSpecified: true, worktree: "fix-12", setupCommand: "" }, "--setup-command needs a command."],
     [{ runtime: "fast" }, "--runtime is chat or terminal."],
-    [{ worktreeSpecified: true, worktree: "fix-12", setupCommand: "pnpm install", runtime: "chat" },
-      "--setup-command needs a terminal session: leave out --runtime chat."],
+    // A Chat agent takes neither, whatever else is wrong with them: one refusal, not two.
+    [{ setupCommand: "pnpm install", runtime: "chat" }, "--setup-command needs a terminal session: leave out --runtime chat."],
+    [{ sendDelivery: "terminal", runtime: "chat" }, "--send-delivery needs a terminal session: leave out --runtime chat."],
     [{ sendDelivery: "terminal" }, "--send-delivery is inbox."],
-    [{ sendDelivery: "inbox", runtime: "chat" }, "--send-delivery inbox needs a terminal session: leave out --runtime chat."],
     [{ worktreeSpecified: true, worktree: "fix-12", baseCommit: "" }, "--base-commit needs a commit."],
     [{ worktreeSpecified: true, worktree: "fix-12", branch: "" }, "--branch needs a name."],
     [{ windowLabel: "main" }, "--window-label belongs to dure spawn --reuse."],
@@ -133,7 +134,7 @@ describe("what dure spawn --reuse says about options it can't take", () => {
     expect(reuse({ spaceSpecified: true, sendDelivery: "inbox", noParent: true }))
       .toBe("dure spawn --reuse continues an agent that exists, so it takes no --space, --send-delivery or --no-parent.");
     for (const [opts, flag] of [
-      [{ pathSpecified: true }, "--path"], [{ worktreeSpecified: true }, "--worktree"], [{ baseCommit: "abc123" }, "--base-commit"],
+      [{ pathSpecified: true }, "--path"], [{ worktreeSpecified: true }, "--worktree"], [{ worktreeSpecified: true, worktree: false }, "--no-worktree"], [{ baseCommit: "abc123" }, "--base-commit"],
       [{ branch: "fix/12" }, "--branch"], [{ skipPermissions: true }, "--skip-permissions"],
       [{ permissionOverride: "auto_edit" }, "--permission-override"], [{ setupCommand: "pnpm install" }, "--setup-command"],
       [{ runtime: "chat" }, "--runtime"], [{ backendSpecified: true }, "--backend"], [{ account: "work" }, "--account"],

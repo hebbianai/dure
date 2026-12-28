@@ -16,15 +16,18 @@ dure wait --children next --after CURSOR --json # the next to settle anew
 ```
 
 A child is settled when it finished a turn and is idle, needs input or
-approval, exited, or its launch failed or stopped short. Exit 0: the condition
+approval, exited, or its launch failed or stopped short. A living child that
+never got its first prompt counts as `launch_failed` too, with `firstPrompt`
+on it: send it the prompt again; don't start another. Exit 0: the condition
 is met. 1: met, and a child the wait returns for needs action. 2: unknown (no
 children, or the rest can't be observed). 124: the deadline came first, and
 nothing was stopped. `observation.children` lists each child with its `state`
 (`turn_completed`, `attention_required`, `exited`, `launch_failed`,
 `launch_incomplete`, `working`, `launching`, `unobservable`), and `attention`
-says what an `attention_required` child waits on. Every result carries
-`observation.cursor`: pass it to `next --after`, so that a child that settled
-between two waits counts. `dure wait AGENT_ID` follows one child.
+says what an `attention_required` child waits on. A result that observed
+children carries `observation.cursor`: pass it to `next --after`, so that a
+child that settled between two waits counts. `dure wait AGENT_ID` follows one
+child.
 
 Do other work first, unless that would slow the work in progress. Set a time
 to expect news; when it passes, look once for the cause and clear it, or name
@@ -39,9 +42,12 @@ paragraph. `dure runs response CHILD` prints the whole answer, and the message
 says how to read the child. One that waits for an approval or an answer says
 who can give it: `dure send` can't (`dure skills get dure run`).
 
-Each outcome is told once. Where no message can reach you, wait with
-`dure wait --children` instead: after you restarted into a new session, or as
-a Chat agent on a backend that doesn't tell Chat parents.
+Each outcome is told once, and three things are not told: the stop of a child
+at rest whose last turn you already heard of, a stop you ordered yourself, and
+the up to ten minutes in which account recovery moves a child at its limit to
+another account. `dure wait --children next` still counts such a stop.
+Messages wait while you can't take one. An older backend tells a Chat parent
+nothing: there, wait with `dure wait --children`.
 
 A child that talks a lot finishes many turns. `dure run --notify attention`,
 or later `dure runs notify CHILD attention`, leaves out finished turns and the
@@ -76,5 +82,6 @@ listing changes: waits and messages keep following the parent of its Run.
 handle and Agent ID still select it, and only a person changes a name a person
 gave.
 
-Being a parent grants nothing more: stopping a parent does not stop its
-children.
+Being a parent grants nothing more, and stopping a parent stops none of its
+children: after `dure stop PARENT --keep` they go on, and their results wait
+in its inbox.

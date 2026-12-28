@@ -1,9 +1,9 @@
 // What is wrong with the options of a start, said in one line that names the
 // option and what it takes.
 import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
 import { launchSelectionProblem } from "./run-launch-selection.mjs";
 
-const PERMISSION_OVERRIDES = Object.freeze(["require_approvals", "auto_edit", "bypass_approvals"]);
 const RUNTIMES = ["chat", "terminal"];
 /** Where the options are, said after the one that is wrong. */
 export const RUN_OPTIONS_HINT = "The options: dure run --help";
@@ -30,8 +30,8 @@ export function permissionProblem(opts) {
   return first([
     [opts.skipPermissions === true && opts.permissionOverride !== undefined,
       "--skip-permissions and --permission-override both choose the approvals: give one."],
-    [opts.permissionOverride !== undefined && !PERMISSION_OVERRIDES.includes(opts.permissionOverride),
-      `--permission-override is ${oneOf(PERMISSION_OVERRIDES)}.`],
+    [opts.permissionOverride !== undefined && !isPermissionOverride(opts.permissionOverride),
+      `--permission-override is ${oneOf(Object.keys(PERMISSION_OVERRIDE_MODES))}.`],
   ]);
 }
 
@@ -40,6 +40,7 @@ export function permissionProblem(opts) {
  * it; the lists are the values the options take. */
 export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = false, mergePolicies, sendDeliveries, notifyModes }) {
   const task = "as text, with --prompt-file PATH, or with - on standard input";
+  const branching = [[opts.baseCommit, "--base-commit"], [opts.branch, "--branch"]].filter(([given]) => given !== undefined).map(([, flag]) => flag);
   return first([
     [opts.account !== undefined && !opts.account, "--account needs an account ID, or default."],
     [opts.listEnvironments && Boolean(prompt || opts.environmentId !== undefined || opts.lead),
@@ -53,16 +54,17 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
     [opts.pathSpecified && !opts.path, "--path needs a directory."],
     [opts.projectSpecified && opts.pathSpecified, "--project and --path both select the project: give one."],
     [opts.spaceSpecified && !opts.space, "--space needs a Space's ID or name; dure spaces list shows them."],
+    [opts.runtime !== undefined && !RUNTIMES.includes(opts.runtime), `--runtime is ${oneOf(RUNTIMES)}.`],
+    // What a Chat agent can't have comes before what else is wrong with the same option.
+    [opts.runtime === "chat" && opts.setupCommand !== undefined, "--setup-command needs a terminal session: leave out --runtime chat."],
+    [opts.runtime === "chat" && opts.sendDelivery !== undefined, "--send-delivery needs a terminal session: leave out --runtime chat."],
+    [opts.sendDelivery !== undefined && !sendDeliveries.includes(opts.sendDelivery), `--send-delivery is ${oneOf(sendDeliveries)}.`],
     [opts.worktreeSpecified && opts.worktree !== false && !opts.worktree, "--worktree needs a name."],
     [typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree), `--worktree takes a name of ${DURE_SLUG_RULE}.`],
-    [(opts.baseCommit !== undefined || opts.branch !== undefined) && typeof opts.worktree !== "string",
-      "--base-commit and --branch only go with --worktree NAME."],
-    [opts.setupCommand !== undefined && (!opts.setupCommand || typeof opts.worktree !== "string"),
-      "--setup-command needs a command, and --worktree NAME to run it in."],
-    [opts.runtime !== undefined && !RUNTIMES.includes(opts.runtime), `--runtime is ${oneOf(RUNTIMES)}.`],
-    [opts.runtime === "chat" && opts.setupCommand !== undefined, "--setup-command needs a terminal session: leave out --runtime chat."],
-    [opts.sendDelivery !== undefined && !sendDeliveries.includes(opts.sendDelivery), `--send-delivery is ${oneOf(sendDeliveries)}.`],
-    [opts.sendDelivery !== undefined && opts.runtime === "chat", "--send-delivery inbox needs a terminal session: leave out --runtime chat."],
+    [branching.length > 0 && typeof opts.worktree !== "string",
+      `${branching.join(" and ")} only ${branching.length > 1 ? "go" : "goes"} with --worktree NAME.`],
+    [opts.setupCommand !== undefined && !opts.setupCommand, "--setup-command needs a command."],
+    [opts.setupCommand !== undefined && typeof opts.worktree !== "string", "--setup-command runs in a new worktree: add --worktree NAME."],
     [opts.baseCommit !== undefined && !opts.baseCommit, "--base-commit needs a commit."],
     [opts.branch !== undefined && !opts.branch, "--branch needs a name."],
     [opts.windowLabel !== undefined, "--window-label belongs to dure spawn --reuse."],
@@ -81,7 +83,7 @@ export function runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn = 
  * start a new one. */
 export function spawnReuseProblem(opts, { positionalPrompt }) {
   const starting = [
-    [opts.pathSpecified === true, "--path"], [opts.worktreeSpecified === true, "--worktree"], [opts.spaceSpecified === true, "--space"],
+    [opts.pathSpecified === true, "--path"], [opts.worktreeSpecified === true, opts.worktree === false ? "--no-worktree" : "--worktree"], [opts.spaceSpecified === true, "--space"],
     [opts.baseCommit !== undefined, "--base-commit"], [opts.branch !== undefined, "--branch"],
     [opts.skipPermissions === true, "--skip-permissions"], [opts.permissionOverride !== undefined, "--permission-override"],
     [opts.setupCommand !== undefined, "--setup-command"], [opts.runtime !== undefined, "--runtime"],

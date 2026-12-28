@@ -38,13 +38,16 @@ dure projects register project-id --path /workspace/project
 ## When a start doesn't begin its work
 
 The command says what happened and, where it knows, what to do. With `--json`
-the same is in the field named here:
+a receipt has the same in the field named here:
 
-- **An option it refuses** is named in one line on stderr, and nothing starts.
-- **Exit 2**: no receipt confirmed a start (`error.message`). Run the same
-  command again with the `--idempotency-key` it printed as `Retry key`: that
-  resumes the one start and makes no second agent. For a project the backend
-  doesn't know, register it first.
+- **An option it refuses** is named in one line on stderr, also with `--json`.
+  Nothing started, and no retry key is printed: correct the option.
+- **Exit 1**: the receipt is not `succeeded`, and says why (`retry_required`, a
+  folder the person didn't trust).
+- **Exit 2 with a `Retry key`**: no receipt confirmed a start
+  (`error.message`). Run the same command again with that
+  `--idempotency-key`: it resumes the one start and makes no second agent. For
+  a project the backend doesn't know, register it first.
 - **Exit 3**: the agent works; only its pane did not open.
   `presentation.error.message` gives the `dure runs open` command that opens it.
 - **Exit 4**: the start was made and waits, mostly for the person: whether to
@@ -52,8 +55,9 @@ the same is in the field named here:
   about new hooks. They answer, in the app or in the agent's terminal.
   `summary.error.message` says what becomes of your brief: mostly the agent
   takes it by itself once they have answered, so don't send it again then.
-  `dure runs show AGENT_ID` says where the agent stands, and when it says
-  that the agent didn't get its first prompt, send it.
+  `dure runs show AGENT_ID` says where the agent stands. Send the brief when
+  it says that the agent didn't get its first prompt, or when the agent rests
+  at an empty prompt after their answer.
 
 ## Approvals while it works
 
