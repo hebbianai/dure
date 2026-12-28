@@ -1455,6 +1455,22 @@ describe("a row whose agent isn't running (#3407)", () => {
     for (const id of ["stopped", "rests"]) expect(words(screen, id)).toBe(t("work.row.stopped"));
   });
 
+  it("keeps one row for a terminal agent and its conversation when the computer goes offline", () => {
+    const session = agent("build", "working", 1);
+    const messages = inbox([said("build", "Ready to ship?", 1, { unread: 1, lastReadSeq: 3 })]);
+    const openTalk = vi.fn();
+    const draw = (reachable: boolean) => renderHomeScreen(
+      model({ ...onLaptop([session], reachable), said: messages.map((source) => ({ ...source, reachable })) }),
+      { ...noActions, openTalk },
+    );
+    expect(names(draw(true))).toEqual(["build"]);
+    const offline = draw(false);
+    expect(names(offline)).toEqual(["build"]);
+    expect(rowOf(offline, "build")?.querySelector(".work-row__words")?.textContent).toBe("Ready to ship?");
+    opens(offline)[0].click();
+    expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ row: messages[0].rows[0] }));
+  });
+
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {
     const screen = renderHomeScreen(
       model({

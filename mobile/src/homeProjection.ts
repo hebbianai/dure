@@ -182,7 +182,12 @@ export type SentReadMarks = ReadonlyMap<string, number>;
 export function markedAgentId(view: HomeRow): string | undefined {
 	const source = view.row.source;
 	if (source.kind !== "hub") return undefined;
-	return view.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	// A remembered hub session still identifies its conversation while offline.
+	return (
+		view.agentId ??
+		(!source.reachable ? source.session.presentation?.agentId : undefined) ??
+		(source.session.agent_chat ? source.session.session_id : undefined)
+	);
 }
 
 /** One agent's mark in one turn count on one computer. */
