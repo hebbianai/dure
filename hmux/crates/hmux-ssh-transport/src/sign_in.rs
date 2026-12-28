@@ -61,9 +61,15 @@ pub(crate) async fn sign_in(
             }
             let mut offers = Offers::new(session, user);
             if *agent {
-                // The agent may be waiting for a person. A default key must
-                // not shorten that wait. Files use the time left afterwards.
-                let until = deadline.checked_sub(AGENT_REPORT).unwrap_or(deadline);
+                // Allow a key file time for a round trip after a silent
+                // agent, leaving at least half the wait for the person.
+                let reserve = if keys.is_empty() {
+                    AGENT_REPORT
+                } else {
+                    Duration::from_millis(1_500)
+                        .min(deadline.saturating_duration_since(Instant::now()) / 2)
+                };
+                let until = deadline.checked_sub(reserve).unwrap_or(deadline);
                 if offers.agent_keys(until).await {
                     return Ok(SignedIn::Yes);
                 }

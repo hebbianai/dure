@@ -131,6 +131,37 @@ fn run(config: SshExecConfig) -> Result<String, String> {
         .map_err(|error| error.code().to_string())
 }
 
+/// Delay the first trip to sshd after the silent agent times out. A local
+/// server would otherwise accept the file in just a few milliseconds.
+fn slow_file_login(port: u16) -> u16 {
+    use std::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let local = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut replies = server.try_clone().unwrap();
+        let mut receiver = client.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut replies, &mut receiver);
+        });
+        let start = Instant::now();
+        let mut bytes = [0; 8192];
+        while let Ok(n @ 1..) = client.read(&mut bytes) {
+            if start.elapsed() >= Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(600));
+                if server.write_all(&bytes[..n]).is_ok() {
+                    let _ = std::io::copy(&mut client, &mut server);
+                }
+                break;
+            }
+            server.write_all(&bytes[..n]).unwrap();
+        }
+        let _ = server.shutdown(std::net::Shutdown::Write);
+    });
+    local
+}
+
 /// One test, because `SSH_AUTH_SOCK` belongs to the whole process. Where the
 /// server is told of other keys, the shared connections are ended first, so
 /// that the next command signs in again.
@@ -205,11 +236,12 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     let within = Duration::from_secs(8);
     let mut config = automatic(&lab, person, "printf in");
     config.connect_timeout = Duration::from_secs(5);
+    config.endpoint.port = slow_file_login(lab.port);
     let started = Instant::now();
     let output = execute_bounded_over_ssh(config, within);
     assert_eq!(output.unwrap().stdout, b"in");
     assert!(
-        started.elapsed() >= Duration::from_secs(4),
+        started.elapsed() >= Duration::from_millis(3_500 + 600 - 100),
         "a default key cut the agent's wait short"
     );
     let mut agent_only = automatic(&lab, person, "printf in");

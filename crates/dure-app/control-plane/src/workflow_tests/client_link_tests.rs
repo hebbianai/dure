@@ -7,11 +7,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use dure_app::{AgentQueuedTurnStore, CLIENT_LINK_CAPABILITY_V1};
+use dure_backend_client::DureBackendTransportError;
 use dure_backend_client::test_support::{
-    local_profile, remote_profile, replace_catalog, replace_catalog_profiles, ssh_selected,
+    local_profile, remote_profile, replace_catalog, replace_catalog_profiles,
     write_catalog_profiles, write_ssh_reference_fixture,
 };
-use dure_backend_client::{DureBackendTransportError, ProfileEndpoint, require_ssh_login_at};
 use dure_presence::{Languages, PresenceError};
 
 use super::*;
@@ -1290,6 +1290,8 @@ struct RemoteLog {
     accepts: Vec<Vec<String>>,
     /// The profiles that reach nothing now.
     unreachable: Vec<String>,
+    deny_b: bool,
+    disconnect_b: bool,
 }
 
 struct FakeRemotes {
@@ -1329,6 +1331,9 @@ impl crate::client_link::RemoteOutboxes for FakeRemotes {
                 let mut log = self.log.lock().unwrap();
                 log.opens.push(consent.profile_id.clone());
                 log.dialed.push(consent.destination.host.clone());
+                if log.deny_b && consent.profile_id == "remote-b" {
+                    return Err(LinkFailure::LoginDenied);
+                }
                 if log.unreachable.contains(&consent.profile_id) {
                     return Err(crate::client_link::LinkFailure::Unreachable);
                 }
@@ -1388,6 +1393,9 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 next_sequence,
                 more: false,
             };
+            if self.profile_id == "remote-b" && self.log.lock().unwrap().disconnect_b {
+                return Err(LinkFailure::Unreachable);
+            }
             if matches!(self.remote, Remote::BreaksAfterAnswering) && self.answered {
                 cut_short.1 = true;
                 return Err(crate::client_link::LinkFailure::Unreachable);
@@ -1927,12 +1935,17 @@ fn a_refused_login_parks_immediately_but_a_connection_failure_retries() {
         ))
     };
     assert!(!failure(None).parks());
-    assert!(failure(Some(json!({"login":"denied"}))).parks());
+    let denied = failure(Some(json!({"login":"denied"})));
+    assert!(denied.parks());
+    assert_eq!(json!(denied), "unreachable");
 }
 
 #[cfg(unix)]
 #[test]
 fn auto_parks_only_without_an_agent_and_default_keys() {
+    use dure_backend_client::test_support::ssh_selected;
+    use dure_backend_client::{ProfileEndpoint, require_ssh_login_at};
+
     let mut selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
         port: 4681,
@@ -1964,21 +1977,69 @@ fn auto_parks_only_without_an_agent_and_default_keys() {
     assert_eq!(require_ssh_login_at(&selected, None, home), Ok(()));
 }
 
-/// Repeating a refused SSH login can lock the account out. Neither a sweep
-/// nor an unrelated consent change should dial again with the same profile.
+/// A key added to the same agent or accepted on the server leaves no
+/// local trace. Retry after 5, 10, 20, ... minutes, at most six hours apart.
 #[tokio::test]
-async fn a_refused_login_waits_across_sweeps_for_a_changed_profile() {
+async fn a_refused_login_retries_less_often_up_to_six_hours() {
+    let timing = crate::client_link::LinkTiming {
+        sweep: crate::client_link::LinkTiming::STANDARD.sweep,
+        ..FAST
+    };
+    let (_root, state, log) = linked_with(Remote::LoginDenied, true, timing).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    for (i, minutes) in [5, 10, 20, 40, 80, 160, 320, 360, 360]
+        .into_iter()
+        .enumerate()
+    {
+        let opens = i + 1;
+        assert_eq!(
+            parked_after(&state, &log, i).await,
+            (opens, u32::try_from(opens).unwrap())
+        );
+        clock_advances(Duration::from_secs((minutes - 1) * 60)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            log.lock().unwrap().opens.len(),
+            opens,
+            "before {minutes} minutes"
+        );
+        clock_advances(Duration::from_secs(60)).await;
+    }
+    assert_eq!(parked_after(&state, &log, 9).await, (10, 10));
+    keeper.abort();
+}
+
+#[tokio::test]
+async fn a_refused_login_retries_at_once_after_consent_is_turned_off_and_on() {
     let (_root, state, log) = linked(Remote::LoginDenied).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     assert_eq!(parked_after(&state, &log, 0).await, (1, 1));
-    for _ in 0..2 {
-        sweep().await;
-        stays_parked(&state, &log).await;
-        assert_eq!(log.lock().unwrap().opens.len(), 1);
-    }
-    state.client_links.consents_changed();
+    let removed = link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["removed"], true);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert_eq!(parked_after(&state, &log, 1).await, (2, 1));
+    keeper.abort();
+}
+
+/// An unrelated change never shortens the wait. A profile change does.
+#[tokio::test]
+async fn a_refused_login_retries_early_only_for_a_changed_profile() {
+    let (_root, state, log) = linked(Remote::LoginDenied).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    assert_eq!(parked_after(&state, &log, 0).await, (1, 1));
+    sweep().await;
+    assert_eq!(parked_after(&state, &log, 1).await, (2, 2));
+    sweep().await;
     stays_parked(&state, &log).await;
-    assert_eq!(log.lock().unwrap().opens.len(), 1);
+    state.client_links.consents_changed();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(log.lock().unwrap().opens.len(), 2);
 
     let mut profile = remote_profile("remote-a", false);
     profile["auth"] = json!({"kind":"ssh_agent"});
@@ -1990,11 +2051,10 @@ async fn a_refused_login_waits_across_sweeps_for_a_changed_profile() {
             second_server(),
         ],
     );
-    sweep().await;
-    assert_eq!(parked_after(&state, &log, 1).await.0, 2);
-    sweep().await;
+    state.client_links.consents_changed();
+    assert_eq!(parked_after(&state, &log, 2).await, (3, 1));
     stays_parked(&state, &log).await;
-    assert_eq!(log.lock().unwrap().opens.len(), 2);
+    assert_eq!(log.lock().unwrap().opens.len(), 3);
     keeper.abort();
 }
 
@@ -3897,6 +3957,91 @@ async fn a_relay_b_could_not_take_once_is_not_let_go_for_the_pace() {
     clock_advances(timing.relay_held_at_most).await;
     wait_for_settlements(&log, ClientOutboxOutcomeV1::Delivered, 7).await;
     assert_eq!(settled_as(&log, ClientOutboxOutcomeV1::NotDelivered), 0);
+    keeper.abort();
+}
+
+/// B refuses its link before A has anything to relay. A must not keep
+/// trying the same login while B's link is parked.
+#[tokio::test]
+async fn a_refused_login_on_the_link_also_stops_relays() {
+    use crate::client_link::Relayed;
+    let (_root, state, log, inboxes) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Failed(LinkFailure::Unreachable),
+        FAST,
+    )
+    .await;
+    // Let B refuse the link before A can hand us its first page.
+    log.lock().unwrap().deny_b = true;
+    log.lock().unwrap().unreachable.push("remote-a".into());
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(async || phases(&state)[1] == Some(crate::client_link::LinkPhase::Parked))
+        .await
+        .expect("B did not refuse its link");
+    log.lock().unwrap().unreachable.clear();
+    state.client_links.consents_changed();
+    held_entries_decided_again(&log, 20).await;
+    clock_advances(Duration::from_secs(31)).await;
+    held_entries_decided_again(&log, 20).await;
+    assert!(inboxes.given().is_empty());
+    keeper.abort();
+}
+
+/// The relay can be the first to learn that the server no longer accepts
+/// the key. A read on the old connection does not prove a new login works.
+#[tokio::test]
+async fn a_refused_login_on_a_relay_stops_other_relays_and_reconnects() {
+    use crate::client_link::Relayed;
+    let timing = crate::client_link::LinkTiming {
+        sweep: crate::client_link::LinkTiming::STANDARD.sweep,
+        ..FAST
+    };
+    let (_root, state, log, inboxes) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Failed(LinkFailure::LoginDenied),
+        timing,
+    )
+    .await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    held_entries_decided_again(&log, 20).await;
+    assert_eq!(inboxes.given().len(), 1);
+    clock_advances(Duration::from_secs(31)).await;
+    held_entries_decided_again(&log, 20).await;
+    assert_eq!(inboxes.given().len(), 1);
+    clock_advances(timing.sweep).await;
+    held_entries_decided_again(&log, 20).await;
+    assert_eq!(inboxes.given().len(), 2);
+    log.lock().unwrap().disconnect_b = true;
+    eventually(async || phases(&state)[1] == Some(crate::client_link::LinkPhase::Parked))
+        .await
+        .expect("B did not park when its old connection ended");
+    clock_advances(timing.sweep).await;
+    held_entries_decided_again(&log, 20).await;
+    assert_eq!(inboxes.given().len(), 2);
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .opens
+            .iter()
+            .filter(|id| *id == "remote-b")
+            .count(),
+        1
+    );
+
+    log.lock().unwrap().disconnect_b = false;
+    *inboxes.answer.lock().unwrap() =
+        Relayed::Outcome(dure_app::ClientLinkRelayOutcomeV1::Delivered);
+    clock_advances(timing.sweep).await;
+    wait_for_settlements(&log, dure_app::ClientOutboxOutcomeV1::Delivered, 6).await;
+    eventually(async || {
+        state.client_links.state("remote-b").is_some_and(|link| {
+            link.phase == crate::client_link::LinkPhase::Reading && link.failures_in_a_row == 0
+        })
+    })
+    .await
+    .expect("B did not recover after the login worked again");
     keeper.abort();
 }
 

@@ -15,7 +15,7 @@
 //! more while it holds enough, and an idle link only waits on the remote:
 //! no timer wakes it unless something is held. A link that can't go on
 //! parks until a consent change or the slow sweep. A refused SSH login
-//! stays parked until the profile or login material changes.
+//! waits longer each time, unless the profile or login material changes.
 //! Where another profile of its backend has consent too, that one's link
 //! takes over meanwhile.
 //!
@@ -123,8 +123,8 @@ pub(crate) enum LinkFailure {
     /// The backend answered the read with a refusal of its own, whatever it
     /// said.
     Refused,
-    /// SSH refused our credentials. Keep the local failure on the wire.
-    #[serde(rename = "local")]
+    /// SSH refused our credentials. Keep the transport failure on the wire.
+    #[serde(rename = "unreachable")]
     LoginDenied,
     /// It couldn't be reached, or the connection broke.
     Unreachable,
@@ -253,6 +253,44 @@ pub(crate) struct LinkState {
     pub(crate) last_failure: Option<LinkFailure>,
 }
 
+/// A relay and an outbox make separate SSH connections with the same login.
+/// Keep the refusal beside the profile's failure count, off the wire.
+struct ProfileState {
+    link: LinkState,
+    denied: Option<LoginPause>,
+}
+
+struct LoginPause {
+    inputs: Option<Box<SshLoginInputs>>,
+    until: Instant,
+}
+
+impl ProfileState {
+    fn reset_failures(&mut self) {
+        self.denied = None;
+        self.link.failures_in_a_row = 0;
+        self.link.last_failure = None;
+    }
+}
+
+impl Default for ProfileState {
+    fn default() -> Self {
+        Self {
+            link: LinkState {
+                phase: LinkPhase::Parked,
+                last_read_at_ms: None,
+                delivered: 0,
+                not_delivered: 0,
+                held: 0,
+                waiting: Vec::new(),
+                failures_in_a_row: 0,
+                last_failure: None,
+            },
+            denied: None,
+        }
+    }
+}
+
 /// Where a profile's link has read to in the remote outbox: its epoch and
 /// the sequence after the last entry read.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -283,7 +321,7 @@ pub(crate) struct Links {
     rates: Rates,
     /// Consents changed, or a link stopped: look again now.
     changed: Notify,
-    states: Mutex<BTreeMap<String, LinkState>>,
+    states: Mutex<BTreeMap<String, ProfileState>>,
     slots: Mutex<HashMap<String, Slot>>,
     /// Each profile's budgets, whatever its consent and however its links
     /// end: kept for as long as this backend runs.
@@ -442,56 +480,97 @@ impl Links {
     }
 
     pub(crate) fn state(&self, profile_id: &str) -> Option<LinkState> {
-        self.states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.states()
             .get(profile_id)
-            .cloned()
+            .map(|profile| profile.link.clone())
+    }
+
+    fn states(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ProfileState>> {
+        self.states.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An agent can unlock, or the server accept a key, with no observable
+    /// local change. Retry after one sweep, then two, up to six hours.
+    pub(super) fn login_denied(&self, home: &Path, id: &str) {
+        let inputs = login_inputs(home, id);
+        let mut states = self.states();
+        let profile = states.entry(id.to_owned()).or_default();
+        let now = Instant::now();
+        if profile
+            .denied
+            .as_ref()
+            .is_some_and(|pause| pause.until > now)
+        {
+            return; // Another connection in flight already counted it.
+        }
+        let link = &mut profile.link;
+        link.last_failure = Some(LinkFailure::LoginDenied);
+        let wait = self
+            .timing
+            .sweep
+            .saturating_mul(2_u32.saturating_pow(link.failures_in_a_row))
+            .min(Duration::from_secs(6 * 60 * 60));
+        link.failures_in_a_row = link.failures_in_a_row.saturating_add(1);
+        profile.denied = Some(LoginPause {
+            inputs,
+            until: now + wait,
+        });
+    }
+
+    /// Both the keeper and a relay check this before dialing the profile.
+    pub(super) fn login_wait(&self, home: &Path, id: &str) -> Option<Instant> {
+        // Never hold the state lock over filesystem access.
+        self.states().get(id)?.denied.as_ref()?;
+        let inputs = login_inputs(home, id);
+        let mut states = self.states();
+        let profile = states.get_mut(id)?;
+        let pause = profile.denied.as_ref()?;
+        if pause.inputs != inputs {
+            profile.reset_failures();
+            return None;
+        }
+        (pause.until > Instant::now()).then_some(pause.until)
+    }
+
+    /// Only a new login proves recovery. A pre-existing connection may
+    /// keep reading after a relay was refused.
+    pub(super) fn signed_in(&self, id: &str, started: Instant) {
+        if let Some(profile) = self.states().get_mut(id)
+            && profile
+                .denied
+                .as_ref()
+                .is_some_and(|pause| pause.until <= started)
+        {
+            profile.reset_failures();
+        }
     }
 
     /// A link begins, or begins again. Only the keeper begins one. `fresh`
     /// after a consent change; otherwise, after a sweep, the failures in a
     /// row are kept, so a link that parked after failing gets one try.
     fn begin(&self, profile_id: &str, fresh: bool) {
-        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = states
-            .entry(profile_id.to_owned())
-            .or_insert_with(|| LinkState {
-                phase: LinkPhase::Linking,
-                last_read_at_ms: None,
-                delivered: 0,
-                not_delivered: 0,
-                held: 0,
-                waiting: Vec::new(),
-                failures_in_a_row: 0,
-                last_failure: None,
-            });
-        state.phase = LinkPhase::Linking;
-        if fresh {
-            state.failures_in_a_row = 0;
-            state.last_failure = None;
+        let mut states = self.states();
+        let profile = states.entry(profile_id.to_owned()).or_default();
+        profile.link.phase = LinkPhase::Linking;
+        if fresh && profile.denied.is_none() {
+            profile.reset_failures();
         }
     }
 
     /// Changes a live link's state; a forgotten one stays forgotten.
     fn update(&self, profile_id: &str, change: impl FnOnce(&mut LinkState)) {
-        if let Some(state) = self
-            .states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(profile_id)
-        {
-            change(state);
+        if let Some(profile) = self.states().get_mut(profile_id) {
+            change(&mut profile.link);
         }
     }
 
     /// Forgets what the links of every profile but those `stays` names were
     /// doing and kept.
-    fn forget_but(&self, stays: impl Fn(&str) -> bool) {
-        self.states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|profile_id, _| stays(profile_id));
+    fn forget_but(&self, holding: &HashSet<LinkKey>, stays: impl Fn(&str) -> bool) {
+        // A relay can still dial a profile whose outbox another link reads.
+        self.states().retain(|id, profile| {
+            stays(id) || (profile.denied.is_some() && holding.iter().any(|(held, _)| held == id))
+        });
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -577,11 +656,12 @@ enum LinkEnd {
     /// Its consent stopped holding, or this backend stopped being the
     /// authority.
     Stopped,
-    /// A refused login remembers which inputs failed.
-    Parked(Option<Box<SshLoginInputs>>),
+    Parked,
+    /// Its profile keeps the retry time, shared with relays.
+    LoginDenied,
 }
 
-type Parked = HashMap<LinkKey, Option<Box<SshLoginInputs>>>;
+type Parked = HashSet<LinkKey>;
 
 fn login_inputs(home: &Path, id: &str) -> Option<Box<SshLoginInputs>> {
     SshLoginInputs::read(
@@ -642,7 +722,7 @@ fn one_for_each_backend(
     };
     let mut candidates: Vec<(&ClientLinkConsentV1, Option<Reached>)> = holding
         .iter()
-        .filter(|consent| !parked.contains_key(&key_of(consent)))
+        .filter(|consent| !parked.contains(&key_of(consent)))
         .map(|consent| (consent, profile_in(home, &consent.profile_id).ok()))
         .collect();
     candidates.sort_by_key(|(consent, reached)| {
@@ -677,7 +757,7 @@ async fn first_ended(running: &mut HashMap<LinkKey, Running>) -> (LinkKey, LinkE
     std::future::poll_fn(|context| {
         for (key, link) in running.iter_mut() {
             if let Poll::Ready(end) = link.0.poll_unpin(context) {
-                return Poll::Ready((key.clone(), end.unwrap_or(LinkEnd::Parked(None))));
+                return Poll::Ready((key.clone(), end.unwrap_or(LinkEnd::Parked)));
             }
         }
         Poll::Pending
@@ -696,11 +776,6 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
     let links = Arc::clone(&state.client_links);
     let mut running: HashMap<LinkKey, Running> = HashMap::new();
     let mut parked = Parked::new();
-    // A sweep can retry an offline server. Repeating the same rejected
-    // login could lock out the account, even on unrelated consent changes.
-    let revisit = |parked: &mut Parked| {
-        parked.retain(|(id, _), login| login.is_some() && *login == login_inputs(&state.home, id));
-    };
     let mut fresh = true;
     let mut sweep_at = Instant::now() + links.timing.sweep;
     let mut held = None;
@@ -708,32 +783,38 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
         let changed = links.changed.notified();
         tokio::pin!(changed);
         if changed.as_mut().enable() {
-            revisit(&mut parked);
+            parked.clear();
             fresh = true;
         }
-        let look_again_at = if look(&state, &mut running, &mut parked, fresh, &mut held).await {
+        let (reconciled, login_at) =
+            look(&state, &mut running, &mut parked, fresh, &mut held).await;
+        let look_again_at = if reconciled {
             sweep_at
         } else {
             sweep_at.min(Instant::now() + RECONCILE_AGAIN)
         };
+        // A login deadline must neither restart unrelated parked links
+        // nor be pushed back by a change to another consent.
+        let wake = login_at.map_or(look_again_at, |at| at.min(look_again_at));
         let restart = tokio::select! {
             biased;
             (key, end) = first_ended(&mut running) => {
                 running.remove(&key);
                 match end {
-                    LinkEnd::Parked(login) => {
-                        parked.insert(key, login);
+                    LinkEnd::Parked => {
+                        parked.insert(key);
                         None
                     }
+                    LinkEnd::LoginDenied => None,
                     // Its consent changed: there may be a link to begin.
                     LinkEnd::Stopped => Some(true),
                 }
             }
             () = &mut changed => Some(true),
-            () = tokio::time::sleep_until(look_again_at) => Some(false),
+            () = tokio::time::sleep_until(wake) => (wake == look_again_at).then_some(false),
         };
         if let Some(after_a_change) = restart {
-            revisit(&mut parked);
+            parked.clear();
             fresh = after_a_change;
             sweep_at = Instant::now() + links.timing.sweep;
         }
@@ -741,15 +822,15 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
 }
 
 /// One look of [`keep`]: stops the links that shouldn't run and begins those
-/// that should. `false` where it couldn't take back what a stopped consent
-/// left waiting.
+/// that should. Returns whether withdrawals finished and when the first
+/// refused login can be tried again.
 async fn look(
     state: &Arc<ServiceState>,
     running: &mut HashMap<LinkKey, Running>,
     parked: &mut Parked,
     fresh: bool,
-    held: &mut Option<HashSet<String>>,
-) -> bool {
+    held: &mut Option<HashSet<LinkKey>>,
+) -> (bool, Option<Instant>) {
     let links = &state.client_links;
     let authority = state.is_mutation_authority();
     let holding = if authority {
@@ -761,18 +842,34 @@ async fn look(
         Ok(Vec::new())
     };
     let Ok(holding) = holding else {
-        return true;
+        return (true, None);
     };
     // Whether a child on a server is reported to its parent here goes with
     // its consent, which names no child.
-    let profiles: HashSet<String> = holding.iter().map(|one| one.profile_id.clone()).collect();
+    let profiles: HashSet<_> = holding.iter().map(key_of).collect();
     let unread_before = links.answered_unread.swap(false, Ordering::AcqRel);
     if unread_before || held.as_ref().is_some_and(|before| *before != profiles) {
         state.agent_manager_changes.announce_any();
     }
-    *held = Some(profiles);
-    parked.retain(|(_, id), _| holding.iter().any(|consent| consent.consent_id == *id));
-    let wanted = one_for_each_backend(&state.home, links, &holding, running, parked);
+    if let Some(before) = held.as_ref() {
+        for (id, _) in before.difference(&profiles) {
+            if let Some(profile) = links.states().get_mut(id) {
+                profile.reset_failures();
+            }
+        }
+    }
+    parked.retain(|key| profiles.contains(key));
+    let mut blocked = parked.clone();
+    let login_at = profiles
+        .iter()
+        .filter(|key| !running.contains_key(*key))
+        .filter_map(|key| {
+            let until = links.login_wait(&state.home, &key.0)?;
+            blocked.insert(key.clone());
+            Some(until)
+        })
+        .min();
+    let wanted = one_for_each_backend(&state.home, links, &holding, running, &blocked);
     // What became of entries is kept only while a remote may hand them
     // out again.
     if let Ok(now_ms) = clock() {
@@ -802,10 +899,11 @@ async fn look(
     };
     // What a link is doing stays to be read while it runs, or while it is
     // parked under a consent that holds.
-    links.forget_but(|profile_id| {
+    links.forget_but(&profiles, |profile_id| {
         let names = |key: &LinkKey| key.0 == profile_id;
-        wanted.keys().any(names) || parked.keys().any(names)
+        wanted.keys().any(names) || blocked.iter().any(names)
     });
+    *held = Some(profiles);
     for (key, consent) in wanted {
         if running.contains_key(&key) {
             continue;
@@ -813,7 +911,7 @@ async fn look(
         links.begin(&key.0, fresh);
         running.insert(key, Running(tokio::spawn(link(Arc::clone(state), consent))));
     }
-    reconciled
+    (reconciled, login_at)
 }
 
 /// How soon the keeper looks again after it couldn't take back what a
@@ -841,7 +939,7 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
         Ok(client) => client,
         Err(failure) => {
             links.failed(profile_id, failure);
-            return LinkEnd::Parked(None);
+            return LinkEnd::Parked;
         }
     };
     let mut retry = timing.first_retry;
@@ -853,6 +951,10 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
     let end = loop {
         if !still_holds(&state, &consent).await {
             break LinkEnd::Stopped;
+        }
+        if links.login_wait(&state.home, profile_id).is_some() {
+            links.update(profile_id, |link| link.phase = LinkPhase::Parked);
+            break LinkEnd::LoginDenied;
         }
         links.update(profile_id, |link| link.phase = LinkPhase::Linking);
         let failure = match state.remote_outboxes.open(&state.home, &consent).await {
@@ -876,13 +978,16 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
             },
             Err(failure) => failure,
         };
+        let denied = failure == LinkFailure::LoginDenied;
+        if denied {
+            links.login_denied(&state.home, profile_id);
+        }
+        if denied || links.login_wait(&state.home, profile_id).is_some() {
+            links.update(profile_id, |link| link.phase = LinkPhase::Parked);
+            break LinkEnd::LoginDenied;
+        }
         if links.failed(profile_id, failure) {
-            let login = if failure == LinkFailure::LoginDenied {
-                login_inputs(&state.home, profile_id)
-            } else {
-                None
-            };
-            break LinkEnd::Parked(login);
+            break LinkEnd::Parked;
         }
         tokio::time::sleep(retry).await;
         retry = (retry * 2).min(timing.longest_retry);
@@ -985,6 +1090,7 @@ async fn serve(
             .await
             .and_then(|page| bounded(page, after))
             .map_err(|failure| (failure, proved))?;
+        links.signed_in(profile_id, connected);
         let elapsed = started.elapsed();
         // Only a read that waited out half a full read's wait proves the
         // connection; a shorter wait, while something is held, doesn't.
@@ -1025,7 +1131,7 @@ async fn serve(
             link.last_read_at_ms = now_ms;
             link.held = held;
             link.waiting = waiting;
-            if proved {
+            if proved && link.last_failure != Some(LinkFailure::LoginDenied) {
                 link.failures_in_a_row = 0;
                 link.last_failure = None;
             }

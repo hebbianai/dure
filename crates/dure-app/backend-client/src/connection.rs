@@ -29,6 +29,14 @@ pub struct SshChild {
     app_host_id: Option<String>,
 }
 
+#[cfg(all(test, unix))]
+impl SshChild {
+    /// Wait for SSH to exit before reading a reply still in its pipe.
+    pub(crate) async fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.process.wait().await
+    }
+}
+
 /// Remember just a match, even across reads. Never collect diagnostics,
 /// which may name private files or contain arbitrary server output.
 async fn login_denied(mut stderr: tokio::process::ChildStderr) -> bool {

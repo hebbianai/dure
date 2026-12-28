@@ -96,10 +96,10 @@ function linkText(link: ClientLinkStateV1 | undefined): string {
 	const why = t(
 		`settings.backends.messages.link.why.${link.lastFailure ?? "other"}`,
 	);
-	if (link.phase === "parked") {
+	if (link.phase === "parked" && link.lastFailure !== "unreachable") {
 		return t("settings.backends.messages.link.parked", { why });
 	}
-	if (link.phase === "retrying") {
+	if (link.phase === "retrying" || link.phase === "parked") {
 		return t("settings.backends.messages.link.notLinked", { why });
 	}
 	if (link.phase !== "reading" || link.lastReadAtMs === null) {

@@ -502,6 +502,26 @@ describe("BackendMessages", () => {
 		).toBeTruthy();
 	});
 
+	it("describes a parked unreachable link without promising a short wait", () => {
+		show(
+			consents("presence", [
+				{
+					...given,
+					link: {
+						...given.link,
+						phase: "parked",
+						lastFailure: "unreachable",
+						failuresInARow: 9,
+					},
+				},
+			]),
+		);
+		const why = t("settings.backends.messages.link.why.unreachable");
+		expect(
+			screen.getByText(t("settings.backends.messages.link.notLinked", { why })),
+		).toBeTruthy();
+	});
+
 	it("is linking until the first read of a new link lands, not unreachable", () => {
 		show(
 			consents("presence", [
