@@ -2559,5 +2559,8 @@ CREATE TABLE IF NOT EXISTS pull_request_review_starts (
 );
 
 -- step 113 -> 114 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_events ADD COLUMN started_by_agent INTEGER;
+
+-- step 114 -> 115 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_transition_requests ADD COLUMN restart_outcomes_json TEXT;
 CREATE INDEX IF NOT EXISTS agent_restart_outcomes ON agent_runtime_transition_requests(agent_id) WHERE restart_outcomes_json <> '{}';

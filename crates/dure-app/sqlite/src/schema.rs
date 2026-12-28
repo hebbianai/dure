@@ -2272,6 +2272,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_consents::CREATE_PROMPT_PAUSE,
     crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
     crate::agent_spawn::ADD_LAUNCH_FEATURES,
+    crate::agent_spawn::ADD_STARTED_BY_AGENT,
     crate::client_link_consents::CREATE_CLIENT,
     crate::client_link_delivery::CREATE_ALL[0],
     crate::client_link_delivery::CREATE_ALL[1],
@@ -4312,6 +4313,26 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             113 => {
+                // A pre-merge build used 113 for origin instead of review
+                // starts. Complete either store without replacing its rows.
+                let statement =
+                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
+                        crate::pull_request_events::CREATE_REVIEW_STARTS
+                    } else {
+                        crate::agent_spawn::ADD_STARTED_BY_AGENT
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    113,
+                    114,
+                    &[statement],
+                    "migrate_v113_to_v114",
+                )
+                .await?;
+            }
+            114 => {
                 let mut statements = Vec::new();
                 if !table_column_exists(
                     pool,
@@ -4327,10 +4348,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    113,
                     114,
+                    115,
                     &statements,
-                    "migrate_v113_to_v114",
+                    "migrate_v114_to_v115",
                 )
                 .await?;
             }

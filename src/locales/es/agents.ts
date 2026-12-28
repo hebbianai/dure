@@ -992,6 +992,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.goneTitle": "{agent} no puede iniciarse",
 	"agents.folderTrust.goneEffect": "La cuenta de este inicio se quitó o volvió a iniciar sesión. Finaliza este inicio y vuelve a iniciar el agente.",
 	"agents.folderTrust.endStart": "Finalizar este inicio",
+	"agents.folderTrust.confirmServer": "Dure aún no ha confirmado el ID de {server}, así que tu respuesta no llega al servidor. Si lo configuraste tú, confírmalo primero. Después decide si confías en esta carpeta.",
 	"agents.folderTrust.trust": "Confiar",
 	"agents.folderTrust.dontTrust": "No confiar",
 	"agents.folderTrust.replace": "Reemplazar y confiar",
