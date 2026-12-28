@@ -203,6 +203,7 @@ pub struct ConnectionOptions {
     runtime_state_only: bool,
     optional_capabilities: Vec<&'static str>,
     initial_snapshot_profile: Option<ScreenSnapshotProfile>,
+    input_actor: Option<hmux_session_protocol::InputActor>,
     reconnect_cursor: Option<ReconnectCursor>,
     handshake_timeout: Option<Duration>,
     handshake_completion_timeout: Duration,
@@ -231,6 +232,7 @@ impl ConnectionOptions {
             runtime_state_only: false,
             optional_capabilities: Vec::new(),
             initial_snapshot_profile: None,
+            input_actor: None,
             reconnect_cursor: None,
             handshake_timeout: None,
             handshake_completion_timeout: FRAME_COMPLETION_TIMEOUT,
@@ -437,6 +439,22 @@ impl ConnectionOptions {
     #[must_use]
     pub fn with_initial_snapshot_profile(mut self, profile: Option<ScreenSnapshotProfile>) -> Self {
         self.initial_snapshot_profile = profile;
+        self
+    }
+
+    /// Marks ordinary input sent on this connection as coming from a command
+    /// or script rather than a person typing in an interactive terminal.
+    #[must_use]
+    pub fn with_automated_input(mut self, automated: bool) -> Self {
+        self.input_actor = automated.then_some(hmux_session_protocol::InputActor::Automated);
+        self
+    }
+
+    /// Sets the connection's prompt-authorship actor (`InputActor::Person` or
+    /// `InputActor::Automated`) for `Hello.input_actor`.
+    #[must_use]
+    pub fn with_input_actor(mut self, actor: Option<hmux_session_protocol::InputActor>) -> Self {
+        self.input_actor = actor;
         self
     }
 
@@ -2633,6 +2651,7 @@ fn complete_attach(
         capability_token: attach_secret,
         authorization_proof_reference: options.authorization_proof_reference,
         initial_snapshot_profile: options.initial_snapshot_profile,
+        input_actor: options.input_actor,
     };
     if !hello.valid_runtime_state_request()
         || hello.requests_runtime_state_only() != options.runtime_state_only

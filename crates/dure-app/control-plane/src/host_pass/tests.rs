@@ -47,7 +47,7 @@ impl FakeHosts {
             &hmux,
             format!(
                 "#!/bin/sh\nif [ \"$5\" = show ]; then printf '%s\\n' \"$6\" >> '{inspected}'; \
-                 if [ -f '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
+                 if [ -e '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
                  printf '%s\\n' \"$7\" >> '{calls}'\ncat '{receipt}'\n",
                 inspected = inspected.display(),
                 root = root.path().display(),
@@ -99,6 +99,12 @@ impl FakeHosts {
         };
         hosts.write();
         hosts
+    }
+
+    /// The backend as its watches share it, and the folder it lives in. What
+    /// the Hosts show stays as it is.
+    pub(crate) fn share(self) -> (Arc<ServiceState>, TempDir) {
+        (Arc::new(self.state), self._root)
     }
 
     /// An open native terminal Agent of `provider` on account A, whose Host

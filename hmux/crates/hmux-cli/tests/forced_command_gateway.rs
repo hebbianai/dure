@@ -723,6 +723,7 @@ fn hello(fence: SessionFence, mode: AttachMode) -> FrameBody {
         capability_token: "relayed-placeholder".into(),
         authorization_proof_reference: None,
         initial_snapshot_profile: None,
+        input_actor: None,
     })
 }
 
