@@ -497,6 +497,7 @@ fn a_wrapped_localised_qwen_hint_is_empty_but_a_menu_is_not() {
             .replace("  Type your message or @path/to/file", wrong);
         draws(&mut replay, screen.as_bytes());
         assert!(replay.startup_editor_pending());
+        assert!(!replay.shows_startup_editor(AgentProvider::QwenCode));
         let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
         assert!(replay.record_deferred_paste(paste).is_none());
     }
@@ -514,6 +515,11 @@ fn a_qwen_hint_cannot_hide_text_at_the_cursor_or_a_draft_after_it() {
         let screen = frame.replace("  Type your message or @path/to/file", body);
         draws(&mut replay, screen.as_bytes());
         assert_eq!(replay.startup_editor_pending(), !empty, "{body:?}");
+        assert_eq!(
+            replay.shows_startup_editor(AgentProvider::QwenCode),
+            empty,
+            "{body:?}"
+        );
         let paste = replay.deferred_paste(&"x".repeat(3000)).unwrap();
         assert_eq!(replay.record_deferred_paste(paste).is_some(), empty);
     }

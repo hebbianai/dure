@@ -2494,3 +2494,79 @@ fn a_command_reads_as_typed_and_the_caveat_says_it_asks_for_nothing() {
         assert!(!claude_command_caveat(&record), "{content}");
     }
 }
+
+#[test]
+fn read_claude_message_turn_settings_scopes_to_given_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let session = "claude-turn-settings-msg-scope";
+    let project = root.path().join("projects/demo");
+    fs::create_dir_all(&project).unwrap();
+    let transcript = project.join(format!("{session}.jsonl"));
+    let lines = [
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "requestedModel": "claude-opus-5-5[1m]",
+            "effort": "high",
+            "message": { "id": "pm-prev", "model": "claude-opus-5-5" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": true,
+            "requestedModel": "claude-haiku-5-5",
+            "effort": "low",
+            "message": { "id": "pm-side", "model": "claude-haiku-5-5" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "requestedModel": "claude-sonnet-5-6",
+            "effort": "xhigh",
+            "message": { "id": "pm-step-1", "model": "claude-sonnet-5-6" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "message": { "id": "pm-synth", "model": "<synthetic>" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "requestedModel": "claude-fable-5-2[1m]",
+            "effort": "medium",
+            "message": { "id": "pm-step-2", "model": "claude-fable-5-2" },
+        }),
+    ];
+    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(&transcript, body).unwrap();
+
+    // Picks newest matching real main-thread assistant message id.
+    assert_eq!(
+        read_claude_message_turn_settings(
+            root.path(),
+            session,
+            &["pm-step-1".into(), "pm-step-2".into()],
+        ),
+        Some(ProviderSessionSettings {
+            model: Some("claude-fable-5-2[1m]".into()),
+            effort: Some("medium".into()),
+        })
+    );
+    // Synthetic, sidechain, missing ids, and unsafe session ids never fall back to pm-prev.
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), session, &["pm-synth".into()]),
+        None
+    );
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), session, &["pm-side".into()]),
+        None
+    );
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), session, &["pm-missing".into()]),
+        None
+    );
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), "../escape", &["pm-step-2".into()]),
+        None
+    );
+}

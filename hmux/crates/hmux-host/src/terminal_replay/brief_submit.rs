@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
 use super::agent_runtime::PendingControllerInput;
+use super::left_message::PasteEditor;
 use super::turnless_submit::{Standing, SubmitNote};
 use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle};
 
@@ -201,10 +202,10 @@ impl TerminalReplay {
     pub(super) fn brief_enter_untaken(&self, now: Instant) -> bool {
         // These editors have no status-based startup evidence. Only a
         // recognised empty editor may reserve a sender's line.
-        if self
-            .paste_editor()
-            .is_some_and(|editor| !editor.waits_for_startup_editor())
-        {
+        if matches!(
+            self.paste_editor(),
+            Some(PasteEditor::OpenClaude | PasteEditor::Qwen)
+        ) {
             return false;
         }
         let since = match self.unacknowledged_standing() {
@@ -249,6 +250,7 @@ impl TerminalReplay {
     /// the same provider error that admitted its text.
     pub(super) fn enter_reaches_agents_line(&self, admitted_error: Option<u64>) -> bool {
         self.keys_reach_line_editor()
+            && !self.menu_open()
             && self.agent_startup_gate().is_none()
             && self.agent_runtime_state.as_ref().is_some_and(|state| {
                 state.lifecycle == AgentRuntimeLifecycle::Running

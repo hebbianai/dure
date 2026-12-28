@@ -35,6 +35,7 @@ use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{PersonalCommand, PersonalFailure};
+use dure_hub_protocol::socket::end_connection;
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::collections::HashMap;
@@ -910,7 +911,7 @@ impl LiveConnections {
             && let Some(oldest) = entries.iter_mut().find(unproved)
         {
             oldest.let_go = true;
-            let _ = oldest.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&oldest.handle);
         }
         entries.push(LiveConnection {
             id,
@@ -986,7 +987,7 @@ impl LiveConnections {
         // the older, and the place of that one is what it waits for.
         for entry in entries.iter_mut().filter(|entry| older(entry)) {
             entry.let_go = true;
-            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&entry.handle);
         }
         if !has_room {
             return false;
@@ -1089,7 +1090,7 @@ impl LiveConnections {
         self.closed.store(true, Ordering::Release);
         let (mut ends, mut wakes) = (Vec::new(), Vec::new());
         for entry in entries.iter_mut() {
-            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&entry.handle);
             // What it has open elsewhere, as `close_device` ends it: a terminal on
             // a quiet box would otherwise hold its thread, and a `join`, until the
             // box says something.
@@ -1176,7 +1177,7 @@ impl LiveConnections {
                 .map(|entry| {
                     // First, so that nothing it still says is passed on.
                     entry.let_go = true;
-                    let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+                    let _ = end_connection(&entry.handle);
                     (entry.end.take(), entry.wake.take())
                 })
                 .unzip()
@@ -1225,7 +1226,7 @@ fn close_expired_in(
         if now < deadline {
             next = Some(next.map_or(deadline, |next| next.min(deadline)));
         } else {
-            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&entry.handle);
         }
     }
     next

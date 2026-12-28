@@ -77,6 +77,11 @@ pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
 /// windows. An Enter then cleared the editor in 5–23 ms in both runs.
 const GEMINI_SETTLE: Duration = Duration::from_millis(150);
 
+/// InputPrompt inserts a newline until its 40 ms paste guard clears.
+/// Under CPU load a resumed brief still gained a newline at 190 ms.
+/// Allow ten timer intervals for this first paste, never another Enter.
+const GEMINI_RESUME_SETTLE: Duration = Duration::from_millis(400);
+
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
 pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
@@ -99,6 +104,8 @@ pub(super) struct SentMessage {
     /// A finished frame hid the editor, possibly before even the first
     /// draw. Its absence is not the unseen-message timeout.
     paused: bool,
+    /// Only the first paste on a resumed start gets the longer guard.
+    gemini_resume_brief: bool,
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
     /// What its prompt showed in the last complete frame drawn since, if that
@@ -161,8 +168,9 @@ pub(super) enum ExpectedPaste {
 pub struct DeferredPaste(Box<str>);
 
 impl PasteEditor {
-    fn settle(self) -> Duration {
+    fn settle(self, sent: &SentMessage) -> Duration {
         match self {
+            Self::Gemini if sent.gemini_resume_brief => GEMINI_RESUME_SETTLE,
             Self::Gemini => GEMINI_SETTLE,
             // 0.32–0.40 finish the 100 ms paste timer before drawing the
             // text (115–288 ms in a Linux PTY). Allow another full window.
@@ -211,11 +219,6 @@ impl PasteEditor {
             .then(|| DeferredPaste(format!("[Pasted Content {chars} chars]").into_boxed_str()))
     }
 
-    /// Only Gemini needs the launch editor's separate startup grace.
-    pub(super) fn waits_for_startup_editor(self) -> bool {
-        self == Self::Gemini
-    }
-
     pub(super) fn queued(self, replay: &TerminalReplay) -> bool {
         self == Self::Gemini && replay.gemini_queued()
     }
@@ -234,7 +237,7 @@ impl TerminalReplay {
             Some(identity) => AgentProvider::from_id(&identity.provider_id),
             None => self
                 .current_agent_provider()
-                .or_else(|| self.start_hold.provider()),
+                .or_else(|| self.launch_provider.filter(|_| self.start_held())),
         };
         match provider? {
             AgentProvider::Gemini => Some(PasteEditor::Gemini),
@@ -348,6 +351,7 @@ impl TerminalReplay {
         self.sent_message = Some(SentMessage {
             expected,
             paused: false,
+            gemini_resume_brief: write == SubmitWrite::Brief && self.gemini_resume.is_some(),
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
@@ -573,7 +577,8 @@ impl TerminalReplay {
     fn message_settled(&self, now: Instant, since: Option<Instant>) -> bool {
         let wait = self
             .paste_editor()
-            .map_or(LEFT_MESSAGE_SETTLE, PasteEditor::settle);
+            .zip(self.sent_message.as_ref())
+            .map_or(LEFT_MESSAGE_SETTLE, |(editor, sent)| editor.settle(sent));
         since.is_some_and(|since| now.saturating_duration_since(since) >= wait)
     }
 

@@ -12,6 +12,16 @@
   color: var(--status-blocked);
 }
 
+.talk__match {
+  background: var(--glass-chip);
+  border-radius: 8px;
+  box-shadow: 0 0 0 4px var(--glass-chip);
+}
+
+.talk__latest {
+  margin-block: 6px;
+}
+
 /* Said together with the one above. */
 .talk__row--grouped {
   margin-top: -6px;

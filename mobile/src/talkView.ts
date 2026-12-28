@@ -24,7 +24,7 @@ import "./talkView.css";
 import { isCompacting, type LiveTurn, sameTurn } from "./workingTurn";
 import { canCopyMessage } from "@/lib/team/grantedControls";
 import { secretGiven } from "@/lib/team/askCard";
-import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
+import { readHostReply } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
 import { questionApart } from "@/lib/team/messageContent";
 import { isSecretAsk, isSentSecret, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
@@ -50,13 +50,12 @@ import { createTalkFiles } from "./talkFiles";
 import { createTalkQuestions } from "./talkQuestion";
 import { createReplyBar, createTalkCopy, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
 import { createTalkStatus } from "./talkStatus";
+import { createTalkTimeline, TIMELINE_PAGE_SIZE } from "./talkTimeline";
 import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
 import { createTalkVersions } from "./talkVersions";
 import type { TalkController, TalkViewOptions } from "./talkViewOptions";
 
-/** How many messages one read asks for. */
-const PAGE = 50;
 /** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
 const MOST_FILES = 10;
 
@@ -71,17 +70,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		others.has(principal)
 			? (row.with.find((party) => party.principal === principal)?.name ?? agentName)
 			: t("talk.you");
-	/** Replies in a thread, by their ids. A phone's post can't name a thread. */
-	const threaded = new Set<string>();
-	const readPage = (answer: unknown): TeamMessagePage | undefined => {
-		const read = readHostAnswer(answer, (message) => (others.has(message.author) ? "agent" : "local"));
-		if (!("answer" in read) || read.answer !== "messages") return undefined;
-		for (const { id, threadRoot } of read.messages) if (threadRoot !== undefined) threaded.add(id);
-		// A conversation with one agent has no threads: a reply is one more message.
-		return { ...read, messages: read.messages.map(({ threadRoot: _, ...message }) => message) };
-	};
-
-	const keptPage = options.kept && readPage(options.kept.answer);
+	const timeline = createTalkTimeline(options, others);
+	const { ask, threaded, keptPage } = timeline;
 	let pages: MessageWindow | undefined = keptPage && withNewest(undefined, keptPage);
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
@@ -92,8 +82,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
 	let readingOlder: Promise<boolean> | undefined;
-	/** What the last read asked for (`options.reads`). */
-	let reads: readonly string[] | undefined;
 	const left = options.draft.read();
 	/** The last answer that isn't known to have arrived. */
 	let answer = left?.answer;
@@ -159,6 +147,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		refresh: () => void refresh(),
 	});
 	const { input, send, note, outgoing, status } = frame;
+	timeline.attach(frame, () => void refresh());
 	const talkStatus = createTalkStatus({
 		status,
 		...(closed ? { closed } : {}),
@@ -168,7 +157,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		now,
 	});
 	const paintStatus = () =>
-		talkStatus.paint({ hasPages: pages !== undefined, stale, works, readAtMs, visible, disposed });
+		talkStatus.paint({ messages: pages?.messages, match: timeline.match, stale, works, readAtMs, visible, disposed });
 	const files = createTalkFiles({
 		conversation: row.conversation,
 		computer,
@@ -185,10 +174,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		changed: () => frame.followEnd(),
 		send: async (seq, value, clientId) => {
 			const outcome = await told({ do: "post", conversation: row.conversation, body: "", clientId, answers: { seq, value } });
-			void refresh();
+			void refreshCard(seq);
 			return outcome;
 		},
 	});
+	/** Records a message sent outside the composer and returns to the newest page. */
+	function recordSent(clientId: string, said: Said): void {
+		if (disposed) return;
+		timeline.leaveMatch();
+		posted = [...posted, named(clientId, said)];
+		frame.pin();
+		paint();
+	}
 	const delivery = createTalkDelivery({
 		parties: row.with,
 		agentName,
@@ -198,10 +195,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		uploads,
 		mayWrite: ({ id, author }) => !closed && !others.has(author) && !threaded.has(id),
 		told,
-		went: (clientId, said) => {
-			posted = [...posted, named(clientId, said)];
-			if (!disposed) paint();
-		},
+		went: recordSent,
 		refresh: () => void refresh(),
 		refusedKey: (reason) => REFUSED_TEXT.get(reason) ?? "talk.refused.other",
 		words: refusedWords,
@@ -341,10 +335,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const removed = message.shownAs === "removed";
 				const answered = !gone && !removed && message.answers?.value === undefined ? message.answers?.seq : undefined;
 				const quote = answered !== undefined ? talkQuote(pages?.messages, answered) : undefined;
+				const matched = message.seq === timeline.match;
 				const canCopy = canCopyMessage(message);
 				const canReply = !closed && !gone && !removed && !threaded.has(message.id) && !isSecretAsk(message);
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply, unpushed]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply, unpushed, matched]),
 					draw: () => {
 						const pictures = files.pictures(message);
 						const body = sent && message.editedAtMs === undefined
@@ -382,6 +377,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						if (metaNodes.length > 0) withMeta(drawn, ...metaNodes);
 						if (fold) drawn.append(fold.draw());
 						if (newer !== undefined) drawn.append(versions.newer(newer));
+						if (matched) drawn.classList.add("talk__match");
 						drawn.dataset.seq = String(message.seq);
 						return drawn;
 					},
@@ -501,7 +497,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		if (stale && visible && seq !== undefined) void secrets?.read(seq);
 		// An answer can be on a page older than the newest 50. Re-read
 		// that card without replacing the newest page or its progress.
-		if (disposed || seq === undefined || !pages?.messages.slice(0, -PAGE).some((message) => message.seq === seq)) return;
+		if (disposed || seq === undefined || !pages?.messages.slice(0, -TIMELINE_PAGE_SIZE).some((message) => message.seq === seq)) return;
 		const range = { after: seq - 1 };
 		const read = await ask(range);
 		if (disposed || !read || !pages || !pages.messages.some((message) => message.seq === seq)) return;
@@ -516,13 +512,17 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const taken = posted;
 		// An older loaded page can still show a wait after newer messages arrive.
 		// Follow that page, one bounded read at a time.
-		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]) || hasUnansweredReceipt([message]));
-		const range = waiting ? { after: waiting.seq - 1 } : "latest";
+		const waiting = deliveryWait
+			? pages?.messages.find((message) => hasDeliveryWait([message]) || hasUnansweredReceipt([message]))
+			: undefined;
+		const target = timeline.match;
+		const range = timeline.range(waiting);
 		const read = await ask(range);
-		if (disposed) return;
+		if (disposed || target !== timeline.match) return;
 		stale = read === undefined;
 		if (read) {
 			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
+			if (target !== undefined && range !== "latest" && range.after === 0) pages = { ...pages, older: false };
 			if (range === "latest") {
 				posted = posted.filter((one) => !taken.includes(one));
 				readAtMs = now();
@@ -531,28 +531,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!sending && arrived(answer)) settle();
 		}
 		paint();
-		if (visible && read) void secrets?.read();
+		if (visible && read) {
+			timeline.reveal(frame);
+			void secrets?.read();
+		}
 		if (read) versions.reached();
 		followWait();
-		void markRead();
-	}
-
-	async function ask(range: TeamRange): Promise<{ page: TeamMessagePage; answer: unknown } | undefined> {
-		try {
-			reads = options.reads?.();
-			const outcome = await options.query({
-				read: "timeline",
-				conversation: row.conversation,
-				range,
-				limit: PAGE,
-				...(reads ? { reads } : {}),
-			});
-			const said = readPersonal<unknown>(outcome, (document) => document.answer);
-			const page = readPage(said);
-			return page && { page, answer: said };
-		} catch {
-			return undefined;
-		}
+		if (target === undefined) void markRead();
 	}
 
 	/** The answer that was not confirmed is there after all. */
@@ -677,6 +662,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		lost = [];
 		input.value = "";
 		picker.clear();
+		timeline.leaveMatch();
 		replyTo = undefined;
 		frame.pin();
 		paint();
@@ -778,7 +764,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** Its computer was listed since, and says more of a message than it was asked for. */
 	function readMore(): void {
-		if (visible && (pages || reading) && options.reads?.()?.join() !== reads?.join()) void refresh();
+		if (visible && (pages || reading) && timeline.featuresChanged()) void refresh();
 	}
 
 	older.addEventListener("click", () => void showOlder());
@@ -839,11 +825,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		async post(body, clientId) {
 			const outcome = await told({ do: "post", conversation: row.conversation, body, clientId });
-			if (outcome === "done" && !disposed) {
-				posted = [...posted, named(clientId, { text: body, items: [] })];
-				frame.pin();
-				paint();
-			}
+			if (outcome === "done") recordSent(clientId, { text: body, items: [] });
 			if (!disposed) void refresh();
 			if (outcome === "done") return undefined;
 			return {

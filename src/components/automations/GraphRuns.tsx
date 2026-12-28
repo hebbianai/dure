@@ -182,12 +182,14 @@ export function GraphRuns({
 							</div>
 							{state?.kind === "failed" && (
 								<Alert className="mb-3">
-									{t(
-										state.uncertain
-											? "automations.graph.uncertainHelp"
-											: "automations.graph.failedHelp",
-										{ code: state.code },
-									)}
+									{state.code === "command_git_for_windows_missing"
+										? t("common.gitForWindowsMissing")
+										: t(
+												state.uncertain
+													? "automations.graph.uncertainHelp"
+													: "automations.graph.failedHelp",
+												{ code: state.code },
+											)}
 								</Alert>
 							)}
 							{!values && (

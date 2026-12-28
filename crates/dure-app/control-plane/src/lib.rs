@@ -151,9 +151,6 @@ mod managed_stop;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
 mod message_sender;
-pub mod opencode_connection_driver;
-mod opencode_session_client;
-mod opencode_timeline_bridge;
 mod orchestration_context_batch;
 mod orchestration_event_batch;
 mod orchestration_event_inspection;
@@ -2053,98 +2050,64 @@ async fn query_hmux_for_runtime_transition(
     query_hmux_with_lifecycle(hmux_identity, session_id, workspace_id, stop_fence, true).await
 }
 
-async fn query_hmux_with_lifecycle(
-    hmux_identity: &HmuxToolchainIdentity,
-    session_id: &str,
-    workspace_id: &str,
-    stop_fence: &HmuxStopFence,
-    allow_exited: bool,
-) -> Result<HmuxSessionInspection, HmuxSessionInspectionFailure> {
-    #[cfg(test)]
-    let _test_query_guard = HMUX_TEST_QUERY_LOCK.lock().await;
-    if !hmux_toolchain_metadata_matches(hmux_identity)
-        .map_err(|_| HmuxSessionInspectionFailure::RuntimeIdentityChanged)?
-    {
-        return Err(HmuxSessionInspectionFailure::RuntimeIdentityChanged);
+enum BoundedHmuxCommandError {
+    IdentityChanged,
+    Unavailable,
+    OutputLimit,
+    Timeout,
+    Failed,
+}
+
+struct BoundedHmuxProcess {
+    child: tokio::process::Child,
+    group: Option<owned_process_group::OwnedProcessGroup>,
+}
+
+impl BoundedHmuxProcess {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let child = owned_process_group::OwnedProcessGroup::lead(command).spawn()?;
+        let group = owned_process_group::OwnedProcessGroup::of(&child);
+        Ok(Self { child, group })
     }
-    let mut command = Command::new(&hmux_identity.executable_path);
-    command
-        .kill_on_drop(true)
-        .env_remove("DURE_HMUX_BIN")
-        .env_remove("HMUX_DISCOVERY_ROOT")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .arg("--discovery-root")
-        .arg(&hmux_identity.discovery_root)
-        .args([
-            "--json",
-            "session",
-            "show",
-            session_id,
-            "--workspace",
-            workspace_id,
-        ]);
-    let mut child = command
-        .spawn()
-        .map_err(|_| HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or(HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-    let budget = HMUX_QUERY_TIMEOUT;
-    #[cfg(test)]
-    let budget = workflow_tests::hmux_query::QUERY_TIMEOUT
-        .try_with(|limit| *limit)
-        .unwrap_or(budget);
-    let output = timeout(budget, async {
-        let mut bytes = Vec::new();
-        let mut bounded = (&mut stdout).take(MAX_HMUX_OUTPUT_BYTES as u64 + 1);
-        bounded
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-        if bytes.len() > MAX_HMUX_OUTPUT_BYTES {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(HmuxSessionInspectionFailure::DescriptorUnavailable);
+
+    fn end_group(&mut self) {
+        let Some(group) = self.group.take() else {
+            return;
+        };
+        // On Unix, the PID of a child that was already reaped may be reused.
+        #[cfg(unix)]
+        if self.child.id().is_none() {
+            std::mem::forget(group);
+            return;
         }
-        let status = child
-            .wait()
-            .await
-            .map_err(|_| HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-        Ok((status, bytes))
-    })
-    .await
-    .map_err(|_| HmuxSessionInspectionFailure::DescriptorTimeout)??;
-    if !output.0.success() {
-        return Err(HmuxSessionInspectionFailure::DescriptorUnavailable);
+        drop(group);
     }
-    let expected = ExpectedHmuxSession {
-        session_id,
-        workspace_id,
-        runner_principal: &stop_fence.runner_principal,
-        runner_instance: &stop_fence.runner_instance,
-        channel_epoch: &stop_fence.channel_epoch,
-        host_instance_id: &stop_fence.host_instance_id,
-        terminal_epoch: &stop_fence.terminal_epoch,
-    };
-    if allow_exited {
-        parse_exact_hmux_session_for_transition(&output.1, &expected)
-    } else {
-        parse_exact_hmux_session(&output.1, &expected)
+
+    async fn terminate_and_reap(&mut self) {
+        self.end_group();
+        let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
     }
 }
 
-async fn query_hmux_sessions(
+impl Drop for BoundedHmuxProcess {
+    fn drop(&mut self) {
+        self.end_group();
+    }
+}
+
+async fn run_bounded_hmux_command(
     hmux_identity: &HmuxToolchainIdentity,
     arguments: &[String],
-) -> Result<Value, String> {
+    max_output_bytes: usize,
+    budget: Duration,
+) -> Result<Vec<u8>, BoundedHmuxCommandError> {
     #[cfg(test)]
     let _test_query_guard = HMUX_TEST_QUERY_LOCK.lock().await;
     if !hmux_toolchain_metadata_matches(hmux_identity)
-        .map_err(|_| "hmux_session_runtime_identity_changed".to_string())?
+        .map_err(|_| BoundedHmuxCommandError::IdentityChanged)?
     {
-        return Err("hmux_session_runtime_identity_changed".into());
+        return Err(BoundedHmuxCommandError::IdentityChanged);
     }
     let mut command = Command::new(&hmux_identity.executable_path);
     command
@@ -2157,37 +2120,116 @@ async fn query_hmux_sessions(
         .arg(&hmux_identity.discovery_root)
         .arg("--json")
         .args(arguments);
-    let mut child = command
-        .spawn()
-        .map_err(|_| "hmux_session_query_unavailable".to_string())?;
-    let mut stdout = child
+    let mut process = BoundedHmuxProcess::spawn(&mut command)
+        .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
+    let mut stdout = process
+        .child
         .stdout
         .take()
-        .ok_or_else(|| "hmux_session_query_unavailable".to_string())?;
-    let output = timeout(HMUX_QUERY_TIMEOUT, async {
+        .ok_or(BoundedHmuxCommandError::Unavailable)?;
+    let output = match timeout(budget, async {
         let mut bytes = Vec::new();
-        let mut bounded = (&mut stdout).take(MAX_HMUX_SESSION_OUTPUT_BYTES as u64 + 1);
+        let mut bounded = (&mut stdout).take(max_output_bytes as u64 + 1);
         bounded
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| "hmux_session_query_unavailable".to_string())?;
-        if bytes.len() > MAX_HMUX_SESSION_OUTPUT_BYTES {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err("hmux_session_query_output_limit".to_string());
+            .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
+        if bytes.len() > max_output_bytes {
+            return Err(BoundedHmuxCommandError::OutputLimit);
         }
-        let status = child
+        let status = process
+            .child
             .wait()
             .await
-            .map_err(|_| "hmux_session_query_unavailable".to_string())?;
+            .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
         Ok((status, bytes))
     })
     .await
-    .map_err(|_| "hmux_session_query_timeout".to_string())??;
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            process.terminate_and_reap().await;
+            return Err(error);
+        }
+        Err(_) => {
+            process.terminate_and_reap().await;
+            return Err(BoundedHmuxCommandError::Timeout);
+        }
+    };
+    process.end_group();
     if !output.0.success() {
-        return Err("hmux_session_query_failed".into());
+        return Err(BoundedHmuxCommandError::Failed);
     }
-    serde_json::from_slice(&output.1).map_err(|_| "hmux_session_payload_invalid".to_string())
+    Ok(output.1)
+}
+
+async fn query_hmux_with_lifecycle(
+    hmux_identity: &HmuxToolchainIdentity,
+    session_id: &str,
+    workspace_id: &str,
+    stop_fence: &HmuxStopFence,
+    allow_exited: bool,
+) -> Result<HmuxSessionInspection, HmuxSessionInspectionFailure> {
+    let budget = HMUX_QUERY_TIMEOUT;
+    #[cfg(test)]
+    let budget = workflow_tests::hmux_query::QUERY_TIMEOUT
+        .try_with(|limit| *limit)
+        .unwrap_or(budget);
+    let arguments = [
+        "session".to_string(),
+        "show".to_string(),
+        session_id.to_string(),
+        "--workspace".to_string(),
+        workspace_id.to_string(),
+    ];
+    let bytes = run_bounded_hmux_command(hmux_identity, &arguments, MAX_HMUX_OUTPUT_BYTES, budget)
+        .await
+        .map_err(|error| match error {
+            BoundedHmuxCommandError::IdentityChanged => {
+                HmuxSessionInspectionFailure::RuntimeIdentityChanged
+            }
+            BoundedHmuxCommandError::Timeout => HmuxSessionInspectionFailure::DescriptorTimeout,
+            BoundedHmuxCommandError::Unavailable
+            | BoundedHmuxCommandError::OutputLimit
+            | BoundedHmuxCommandError::Failed => {
+                HmuxSessionInspectionFailure::DescriptorUnavailable
+            }
+        })?;
+    let expected = ExpectedHmuxSession {
+        session_id,
+        workspace_id,
+        runner_principal: &stop_fence.runner_principal,
+        runner_instance: &stop_fence.runner_instance,
+        channel_epoch: &stop_fence.channel_epoch,
+        host_instance_id: &stop_fence.host_instance_id,
+        terminal_epoch: &stop_fence.terminal_epoch,
+    };
+    if allow_exited {
+        parse_exact_hmux_session_for_transition(&bytes, &expected)
+    } else {
+        parse_exact_hmux_session(&bytes, &expected)
+    }
+}
+
+async fn query_hmux_sessions(
+    hmux_identity: &HmuxToolchainIdentity,
+    arguments: &[String],
+) -> Result<Value, String> {
+    let bytes = run_bounded_hmux_command(
+        hmux_identity,
+        arguments,
+        MAX_HMUX_SESSION_OUTPUT_BYTES,
+        HMUX_QUERY_TIMEOUT,
+    )
+    .await
+    .map_err(|error| match error {
+        BoundedHmuxCommandError::IdentityChanged => "hmux_session_runtime_identity_changed",
+        BoundedHmuxCommandError::Unavailable => "hmux_session_query_unavailable",
+        BoundedHmuxCommandError::OutputLimit => "hmux_session_query_output_limit",
+        BoundedHmuxCommandError::Timeout => "hmux_session_query_timeout",
+        BoundedHmuxCommandError::Failed => "hmux_session_query_failed",
+    })?;
+    serde_json::from_slice(&bytes).map_err(|_| "hmux_session_payload_invalid".to_string())
 }
 
 async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<Value, String> {
@@ -5414,7 +5456,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        let mail = request.operation == apps::OPERATION;
+        let mail = apps::operation(&request.operation);
         if persistent && !secret && !mail {
             received.0.clear();
         }
@@ -5422,6 +5464,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let alone = !persistent && !requests_persistent_connection(&request);
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
+        if request.operation == dure_app::app_sign_in::relay::REGISTER {
+            if alone && validate_request(&request, &state).is_ok() {
+                let _ = apps::register(&state, reader, request).await;
+            }
+            return Ok(());
+        }
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }

@@ -14,7 +14,7 @@ import {
   stayedAccount,
   usageText,
 } from "./accountSwitch";
-import type { HubSessions } from "./allSessions";
+import { type HubSessions, routesForRow } from "./allSessions";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
@@ -58,10 +58,11 @@ beforeEach(() => {
 describe("accountHub", () => {
   /** An older computer sends no account line, so it is never offered a switch. */
   it("offers a switch only where a reachable computer reported an account line", () => {
+    const offered = (hubs: HubSessions[]) => accountHub(routesForRow({ census: [], hubs }, "s-1"));
     const withAccount = session("s-1", { presentation: { account: { label: "Work" } } });
-    expect(accountHub("s-1", [hub("old", [session("s-1")])])).toBeUndefined();
-    expect(accountHub("s-1", [hub("offline", [withAccount], false)])).toBeUndefined();
-    expect(accountHub("s-1", [hub("old", [session("s-1")]), hub("new", [withAccount])])?.hubId).toBe("new");
+    expect(offered([hub("old", [session("s-1")])])).toBeUndefined();
+    expect(offered([hub("offline", [withAccount], false)])).toBeUndefined();
+    expect(offered([hub("old", [session("s-1")]), hub("new", [withAccount])])?.hub.hubId).toBe("new");
   });
 });
 

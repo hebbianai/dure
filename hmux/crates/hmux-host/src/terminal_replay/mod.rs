@@ -266,7 +266,7 @@ struct TerminalPromptFacts {
     /// The program says through its own status (OSC 7501) that it works.
     program_working: bool,
     /// A dialog holds the terminal's keys; see
-    /// `TerminalReplay::terminal_dialog_open`, or an expected first-run
+    /// `TerminalReplay::dialog_holds_keys`, or an expected first-run
     /// question may (`TerminalReplay::start_held`).
     dialog_open: bool,
     /// Key input reached the terminal since the current attention was
@@ -312,7 +312,12 @@ fn runtime_agent_prompt_admission(
     // reports a dialog after drawing it, and some dialogs never, so silence
     // refuses. Its submit is then input submitted over that turn, as a
     // person's is.
+    // Admission asks for ControllerInput on a fresh brief only for
+    // Gemini's confirmed startup answer. The working estimate for that
+    // Enter need not expire before the editor takes the brief.
     let prompt_accepts_input = runtime.activity == AgentRuntimeActivity::Waiting
+        || (target.started_by_report()
+            && required_source == AgentRuntimeStateSource::ControllerInput)
         || runtime.background_work
         || terminal.interrupt_requested
         || (target.accepts_input_while_working() && terminal.program_working);
@@ -600,6 +605,7 @@ pub struct TerminalReplay {
     working_directory: Option<WorkingDirectoryProjection>,
     execution_location: Option<ExecutionLocationProjection>,
     agent_identity: Option<AgentIdentityProjection>,
+    launch_requires_editor: bool,
     // What providers, controllers and the process lifecycle reported: the
     // projection the observation folds read and write. It never holds the
     // attention the Host raises itself (see `person_wait`).
@@ -705,6 +711,12 @@ pub struct TerminalReplay {
     fresh_agent_prompt_consumed: bool,
     /// How far the provider's start has progressed in this terminal epoch.
     provider_start: ProviderStart,
+    /// The launch packet can name the provider even when its launcher
+    /// isn't recognized as an agent and no startup hook was installed.
+    launch_provider: Option<AgentProvider>,
+    /// A SessionStart can confirm the launch identity before Gemini loads
+    /// the resumed chat. Preserve the launch fact across that confirmation.
+    gemini_resume: Option<line_reading::GeminiResume>,
     /// The provider reported a turn in this terminal epoch, or a key reached
     /// the terminal that may have answered a question it asks as it starts
     /// (`start_question_takes`): a submit, Escape, Ctrl+C or another key that
@@ -1058,6 +1070,7 @@ impl TerminalReplay {
             working_directory: None,
             execution_location: None,
             agent_identity: None,
+            launch_requires_editor: false,
             agent_runtime_state: None,
             published_agent_runtime_state: None,
             provider_attention_cleared_at: None,
@@ -1094,6 +1107,8 @@ impl TerminalReplay {
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             provider_start: ProviderStart::Unreported,
+            launch_provider: None,
+            gemini_resume: None,
             past_start_question: false,
             input_before_provider_start: false,
             held_fresh_prompt: None,
@@ -1409,6 +1424,7 @@ impl TerminalReplay {
         {
             self.program_status.seen_without_agent(current_until);
         }
+        self.launch_requires_editor = observation.requires_editor;
         self.agent_identity = Some(projection);
         Ok(changed)
     }
@@ -1511,7 +1527,15 @@ impl TerminalReplay {
             source: observation.source,
         };
         if self.provider_conversation_identity.is_some() {
+            // Even a confirmed change of conversation cannot transfer the
+            // launch brief to the new one.
+            self.launch_conversation_in_doubt |= self.is_gemini();
             self.finish_compaction();
+        }
+        if projection.source == ProviderConversationIdentitySource::LaunchRequest
+            && projection.provider_id == AgentProvider::Gemini.as_str()
+        {
+            self.gemini_resume = Some(line_reading::GeminiResume::default());
         }
         self.provider_conversation_identity = Some(projection.clone());
         Ok(Some(projection))
@@ -1545,9 +1569,7 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open()
-                || self.start_held()
-                || self.editor_holds_input(),
+            dialog_open: self.dialog_holds_keys() || self.start_held() || self.editor_holds_input(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: unix_ms_now(),
         }
@@ -1616,7 +1638,7 @@ impl TerminalReplay {
             // may (`own_enter_wait_ms`), and one that may not is refused, as
             // anything else refuses it.
             let waits = if target.is_fresh() {
-                self.terminal_dialog_open()
+                self.dialog_holds_keys()
                     || self.start_held()
                     || self.agent_startup_gate().is_some()
                     || (self.provider_start != ProviderStart::Ready && target.started_by_report())
@@ -1631,6 +1653,20 @@ impl TerminalReplay {
             };
         }
         let admission = self.admission_past_the_person(target);
+        // A hook can report the conversation while a trust dialog still
+        // owns the keys. Even then, recheck the editor at the write.
+        if admission == AgentPromptAdmission::Eligible
+            && self.launch_requires_editor
+            && matches!(target, AgentPromptTarget::ProcessObservedFreshAgent { .. })
+            && (matches!(
+                self.program_state(),
+                Some(ProgramStatusState::Working | ProgramStatusState::Blocked)
+            ) || self
+                .current_agent_provider()
+                .is_none_or(|agent| !self.shows_startup_editor(agent)))
+        {
+            return AgentPromptAdmission::Pending;
+        }
         // A held or in-flight fresh brief owns the terminal reservation before
         // any other agent prompt, so an inbox wake that becomes eligible on
         // the same report waits for the brief instead of spending its one
@@ -1645,13 +1681,37 @@ impl TerminalReplay {
         admission
     }
 
+    fn is_gemini(&self) -> bool {
+        self.paste_editor() == Some(left_message::PasteEditor::Gemini)
+    }
+
     /// The admission of a prompt that no input of the person's holds back:
     /// it goes to the conversation and the provider state the Host knows.
     fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
-        if target.started_by_report() && self.startup_editor_pending() {
+        if target.started_by_report() && self.launch_conversation_in_doubt && self.is_gemini() {
+            return AgentPromptAdmission::Refused;
+        }
+        // Gemini removes its input prompt while loading history, even
+        // for a brief whose authority comes from the process alone.
+        if target.is_fresh()
+            && (target.started_by_report() || self.is_gemini())
+            && self.startup_editor_pending()
+        {
             return AgentPromptAdmission::Pending;
         }
-        if self.provider_conversation_identity.is_none() {
+        // A launch may seed a resumed conversation (for example after an
+        // account change). It is still the first typed prompt. Never bypass
+        // a provider's own identity or a change of conversation.
+        if self
+            .provider_conversation_identity
+            .as_ref()
+            .is_none_or(|identity| {
+                self.launch_requires_editor
+                    && !self.launch_conversation_in_doubt
+                    && identity.source == ProviderConversationIdentitySource::LaunchRequest
+                    && Some(identity.provider_id.as_str()) == target.expected_provider_id()
+            })
+        {
             if let AgentPromptTarget::ProcessObservedFreshAgent {
                 expected_provider_id,
             } = target
@@ -1673,29 +1733,38 @@ impl TerminalReplay {
                 );
             }
         }
+        if target.started_by_report() {
+            // With hooks disabled, a matching process and a settled editor
+            // admit only the first brief. A seeded resume has the same
+            // authority as a new launch until the provider speaks for itself.
+            if (self.provider_conversation_identity.is_none() || self.gemini_launch_identity())
+                && self.provider_start == ProviderStart::Ready
+                && self.current_agent_provider() == Some(AgentProvider::Gemini)
+                && let Some(runtime) = self.agent_runtime_state.as_ref()
+                && (runtime.source == AgentRuntimeStateSource::ProcessLifecycle
+                    || (runtime.source == AgentRuntimeStateSource::ControllerInput
+                        && self.input_before_provider_start
+                        && self.past_start_question))
+            {
+                return runtime_agent_prompt_admission(
+                    target,
+                    runtime,
+                    runtime.source,
+                    self.terminal_prompt_facts(),
+                );
+            }
+        }
         let Some(identity) = self.provider_conversation_identity.as_ref() else {
             // A provider may persist its first conversation only after input.
             // Its fenced readiness report can admit fresh input without
             // claiming that a resumable conversation already exists.
             return match (target, self.agent_runtime_state.as_ref()) {
-                (AgentPromptTarget::FreshAgent, Some(runtime)) => {
-                    // With Gemini hooks disabled, a settled launch and a
-                    // matching running process can admit the one fresh brief.
-                    let source = if self.provider_start == ProviderStart::Ready
-                        && self.current_agent_provider() == Some(AgentProvider::Gemini)
-                        && runtime.source == AgentRuntimeStateSource::ProcessLifecycle
-                    {
-                        AgentRuntimeStateSource::ProcessLifecycle
-                    } else {
-                        AgentRuntimeStateSource::ProviderEvent
-                    };
-                    runtime_agent_prompt_admission(
-                        target,
-                        runtime,
-                        source,
-                        self.terminal_prompt_facts(),
-                    )
-                }
+                (AgentPromptTarget::FreshAgent, Some(runtime)) => runtime_agent_prompt_admission(
+                    target,
+                    runtime,
+                    AgentRuntimeStateSource::ProviderEvent,
+                    self.terminal_prompt_facts(),
+                ),
                 _ => target.unresolved_authority(),
             };
         };
@@ -1731,6 +1800,15 @@ impl TerminalReplay {
         )
     }
 
+    fn gemini_launch_identity(&self) -> bool {
+        self.provider_conversation_identity
+            .as_ref()
+            .is_some_and(|identity| {
+                identity.source == ProviderConversationIdentitySource::LaunchRequest
+                    && identity.provider_id == AgentProvider::Gemini.as_str()
+            })
+    }
+
     /// Whether a prompt to the conversation the launch named may go in though
     /// the provider has reported nothing since it started. Some report only
     /// with their first turn, which the prompt is to begin, so waiting for
@@ -1739,8 +1817,8 @@ impl TerminalReplay {
     /// question to trust its folder. An Enter that answered such a question
     /// counts as work until its lease ends. Once the agent may be in another
     /// conversation, only the provider's report says which
-    /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
-    /// report.
+    /// (`launch_conversation_in_doubt`). A fresh brief uses its own start
+    /// check above.
     fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
         !target.is_fresh() && self.rests_before_its_first_report()
     }
@@ -2215,10 +2293,7 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
-        if self
-            .paste_editor()
-            .is_some_and(left_message::PasteEditor::waits_for_startup_editor)
-        {
+        if self.is_gemini() {
             self.follow_startup_editor(now);
         }
         self.settle_sent_message(now);

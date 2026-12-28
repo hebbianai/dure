@@ -321,7 +321,7 @@ pub(super) fn says_pasting(row: &[RowCell]) -> bool {
 }
 
 /// The character drawn in every column of `row`, if one is.
-fn drawn_rule(row: &[RowCell]) -> Option<&RowCell> {
+pub(super) fn drawn_rule(row: &[RowCell]) -> Option<&RowCell> {
     let first = row.first().filter(|cell| !cell.is_blank())?;
     row.iter().all(|cell| cell == first).then_some(first)
 }
@@ -362,6 +362,40 @@ impl CursorRow {
             && rest
                 .iter()
                 .all(|cell| cell.is_blank() || cell.is_faint_text())
+    }
+
+    /// A menu can have a cursor too. Check the frame around the insertion
+    /// point without depending on the language of the placeholder.
+    pub(super) fn at_launch_prompt(&self, agent: super::AgentProvider) -> bool {
+        use super::AgentProvider::*;
+
+        match agent {
+            // It keeps a message whose Enter comes in the same write, unsent.
+            Gemini => false,
+            // Pi has no marker and allows up to three columns of padding.
+            Pi => {
+                self.column <= 3
+                    && self.cells.iter().all(RowCell::is_blank)
+                    && self.rule_above_line().is_some()
+            }
+            Codex => self.empty_prompt_with_placeholder().is_some(),
+            Claude => {
+                self.column == 2
+                    && matches!(self.cells.first(), Some(RowCell::Text { text, .. }) if text == "❯")
+                    && self.rule_above_line().is_some()
+            }
+            Opencode => {
+                // OpenCode's input has a left border and two columns of padding.
+                let Some(edge) = usize::from(self.column).checked_sub(3) else {
+                    return false;
+                };
+                [self.above.as_ref(), Some(&self.cells), self.below.as_ref()].into_iter().all(|row| {
+                    matches!(row.and_then(|r| r.get(edge..)),
+                        Some([RowCell::Text { text, .. }, RowCell::Blank, RowCell::Blank, ..]) if text == "┃")
+                })
+            }
+            _ => false,
+        }
     }
 
     /// The first empty prompt after a startup panel, as Codex draws it.
@@ -463,8 +497,11 @@ pub(super) struct LineView {
     /// by about 100 ms. Require a settled editor for the first brief
     /// while waiting for the launch layout to become clear.
     gemini_start: SteadyLooks,
-    /// Neither startup grace counts time on a blank screen.
+    /// Time with a nonblank, unrecognized layout, excluding the spinner.
     pub(super) gemini_drawn: SteadyLooks,
+    /// A finished redraw can take the editor away between Ready and the
+    /// first write. Keep the current frame's decision for the writer.
+    pub(super) gemini_brief_pending: bool,
     prompt: KnownPrompt,
     anchor: Option<LineAnchor>,
     last_key: Option<Instant>,
@@ -1150,6 +1187,97 @@ fn gemini_notice(rows: &[&str], first: usize, bottom: usize, width: u16, text: &
             })
 }
 
+// DefaultAppLayout and ScreenReaderAppLayout put either DialogManager
+// or Composer below history. A tool result can have the same rounded
+// border as a dialog. Only use the prompt to bound the search for a
+// question, never to authorize an Enter.
+fn gemini_input_prompt(above: &str, row: &str) -> bool {
+    // In screen-reader mode the approval mode can replace the marker.
+    let row = row.strip_prefix("🎤 ").unwrap_or(row);
+    let Some(input) = [
+        "> ",
+        "* ",
+        "! ",
+        "YOLO mode ",
+        "Plan mode ",
+        "Accepting edits ",
+        "Shell mode ",
+    ]
+    .iter()
+    .find_map(|marker| row.strip_prefix(marker)) else {
+        return false;
+    };
+    // NO_COLOR and ui.useBackgroundColor=false draw a thin rule. The
+    // screen reader puts the mode hint immediately above the input.
+    // Both survive typing. Block bars alone can also frame a sent message.
+    (!above.is_empty() && above.chars().all(|c| c == '─'))
+        || above.starts_with("Shift+Tab ")
+        || (input.starts_with("  ")
+            && ["Type your ", "Press 'Esc' ", "Press 'i' "]
+                .iter()
+                .any(|prefix| input.trim_start().starts_with(prefix)))
+}
+
+/// In 0.74.1 useSessionResume awaits resumeChat before restoring history
+/// and clearing isResuming. Composer unmounts InputPrompt in the meantime.
+/// The first editor can precede all of this, even with SessionStart.
+#[derive(Default)]
+pub(super) struct GeminiResume {
+    saw_spinner: bool,
+    drawn: SteadyLooks,
+}
+
+// A PTY read can contain the entire spinner and its replacement. Give
+// slow starts five editor settling intervals to show the transition, then
+// use the usual start checks. Neither a blank screen nor a live spinner
+// counts toward the grace.
+const GEMINI_RESUME_GRACE: Duration = Duration::from_secs(5);
+
+impl super::TerminalReplay {
+    pub(super) fn gemini_resume_pending(&mut self, screen: &str, now: Instant) -> bool {
+        if self.gemini_resume.is_none() && !screen.contains(" Resuming session...") {
+            return false;
+        }
+        let rows: Vec<_> = screen.lines().map(str::trim).collect();
+        let prompt = rows
+            .windows(2)
+            .any(|pair| gemini_input_prompt(pair[0], pair[1]));
+        // A spinner quoted in restored history above a prompt is not live.
+        if !prompt
+            && rows.iter().any(|row| {
+                row.strip_prefix(|c| matches!(c, '\u{2800}'..='\u{28ff}'))
+                    == Some(" Resuming session...")
+            })
+        {
+            let resume = self.gemini_resume.get_or_insert_default();
+            resume.saw_spinner = true;
+            resume.drawn = SteadyLooks::default();
+            self.line_view.gemini_drawn = SteadyLooks::default();
+            self.held_brief_start_moved(now);
+            return true;
+        }
+        let Some(resume) = &mut self.gemini_resume else {
+            return false;
+        };
+        // Once the missed-spinner grace admitted the editor, a later
+        // dialog need not pay it again. A real spinner still wins above.
+        if !resume.saw_spinner && self.provider_start == super::ProviderStart::Ready {
+            return false;
+        }
+        let overdue = resume
+            .drawn
+            .seen_for(!screen.trim().is_empty(), GEMINI_RESUME_GRACE, now);
+        // Ink commits the transcript separately from the composer. Wait
+        // through both that gap and the startup hooks still running over it.
+        !overdue
+            && (!resume.saw_spinner
+                || !prompt
+                || rows.iter().any(|row| {
+                    row.starts_with("Executing Hook:") || row.starts_with("Executing Hooks:")
+                }))
+    }
+}
+
 // Gemini CLI 0.74.1 draws sent messages between the very same two rules.
 // With focus, only the box containing the hidden cursor is the editor.
 // After CSI O, Ink leaves the cursor below the footer. Only the box
@@ -1169,17 +1297,31 @@ impl super::TerminalReplay {
                 && self.gemini_question())
     }
 
-    // A transcript or tool can quote a bordered row. Require the bottom
-    // border too, and join the panel rows so a narrow terminal cannot hide
-    // a wrapped question. At 30x18 Ink clips the top and part of the title.
+    /// A startup answer can go to a question on screen or one a
+    /// provider reports. A draft or a queued message is neither.
+    pub(super) fn gemini_start_question(&self) -> bool {
+        self.terminal_dialog_open()
+            || self.has_open_provider_prompt()
+            || self.agent_startup_gate().is_some()
+            || self.gemini_question()
+    }
+
     fn gemini_question(&self) -> bool {
         let screen = self.screen_contents();
+        let rows: Vec<_> = screen.lines().map(str::trim).collect();
+        let rows = match rows
+            .windows(2)
+            .rposition(|pair| gemini_input_prompt(pair[0], pair[1]))
+        {
+            Some(prompt) => &rows[prompt + 2..],
+            None => &rows[..],
+        };
         let starting = self.provider_start != super::ProviderStart::Ready;
         if starting {
             // Screen-reader mode drops borders and can wrap inside words.
-            // Only at launch can even a quoted question hold the brief.
-            let compact: String = screen
-                .chars()
+            let compact: String = rows
+                .iter()
+                .flat_map(|row| row.chars())
                 .filter(|c| !c.is_whitespace() && *c != '│')
                 .collect();
             if [
@@ -1200,14 +1342,9 @@ impl super::TerminalReplay {
         }
         // A lone bordered row can be tool output. Look for the lower
         // border and read the panel above it, including clipped dialogs.
-        let rows: Vec<_> = screen.lines().map(str::trim).collect();
-        let mut above_editor = false;
         for (bottom, row) in rows.iter().enumerate().rev() {
-            if row.starts_with('▀') {
-                if !starting {
-                    break;
-                }
-                above_editor = true;
+            if !starting && row.starts_with('▀') {
+                break;
             }
             if !row.starts_with('╰') || !row.ends_with('╯') {
                 continue;
@@ -1221,9 +1358,7 @@ impl super::TerminalReplay {
                 contents.push(inner.trim());
                 first -= 1;
             }
-            // After a trust restart the tail of the old answer can
-            // remain at the top of the screen above the new editor.
-            if contents.is_empty() || (above_editor && first == 0) {
+            if contents.is_empty() {
                 continue;
             }
             contents.reverse();
@@ -1242,7 +1377,7 @@ impl super::TerminalReplay {
             {
                 return true;
             }
-            if starting && !gemini_notice(&rows, first, bottom, self.terminal.size().1, &text) {
+            if starting && !gemini_notice(rows, first, bottom, self.terminal.size().1, &text) {
                 return true;
             }
         }

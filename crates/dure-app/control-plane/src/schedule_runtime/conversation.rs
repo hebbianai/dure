@@ -215,15 +215,7 @@ async fn last_used_ms(
     let authority = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
         binding: binding.clone(),
     };
-    let start = state
-        .store
-        .agent_last_start(&selection.agent_id, &authority.runtime_ref())
-        .await;
-    let moved = matches!(
-        start,
-        Ok(Some(start)) if start.cause == dure_app::AgentStartCauseV1::Update
-    );
-    if !moved {
+    if !moved_by_update(state, &selection.agent_id, &authority).await {
         return since_start;
     }
     page.rows
@@ -232,6 +224,17 @@ async fn last_used_ms(
         .chain(page.latest_failure.iter().map(|one| one.created_at_ms))
         .max()
         .unwrap_or(since_start)
+}
+
+pub(super) async fn moved_by_update(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+) -> bool {
+    matches!(
+        state.store.agent_last_start(agent, &authority.runtime_ref()).await,
+        Ok(Some(start)) if start.cause == AgentStartCauseV1::Update
+    )
 }
 
 /// A short digest of `parts`, to tell one refusal's work from another's

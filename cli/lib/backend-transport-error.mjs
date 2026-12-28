@@ -8,6 +8,8 @@ import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
+export const GIT_FOR_WINDOWS_MISSING = "Git for Windows is missing, so install it to run this command.";
+
 const MAX_TOKEN_LENGTH = 128;
 const TOKEN = /^[a-z0-9](?:[a-z0-9._:-]{0,126}[a-z0-9])?$/;
 
@@ -177,8 +179,8 @@ export function remoteRefusalDetails(profile, error) {
   const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, alternative } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
-  const remoteMessage = firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
-    provider?.remoteMessage;
+  const remoteMessage = error.code === "environment_git_for_windows_missing" ? GIT_FOR_WINDOWS_MISSING
+    : firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ?? provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
   const outboxFull = parseOutboxFull(error.details?.outboxFull);

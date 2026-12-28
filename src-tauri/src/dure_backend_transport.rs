@@ -7,7 +7,7 @@
 //! uses too. Domain merge and retry policy stays in each web client, while the
 //! daemonless CLI keeps its independent one-shot transport.
 
-mod alone;
+pub(crate) mod alone;
 mod one_machine;
 mod operation_capability;
 mod profile_fit;

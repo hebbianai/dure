@@ -1625,8 +1625,10 @@ dependencies = [
 name = "dure-agent-transcripts"
 version = "0.1.0"
 dependencies = [
+ "dure-app",
  "dure-provider-profile",
  "dure-provider-transcript",
+ "serde_json",
 ]
 
 [[package]]
