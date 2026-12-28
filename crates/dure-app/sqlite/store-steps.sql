@@ -2553,5 +2553,11 @@ CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
 );
 
 -- step 112 -> 113 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS pull_request_review_starts (
+    agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents_following_checks(agent_id) ON DELETE CASCADE,
+    since_ms INTEGER NOT NULL
+);
+
+-- step 113 -> 114 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_spawn_events ADD COLUMN start_folder TEXT;
 ALTER TABLE agent_runtime_transitions ADD COLUMN start_folder TEXT;

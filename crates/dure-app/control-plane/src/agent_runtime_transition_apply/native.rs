@@ -334,13 +334,14 @@ pub(crate) async fn waiting_limit(
     now: i64,
 ) -> Option<crate::provider_login_observation::LaunchLimit> {
     let general = reading.launch_limit(None, now);
-    // Only a full model-specific window needs the model's records.
-    if general.is_some()
-        && !reading
-            .usage
-            .model_weekly
-            .iter()
-            .any(|limited| limited.window.used_percent >= 100.0)
+    // Only a full window of a model or a group of them needs the model's
+    // records.
+    let usage = &reading.usage;
+    let of_models = usage.model_weekly.iter().map(|limited| &limited.window);
+    let of_groups = usage.group_windows.iter().map(|limited| &limited.usage);
+    if !of_models
+        .chain(of_groups)
+        .any(|window| window.used_percent >= 100.0)
     {
         return general;
     }
