@@ -1,21 +1,20 @@
 import { ArrowUp } from "lucide-react";
-import { type ComponentProps, Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/components/agents/chat/ChatComposerDictation";
 import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
-import { useDictation } from "@/components/agents/chat/useDictation";
+import { useDictatedDraft } from "@/components/agents/chat/useDictatedDraft";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
-import { useShownToPerson } from "@/components/workspace/PaneShownContext";
 import { t } from "@/lib/i18n";
-import { noteUserInput } from "@/lib/scheduling/interactionSignals";
-import { withDictation } from "@/lib/dictation/dictationText";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { composingKey } from "@/lib/ui/imeComposition";
 import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
+
+const Dictating = createContext(false);
 
 type ChatComposerInputProps = Omit<
 	ComponentProps<"textarea">,
@@ -27,6 +26,8 @@ type ChatComposerInputProps = Omit<
 > & {
 	value: string;
 	onValueChange(value: string): void;
+	/** For pickers editing the stored text, without the speech overlay. */
+	onDraftCaret?(at: number, speechBefore: number): void;
 	/** Runs before the shell's own keys; `preventDefault()` claims the key
 	 * (a command palette taking Enter, arrows or Escape). */
 	onKeyDown?(event: KeyboardEvent<HTMLTextAreaElement>): void;
@@ -60,10 +61,11 @@ const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border bor
  * auto-growing input and a control row with the primary action on the
  * right. Enter submits; Shift+Enter and IME composition insert a newline.
  * Callers own the draft, the submission and what each control does. The
- * microphone beside the action is the shell's own: what is dictated goes to
- * the end of the draft, through the same `onValueChange` as typing. */
+ * microphone beside the action is the shell's own: what is dictated follows
+ * the cursor and joins the saved draft on Stop. */
 export function ChatComposerShell({
 	onSubmit,
+	holdSubmit,
 	notices,
 	popover,
 	header,
@@ -77,6 +79,7 @@ export function ChatComposerShell({
 	floating = false,
 }: {
 	onSubmit(): void;
+	holdSubmit?(): ((ok: boolean) => void) | undefined;
 	/** The same column as the timeline above it. */
 	layout?: ChatColumnLayout;
 	notices?: ReactNode;
@@ -95,23 +98,16 @@ export function ChatComposerShell({
 	/** The box alone in a window of its own, with no chat around it. */
 	floating?: boolean;
 }) {
-	const { value, onValueChange, onKeyDown, ...textarea } = input;
+	const { value, onValueChange, onDraftCaret, onKeyDown, ...textarea } = input;
 	const Place = floating ? Fragment : ChatComposerPlace;
-	// What was said is added to the draft as it is when the reading ends, not
-	// as it was when the recording began.
-	const draft = useRef(value);
-	draft.current = value;
 	const locked = Boolean(textarea.disabled || textarea.readOnly);
-	const dictation = useDictation({
-		onScreen: useShownToPerson(),
-		locked,
-		onText: (said) => {
-			noteUserInput();
-			onValueChange(withDictation(draft.current, said));
-		},
-	});
+	const { ref, ...field } = textarea;
+	const draft = useDictatedDraft({ value, onValueChange, onDraftCaret, onSubmit, holdSubmit, locked, inputRef: ref });
+	const { dictation } = draft;
+	const mirror = useRef<HTMLDivElement>(null);
+	const preview = draft.parts?.some((p) => p.kind === "provisional");
 	const stopOnEscape = (event: KeyboardEvent<HTMLElement>) => {
-		if (event.key !== "Escape" || event.defaultPrevented || !dictation.cancellable) return;
+		if (event.key !== "Escape" || event.defaultPrevented || composingKey(event.nativeEvent) || !dictation.cancellable) return;
 		event.preventDefault();
 		dictation.cancel();
 	};
@@ -128,7 +124,7 @@ export function ChatComposerShell({
 					className="relative"
 					onSubmit={(event) => {
 						event.preventDefault();
-						onSubmit();
+						draft.submit();
 					}}
 					// From any control of the box: its microphone has the focus when
 					// it was pressed with the keyboard.
@@ -147,37 +143,59 @@ export function ChatComposerShell({
 						{to}
 						{header}
 						<ChatComposerDictationLine dictation={dictation} />
+						<div className="sr-only" aria-live="polite" aria-atomic="true">
+							{draft.announcement && <span key={draft.announcement.id}>{draft.announcement.text}</span>}
+						</div>
 						{/* The grid mirror owns intrinsic height without a geometry read;
 						    the sentinel preserves an empty trailing line. */}
 						<div className="grid min-w-0">
 							<div
 								aria-hidden="true"
-								className="invisible col-start-1 row-start-1 max-h-40 min-h-7 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words px-1 py-1 text-[length:inherit]"
+								ref={mirror}
+								className={cn("pointer-events-none col-start-1 row-start-1 max-h-40 min-h-7 overflow-hidden whitespace-pre-wrap break-words px-1 py-1 text-[length:inherit]", !preview && "invisible")}
 							>
-								{`${value}\u200b`}
+								{preview ? draft.parts?.map((part, i) => (
+									<span key={i} className={part.kind === "provisional" ? "text-muted-foreground" : undefined}>{part.text}</span>
+								)) : draft.value}
+								{"\u200b"}
 							</div>
 							<Textarea
 								rows={1}
-								value={value}
-								onChange={(event) => {
-									noteUserInput();
-									onValueChange(event.target.value);
+								ref={draft.field}
+								value={draft.value}
+								onChange={(event) => draft.change(event.target.value, event.target.selectionStart)}
+								placeholder={t("agents.chat.composerPlaceholder")}
+								aria-label={t("agents.chat.composerLabel")}
+								{...field}
+								onSelect={(event) => {
+									draft.reportCaret();
+									field.onSelect?.(event);
+								}}
+								onCompositionStart={(event) => {
+									draft.setComposing(true);
+									field.onCompositionStart?.(event);
+								}}
+								onCompositionEnd={(event) => {
+									draft.setComposing(false);
+									field.onCompositionEnd?.(event);
+								}}
+								onScroll={(event) => {
+									field.onScroll?.(event);
+									if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop;
 								}}
 								onKeyDown={(event) => {
+									if (composingKey(event.nativeEvent)) return;
 									// Before the caller's own Escape, which may close the box.
 									stopOnEscape(event);
 									if (event.defaultPrevented) return;
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
-									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
+									if (event.key === "Enter" && !event.shiftKey) {
 										event.preventDefault();
-										onSubmit();
+										draft.submit();
 									}
 								}}
-								placeholder={t("agents.chat.composerPlaceholder")}
-								aria-label={t("agents.chat.composerLabel")}
-								className="col-start-1 row-start-1 h-full max-h-40 min-h-7 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1 text-[length:inherit] shadow-none focus-visible:ring-0 dark:bg-transparent dark:disabled:bg-transparent"
-								{...textarea}
+								className={cn("col-start-1 row-start-1 h-full max-h-40 min-h-7 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1 text-[length:inherit] shadow-none focus-visible:ring-0 dark:bg-transparent dark:disabled:bg-transparent", preview && "text-transparent caret-foreground transition-none")}
 							/>
 						</div>
 						{/* Wrap instead of truncating: in a narrow pane three pills
@@ -192,7 +210,7 @@ export function ChatComposerShell({
 							<div className="flex shrink-0 items-center gap-1 self-end pl-2">
 								{besideAction}
 								<ChatComposerDictationButton dictation={dictation} disabled={locked} />
-								{action}
+								<Dictating value={dictation.cancellable}>{action}</Dictating>
 							</div>
 						</div>
 					</div>
@@ -260,20 +278,23 @@ export function ChatComposerReason({
 
 export function ChatComposerSendButton({
 	disabled,
+	empty = false,
 	label,
 	busy = false,
 }: {
 	disabled: boolean;
+	empty?: boolean;
 	label?: string;
 	busy?: boolean;
 }) {
+	const dictating = useContext(Dictating);
 	return (
 		<Button
 			type="submit"
 			size="icon-sm"
 			className="rounded-full"
 			title={label ?? t("agents.chat.send")}
-			disabled={disabled}
+			disabled={disabled || (empty && !dictating)}
 			aria-busy={busy || undefined}
 		>
 			{busy ? <DureLoader decorative /> : <ArrowUp aria-hidden="true" />}

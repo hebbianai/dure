@@ -109,6 +109,7 @@ mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod generation_lock;
+mod heavy_turn;
 #[cfg(unix)]
 mod held_process;
 #[cfg(windows)]
@@ -357,9 +358,11 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 const WORKFLOW_REQUEST_DEADLINE: Duration = Duration::from_secs(180);
 const MAX_ACTIVE_REQUESTS: usize = 16;
 const MAX_ACTIVE_SUBSCRIPTIONS: usize = 64;
-// Long-lived observers must not consume the admission budget ordinary framed
-// requests need to inspect, mutate, or close those same conversations.
-const MAX_ACTIVE_CONNECTIONS: usize = MAX_ACTIVE_SUBSCRIPTIONS + MAX_ACTIVE_REQUESTS;
+const MAX_ACTIVE_TURNS: usize = heavy_turn::MAX_ACTIVE_TURNS;
+// Long-lived observers and heavy-command turns must not consume the admission
+// budget ordinary framed requests need.
+const MAX_ACTIVE_CONNECTIONS: usize =
+    MAX_ACTIVE_SUBSCRIPTIONS + MAX_ACTIVE_REQUESTS + MAX_ACTIVE_TURNS;
 const PERSISTENT_CONNECTION_CAPABILITY: &str = "backend.connection.persistent";
 const PERSISTENT_CONNECTION_MODE: &str = "persistent_v1";
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -968,7 +971,9 @@ struct ServiceState {
     /// For requests to stop: work that never ends may hold every other slot.
     stop_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
+    turn_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
+    heavy_turns: Arc<heavy_turn::HeavyTurns>,
     storage_inspection: storage_api::InspectionWalk,
     replacement: replacement::Replacement,
     /// How long a terminal's stop is asked again while its outcome is
@@ -4590,6 +4595,9 @@ async fn dispatch_authorized(
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
         }
+        heavy_turn::LIST_OPERATION | heavy_turn::CONFIGURE_OPERATION => {
+            boxed_operation(|| heavy_turn::invoke(state, &request.operation, &request.body)).await
+        }
         storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
         }
@@ -5406,7 +5414,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        let mail = request.operation == apps::OPERATION;
+        let mail = apps::operation(&request.operation);
         if persistent && !secret && !mail {
             received.0.clear();
         }
@@ -5414,6 +5422,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let alone = !persistent && !requests_persistent_connection(&request);
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
+        if request.operation == dure_app::app_sign_in::relay::REGISTER {
+            if alone && validate_request(&request, &state).is_ok() {
+                let _ = apps::register(&state, reader, request).await;
+            }
+            return Ok(());
+        }
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }
@@ -5442,6 +5456,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         }
         if request.operation == agent_read::SUBSCRIBE_OPERATION {
             return agent_read::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == heavy_turn::ACQUIRE_OPERATION {
+            return heavy_turn::handle_acquire(state, reader, request).await;
         }
         // Off, it is an operation this backend does not know.
         if request.operation == phone_hub::notices::SUBSCRIBE_OPERATION

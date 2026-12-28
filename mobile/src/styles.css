@@ -2550,6 +2550,14 @@ html[data-screen="session"] .session > .session__header {
   background: var(--glass-pane);
 }
 
+/* What the terminal last showed, over the one attached again until that draws. */
+.session__terminal--picture {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
 /* Figma 3021:81309, pill 3099:80642 — a row of arrows in the transcript's
    top-right corner. Placed there rather than centred because a thumb reaches
    it without covering the output being read.
