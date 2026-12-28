@@ -314,6 +314,66 @@ fn a_review_left_open_holds_no_prompt_back_once_its_turn_asks_for_nothing() {
     }
 }
 
+/// Antigravity's menu at a usage limit opens by itself below its prompt, with
+/// a purchase selected, and its program reports `error`, not a dialog (#1925).
+/// No message is typed into it; the same message goes in once it is closed.
+#[test]
+fn a_message_never_reaches_a_menu_the_program_reports_nothing_of() {
+    let error = "\\033]7501;state=error:app=antigravity\\007";
+    let rule = "─".repeat(80);
+    let script = format!(
+        "stty -echo; \
+         while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
+         printf '\\033[2J\\033[H{error}{rule}\\r\\n>\\r\\n{rule}\\r\\nQuota limit reached\\r\\n\\r\\n> Add AI credits\\r\\n  Not now\\r\\n\\r\\nKeyboard: enter Select  esc Close'; \
+         while [ ! -e \"$1.close\" ]; do sleep 0.02; done; \
+         printf '\\033[2J\\033[H{error}MENU_CLOSED\\r\\n'; \
+         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+    );
+    let label = "limit-menu";
+    let fixture = UnixAgentPromptFixture::with_launch(
+        label,
+        &script,
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "antigravity",
+        |request| request,
+    );
+    let mut report = fixture.waiting_report(Some(label));
+    report.conversation_identity.as_mut().unwrap().provider_id = "antigravity".into();
+    report.attention = hmux_client::AgentRuntimeAttention::Error;
+    assert_eq!(fixture.report(report), AgentStateReportOutcome::Applied);
+    let expected = ProviderConversationIdentitySeed::new("antigravity", label).unwrap();
+    let send = |message: &str| {
+        let mut surface = fixture.surface();
+        let outcome = surface.send_existing_idle_agent_prompt_confirmed(
+            message.into(),
+            &expected,
+            Duration::from_secs(3),
+        );
+        surface.detach().unwrap();
+        outcome
+    };
+
+    fs::write(fixture.marker("open"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["esc Close"]);
+    let refused = send("into the menu").expect_err("the menu must refuse the message");
+    assert_eq!(refused.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(refused.delivery_state(), "not_written");
+
+    fs::write(fixture.marker("close"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["MENU_CLOSED"]);
+    send("after the menu").expect("the message goes in once the menu is closed");
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:after the menu"],
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.received_prompt).unwrap(),
+        "after the menu\n"
+    );
+    fixture.stop(label);
+}
+
 /// The program closed its dialog and reported rest, but the Host's output
 /// reader has not applied that yet, so the Host still sees the dialog. The
 /// person's Up and Enter then reach the program's prompt and may start a

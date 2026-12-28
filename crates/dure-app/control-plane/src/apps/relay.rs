@@ -5,7 +5,10 @@
 use super::{Connection, Connections, Job, registered};
 use crate::project_catalog::ProjectCatalog;
 use crate::{BackendRequest, ServiceState, backend_request_response};
-use dure_app::app_sign_in::relay::{AnswerV1 as Answer, CAPABILITY, SnapshotV1 as Snapshot};
+use dure_app::app_sign_in::relay::{
+    AnswerV1 as Answer, CAPABILITY, ISSUES_CAPABILITY, MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS,
+    ServiceV1 as Service, SnapshotV1 as Snapshot,
+};
 use dure_backend_client::{WipedBytes, local_stream::LocalStream, peer, read_bounded_line};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
@@ -32,7 +35,16 @@ fn install<'a>(
     scope_id: &str,
     catalog: &ProjectCatalog,
 ) -> Option<Registered<'a>> {
-    if snapshot.schema_version != 1 || !(1..=64).contains(&snapshot.grants.len()) {
+    let mailbox_count = snapshot
+        .grants
+        .iter()
+        .filter(|g| g.service.is_mail())
+        .count();
+    if snapshot.schema_version != 1
+        || snapshot.grants.is_empty()
+        || mailbox_count > MAX_MAIL_ACCOUNTS
+        || snapshot.grants.len() - mailbox_count > MAX_ISSUE_ACCOUNTS
+    {
         return None;
     }
     let mut next = BTreeMap::new();
@@ -49,6 +61,7 @@ fn install<'a>(
             return None;
         }
         let entry = Connection {
+            service: grant.service,
             account: grant.account,
             projects: grant.projects,
             desktop: desktop.clone(),
@@ -81,7 +94,16 @@ pub(crate) async fn register(
         return None;
     }
     let signed = peer::desktop(desktop.get_ref())?;
-    let snapshot = serde_json::from_value(request.body).ok()?;
+    let snapshot: Snapshot = serde_json::from_value(request.body).ok()?;
+    if snapshot.grants.iter().any(|g| g.service == Service::Issues)
+        && !request
+            .expected
+            .required_capabilities
+            .iter()
+            .any(|c| c == ISSUES_CAPABILITY)
+    {
+        return None;
+    }
     let (send, mut jobs) = super::queue();
     let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
     let _registered = install(&state.mail, snapshot, send, &state.scope_id, &catalog)?;
@@ -148,10 +170,25 @@ mod tests {
 
     fn grant(project: Project) -> Grant {
         Grant {
+            service: Service::Mail,
             connection_id: id(),
             account: "Work".into(),
             projects: [project].into(),
         }
+    }
+
+    #[test]
+    fn mail_round_trips_without_a_service_and_unknown_services_are_rejected() {
+        let mut value = json!({"account":"Work", "connectionId":id(), "projects":[]});
+        let mail = serde_json::from_value::<Grant>(value.clone()).unwrap();
+        assert_eq!(mail.service, Service::Mail);
+        assert_eq!(json!(mail), value);
+        value["service"] = json!("issues");
+        let tracker = serde_json::from_value::<Grant>(value.clone()).unwrap();
+        assert_eq!(tracker.service, Service::Issues);
+        assert_eq!(json!(tracker), value);
+        value["service"] = json!("custom");
+        assert!(serde_json::from_value::<Grant>(value).is_err());
     }
 
     #[test]

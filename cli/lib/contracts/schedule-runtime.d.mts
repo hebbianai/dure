@@ -1,3 +1,4 @@
+export const SCHEDULE_CLEANUP_CAPABILITY: "schedule.cleanup_v1";
 export const SCHEDULE_RUNTIME_CAPABILITY: "schedule.runtime_observation_v1";
 type Session = Record<"sessionId" | "workspaceId" | "providerId" | "runnerPrincipal" | "runnerInstance" | "channelEpoch" | "hostInstanceId" | "terminalEpoch", string>;
 export type ScheduleRuntime = { observedAtMs: number } & ({

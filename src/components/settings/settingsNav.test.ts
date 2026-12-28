@@ -136,6 +136,7 @@ describe("Settings by subject", () => {
       ["terminal", "settings.general.autoSaveFiles.title"],
       ["notifications", "settings.nav.keyword.agentMessage"],
       ["apps", "settings.mail.title"],
+      ["apps", "settings.issues.title"],
       ["mobile", "settings.mobilePairing.title"],
       ["updates", "agents.update.auto.title"],
       ["updates", "settings.general.appUpdates.betaTitle"],
