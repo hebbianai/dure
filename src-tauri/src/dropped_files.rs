@@ -739,9 +739,7 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
 /// terminal for that session is: uploaded to a fresh private directory on the
 /// box, then routed to the session's process for `terminal_epoch`. A box
 /// whose `hmux` cannot route files keeps it unrouted, where it was uploaded,
-/// as before. `may_write` is asked right before each of the two. The Windows
-/// build has no phone hub.
-#[cfg_attr(windows, allow(dead_code))]
+/// as before. `may_write` is asked right before each of the two.
 pub(crate) fn paste_on_remote_box(
     opts: super::ssh::SshOptions,
     file_name: &str,

@@ -1061,6 +1061,7 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
             .await
             .unwrap();
     };
+    let mut told = hosts.state.phone_hub.personal_progress.changes();
     read(&mut pass, &mut recorder).await;
     assert_eq!(
         probed_in_order(&hosts),
@@ -1068,8 +1069,13 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
     );
     assert_eq!(recorder.last(), (true, names(&["a"])));
     assert_eq!(hosts.archived(), names(&["b", "c"]));
+    // What the Work list says of a first message such a Host held turns
+    // with the archive: open lists read again, once.
+    assert!(told.has_changed().unwrap());
+    let _ = *told.borrow_and_update();
     recorder.offered.clear();
     read(&mut pass, &mut recorder).await;
+    assert!(!told.has_changed().unwrap());
     assert_eq!(probed_in_order(&hosts), vec![names(&["a", "d", "e", "f"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
     // Its readers are still offered an archived Agent, which reads as a Host
@@ -1238,11 +1244,15 @@ async fn a_healthy_reading_drops_an_absence() {
     };
     let mut pass = HostPass::default();
     let nudges = Nudges::default();
+    let mut told = hosts.state.phone_hub.personal_progress.changes();
     pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
         .await
         .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(hosts.archived(), names(&["a"]));
+    // Work's open lists read again as the archive turns, either way.
+    assert!(told.has_changed().unwrap());
+    let _ = *told.borrow_and_update();
 
     hosts.show("a", resting(1));
     nudges.nudge("a-session");
@@ -1255,9 +1265,12 @@ async fn a_healthy_reading_drops_an_absence() {
     .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(hosts.archived(), Vec::<String>::new());
+    assert!(told.has_changed().unwrap());
+    let _ = *told.borrow_and_update();
     pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
         .await
         .unwrap();
+    assert!(!told.has_changed().unwrap());
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
 }

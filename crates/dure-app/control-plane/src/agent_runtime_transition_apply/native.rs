@@ -132,7 +132,11 @@ pub(super) async fn stop_source(
                     .await?;
             }
         }
-        return finish_source_stop(state, transition, authority).await;
+        let stopped = finish_source_stop(state, transition, authority).await?;
+        // Only now that the old session has ended. This stop waits for no
+        // rest, so the time it takes is taken from none.
+        left_work::stop_agreed(state, operation_id).await;
+        return Ok(stopped);
     }
 
     // The exact inspection has its own query timeout. This budget governs only
@@ -1284,7 +1288,8 @@ async fn target_launch(
     )
     .await;
     let permission_mode = transition.intent.effective_permission_mode();
-    let account_moved = match transition.intent.provider_conversation_ref.as_option() {
+    let target_conversation = transition.intent.target_conversation_plan();
+    let account_moved = match target_conversation.as_option() {
         Some(conversation) => {
             transition.intent.moves_account()
                 || state
@@ -1307,7 +1312,7 @@ async fn target_launch(
         permission_mode: &permission_mode,
         model: launch.model.as_ref(),
         effort: launch.effort.as_ref(),
-        provider_conversation_ref: transition.intent.provider_conversation_ref.as_option(),
+        provider_conversation_ref: target_conversation.as_option(),
         conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
         account_moved,
         launch_features: provider_defaults.launch_features(&source.provider_id),
@@ -1370,7 +1375,7 @@ async fn target_launch(
         provider_id: source.provider_id.clone(),
         provider_conversation_ref: transition
             .intent
-            .provider_conversation_ref
+            .target_conversation_plan()
             .as_option()
             .map(str::to_owned),
         permission_mode,
@@ -1443,7 +1448,7 @@ async fn finish_target_start(
         &target_selection,
         transition
             .intent
-            .provider_conversation_ref
+            .target_conversation_plan()
             .as_option()
             .map(str::to_owned),
     )
@@ -1500,7 +1505,7 @@ async fn finish_target_start(
     }
     let provider_conversation_id = match validate_target_observation(
         &transition.intent.source,
-        &transition.intent.provider_conversation_ref,
+        &transition.intent.target_conversation_plan(),
         &inspection,
     ) {
         Ok(provider_conversation_id) => provider_conversation_id,
@@ -1661,7 +1666,7 @@ async fn target_authority(
     AgentRuntimeBindingAuthorityV1::NativeCli {
         authority: authority.clone(),
     }
-    .validate_for_transition_target(target, &transition.intent.provider_conversation_ref)
+    .validate_for_transition_target(target, &transition.intent.target_conversation_plan())
     .map_err(|_| {
         native_repair(
             AgentRuntimeTargetFailureKindV1::IdentityMismatch,

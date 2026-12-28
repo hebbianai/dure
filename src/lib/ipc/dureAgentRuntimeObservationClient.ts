@@ -16,6 +16,10 @@ import {
 	agentRuntimeChangeOutcome,
 	agentRuntimeHibernateBody,
 	agentRuntimeWakeBody,
+	type AgreedProcessesV1,
+	type BackgroundProcessesV1,
+	parseAgreedProcesses,
+	parseBackgroundProcesses,
 	type RuntimeHibernateIntent,
 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
@@ -24,7 +28,16 @@ export interface DureAgentRuntimeObservationClient {
 		request: RuntimeHibernateIntent & {
 			routeAuthority: DureBackendRouteAuthorityV1;
 		},
-	): Promise<DureAgentRuntimeProjectionInspectResultV1>;
+	): Promise<
+		DureAgentRuntimeProjectionInspectResultV1 & {
+			/** What became of the processes the request carried. */
+			agreedProcesses?: AgreedProcessesV1;
+		}
+	>;
+	/** The processes a restart that ends the agent's background work stops
+	 * when it carries them back (#4681). None where the backend names none,
+	 * as one from before does. */
+	backgroundProcesses(agentId: string): Promise<BackgroundProcessesV1>;
 	wake(
 		request: Extract<DureAgentRuntimeInspectResultV1, { state: "dormant" }>,
 		expectedProviderConversationRef?: string,
@@ -110,6 +123,7 @@ export function createRuntimeObservationClient({
 			wakeAfterStop,
 			scheduledWorkHolds,
 			stopBackgroundWork,
+			stopProcesses,
 			endedConversation,
 			routeAuthority,
 		}) => {
@@ -119,13 +133,39 @@ export function createRuntimeObservationClient({
 				wakeAfterStop,
 				scheduledWorkHolds,
 				stopBackgroundWork,
+				stopProcesses,
 				endedConversation,
 			});
 			if (!body) throw invalid();
-			return mutate(
-				"agent_runtime.hibernate",
-				{ ...body },
-				{ kind: "exact", authority: routeAuthority },
+			try {
+				const response = await send(
+					"agent_runtime.hibernate",
+					{ ...body },
+					{ kind: "exact", authority: routeAuthority },
+				);
+				const agreedProcesses = parseAgreedProcesses(
+					response.result.agreedProcesses,
+				);
+				return {
+					...parse(response, agentId),
+					...(agreedProcesses ? { agreedProcesses } : {}),
+				};
+			} catch (error) {
+				throw normalizeError(error);
+			}
+		},
+		backgroundProcesses: async (agentId) => {
+			if (!isDureDomainIdV1(agentId)) throw invalid();
+			const { result } = await send(
+				"agent_runtime.at_rest.inspect",
+				{ schemaVersion: 1, agentId },
+				{ kind: "complete_selected_snapshot" },
+			);
+			return (
+				parseBackgroundProcesses(result) ?? {
+					backgroundProcesses: [],
+					moreBackgroundProcesses: 0,
+				}
 			);
 		},
 		wake: async (source, expectedProviderConversationRef) => {

@@ -279,7 +279,7 @@ pub fn account_login_identity(
     provider: String,
     dir: Option<String>,
 ) -> Result<LoginIdentity, String> {
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     let dir = dir.as_deref().filter(|value| !value.is_empty());
     let root = dir.map(PathBuf::from);
     Ok(match provider.as_str() {

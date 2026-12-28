@@ -253,6 +253,7 @@ mod tests {
                 paired: *paired,
                 attach_key_confinement: server_store::KeyConfinement::default(),
                 granted_by: granted_by.iter().map(|id| id.to_string()).collect(),
+                label_given: false,
             };
             server_store::upsert(&stores.servers, entry).unwrap();
             identity_store::store(&stores.keys, id, KeyRole::Attach, KEY).unwrap();

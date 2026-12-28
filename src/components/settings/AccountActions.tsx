@@ -102,13 +102,16 @@ export type AccountMenuItems = (signIn: ReactNode) => ReactNode;
 
 /** Keep a deliberate sign-in in the menu when the login may be working.
  * The default account has no other actions. A confirmed sign-out already
- * has its own button on the row. */
+ * has its own button on the row. `canSignInWorking` offers "Sign in again"
+ * even when the login is confirmed working (for providers whose canceled
+ * sign-in keeps the working login, such as Claude). */
 export function useAccountActions(
 	home: string | null | undefined,
 	name: string,
 	onSignIn: (() => void) | undefined,
 	identity: AccountLoginIdentity | null | undefined,
 	items?: AccountMenuItems,
+	canSignInWorking = false,
 ) {
 	const trigger = useRef<HTMLButtonElement>(null);
 	const [confirming, setConfirming] = useState(false);
@@ -129,7 +132,7 @@ export function useAccountActions(
 			<span>{warning}</span>
 		</p>
 	);
-	const signIn = onSignIn && home !== undefined && !pending && (warning || identity?.status === "unknown") && (
+	const signIn = onSignIn && !pending && (canSignInWorking || (home !== undefined && (warning || identity?.status === "unknown"))) && (
 		<DropdownMenuItem onSelect={() => warning ? setConfirming(true) : onSignIn()}>
 			<LogIn />
 			{t("agents.signIn.again")}

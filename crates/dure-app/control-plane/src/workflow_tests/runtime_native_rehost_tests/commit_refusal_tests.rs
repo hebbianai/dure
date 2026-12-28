@@ -964,11 +964,15 @@ async fn close_on_running_native_target_stops_it_before_projecting_closed() {
         "close-stop-ok",
         StopBrokerBehavior::Succeed(Box::new(stop_request)),
     );
+    let mut told = fixture.state.phone_hub.personal_progress.changes();
+    let _ = *told.borrow_and_update();
     let receipt =
         agent_runtime_close_apply::apply(&fixture.state, "close-running-native-1", stop_body)
             .await
             .unwrap();
     assert_eq!(receipt, json!({ "schemaVersion": 1, "stopped": true }));
+    // Its Host stopped with it: Work's open lists read again.
+    assert!(told.has_changed().unwrap());
     assert_eq!(recorded_stop_calls(&ok_calls), 1);
     assert!(fixture.launcher.requests().is_empty());
     let observed = inspect_json(&fixture.state, &fixture.agent_id).await;

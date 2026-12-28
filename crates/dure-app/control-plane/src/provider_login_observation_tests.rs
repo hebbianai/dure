@@ -989,6 +989,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
         signed_out: None,
+        login_expires_at_ms: None,
         confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
@@ -1076,13 +1077,75 @@ fn claude_auth_status_treats_a_logged_out_or_expired_login_as_signed_out() {
         status(json!({"loggedIn": true, "loginExpiresAt": at(NOW_S + 3600)})),
         Some(true)
     );
+    assert_eq!(
+        claude_auth_status_detail(
+            &serde_json::to_vec(&json!({"loggedIn": true, "loginExpiresAt": at(NOW_S + 3600)}))
+                .unwrap(),
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: Some((NOW_S + 3600) * 1000),
+        })
+    );
+    assert_eq!(
+        claude_auth_status_detail(br#"{"loggedIn":true}"#, NOW_MS),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: None,
+        })
+    );
     assert_eq!(status(json!({"loggedIn": true})), Some(true));
+    assert_eq!(
+        claude_auth_status_detail(
+            br#"{"loggedIn":true,"loginExpiresAt":"not a date"}"#,
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::SignedIn {
+            login_expires_at_ms: None,
+        })
+    );
     assert_eq!(
         status(json!({"loggedIn": true, "loginExpiresAt": "not a date"})),
         Some(true)
     );
     assert_eq!(status(json!({"authMethod": "none"})), None);
     assert_eq!(claude_auth_status(b"Not logged in", NOW_MS), None);
+}
+
+#[test]
+fn registered_login_clears_login_expires_at_when_signed_out_report_applies() {
+    let profile = dure_app::ProviderCredentialProfileV1 {
+        schema_version: 1,
+        provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+        reference_id: "acc-work".into(),
+        credential_generation: "credential-v2-work".into(),
+    };
+    let mut login = RegisteredLoginObservationV1 {
+        credential_generation: "credential-v2-work".into(),
+        signed_in: Some(true),
+        first_setup_open: None,
+        signed_out: None,
+        login_expires_at_ms: Some((NOW_S + 86_400) * 1000),
+        confirmed: true,
+        renewed_at_ms: Some((NOW_S - 60) * 1000),
+        usage: None,
+        organization: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&login).unwrap()["loginExpiresAtMs"],
+        json!((NOW_S + 86_400) * 1000)
+    );
+    login.apply_signed_out_report(&ProviderRecoverySignedOutV1 {
+        profile,
+        signed_out_at_ms: NOW_MS,
+    });
+    assert_eq!(login.signed_in, Some(false));
+    assert_eq!(login.login_expires_at_ms, None);
+    assert!(
+        serde_json::to_value(&login)
+            .unwrap()
+            .get("loginExpiresAtMs")
+            .is_none()
+    );
 }
 
 /// Recovery matches a used-up model by the name its provider gives,

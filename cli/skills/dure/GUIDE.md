@@ -645,6 +645,25 @@ work can go to another agent:
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
+If the conversation itself takes too long to compact, use one of these
+commands with a local Claude agent's ID or name, in Chat or a terminal.
+
+- `dure runs handover AGENT --json` asks it for a handover and starts a fresh
+  conversation from its answer. The same agent continues in the same folder
+  with the same account and model. The old conversation stays in History.
+- `dure runs compact AGENT --json` keeps the goal, decisions, open tasks and
+  changed files. The agent loses the other details.
+
+The command is consent. Both wait for the current turn to end. If you ask
+for yourself, finish your turn so the request can start.
+Input sent straight to the terminal by a person, `dure send` or a phone goes
+to the old conversation, and if it mixes with the handover turn, Dure stops
+the handover and leaves that conversation unchanged.
+
+If the command reports `uncertain`, the new conversation started but the
+handover may not have arrived. Check the conversation before choosing
+**Send it again** in Dure. The × discards the saved copy.
+
 ### How to hand work over
 
 Hand over one part at a time, and see whether it helped before you hand over
@@ -810,8 +829,10 @@ ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch bac
 so nothing switches later; only a command killed outright leaves it waiting until
 its timeout. Background work that still holds it after ten minutes comes with the
 command that goes on without it (`--without-background-work` and its IDs). The session
-loses that work, though a script it started may run on by itself, so run it only when
-the person, or the agent whose work it is, agrees.
+loses that work, so run it only when the person, or the agent whose work it is, agrees.
+The notice names the processes the session started, and the command lists them
+(`--stop-processes` with their IDs and start times): Dure stops those once the old
+session has ended, and nothing else. Any other script may run on by itself.
 It waits only for work the session reports; run inside the Agent's own session,
 `--when-idle` schedules the switch for when the current turn ends and returns at
 once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account

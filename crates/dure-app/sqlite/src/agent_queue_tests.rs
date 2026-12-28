@@ -492,6 +492,150 @@ async fn a_legacy_queue_claim_cannot_hide_or_resubmit_an_unanswered_cloud_attemp
 }
 
 #[tokio::test]
+async fn handover_has_a_durable_place_even_without_a_chat_binding() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("handover.sqlite");
+    let store = provision(&path).await;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(asked_at_ms) FROM agent_context_actions")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn handover_survives_each_queue_boundary_and_preserves_later_input() {
+    use crate::ContextStep;
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("ordered.sqlite");
+    let store = provision(&path).await;
+    let old = interaction_binding();
+    let request = queued_input(2);
+    let session = &old.interaction_session_id;
+    let id = &old.agent_id;
+    let mut action = handover_job();
+    store
+        .enqueue_agent_turn(&queued_input(1), None)
+        .await
+        .unwrap();
+    store
+        .keep_context_action(&action, Some(&request))
+        .await
+        .unwrap();
+    for i in [3, 4] {
+        store
+            .enqueue_agent_turn(&queued_input(i), None)
+            .await
+            .unwrap();
+    }
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.context_actions().await.unwrap(),
+        std::slice::from_ref(id)
+    );
+    assert_eq!(
+        store.context_action(id).await.unwrap(),
+        Some(action.clone())
+    );
+    assert_eq!(
+        tail(&store)
+            .await
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|i| i.client_message_id.clone())
+            .collect::<Vec<_>>(),
+        (1..=4)
+            .map(|i| queued_input(i).client_message_id)
+            .collect::<Vec<_>>()
+    );
+    store
+        .cancel_queued_agent_turn(&cancel(&queued_input(1)), 150)
+        .await
+        .unwrap();
+    let claim = store
+        .prepare_queued_agent_turn(session, &old.runtime, 160)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.intent.client_message_id, request.client_message_id);
+    assert!(
+        store
+            .prepare_queued_agent_steer(session, &old.runtime, 169)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    action.step = ContextStep::Ready("A handover".into());
+    store.keep_context_action(&action, None).await.unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.context_action(id).await.unwrap(),
+        Some(action.clone())
+    );
+    let mut next = replacement(1, 2, 1, 200);
+    next.provider_conversation_ref = None;
+    let target = store
+        .replace_agent_interaction_runtime(&next)
+        .await
+        .unwrap();
+    assert_ne!(target.timeline_epoch, old.timeline_epoch);
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_turn(session, &runtime(2), 210)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut first = queued_input(5);
+    first.client_message_id = AgentClientMessageIdV1::new(format!("{}-first", action.key)).unwrap();
+    first.runtime = runtime(2);
+    first.requested_at_ms = 215;
+    action.step = ContextStep::Starting(first.input.clone());
+    store
+        .keep_context_action(&action, Some(&first))
+        .await
+        .unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert!(
+        store
+            .cancel_queued_agent_turn(&cancel(&first), 219)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .prepare_queued_agent_turn(session, &runtime(2), 220)
+            .await
+            .unwrap()
+            .unwrap()
+            .intent
+            .input,
+        first.input
+    );
+    assert_eq!(
+        tail(&store)
+            .await
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|i| i.client_message_id.clone())
+            .collect::<Vec<_>>(),
+        [
+            queued_input(3).client_message_id,
+            queued_input(4).client_message_id
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_move_to_a_terminal_withdraws_only_the_check_input_still_queued() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("check-move.sqlite")).await;
@@ -535,5 +679,166 @@ async fn a_move_to_a_terminal_withdraws_only_the_check_input_still_queued() {
             .unwrap()
             .as_deref(),
         Some("withdrawing")
+    );
+}
+
+fn handover_job() -> crate::ContextAction {
+    use crate::{ContextAction, ContextStep};
+    let old = interaction_binding();
+    let request = queued_input(2);
+    let session = &old.interaction_session_id;
+    let id = &old.agent_id;
+    ContextAction {
+        asked_at_ms: 100,
+        progress_at_ms: 100,
+        attempts: 0,
+        waiting: false,
+        agent: id.clone(),
+        revision: 1,
+        conversation: "conversation-1".into(),
+        chat: Some(session.clone()),
+        terminal: None,
+        key: request.client_message_id.to_string(),
+        compact: false,
+        earlier: Default::default(),
+        messages: Default::default(),
+        step: ContextStep::Waiting,
+    }
+}
+
+#[tokio::test]
+async fn handover_unknown_step_or_field_releases_the_queue() {
+    for patch in [r#"{"step":"Future"}"#, r#"{"future":true}"#] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("future.sqlite")).await;
+        let job = handover_job();
+        store
+            .keep_context_action(&job, Some(&queued_input(2)))
+            .await
+            .unwrap();
+        store
+            .enqueue_agent_turn(&queued_input(3), None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agent_context_actions SET record_json=json_patch(record_json,?1)")
+            .bind(patch)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert!(store.context_action(&job.agent).await.unwrap().is_none());
+        assert!(store.context_actions().await.unwrap().is_empty());
+        let next = store
+            .prepare_queued_agent_turn(job.chat.as_ref().unwrap(), &runtime(1), 170)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            next.intent.client_message_id,
+            queued_input(3).client_message_id
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_handover_still_hands_on_a_persons_messages() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("messages.sqlite");
+    let store = provision(&path).await;
+    let mut job = handover_job();
+    job.chat = None;
+    job.terminal = Some("terminal-1".into());
+    job.messages = [("one", "First"), ("two", "Second")]
+        .map(|(id, text)| (id.into(), text.into()))
+        .into();
+    store.keep_context_action(&job, None).await.unwrap();
+    sqlx::query(
+        "UPDATE agent_context_actions SET record_json=json_set(record_json,'$.step','Future')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    // The worker starts from this list after a restart.
+    assert_eq!(
+        store.context_actions().await.unwrap(),
+        std::slice::from_ref(&job.agent)
+    );
+    // Readers that find it together must all see the messages: a worker that
+    // saw none would stop watching.
+    let (left, other) = tokio::join!(
+        store.context_action(&job.agent),
+        store.context_action(&job.agent)
+    );
+    let left = left.unwrap().unwrap();
+    assert_eq!(other.unwrap().as_ref(), Some(&left));
+    assert_eq!(left.step, crate::ContextStep::Draining);
+    assert_eq!(left.messages, job.messages);
+    assert_eq!(left.terminal, job.terminal);
+    assert_eq!(store.context_action(&job.agent).await.unwrap(), Some(left));
+    assert!(
+        !store
+            .context_holds_terminal("terminal-1", None)
+            .await
+            .unwrap()
+    );
+    assert!(store.context_queues_input("terminal-1").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_damaged_handover_record_stops_nothing() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("damaged.sqlite")).await;
+    let mut job = handover_job();
+    job.chat = None;
+    job.terminal = Some("terminal-1".into());
+    store.keep_context_action(&job, None).await.unwrap();
+    sqlx::query("UPDATE agent_context_actions SET record_json='{'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .context_holds_terminal("terminal-1", Some("receipt"))
+            .await
+            .unwrap()
+    );
+    assert!(!store.context_queues_input("terminal-1").await.unwrap());
+    assert!(!store.cancel_waiting_context_action(&job).await.unwrap());
+    let rebind = crate::agent_queue::context::REBIND_TERMINAL;
+    sqlx::query(rebind)
+        .bind("terminal-2")
+        .bind(job.agent.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(store.context_action(&job.agent).await.unwrap().is_none());
+    assert!(store.context_actions().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn handover_failure_withdraws_the_unread_copy_too() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("copy.sqlite")).await;
+    let mut job = handover_job();
+    store
+        .keep_context_action(&job, Some(&queued_input(2)))
+        .await
+        .unwrap();
+    let mut copy = queued_input(4);
+    copy.client_message_id =
+        AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(&job.key)).unwrap();
+    store.enqueue_agent_turn(&copy, None).await.unwrap();
+    store
+        .enqueue_agent_turn(&queued_input(3), None)
+        .await
+        .unwrap();
+    job.step = crate::ContextStep::Failed("interrupted".into());
+    store.keep_context_action(&job, None).await.unwrap();
+    let inputs = tail(&store).await.queued_inputs.inputs;
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(
+        inputs[0].client_message_id,
+        queued_input(3).client_message_id
     );
 }

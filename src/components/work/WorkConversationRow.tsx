@@ -228,7 +228,8 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 				? "work.conversations.notStartedMessageWaits"
 				: "work.conversations.notStarted";
 	// Nobody knows whether its agent has a message of the person's (#4301):
-	// the row waits for them and says why, in place of its agent's state.
+	// the row says so in place of its agent's state, and waits for them
+	// unless the agent is stopped (`unconfirmedWaits`).
 	const unconfirmed =
 		!failedStart &&
 		!folderWaits &&
@@ -362,8 +363,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 										className={cn(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
 											waits ? "text-foreground/90" : "text-muted-foreground",
-											// Why it stopped or didn't start is read whole, though nothing waits.
-											waits || said.stopped || failedStart?.folderDeclined ? "line-clamp-2" : "truncate",
+											// Why it stopped or didn't start, and that delivery was not
+											// confirmed, is read whole, though nothing waits.
+											waits || said.stopped || failedStart?.folderDeclined || unconfirmed ? "line-clamp-2" : "truncate",
 										)}
 									>
 										{words}

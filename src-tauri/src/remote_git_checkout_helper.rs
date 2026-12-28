@@ -2,7 +2,6 @@ use dure_session_runtime::host_command::{HELPER_NAME, HELPER_OPERATIONS, HELPER_
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use tauri::Manager;
 
 const MAX_HELPER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CAPABILITIES_BYTES: usize = 4 * 1024;
@@ -169,7 +168,7 @@ pub(crate) fn ensure<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     opts: &crate::ssh::SshOptions,
 ) -> Result<String, String> {
-    let resource_dir = app.path().resource_dir().map_err(unavailable)?;
+    let resource_dir = crate::app_resources::resource_dir(app).map_err(unavailable)?;
     ensure_from_resources(&resource_dir, opts)
 }
 

@@ -7,7 +7,6 @@ use dure_session_runtime::host_command::{
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
-#[cfg(not(windows))]
 use crate::remote_hmux_install::RemoteHmuxRuntimeLocation;
 use crate::{remote_path::RemotePosixPath, shell_words, ssh};
 
@@ -18,7 +17,6 @@ pub(crate) struct RemoteCheckoutHost {
 }
 
 impl RemoteCheckoutHost {
-    #[cfg(not(windows))]
     pub(crate) fn prepare<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
         options: ssh::SshOptions,
