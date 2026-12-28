@@ -1023,7 +1023,8 @@ async fn pr_review_a_claim_without_a_run_uses_its_workspace_for_manual_and_autom
         let opening = &history[0].event.event_id;
         assert!(opening.starts_with("claim:"));
         if !automatic {
-            let show = crate::pull_requests::tests::review_forge(&mut f.state);
+            let show =
+                crate::pull_requests::tests::review_forge(Arc::get_mut(&mut f.state).unwrap());
             show("OPEN", revision);
             let mut wire = orchestration_backend_request(&f.state, "manual", "", Value::Null);
             wire.operation = REVIEW.into();
