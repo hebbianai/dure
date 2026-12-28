@@ -25,7 +25,7 @@ impl ProcessorLoad {
             .map(|(load, cores)| load / cores as f64)
     }
 
-    /// `unknown` where the system tells no load, as on Windows.
+    /// `unknown` where no load is read, as on Windows and Android.
     #[must_use]
     pub fn level(&self) -> &'static str {
         match self.per_core() {
@@ -37,7 +37,7 @@ impl ProcessorLoad {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn one_minute() -> Option<f64> {
     let mut load = [0.0_f64; 1];
     // SAFETY: getloadavg writes at most the explicitly supplied one f64.
@@ -45,7 +45,7 @@ fn one_minute() -> Option<f64> {
     (count == 1 && load[0].is_finite() && load[0] >= 0.0).then_some(load[0])
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), target_os = "android"))]
 fn one_minute() -> Option<f64> {
     None
 }

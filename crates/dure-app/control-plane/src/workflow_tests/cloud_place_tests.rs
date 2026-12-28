@@ -238,7 +238,6 @@ async fn a_start_from_the_phone_follows_the_choice() {
     apply_registered_child(&state, earlier, Some("First")).await;
     let home = state.credential_profiles.dure_home().to_path_buf();
     read_usage(&home, 40.0, 0);
-    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
     let state = Arc::new(state);
     let ask = async |kind, body| {
         super::phone_new_tests::ask(&state, kind, body, PhonePermission::always()).await
@@ -327,7 +326,6 @@ async fn a_phone_starts_a_refused_task_here_only_with_proof() {
             code.map(|code| json!(code)).as_ref()
         );
 
-        state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
         let state = Arc::new(state);
         let start = async || {
             let here = json!({ "schemaVersion": 1, "idempotencyKey": "press-here", "note": "First",
