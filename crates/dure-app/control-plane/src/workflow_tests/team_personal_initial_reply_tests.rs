@@ -380,7 +380,7 @@ async fn a_terminal_wait_preserves_the_refused_first_message_on_the_same_page() 
     let first = deliveries.iter().find(|d| d.seq == 1).unwrap();
     let second = deliveries.iter().find(|d| d.seq == 2).unwrap();
     // The earlier structured prompt already has a final outcome.
-    let mut waits = vec![(first, "delivery.failed")];
+    let mut waits = vec![(first, "delivery.failed", None)];
     crate::phone_hub::personal_delivery::waiting(
         state,
         &opened,

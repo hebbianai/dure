@@ -13,7 +13,7 @@ use dure_app_sqlite::{
 };
 use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::time::{Duration, MissedTickBehavior};
 
@@ -936,7 +936,7 @@ async fn retry_round(
     due: Vec<&QueuedOrchestrationWakeV1>,
 ) {
     let mut exited = BTreeSet::new();
-    let mut limit_menu_held = HashMap::new();
+    let mut limit_menu_held = BTreeMap::new();
     let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
     for queued in due {
         if crate::child_result_delivery::awaiting_first_pass(state, queued).await {
