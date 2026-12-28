@@ -4539,7 +4539,9 @@ async fn dispatch_authorized(
 ) -> Result<Value, BackendDispatchError> {
     if matches!(
         request.operation.as_str(),
-        pull_requests::review::REVIEW | pull_requests::review::ANSWER
+        pull_requests::review::REVIEW
+            | pull_requests::review::ANSWER
+            | pull_requests::review::READER
     ) {
         return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
     }
