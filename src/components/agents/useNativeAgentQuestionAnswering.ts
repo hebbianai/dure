@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from "react";
 import {
+	answerUnconfirmed,
 	nativeAgentQuestionOver,
-	olderBackendOf,
+	questionBackendOf,
 	QUESTION_SETTLES_MS,
 	useNativeAgentQuestionAnswering as useAnswerings,
 } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
@@ -18,34 +19,42 @@ export function useNativeAgentQuestionAnswering(
 	runtime: HmuxAgentRuntimeState | undefined,
 ) {
 	const answering = useAnswerings((state) => state.byAgent.get(agent.id));
-	const older = useBackendCompatibilityStore((state) =>
-		olderBackendOf(agent, state),
+	const backend = useBackendCompatibilityStore((state) =>
+		questionBackendOf(agent, state),
 	);
 	const { open, change, close } = useAnswerings.getState();
 	const pending = useMemo(() => pendingQuestion(runtime), [runtime]);
 	const terminalEpoch = runtime?.terminalEpoch;
 	useEffect(() => {
-		if (!older && terminalEpoch && pending?.request.takesAnswers) {
+		if (backend === "current" && terminalEpoch && pending?.request.takesAnswers) {
 			open(agent.id, terminalEpoch, pending);
 		}
-	}, [agent.id, older, terminalEpoch, pending, open]);
+	}, [agent.id, backend, terminalEpoch, pending, open]);
 
 	const attentionId = answering?.question.attentionId;
 	const over =
 		answering !== undefined &&
 		runtime !== undefined &&
 		nativeAgentQuestionOver(runtime, answering);
-	useEffect(() => {
-		if (over && attentionId) close(agent.id, attentionId);
-	}, [agent.id, attentionId, over, close]);
-
-	// A backend found too old after the person began keeps what they gave.
-	const held = useMemo(
-		() =>
-			older && answering ? { ...answering, olderBackend: true as const } : older,
-		[older, answering],
-	);
 	const outcome = answering?.outcome;
+	// Even if the question ended during Send, give the person time to read
+	// that the receipt was lost. A new question or terminal replaces it at once.
+	const unconfirmedAt =
+		!runtime?.attentionId &&
+		terminalEpoch === answering?.terminalEpoch &&
+		outcome?.state === "failed" &&
+		answerUnconfirmed(outcome.failure)
+			? outcome.failure.atMs
+			: undefined;
+	useEffect(() => {
+		if (!over || !attentionId) return;
+		if (unconfirmedAt === undefined) return close(agent.id, attentionId);
+		const timer = setTimeout(
+			() => close(agent.id, attentionId),
+			Math.max(0, unconfirmedAt + QUESTION_SETTLES_MS - Date.now()),
+		);
+		return () => clearTimeout(timer);
+	}, [agent.id, attentionId, over, unconfirmedAt, close]);
 
 	// A question still open a while after it was answered was not answered.
 	const settles =
@@ -71,5 +80,5 @@ export function useNativeAgentQuestionAnswering(
 		);
 		return () => clearTimeout(timer);
 	}, [agent.id, attentionId, settles, change]);
-	return held ?? answering;
+	return { backend, answering };
 }

@@ -87,6 +87,7 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
         }],
         groups: vec![],
         go_on_with: None,
+        terminals_go_on_with: None,
     };
     state
         .store
@@ -245,6 +246,7 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )

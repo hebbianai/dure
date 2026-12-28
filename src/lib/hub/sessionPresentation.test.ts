@@ -180,6 +180,18 @@ it("carries the exact settled message time independently of activity and omits u
 	expect(sessionPresentation({ kind: "agent", activityAt: time })).not.toHaveProperty("settledAtMs");
 });
 
+it("publishes Work's structured cause without the provider's words", () => {
+	const stop = {
+		reason: "provider_error" as const,
+		cause: { error: "invalid_request", status: 400, requiredRuntimeVersion: null, words: "private text" },
+	};
+	const now = { kind: "waits", display: "error", stop } as const;
+	expect(sessionPresentation({ displayState: "error", now }).turnFailure).toEqual({
+		reason: "provider_error", error: "invalid_request", status: 400,
+	});
+	expect(sessionPresentation({ displayState: "waiting", now })).not.toHaveProperty("turnFailure");
+});
+
 it("carries heavyTurnWait on working or waiting rows and omits it when absent", () => {
 	const wait = { program: "cargo", ahead: 1, sinceMs: 1_700_000_000_000 } as const;
 	const now = { kind: "responding", display: "working", sinceMs: 42, heavyTurnWait: wait } as const;

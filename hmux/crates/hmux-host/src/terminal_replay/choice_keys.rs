@@ -129,6 +129,7 @@ mod tests {
                 ' ' => Some(RowCell::Blank),
                 character => Some(RowCell::Text {
                     text: character.to_string(),
+                    bold: false,
                     faint,
                 }),
             })

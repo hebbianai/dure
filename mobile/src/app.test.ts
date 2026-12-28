@@ -1,6 +1,6 @@
 /** Mobile app wiring from a Tauri attach receipt to complete TerminalSurface records. */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
@@ -676,6 +676,8 @@ vi.mock("@tauri-apps/api/core", () => ({
         ]);
       case "hub_mark_agent_read":
         return Promise.resolve({ applied: true, readThrough: (args.input as { readThrough: number }).readThrough, code: null });
+      case "hub_agent_chat_context":
+        return Promise.reject({ code: "conversation_no_answer", message: "No answer" });
       case "hub_agent_chat_timeline":
         return Promise.resolve({
           outcome: "timeline",
@@ -8172,6 +8174,244 @@ describe("세션 화면의 데스크탑 묶음", () => {
     );
     await settle();
     expect(labels()).toEqual([]);
+  });
+
+  it("reads context for the selected Chat only, even before opening it and on a shared account", async () => {
+    pairedLaptop();
+    hubCatalogSessions = ["First", "Second", "Older", "Unrelated"].map((name) => ({
+      ...remoteSession(), session_id: name, session_name: name, workspace_id: "", session_class: "chat_owned",
+      provider_id: name === "Unrelated" ? "other" : "codex", launch_program: null,
+      box_id: "this-laptop", box_label: "Mac", agent_chat: true,
+      presentation: { kind: "agent" as const, account: { label: "Work" } },
+    }));
+    const { chatContextCommands } = await import("./chatContextCommands");
+    let release!: () => void;
+    const pause = new Promise<void>((resolve) => { release = resolve; });
+    const read = vi.spyOn(chatContextCommands, "read").mockImplementation(async (_, { agentId }) => {
+      if (agentId === "First") await pause;
+      return {
+        provider_id: "codex",
+        ...(agentId === "Older" ? {} : { context_usage: { used_tokens: agentId === "First" ? 124000 : 24000, capacity_tokens: 200000 } }),
+      };
+    });
+    onTestFinished(() => { read.mockRestore(); });
+    const root = await openAllSessions();
+    for (const [agentId, title, detail] of [
+      ["First", "Context", "62% used · 124k of 200k tokens"],
+      ["Second", "Context", "12% used · 24k of 200k tokens"],
+      ["Older", undefined, undefined],
+      ["Unrelated", undefined, undefined],
+    ] as const) {
+      await holdRow([...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) => node.textContent?.includes(agentId)));
+      await settle();
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")].find((node) => node.textContent === t("sessionInfo.action"))?.click();
+      await settle();
+      if (agentId === "Unrelated") expect(read).toHaveBeenCalledTimes(3);
+      else expect(read).toHaveBeenLastCalledWith(HUB_ID, { boxId: "this-laptop", agentId });
+      if (agentId === "First") {
+        pick(root, ".session-info__copy").click();
+        await settle();
+        release();
+        await settle();
+      }
+      const context = root.querySelector('.session-info [data-fact="context"]');
+      expect(context?.querySelector("dt")?.textContent).toBe(title);
+      expect(context?.querySelector("dd")?.textContent).toBe(detail);
+      root.querySelector<HTMLElement>(".session-info")!.click();
+      await settle();
+    }
+  });
+
+  describe("context in Session info", () => {
+    const chat = (name: string, activityAt = 100): HubProbeSession => ({
+      ...remoteSession(), session_id: "same", session_name: name, workspace_id: "", session_class: "chat_owned",
+      provider_id: "codex", launch_program: null, box_id: "this-laptop", box_label: name, agent_chat: true,
+      presentation: { kind: "agent", activityAt, displayState: "working" },
+    });
+    const reading = (used?: number) => ({
+      provider_id: "codex",
+      ...(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } }),
+    });
+    const line = (root: HTMLElement) => root.querySelector('[data-fact="context"] dd')?.textContent;
+    const hold = async (root: HTMLElement, name: string) => {
+      await holdRow([...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) => node.textContent?.includes(name)));
+      await settle();
+    };
+    const info = async (root: HTMLElement) => {
+      [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")].find((node) => node.textContent === t("sessionInfo.action"))!.click();
+      await settle();
+    };
+    const open = async () => {
+      pairedLaptop();
+      hubCatalogSessions = [chat("Ada")];
+      const root = await openAllSessions();
+      await hold(root, "Ada");
+      await info(root);
+      return root;
+    };
+
+    it("asks an older hub only for context at the idle pace, even as activity changes", async () => {
+      const now = Date.now();
+      const requests = () => invocations.filter(({ command }) =>
+        command === "hub_agent_chat_context" || command === "hub_agent_chat_timeline");
+      const root = await open();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      onTestFinished(() => { clock.mockRestore(); });
+      const request = { command: "hub_agent_chat_context", args: {
+        id: HUB_ID, input: { boxId: "this-laptop", agentId: "same" },
+      } };
+      expect(requests()).toEqual([request]);
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      expect(requests()).toEqual([request]);
+      expect(line(root)).toBeUndefined();
+      expect(root.querySelector(".toast")).toBeNull();
+      clock.mockReturnValue(now + 15_000);
+      await pullDown(root);
+      expect(requests()).toEqual([request, request]);
+    });
+
+    it("keeps the line while its computer is briefly unavailable and asks at the next listing", async () => {
+      const { chatContextCommands } = await import("./chatContextCommands");
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62))
+        .mockResolvedValueOnce({ code: "unavailable" }).mockResolvedValue(reading(85));
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      await pullDown(root);
+      expect(line(root)).toBe("85% used · 85 of 100 tokens");
+      expect(read).toHaveBeenCalledTimes(3);
+    });
+
+    it("accepts a slow answer while activity keeps changing on the same route", async () => {
+      const { chatContextCommands } = await import("./chatContextCommands");
+      let finish!: () => void;
+      const paused = new Promise<void>((resolve) => { finish = resolve; });
+      const read = vi.spyOn(chatContextCommands, "read")
+        .mockImplementationOnce(async () => { await paused; return reading(62); })
+        .mockResolvedValue(reading(85));
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      for (const activity of [200, 300]) {
+        hubCatalogSessions = [chat("Ada", activity)];
+        await pullDown(root);
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+      finish();
+      await settle();
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      await pullDown(root);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(line(root)).toBe("85% used · 85 of 100 tokens");
+    });
+
+    it("marks the same sheet copied without rolling back a newer answer", async () => {
+      const { chatContextCommands } = await import("./chatContextCommands");
+      const clipboard = await import("@tauri-apps/plugin-clipboard-manager");
+      let finish!: () => void;
+      const copy = vi.spyOn(clipboard, "writeText").mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading(85));
+      onTestFinished(() => { read.mockRestore(); copy.mockRestore(); });
+      const root = await open();
+      pick(root, ".session-info__copy").click();
+      await settle();
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      finish();
+      await settle();
+      expect(pick(root, ".session-info__copy").textContent).toBe(t("복사됨"));
+      expect(line(root)).toBe("85% used · 85 of 100 tokens");
+    });
+
+    it("checks context on a later listing even when a model pick left activity unchanged", async () => {
+      const { chatContextCommands } = await import("./chatContextCommands");
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading());
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_000);
+      onTestFinished(() => { clock.mockRestore(); });
+      await pullDown(root);
+      expect(line(root)).toBeUndefined();
+    });
+
+    it("holds the context and Copied through activity until an answer without counts", async () => {
+      const { chatContextCommands } = await import("./chatContextCommands");
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => { release = resolve; });
+      const read = vi.spyOn(chatContextCommands, "read").mockResolvedValueOnce(reading(62))
+        .mockImplementation(async () => { await paused; return reading(); });
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      pick(root, ".session-info__copy").click();
+      await settle();
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      expect(pick(root, ".session-info__copy").textContent).toBe(t("복사됨"));
+      release();
+      await settle();
+      expect(line(root)).toBeUndefined();
+      expect(pick(root, ".session-info__copy").textContent).toBe(t("복사됨"));
+    });
+
+    it("retries a failed first context read on the next listing and ignores a reply after closing", async () => {
+      const { chatContextCommands } = await import("./chatContextCommands");
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => { release = resolve; });
+      const read = vi.spyOn(chatContextCommands, "read").mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(async () => { await paused; return reading(85); })
+        .mockResolvedValue(reading(12));
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      expect(read).toHaveBeenCalledTimes(1);
+      await pullDown(root);
+      expect(read).toHaveBeenCalledTimes(2);
+      pick(root, ".session-info").click();
+      await settle();
+      await hold(root, "Ada");
+      await info(root);
+      expect(line(root)).toBe("12% used · 12 of 100 tokens");
+      release();
+      await settle();
+      expect(line(root)).toBe("12% used · 12 of 100 tokens");
+    });
+
+    it.each(["menu", "sheet"])("follows a Host key change in the %s and separates the same session ID", async (where) => {
+      const { ipc } = await import("./ipc");
+      const { chatContextCommands } = await import("./chatContextCommands");
+      const account = { user: "dev", host_key_fingerprints: ["build-key"] };
+      const host = { ...hubRow(), id: "SHA256:host", box_label: "Build", account };
+      const other = { ...host, id: "SHA256:other", box_label: "Other", account: { ...account, user: "other" } };
+      hubRows = [hubRow(), host, other];
+      let listed = false;
+      const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+        ...hubProbe(), id, agent_spawn: undefined,
+        boxes: id === HUB_ID ? [{ ...account, box_id: "build" }] : [],
+        sessions: id === HUB_ID ? [{ ...chat("Ada"), runs_on: "build" }]
+          : id === other.id ? [chat("Grace")] : listed ? [chat("Ada")] : [],
+      }));
+      const read = vi.spyOn(chatContextCommands, "read").mockImplementation(async (id) => reading(id === other.id ? 12 : 62));
+      onTestFinished(() => { probe.mockRestore(); read.mockRestore(); });
+      const root = await openAllSessions();
+      await hold(root, "Ada");
+      if (where === "sheet") await info(root);
+      listed = true;
+      await pullDown(root);
+      if (where === "menu") await info(root);
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      expect(read).toHaveBeenLastCalledWith(host.id, { boxId: "this-laptop", agentId: "same" });
+      pick(root, ".session-info").click();
+      await settle();
+      await hold(root, "Grace");
+      await info(root);
+      expect(line(root)).toBe("12% used · 12 of 100 tokens");
+      expect(read).toHaveBeenLastCalledWith(other.id, { boxId: "this-laptop", agentId: "same" });
+    });
   });
 
   /** #227: two rows can share a title; the sheet names the session the way the computer does. */

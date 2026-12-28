@@ -19,7 +19,7 @@ import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
 import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
-import { standingFailureCopy } from "./agentChat";
+import { canSwitchAccount, standingFailureCopy } from "./agentChat";
 import { openedDiffs } from "./agentChatFiles";
 import {
 	addPermissionAnswers,
@@ -33,7 +33,7 @@ import {
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import { allowRefusals } from "./allowRefusals";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
-import { continuesAfterResetText, limitResetsText, needsPersonParts } from "./agentRowText";
+import { continuesAfterResetText, failureRowText, limitResetsText, needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element, withMessageLang } from "./dom";
@@ -142,7 +142,8 @@ export function waitShown(
 		const answer = chatAnswers[key];
 		return !(answer?.requestId === card.chatRequest.pending.request_id && answer.state === "sent");
 	}
-	// Its message went again: the next turn is on its way.
+	// Its message went again or a new turn is already running.
+	if (card.turnRunning) return false;
 	return !(card.failure && chatAnswers[key]?.state === "sent");
 }
 
@@ -219,7 +220,7 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
 export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = Date.now()): boolean {
 	if (failure) return failure.atLimit === true;
 	if (status.kind !== "error") return false;
-	if (view.displayState === "limit") return true;
+	if (view.displayState === "limit" || view.turnFailure?.atLimit) return true;
 	return view.limitResetsAtMs !== undefined && view.limitResetsAtMs > nowMs;
 }
 
@@ -228,8 +229,8 @@ export function stoppedAtLimit({ status, failure, view }: NeedsYouCard, nowMs = 
 export function waitParts(card: NeedsYouCard): readonly TextPart[] {
 	const said = terminalWaitText(card);
 	if (said !== undefined) return [{ text: said }];
-	if (card.status.kind === "error" && stoppedAtLimit(card)) {
-		return [{ text: t(AGENT_STATUS_MARK.limit.labelKey) }];
+	if (card.status.kind === "error") {
+		return [{ text: failureRowText(card.view.turnFailure, stoppedAtLimit(card)) }];
 	}
 	return needsPersonParts(card.status, card.server);
 }
@@ -238,15 +239,15 @@ export function waitParts(card: NeedsYouCard): readonly TextPart[] {
  * second sentence too, such as a cloud's, and never a provider's raw words,
  * which that chat shows. Where a computer offers a model, its group's sentence
  * comes first, and where that change waits, for what and who tells the agent
- * then comes last (#4621). A terminal agent's computer sends no reason, but that a
- * limit stopped it: a usage limit where its reset is known, and "Limit
- * reached" alone without one (#4724). */
+ * then comes last (#4621). The catalog supplies the reason before the chat
+ * arrives and for agents that have only a terminal. */
 function failureSentences(
 	card: NeedsYouCard,
 	offered: HubModelOffer | undefined,
 	waits: HubModelChangeWait | undefined,
 ): readonly string[] {
-	const { failure, view } = card;
+	const { view } = card;
+	const failure = card.failure ?? view.turnFailure;
 	const atLimit = stoppedAtLimit(card);
 	const group = (offered ?? waits)?.group;
 	const resets = group !== undefined || atLimit ? (continuesAfterResetText(view.continuesAtMs) ?? limitResetsText(view.limitResetsAtMs)) : undefined;
@@ -257,6 +258,9 @@ function failureSentences(
 			...(resets ? [resets] : []),
 			...(waits && until && then ? [`${t(until, { model: waits.name })} ${t(then)}`] : []),
 		];
+	}
+	if (resets && !failure?.atLimit) {
+		return [t(presentTurnFailure("usage_limit").copy), resets];
 	}
 	if (failure) {
 		const { detail } = failure;
@@ -269,8 +273,7 @@ function failureSentences(
 	if (atLimit) {
 		return resets ? [t(presentTurnFailure("usage_limit").copy), resets] : [t(AGENT_STATUS_MARK.limit.labelKey)];
 	}
-	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;
-	return [t(chat ? "home.needsYou.error" : presentTurnFailure("provider_error").copy)];
+	return [t("agents.chat.lifecycle.turn_failed")];
 }
 
 /**
@@ -295,7 +298,8 @@ export function renderFailureRow(
 	const waits = offered ? undefined : card.view.modelChangeWaits;
 	const atLimit = offered !== undefined || waits !== undefined || stoppedAtLimit(card);
 	// One that goes on by itself only gets an offer: it doesn't stand still for the person.
-	const look = card.view.continuesAtMs !== undefined ? "goes-on" : atLimit ? "limit" : card.failure?.unconfirmed ? "unconfirmed" : "failed";
+	const failure = card.failure ?? card.view.turnFailure;
+	const look = card.view.continuesAtMs !== undefined ? "goes-on" : atLimit ? "limit" : failure?.unconfirmed ? "unconfirmed" : "failed";
 	const item = element("li", `needs-you__card talk-ask talk-ask--${look}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
@@ -321,7 +325,8 @@ export function renderFailureRow(
 		placed.wire(goOn, pressKey(card), () => press.moving, press.run);
 		item.append(goOn);
 	}
-	const switchAccount = atLimit ? actions.switchAccount?.(card) : undefined;
+	const canSwitch = atLimit || canSwitchAccount(failure);
+	const switchAccount = canSwitch ? actions.switchAccount?.(card) : undefined;
 	if (switchAccount) {
 		const change = element("button", `needs-you__action ${press || waits ? "" : "needs-you__action--primary "}talk-ask__way`, t("account.action"));
 		change.type = "button";

@@ -45,6 +45,7 @@ pub(super) fn serve(
     let AuthenticatedHello {
         device,
         request,
+        shows_turn_failures,
         takes,
         agent_load_v1,
     } = hello;
@@ -138,6 +139,22 @@ pub(super) fn serve(
                 .agent_spawn
                 .filter(|backend| backend.offered())
                 .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
+            // Both screen-published and watched rows pass this last boundary.
+            for shown in catalog
+                .sessions
+                .iter_mut()
+                .filter_map(|row| row.presentation.as_mut())
+                .chain(
+                    catalog
+                        .chat_sessions
+                        .iter_mut()
+                        .filter_map(|row| row.presentation.as_mut()),
+                )
+            {
+                if !shows_turn_failures || shown.display_state.as_deref() != Some("error") {
+                    shown.turn_failure = None;
+                }
+            }
             // Date only this reply, after all reads, outside the source and kept layout.
             catalog.now_unix_ms = Some(super::devices::now_ms());
             write_frame(&mut tls, catalog::encode(&catalog), "session_list");
@@ -752,6 +769,7 @@ pub(super) fn serve(
         // arrives would read as "refused" and invite a second send, so every
         // outcome is written.
         request @ (HubRequest::AgentChatTimelineV1 { .. }
+        | HubRequest::AgentChatContextV1 { .. }
         | HubRequest::AgentChatSendV1 { .. }
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }

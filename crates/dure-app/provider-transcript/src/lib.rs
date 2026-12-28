@@ -50,7 +50,7 @@ pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
 use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
 use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
-pub use claude_project::claude_project_key;
+pub use claude_project::{claude_conversation_folder, claude_project_key};
 pub use conversation_summary::CompactionTrigger;
 use conversation_summary::{CLAUDE_SUMMARY_FLAG, CompactionReader, take_command};
 pub use images::{
