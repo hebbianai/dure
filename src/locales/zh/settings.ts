@@ -51,7 +51,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.excluded": "正在使用未选账户的智能体将继续使用该账户。",
 	"settings.recovery.continueAfterReset": "在上限重置后继续",
 	"settings.recovery.continueAfterResetDescription": "当没有可用的允许账户且提供方报告了上限的重置时间时，服务器会在重置几分钟后将同一请求继续一次，即使关闭 Dure 也会继续。如果上限仍然生效，对话将等待你处理。",
-	"settings.recovery.goOnWithDescription": "当这里的所有账户都达到上限时，聊天智能体会转到那边继续，并用一行文字说明。",
+	"settings.recovery.goOnWithDescription": "当这里的所有账户都达到上限时，聊天智能体会转到 {provider} 继续，并用一行文字说明。",
 	"settings.recovery.server": "服务器",
 	"settings.recovery.accounts": "允许的账户和顺序",
 	"settings.recovery.runningAgents": "运行中 {count} 个 · {names}",

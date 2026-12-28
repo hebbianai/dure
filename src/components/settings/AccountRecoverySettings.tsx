@@ -89,11 +89,10 @@ export function RecoveryRule({ state, expanded }: {
 	);
 	// Allowed on the line of a move in a chat; here it is taken back.
 	const goOnWith = state.goOnWith.length > 0 && (() => {
-		const title = t("agents.chat.recovery.goOnWith", {
-			provider: listOf([...new Set(state.goOnWith.map(({ profile }) => PROVIDERS[profile.providerId as Provider]?.label ?? profile.providerId))]),
-		});
+		const provider = listOf([...new Set(state.goOnWith.map(({ profile }) => PROVIDERS[profile.providerId as Provider]?.label ?? profile.providerId))]);
+		const title = t("agents.chat.recovery.goOnWith", { provider });
 		return (
-			<SettingRow title={title} desc={t("settings.recovery.goOnWithDescription")}>
+			<SettingRow title={title} desc={t("settings.recovery.goOnWithDescription", { provider })}>
 				<Switch checked={state.goesOn} disabled={busy} onCheckedChange={state.setGoesOn} aria-label={title} />
 			</SettingRow>
 		);
@@ -116,8 +115,9 @@ export function RecoveryRule({ state, expanded }: {
 			onOpenChange={setEditing}
 			bodyClassName="mt-3 flex flex-col gap-3"
 		>
-			{reset}
+			{/* In the order recovery tries them. */}
 			{goOnWith}
+			{reset}
 			{state.ready && state.defaultLoginAgents.length > 0 && (
 				<p
 					data-slot="recovery-default-login-agents"

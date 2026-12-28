@@ -229,6 +229,10 @@ it("shows going on with another provider once it is allowed, and takes it back o
 	render(<TestRule />);
 	const row = await screen.findByRole("switch", { name: "Go on with Claude Code" });
 	expect(row.getAttribute("aria-checked")).toBe("true");
+	expect(screen.getByText(/a chat agent moves to Claude Code and continues/)).toBeTruthy();
+	// Dure tries it first and waits for the reset only when it can't.
+	const reset = screen.getByRole("switch", { name: "Continue when the limit resets" });
+	expect(row.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	// A save that leaves it alone doesn't name it: the backend keeps it.
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());

@@ -59,7 +59,8 @@ const policy: RecoveryPolicy = {
 	activatedAtMs: 1,
 	updatedAtMs: 1,
 };
-const allow = () => t("agents.chat.notice.byItself.allow");
+const allow = () =>
+	t("agents.chat.notice.byItself.allow", { provider: "Codex" });
 
 /** Each test reads its own backend: a window keeps what it read of one. */
 let backend = 0;
@@ -114,7 +115,9 @@ it("allows the next move in one press, beside the recovery settings as they are"
 	show();
 	fireEvent.click(await screen.findByRole("button", { name: allow() }));
 	expect(
-		await screen.findByText(t("agents.chat.notice.byItself.on")),
+		await screen.findByText(
+			t("agents.chat.notice.byItself.on", { provider: "Codex" }),
+		),
 	).toBeTruthy();
 	expect(mocks.put).toHaveBeenCalledOnce();
 	expect(mocks.put.mock.calls[0]?.[0]).toMatchObject({
@@ -132,14 +135,20 @@ it("offers it again once the settings turned it off", async () => {
 	show();
 	fireEvent.click(await screen.findByRole("button", { name: allow() }));
 	expect(
-		await screen.findByText(t("agents.chat.notice.byItself.on")),
+		await screen.findByText(
+			t("agents.chat.notice.byItself.on", { provider: "Codex" }),
+		),
 	).toBeTruthy();
 	const known = knownBackendLogins(`backend-${backend}`, "claude");
 	if (!known) throw new Error("the line read the registry");
 	act(() =>
 		publishRecoverySettings("claude", known, { ...known, goOnWith: [] }),
 	);
-	expect(screen.queryByText(t("agents.chat.notice.byItself.on"))).toBeNull();
+	expect(
+		screen.queryByText(
+			t("agents.chat.notice.byItself.on", { provider: "Codex" }),
+		),
+	).toBeNull();
 	expect(screen.getByRole("button", { name: allow() })).toBeTruthy();
 });
 
@@ -153,7 +162,9 @@ it("says when it couldn't, and can be pressed again", async () => {
 	).toBeTruthy();
 	fireEvent.click(screen.getByRole("button", { name: allow() }));
 	expect(
-		await screen.findByText(t("agents.chat.notice.byItself.on")),
+		await screen.findByText(
+			t("agents.chat.notice.byItself.on", { provider: "Codex" }),
+		),
 	).toBeTruthy();
 });
 

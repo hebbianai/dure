@@ -11,6 +11,7 @@ import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import { allowGoingOn } from "@/lib/agents/goOnByItself";
 import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
+import { PROVIDERS } from "@/types";
 
 /** The login the conversation runs on now, and the backend that has it. */
 export const ChatLoginContext = createContext<
@@ -56,17 +57,19 @@ export function ChatGoOnByItself({
 		offered && on === false ? login.backendProfileId : undefined,
 		notice.provider,
 	);
+	const provider = notice.provider && PROVIDERS[notice.provider].label;
 	// Settings can turn it off again while this line shows.
-	if (on && press === "allowed") {
+	if (on && provider && press === "allowed") {
 		return (
 			<p className="pl-5" role="status">
-				{t("agents.chat.notice.byItself.on")}
+				{t("agents.chat.notice.byItself.on", { provider })}
 			</p>
 		);
 	}
 	if (
 		!offered ||
 		!from ||
+		!provider ||
 		profile?.kind !== "credential_reference" ||
 		on !== false ||
 		!to ||
@@ -95,7 +98,7 @@ export function ChatGoOnByItself({
 					);
 				}}
 			>
-				{t("agents.chat.notice.byItself.allow")}
+				{t("agents.chat.notice.byItself.allow", { provider })}
 			</Button>
 			{press === "failed" && (
 				<ErrorText className="text-[1em]">

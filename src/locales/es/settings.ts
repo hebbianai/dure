@@ -51,7 +51,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.excluded": "Si excluyes una cuenta, los agentes que la usan seguirán en ella.",
 	"settings.recovery.continueAfterReset": "Continuar cuando se restablezca el límite",
 	"settings.recovery.continueAfterResetDescription": "Si no hay ninguna cuenta permitida disponible y el proveedor indicó cuándo se restablece su límite, el servidor continúa la misma solicitud una vez, unos minutos después del restablecimiento, incluso con Dure cerrado. Si el límite sigue vigente, la conversación te espera.",
-	"settings.recovery.goOnWithDescription": "Cuando todas las cuentas de aquí alcanzan su límite, un agente de chat pasa allí y continúa, con una línea que lo indica.",
+	"settings.recovery.goOnWithDescription": "Cuando todas las cuentas de aquí alcanzan su límite, un agente de chat pasa a {provider} y continúa, con una línea que lo indica.",
 	"settings.recovery.server": "Servidor",
 	"settings.recovery.accounts": "Cuentas permitidas y orden",
 	"settings.recovery.runningAgents": "{count} en ejecución · {names}",
