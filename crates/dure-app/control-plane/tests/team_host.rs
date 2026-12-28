@@ -6,6 +6,9 @@
 //! against a host written from the contract's text, with each rule broken once
 //! to show that the scenario sees it.
 
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;

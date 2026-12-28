@@ -48,12 +48,10 @@ impl Stopped {
                 let path = home.join("claude-usage-snapshots.json");
                 let read = json!({"credentialId": null, "capturedAt": now_ms / 1000 - 10,
                     "attemptedAt": now_ms / 1000 - 10, "error": null, "windows": windows});
-                fs::write(
+                crate::fixture_files::write_private(
                     &path,
                     json!({"schemaVersion": 1, "snapshots": [read]}).to_string(),
-                )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                );
                 false
             },
             reported,

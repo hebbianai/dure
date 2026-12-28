@@ -509,12 +509,10 @@ async fn cloud_launch_falls_back_to_a_trusted_lead_when_the_preferred_login_is_u
                 })
             });
             let path = home.join("claude-usage-snapshots.json");
-            fs::write(
+            crate::fixture_files::write_private(
                 &path,
                 json!({"schemaVersion":1, "snapshots":snapshots}).to_string(),
-            )
-            .unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            );
             for id in accounts {
                 fs::write(
                     home.join(format!("accounts/claude-{id}/.credentials.json")),

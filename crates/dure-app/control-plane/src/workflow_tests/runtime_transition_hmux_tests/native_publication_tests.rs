@@ -203,8 +203,7 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
 /// adds to.
 fn claude_with_settings(root: &Path, executable: &Path) -> Arc<dure_app::AgentProviderRegistry> {
     let settings_file = root.join("managed-claude-settings.json");
-    fs::write(&settings_file, b"{}\n").unwrap();
-    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&settings_file, b"{}\n");
     Arc::new(provider_extension::test_integrated_provider_registry(
         "claude",
         executable.to_str().unwrap(),
@@ -244,12 +243,10 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
         ),
     );
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     for dir in ["claude-account-a", "claude-account-b"] {
         let path = accounts.join(dir);
-        fs::create_dir(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&path).unwrap();
     }
     let account_a = state
         .credential_profiles
@@ -691,7 +688,7 @@ async fn publication_uses_real_hmux(automatic: bool) {
         .await
         .unwrap();
     original.close().await;
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::private_database(&database);
     let (mut state, _) = reopen_fixture_service_state(&state, &database).await;
     state.descriptor.database_path = database.clone();
     publish_fixture_descriptor(&mut state);
@@ -1172,10 +1169,10 @@ pub(super) async fn run_cli(
     let client = tempfile::tempdir_in(root).unwrap();
     let socket = &state.descriptor.socket_path;
     let profiles = client.path().join("backend-profiles.json");
-    fs::write(&profiles, serde_json::to_vec(&json!({
+    crate::fixture_files::write_private(&profiles, serde_json::to_vec(&json!({
         "schemaVersion": 1, "kind": "dure.backend_profiles", "profiles": [{
             "id": "fixture", "default": true,
-            "transport": { "kind": "local", "endpoint": { "kind": "unix_socket", "path": socket } },
+            "transport": dure_backend_client::test_support::local_profile(socket)["transport"],
             "auth": { "kind": "peer" }, "trust": { "kind": "local_peer" },
             "expected": {
                 "backendId": state.descriptor.backend_id, "generation": state.descriptor.generation,
@@ -1183,8 +1180,7 @@ pub(super) async fn run_cli(
                 "capabilities": ["agent_runtime.native_rehost.reconcile", "agent_runtime.projection.inspect", "agent_runtime.hibernate", "agent_runtime.wake", "agent_runtime.transition", "agent_runtime.transition.only_if_ended.v1", "agent_runtime.conversation.resolve.v1", "agent_runtime.native_session.resolve.v1", "agent_runtime.stake.inspect.v1", "agent_runtime.stop", "account_recovery.v1", "agent_spawn.list", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.status"],
             }, "deadlineMs": 15000,
         }],
-    })).unwrap()).unwrap();
-    fs::set_permissions(profiles, fs::Permissions::from_mode(0o600)).unwrap();
+    })).unwrap());
     if let Some(registry) = &registry {
         fs::write(
             client.path().join("agents.json"),
@@ -1241,6 +1237,7 @@ pub(super) async fn run_cli(
 
 pub(super) struct PublicationServer {
     task: tokio::task::JoinHandle<()>,
+    #[cfg(unix)]
     socket: PathBuf,
 }
 
@@ -1254,28 +1251,34 @@ impl PublicationServer {
     pub(super) fn start(state: Arc<ServiceState>) -> Self {
         assert!(state.is_mutation_authority());
         let socket = state.descriptor.socket_path.clone();
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let listener = dure_backend_client::local_stream::LocalListener::bind(&socket).unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
         let task = tokio::spawn(async move {
             let mut requests = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     accepted = listener.accept() => {
-                        let (stream, _) = accepted.unwrap();
+                        let stream = accepted.unwrap();
                         let state = Arc::clone(&state);
-                        requests.spawn(async move { handle_connection(state, stream.into()).await.unwrap() });
+                        requests.spawn(async move { handle_connection(state, stream).await.unwrap() });
                     }
                     Some(result) = requests.join_next(), if !requests.is_empty() => { result.unwrap(); }
                 }
             }
         });
-        Self { task, socket }
+        Self {
+            task,
+            #[cfg(unix)]
+            socket,
+        }
     }
 }
 
 impl Drop for PublicationServer {
     fn drop(&mut self) {
         self.task.abort();
+        #[cfg(unix)]
         fs::remove_file(&self.socket).unwrap();
     }
 }

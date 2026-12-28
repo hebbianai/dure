@@ -171,6 +171,7 @@ async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() 
 /// (#4681): one in a process session of its own that outlived the provider,
 /// neither one that ended nor a helper that shares the provider's session.
 /// Its arguments are told nowhere.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
     let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
@@ -274,9 +275,8 @@ async fn a_restart_after_sign_out_names_the_gap_and_cut_off_workflows() {
     let profile_dir = root.path().join("accounts/claude-move");
     let retired_dir = root.path().join("accounts/claude-move-retired");
     fs::rename(&profile_dir, &retired_dir).unwrap();
-    fs::create_dir(&profile_dir).unwrap();
-    fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink(
+    dure_private_files::create_private_directory(&profile_dir).unwrap();
+    link_directory(
         fs::canonicalize(root.path().join(".claude/projects")).unwrap(),
         profile_dir.join("projects"),
     )
@@ -528,9 +528,8 @@ async fn to_another_account(
         },
     ));
     let profile = root.join("accounts/claude-person");
-    fs::create_dir(&profile).unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
-    std::os::unix::fs::symlink(
+    dure_private_files::create_private_directory(&profile).unwrap();
+    link_directory(
         dunce::canonicalize(root.join(".claude/projects")).unwrap(),
         profile.join("projects"),
     )

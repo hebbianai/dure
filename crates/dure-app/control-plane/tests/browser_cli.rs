@@ -1,3 +1,6 @@
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 // Shared with the library's tests; this binary only writes scripts.
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
@@ -71,7 +74,6 @@ mod vitals;
 mod waiting;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +82,7 @@ use dure_app::{
     DomainStore, OperationIdV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
+use dure_backend_client::local_stream::LocalStream;
 use dure_control_plane::{
     AwaitGenerationStoppedOptions, ControlPlaneEndpoint, ServeOptions,
     agent_conversation_api::AgentConversationRuntimeRegistry, await_generation_stopped,
@@ -87,7 +90,6 @@ use dure_control_plane::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -99,11 +101,6 @@ fn spawn<T: Send + 'static>(
 ) -> tokio::task::JoinHandle<T> {
     let task: std::pin::Pin<Box<dyn Future<Output = T> + Send>> = Box::pin(task);
     tokio::spawn(task)
-}
-
-fn owner_file(path: &Path, data: &[u8]) {
-    fs::write(path, data).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 async fn cli(home: &Path, arguments: &[&str]) -> Result<Value, String> {
@@ -170,7 +167,7 @@ fn envelope(endpoint: &ControlPlaneEndpoint, operation: &str, body: Value) -> Va
 }
 
 async fn backend(endpoint: &ControlPlaneEndpoint, operation: &str, body: Value) -> Value {
-    let mut socket = UnixStream::connect(&endpoint.socket_path).await.unwrap();
+    let mut socket = LocalStream::connect(&endpoint.socket_path).await.unwrap();
     let request = envelope(endpoint, operation, body);
     socket
         .write_all(format!("{request}\n").as_bytes())
@@ -203,15 +200,10 @@ async fn fixture_with_installation(
     ControlPlaneEndpoint,
     tokio::task::JoinHandle<Result<(), dure_control_plane::ControlPlaneError>>,
 ) {
-    let root = tempfile::Builder::new()
-        .prefix("dure-browser-cli-")
-        .tempdir_in("/tmp")
-        .unwrap()
-        .keep();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_tempdir("dure-browser-cli-").keep();
+
     for name in ["backend", "discovery", "browser"] {
-        fs::create_dir(root.join(name)).unwrap();
-        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&root.join(name)).unwrap();
     }
     let hmux = root.join("unused-hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -220,7 +212,7 @@ async fn fixture_with_installation(
     // the backend's executable limit.
     write_fixture_executable(root.join("dure-control-plane"), b"#!/bin/sh\nexit 1\n");
     if let Some(installation) = installation {
-        owner_file(
+        fixture_files::write_private(
             &root.join("browser/installation.json"),
             installation.to_string().as_bytes(),
         );
@@ -249,7 +241,7 @@ async fn fixture_with_installation(
         .await
         .unwrap();
     store.close().await;
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::private_database(&database);
     let (endpoint, server) = serve_fixture(&root, None).await;
     (root, endpoint, server)
 }
@@ -292,15 +284,16 @@ async fn serve_fixture(
     let (ready_tx, ready_rx) = oneshot::channel();
     let server = tokio::spawn(prepared.serve_with_publication(ready_tx));
     let endpoint = ready_rx.await.unwrap();
-    owner_file(&root.join("backend-profiles.json"), json!({
-        "schemaVersion":1,"kind":"dure.backend_profiles","profiles":[{
-            "id":"browser-test","transport":{"kind":"local","endpoint":{"kind":"unix_socket","path":endpoint.socket_path}},
+    dure_backend_client::test_support::replace_catalog(
+        root,
+        json!({
+            "id":"browser-test","transport":dure_backend_client::test_support::local_profile(&endpoint.socket_path)["transport"],
             "auth":{"kind":"peer"},"trust":{"kind":"local_peer"},
             "expected":{"backendId":endpoint.backend_id,"generation":endpoint.generation,
                 "protocol":{"minimum":{"major":1,"minor":0},"maximum":{"major":1,"minor":0}},"capabilities":["browser.resource.v1","browser.query.v1","browser.wait.v1","browser.network.v1","browser.find.v1","browser.capture.v1","browser.files.v1","browser.tracing.v1"]},
             "deadlineMs":45000,
-        }],
-    }).to_string().as_bytes());
+        }),
+    );
 
     (endpoint, server)
 }
@@ -349,7 +342,7 @@ async fn real_cli_uses_backend_host_and_durable_operation_journal() {
                 "operation_id":"lost-client-browser-proof","command_sequence":control["next_command_sequence"]},
             "action":{"kind":"evaluate","script":"new Promise(resolve=>setTimeout(()=>resolve(window.lostClientWrites=(window.lostClientWrites||0)+1),150))"},
         }));
-        let mut disconnected = UnixStream::connect(&endpoint.socket_path).await.map_err(|error| error.to_string())?;
+        let mut disconnected = LocalStream::connect(&endpoint.socket_path).await.map_err(|error| error.to_string())?;
         disconnected.write_all(format!("{lost}\n").as_bytes()).await.map_err(|error| error.to_string())?;
         drop(disconnected);
         timeout(Duration::from_secs(15), async {

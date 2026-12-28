@@ -1,5 +1,9 @@
 use super::*;
 use agent_runtime_transition_apply::project_move;
+#[cfg(unix)]
+use std::os::unix::fs::symlink as link_directory;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_dir as link_directory;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000185";
 
@@ -53,12 +57,10 @@ pub(super) async fn setup_provider_running(
         provider_extension::test_bundled_provider_registry(provider, executable, false)
     });
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_name = format!("{provider}-move");
     let profile = accounts.join(&profile_name);
-    fs::create_dir(&profile).unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile).unwrap();
     if provider == "claude" {
         write_fixture_executable(
             root.path().join("codex-fixture"),
@@ -66,7 +68,7 @@ pub(super) async fn setup_provider_running(
         );
         let projects = root.path().join(".claude/projects");
         fs::create_dir_all(projects.join("original-project")).unwrap();
-        std::os::unix::fs::symlink(
+        link_directory(
             dunce::canonicalize(projects).unwrap(),
             profile.join("projects"),
         )
@@ -76,7 +78,7 @@ pub(super) async fn setup_provider_running(
     } else {
         let sessions = root.path().join(".codex/sessions");
         fs::create_dir_all(&sessions).unwrap();
-        std::os::unix::fs::symlink(
+        link_directory(
             dunce::canonicalize(sessions).unwrap(),
             profile.join("sessions"),
         )
@@ -402,8 +404,7 @@ async fn project_move_rejects_stale_preview_missing_history_and_unproven_stop_be
             "revision" => plan["source"]["revision"] = json!(9),
             "destination" => {
                 fs::rename(destination.path(), root.path().join("retained-destination")).unwrap();
-                fs::create_dir(destination.path()).unwrap();
-                fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o700)).unwrap();
+                dure_private_files::create_private_directory(destination.path()).unwrap();
             }
             _ => {}
         }
@@ -1012,8 +1013,7 @@ async fn a_background_session_on_an_account_the_conversation_left_holds_the_move
     let conversation = BackgroundConversation::new();
     let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
     let left = root.path().join("accounts/claude-left");
-    fs::create_dir(&left).unwrap();
-    fs::set_permissions(&left, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&left).unwrap();
     let registered = state
         .credential_profiles
         .register(

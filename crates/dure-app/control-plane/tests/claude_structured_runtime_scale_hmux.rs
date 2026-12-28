@@ -1,6 +1,8 @@
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -179,8 +181,7 @@ fn exact_directory_from_env(name: &str) -> PathBuf {
 }
 
 fn owner_directory(path: &Path) {
-    fs::create_dir(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(path).unwrap();
 }
 
 fn install_runtime(paths: &FixturePaths, source: &Path) -> RuntimeArtifactMeasurement {
@@ -632,11 +633,8 @@ fn initialized_claude_runtime_matrix_1_5_20_replaces_backend_and_cleans_exactly(
         );
     }
 
-    let temporary = tempfile::Builder::new()
-        .prefix("dcs-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dcs-");
+
     let root = temporary.path().to_path_buf();
     let discovery_root = root.join("discovery");
     let host_state_root = root.join("host");

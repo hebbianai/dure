@@ -357,8 +357,11 @@ async fn a_move_refused_for_its_own_login_stops_nothing_and_answers_the_registry
         } else {
             // The account was registered again since the agent started.
             let marker = account.join(".dure-profile-generation-v1");
-            fs::write(&marker, format!("credential-v2-{}\n", "2".repeat(64))).unwrap();
-            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+            crate::private_record::write_bytes(
+                &marker,
+                format!("credential-v2-{}\n", "2".repeat(64)).as_bytes(),
+            )
+            .unwrap();
         }
 
         let error = preview(&state, "structured-own-login").await.unwrap_err();
@@ -435,9 +438,8 @@ async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
             .path()
             .join(format!("accounts/{provider}-move/{login_file}"));
         let elsewhere = root.path().join("login-elsewhere.json");
-        fs::write(&elsewhere, "{}").unwrap();
-        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o600)).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &login).unwrap();
+        crate::fixture_files::write_private(&elsewhere, "{}");
+        crate::fixture_files::link_file(&elsewhere, &login).unwrap();
         let intent: dure_app::AgentRuntimeTransitionIntentV1 =
             serde_json::from_value(plan.clone()).unwrap();
         if admitted {

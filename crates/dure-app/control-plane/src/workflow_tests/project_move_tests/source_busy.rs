@@ -1495,7 +1495,6 @@ async fn an_idle_terminal_that_no_message_wakes_stays_awake() {
 #[tokio::test]
 async fn the_records_of_an_account_without_a_generation_can_be_read() {
     use agent_runtime_transition_apply::source_background_work::work_records_readable;
-    use std::os::unix::fs::PermissionsExt as _;
     let (root, _destination, state, _launcher) = setup_provider(Vec::new(), "claude").await;
     let agent_id = AgentIdV1::new("coordinator-1").unwrap();
     let mut source = state
@@ -1506,10 +1505,7 @@ async fn the_records_of_an_account_without_a_generation_can_be_read() {
         .unwrap();
     let accounts = root.path().join("accounts");
     let folder = accounts.join("claude-adopted");
-    fs::create_dir_all(&folder).unwrap();
-    for private in [&accounts, &folder] {
-        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&folder).unwrap();
     let registration = provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
         schema_version: 1,
         provider_id: "claude".into(),
@@ -2427,6 +2423,7 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
 /// What the old session left running is named without its arguments, which
 /// can hold a secret: the inbox is stored, and so is the terminal's
 /// conversation once it is opened as a Chat (#4681).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_notice_names_a_left_process_without_its_arguments() {
     let (root, _destination, mut state, _launcher) = setup(vec![LaunchOutcome::Succeed]).await;
@@ -2464,6 +2461,7 @@ async fn a_notice_names_a_left_process_without_its_arguments() {
 }
 
 /// Whether the store under `root` holds `text` anywhere.
+#[cfg(unix)]
 fn stored(root: &std::path::Path, text: &str) -> bool {
     let text = text.as_bytes();
     fs::read_dir(root).unwrap().any(|entry| {
@@ -2482,6 +2480,7 @@ fn stored(root: &std::path::Path, text: &str) -> bool {
 /// A real process as an agent's provider, with two commands in process
 /// sessions of their own and a helper in its own. It ends all of them by the
 /// process IDs it recorded, also when a test fails.
+#[cfg(unix)]
 struct LeavingProvider {
     provider: std::process::Child,
     survives: i32,
@@ -2489,6 +2488,7 @@ struct LeavingProvider {
     running: Vec<i32>,
 }
 
+#[cfg(unix)]
 impl LeavingProvider {
     async fn start(root: &std::path::Path) -> Self {
         let folder = root.join("left-work");
@@ -2560,6 +2560,7 @@ impl LeavingProvider {
     }
 }
 
+#[cfg(unix)]
 impl Drop for LeavingProvider {
     fn drop(&mut self) {
         // One that a test ended already refuses this, as it was waited for.

@@ -771,10 +771,7 @@ pub(in crate::workflow_tests) async fn claude_chat_with_its_own_cron_job()
 -> (TempDir, ServiceState, AgentIdV1, Arc<AtomicUsize>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let accounts = root.path().join("accounts");
-    fs::create_dir_all(accounts.join("claude-test")).unwrap();
-    for directory in [accounts.clone(), accounts.join("claude-test")] {
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&accounts.join("claude-test")).unwrap();
     let registered = state
         .credential_profiles
         .register(

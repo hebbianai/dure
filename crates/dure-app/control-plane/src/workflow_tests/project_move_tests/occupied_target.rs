@@ -16,8 +16,7 @@ async fn register_target_account(
     directory_name: &str,
 ) -> (AgentExecutionProfileV1, PathBuf) {
     let dir = root.path().join("accounts").join(directory_name);
-    fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&dir).unwrap();
     let registered = state
         .credential_profiles
         .register(
@@ -161,7 +160,7 @@ async fn busy_chat_surfaces_occupied_target_before_busy_without_blocking_empty_o
         register_target_account(&root, &state, "wrong-link-account", "codex-wrong-link").await;
     let outside = root.path().join("other-sessions");
     fs::create_dir(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, wrong_target_dir.join("sessions")).unwrap();
+    link_directory(&outside, wrong_target_dir.join("sessions")).unwrap();
 
     let wrong_target_err = agent_runtime_transition_apply::apply(
         &state,

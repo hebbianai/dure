@@ -37,10 +37,7 @@ async fn agy_chat(model: &str, own_login: bool, failed_at_ms: i64) -> AgyChat {
     let mut logins = Vec::new();
     for account in ["account-a", "account-b"] {
         let folder = home.join(format!("accounts/antigravity-{account}"));
-        fs::create_dir_all(&folder).unwrap();
-        for directory in [folder.parent().unwrap(), &folder] {
-            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        dure_private_files::create_private_folders(&folder).unwrap();
         logins.push(
             state
                 .credential_profiles

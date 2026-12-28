@@ -1950,6 +1950,7 @@ async fn an_unsaved_off_is_never_saved_over_a_later_on() {
 }
 
 /// What the next backend would read, were this one to end without a word.
+#[cfg(unix)]
 async fn saved_on(service: &PhoneHubService, dure_home: &Path) -> bool {
     let next = SwitchHome::new(dure_home.to_path_buf(), service.switch.offers);
     let hosting = service.hosting.lock().await;

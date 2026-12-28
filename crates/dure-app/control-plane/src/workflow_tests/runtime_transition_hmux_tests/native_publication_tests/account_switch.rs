@@ -45,12 +45,10 @@ async fn account_switch(provider: &str) {
         ),
     );
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile_name = format!("{provider}-work");
     let profile_dir = accounts.join(&profile_name);
-    fs::create_dir(&profile_dir).unwrap();
-    fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile_dir).unwrap();
     let profile = state
         .credential_profiles
         .register(
@@ -279,13 +277,7 @@ fn record_background_shell(provider: &str) {
     let canonical =
         crate::provider_credential_profile::provider_state_directory(&provider_id, None).unwrap();
     let directory = canonical.join("projects/account-switch-fixture");
-    fs::create_dir_all(&directory).unwrap();
-    for ancestor in directory
-        .ancestors()
-        .take_while(|path| path.starts_with(&canonical))
-    {
-        fs::set_permissions(ancestor, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&directory).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -347,14 +339,7 @@ pub(in super::super) fn record_in_session_settings(
         ),
         _ => unreachable!("fixture provider"),
     };
-    fs::create_dir_all(&directory).unwrap();
-    let canonical = home.join(format!(".{provider}"));
-    for ancestor in directory
-        .ancestors()
-        .take_while(|path| path.starts_with(&canonical))
-    {
-        fs::set_permissions(ancestor, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&directory).unwrap();
     fs::write(
         directory.join(file),
         lines

@@ -1,3 +1,6 @@
+// This relay is bound to a socket file and its Unix process tree is checked with ps.
+#![cfg(unix)]
+
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

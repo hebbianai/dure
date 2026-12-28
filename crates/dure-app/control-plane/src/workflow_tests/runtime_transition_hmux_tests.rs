@@ -7,14 +7,17 @@ mod native_at_rest_chat_tests;
 mod native_at_rest_tests;
 mod native_binding_conversation_tests;
 mod native_close_retirement_tests;
+#[cfg(unix)]
 mod native_conversation_resume_tests;
 mod native_deferred_tests;
 mod native_ended_agent_tests;
 mod native_publication_tests;
 mod native_question_answers_tests;
 mod native_run_rehost_tests;
+#[cfg(unix)]
 mod native_shared_conversation_tests;
 mod native_stop_conversation_tests;
+#[cfg(unix)]
 mod native_unanswering_source_tests;
 mod phone_hub_native_tests;
 mod project_move_smoke;

@@ -233,11 +233,9 @@ async fn legacy_terminal(credential: &CredentialState) -> LegacyTerminal {
         "#!/bin/sh\nexec sleep 300\n",
     );
     let accounts = root.path().join("accounts");
-    fs::create_dir(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&accounts).unwrap();
     let profile = accounts.join("codex-idle-account");
-    fs::create_dir(&profile).unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile).unwrap();
     if matches!(credential, CredentialState::Shared) {
         state
             .credential_profiles
@@ -393,8 +391,7 @@ async fn legacy_credential_target(credential: CredentialState) {
         // Replace only this disposable directory. A matching logical reference
         // must not bypass the registered filesystem generation check.
         fs::rename(&profile, accounts.join("retired-profile")).unwrap();
-        fs::create_dir(&profile).unwrap();
-        fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&profile).unwrap();
     }
     let result = call(&state, "hibernate", "legacy-account-idle", body.clone()).await;
     if !matches!(

@@ -21,8 +21,8 @@ async fn check(child: bool, reply: Reply) {
     let busy = BusyCoordinator::start(&state).await;
     let binding = busy.coordinator.binding.clone();
     let session = &binding.interaction_session_id;
-    let path = root.path().join("late.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let path = crate::fixture_stream::endpoint(root.path(), "late.sock");
+    let listener = dure_backend_client::local_stream::LocalListener::bind(&path).unwrap();
     let (release, released) = tokio::sync::oneshot::channel();
     let (seen, id) = tokio::sync::oneshot::channel();
     let completed = json!({"method":"turn/completed","params":{
@@ -34,9 +34,10 @@ async fn check(child: bool, reply: Reply) {
     let store = state.store.clone();
     let target = binding.clone();
     let peer = tokio::spawn(async move {
-        let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut socket =
+            tokio_tungstenite::accept_async(crate::fixture_stream::accepted(&listener).await)
+                .await
+                .unwrap();
         for method in ["turn/start", "turn/steer"] {
             let request: Value =
                 serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())

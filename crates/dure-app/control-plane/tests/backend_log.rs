@@ -7,13 +7,18 @@
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
 // This binary only starts hubs that never serve.
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
 #[allow(dead_code)]
 #[path = "support/served_hub.rs"]
 mod served_hub;
 
 use std::fs;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -25,8 +30,7 @@ const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
 fn a_panic_leaves_its_place_and_only_a_message_of_our_own() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     // Before there is a log, an event goes nowhere and nothing fails.
     backend_log::record(event::events_not_written(event::Count(1)));
     backend_log::flush();
@@ -88,11 +92,9 @@ fn a_panic_leaves_its_place_and_only_a_message_of_our_own() {
 fn home_with_scope(scope: &str) -> tempfile::TempDir {
     let home = served_hub::home("dure-start-steps-");
     let backend = home.path().join("backend");
-    fs::create_dir(&backend).unwrap();
-    fs::set_permissions(&backend, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&backend).unwrap();
     let record = backend.join("scope.json");
-    fs::write(&record, scope).unwrap();
-    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&record, scope);
     home
 }
 
@@ -137,6 +139,7 @@ fn a_start_that_fails_after_the_store_is_open_says_how_far_it_came() {
     assert!((total.saturating_sub(20)..=total).contains(&(named + unnamed)));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_start_that_a_signal_ends_says_how_far_it_came() {
     let home = home_with_scope(&format!(

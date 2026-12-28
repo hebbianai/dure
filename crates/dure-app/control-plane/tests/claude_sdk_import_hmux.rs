@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -173,8 +172,7 @@ impl HmuxHarness {
         let root = tempfile::tempdir().unwrap();
         let discovery_root = root.path().join("discovery");
         let state_root = root.path().join("driver-state");
-        fs::create_dir(&state_root).unwrap();
-        fs::set_permissions(&state_root, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&state_root).unwrap();
         Self {
             runtime: required_executable("DURE_HMUX_RUNTIME_BIN"),
             node: required_executable("DURE_NODE_BIN"),
@@ -215,8 +213,7 @@ impl HmuxHarness {
     ) -> ManagedDriverFixture {
         let identity = format!("claude-sdk-footprint-{label}-{count}-{index}");
         let state_directory = self.state_root.join(&identity);
-        fs::create_dir(&state_directory).unwrap();
-        fs::set_permissions(&state_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&state_directory).unwrap();
         let create_started = Instant::now();
         let created = ManagedSessionCreator::new(&self.runtime)
             .with_discovery_root(&self.discovery_root)
@@ -265,8 +262,7 @@ impl HmuxHarness {
 
     fn start_shared_sdk_host(&self) -> SharedSdkHost {
         let state_directory = self.state_root.join("shared-sdk-host");
-        fs::create_dir(&state_directory).unwrap();
-        fs::set_permissions(&state_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&state_directory).unwrap();
         let child = Command::new(&self.node)
             .args([
                 self.driver.as_os_str(),

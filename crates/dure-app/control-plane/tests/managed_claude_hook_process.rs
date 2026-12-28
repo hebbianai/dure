@@ -3,11 +3,10 @@
 //! its report goes to a fixture runtime's broker, never a live Host.
 
 #[path = "../src/fixture_executable.rs"]
-mod fixture_executable;
+pub mod fixture_executable;
 
 use std::{
     io::Write,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
@@ -27,6 +26,7 @@ const FENCE: [(&str, &str); 7] = [
     ("HMUX_TERMINAL_EPOCH", "fixture-terminal"),
 ];
 const APPLIED: &str = r#"{"state":"completed","payload":"applied"}"#;
+#[cfg(unix)]
 const REFUSED: &str = r#"{"state":"refused","payload":{"code":"hmux_agent_state_report_source_mismatch","message":"moved"}}"#;
 
 /// How the hook is published: whether it names a runtime, and how that
@@ -96,10 +96,7 @@ fn run_raw_hook(runtime: Runtime, hold_input: bool, report: &[u8]) -> Run {
     let scope = tempfile::tempdir().unwrap();
     let (home, dure) = (scope.path().join("home"), scope.path().join("dure"));
     for directory in [&home, &dure] {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(directory)
-            .unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
     command
@@ -107,6 +104,7 @@ fn run_raw_hook(runtime: Runtime, hold_input: bool, report: &[u8]) -> Run {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("DURE_HOME", &dure)
         .env("HMUX_DISCOVERY_ROOT", scope.path().join("discovery"))
         .envs(FENCE)
@@ -210,6 +208,7 @@ fn invalid_input_still_fails_with_the_lost_report_diagnostic() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_nameless_object_still_reaches_the_broker() {
     let run = run_raw_hook(
@@ -222,6 +221,7 @@ fn a_nameless_object_still_reaches_the_broker() {
     assert!(run.output.stdout.is_empty() && run.output.stderr.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_stop_the_broker_takes_is_reported_once() {
     let run = run_hook(ANSWERING, false);
@@ -230,6 +230,7 @@ fn a_stop_the_broker_takes_is_reported_once() {
     assert_eq!(run.reported, ["Stop"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_stop_the_broker_confirms_too_late_is_not_a_failed_hook_and_the_broker_holds_it() {
     // #822: a loaded machine answered after the 2.4 s budget, and Claude showed
@@ -245,6 +246,7 @@ fn a_stop_the_broker_confirms_too_late_is_not_a_failed_hook_and_the_broker_holds
     assert_eq!(run.reported, ["Stop"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_session_start_waits_for_a_broker_that_a_stop_would_not_wait_for() {
     // #3458: Claude reports its start once. A resumed Claude whose report was
@@ -278,6 +280,7 @@ fn a_session_start_waits_for_a_broker_that_a_stop_would_not_wait_for() {
     assert_degraded(&compacted, "managed_hook_report_timeout");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_report_the_host_did_not_take_is_not_a_failed_hook() {
     let run = run_hook(
@@ -309,11 +312,13 @@ fn input_that_never_arrives_is_still_a_failed_hook() {
     assert!(run.reported.is_empty());
 }
 
+#[cfg(unix)]
 const DROPPED: &str = r#"{"state":"completed","payload":"dropped_exited"}"#;
 
 /// Runs the hook once for `event` with a runtime that answers the report with
 /// `answer`, and as the wait that may follow it records what it was started as
 /// and handed, and prints `ANSWERS`. Returns the hook's output and that record.
+#[cfg(unix)]
 fn run_asking_hook(event: &serde_json::Value, answer: &str) -> (Output, u32, Vec<String>) {
     let scope = tempfile::tempdir().unwrap();
     let runtime = scope.path().join("hmux-runtime");
@@ -362,6 +367,7 @@ else:
     (output, process, runs.lines().map(str::to_owned).collect())
 }
 
+#[cfg(unix)]
 fn asked_question() -> serde_json::Value {
     serde_json::json!({
         "hook_event_name": "PermissionRequest",
@@ -376,6 +382,7 @@ fn asked_question() -> serde_json::Value {
     })
 }
 
+#[cfg(unix)]
 #[test]
 fn the_hook_of_a_question_goes_on_as_the_wait_for_exactly_its_report() {
     let event = asked_question();
@@ -413,6 +420,7 @@ fn the_hook_of_a_question_goes_on_as_the_wait_for_exactly_its_report() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_hook_with_nothing_to_wait_for_ends_with_its_report() {
     let asked = asked_question();
@@ -439,6 +447,7 @@ fn a_hook_with_nothing_to_wait_for_ends_with_its_report() {
     }
 }
 
+#[cfg(unix)]
 #[path = "../../../../src-tauri/src/managed_hook_rendering.rs"]
 mod managed_hook_rendering;
 
@@ -458,6 +467,7 @@ fn existing_claude_settings_still_load_without_pre_compact() {
     assert_eq!(old["hooks"], settings["hooks"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
     use serde_json::json;
@@ -571,10 +581,7 @@ exit 1
     // tool was reported less than a minute earlier.
     use sha2::{Digest, Sha256};
     let stamps = root.join("hook-throttle");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&stamps)
-        .unwrap();
+    dure_private_files::create_private_directory(&stamps).unwrap();
     for (case, record, extra, ask) in cases {
         std::fs::write(&transcript, record).unwrap();
         let mut event = json!({"hook_event_name":"PreCompact","session_id":"current","trigger":"auto",

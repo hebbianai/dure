@@ -92,7 +92,7 @@ async fn named_tabs_preserve_resource_profile_and_lost_response_ownership() {
         let control = &shown["result"]["control"];
         let body = json!({"kind":"action","caller":"label-human","authority":{"lease":control["controller"],"page":control["current_page"],"operation_id":"named-tab-lost-reply","command_sequence":control["next_command_sequence"]},"action":{"kind":"new_page","url":"about:blank","label":"lost"}});
         let request = envelope(&endpoint, "browser.resource", body.clone());
-        let mut socket = UnixStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
+        let mut socket = LocalStream::connect(&endpoint.socket_path).await.map_err(|error|error.to_string())?;
         socket.write_all(format!("{request}\n").as_bytes()).await.map_err(|error|error.to_string())?;
         drop(socket);
         timeout(Duration::from_secs(20), async {

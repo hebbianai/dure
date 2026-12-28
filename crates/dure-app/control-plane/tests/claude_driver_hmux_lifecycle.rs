@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -70,8 +69,7 @@ fn claude_driver_is_one_detached_hmux_root_with_no_codex_app_server() {
     let fixture_root = tempfile::tempdir().unwrap();
     let discovery_root = fixture_root.path().join("discovery");
     let driver_state = fixture_root.path().join("driver-state");
-    fs::create_dir(&driver_state).unwrap();
-    fs::set_permissions(&driver_state, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&driver_state).unwrap();
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let driver = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/claude-driver-hmux-fixture.mjs")

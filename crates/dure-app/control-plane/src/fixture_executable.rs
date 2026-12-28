@@ -28,7 +28,7 @@ use std::process::Command;
 /// existing file. Takes the same arguments as `fs::write`. The script reaches
 /// the writer as one argument, so it must fit the platform's argument limit
 /// (128 KiB on Linux); copy anything larger from a file.
-pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>) {
+pub fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>) {
     // Some fixtures only name a program or inspect its contents. Tests
     // that actually launch a shell script need Unix.
     #[cfg(windows)]
@@ -43,7 +43,7 @@ pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRe
 
 /// Copies the file at `source` to `path` as an owner-only executable,
 /// replacing any existing file. Takes the same arguments as `fs::copy`.
-pub(crate) fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
+pub fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
     #[cfg(windows)]
     fs::copy(source, path).unwrap();
     #[cfg(unix)]
@@ -54,7 +54,7 @@ pub(crate) fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef
 /// with the same contents, as an owner-only executable. The code under test
 /// writes in the test process, so a parallel test's fork can hold its file
 /// open; the new file is one no fork ever held.
-pub(crate) fn rewrite_fixture_executable(path: impl AsRef<Path>) {
+pub fn rewrite_fixture_executable(path: impl AsRef<Path>) {
     let path = path.as_ref();
     let contents = fs::read(path).unwrap();
     fs::remove_file(path).unwrap();

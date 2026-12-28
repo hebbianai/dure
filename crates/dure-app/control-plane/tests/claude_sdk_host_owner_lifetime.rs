@@ -1,7 +1,11 @@
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
+#[path = "support/fixture_process.rs"]
+pub mod fixture_process;
+
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -22,8 +26,7 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn replacement_controller_reuses_the_live_host_and_query() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let configuration = |generation: &str| {
         ClaudeSdkHostSupervisorConfiguration::new(
             test_node_executable(),
@@ -135,14 +138,18 @@ struct OwnerProcessMarker {
 
 struct OwnerProcessFixture {
     child: Child,
-    host_process_id: Option<u32>,
+    host: Option<hmux_client::ProcessDescriptor>,
     runtime_directory: PathBuf,
 }
 
 impl OwnerProcessFixture {
     fn crash(&mut self) {
         if self.child.try_wait().unwrap().is_none() {
+            #[cfg(windows)]
+            self.child.kill().unwrap();
+            #[cfg(unix)]
             assert_eq!(
+                // SAFETY: This child has not been reaped, so its PID is still its own.
                 unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGKILL) },
                 0
             );
@@ -151,36 +158,45 @@ impl OwnerProcessFixture {
     }
 
     fn host_process_id(&self) -> u32 {
-        self.host_process_id.unwrap()
+        self.host.as_ref().unwrap().process_id
     }
 
     fn confirm_host_exit(&mut self) {
-        wait_for_process_exit(self.host_process_id());
-        self.host_process_id = None;
+        wait_for_process_exit(self.host.as_ref().unwrap());
+        self.host = None;
     }
 }
 
 impl Drop for OwnerProcessFixture {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
-            let _ = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGKILL) };
+            let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        if let Some(process_id) = self.host_process_id {
-            let _ = unsafe { libc::kill(process_id as libc::pid_t, libc::SIGKILL) };
+        if let Some(host) = &self.host {
+            #[cfg(windows)]
+            crate::fixture_process::end(host);
+            #[cfg(unix)]
+            if hmux_client::probe_local_process_generation(host).ok()
+                == Some(hmux_client::LocalProcessGenerationStatus::Live)
+            {
+                // SAFETY: This is the generation recorded for our own SDK host.
+                let _ = unsafe { libc::kill(host.process_id as libc::pid_t, libc::SIGKILL) };
+            }
         }
     }
 }
 
 #[test]
 fn shared_host_exits_after_owner_crash_before_one_replacement_starts() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let node = test_node_executable();
 
     let mut first = spawn_owner_process(root.path(), &node, "owner-host-generation-1");
     let first_host_process_id = first.host_process_id();
+    #[cfg(unix)]
     assert!(process_is_live(first_host_process_id));
+    assert!(crate::fixture_process::live(first.host.as_ref().unwrap()));
     first.crash();
     first.confirm_host_exit();
     wait_for_path_absence(&first.runtime_directory);
@@ -194,10 +210,10 @@ fn shared_host_exits_after_owner_crash_before_one_replacement_starts() {
     assert_eq!(host_runtime_directory_count(root.path()), 0);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn supervisor_reaps_crashed_host_before_starting_one_successor() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let node = test_node_executable();
     let entrypoint = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/claude-query-retirement-fixture.mjs")
@@ -229,6 +245,7 @@ async fn supervisor_reaps_crashed_host_before_starting_one_successor() {
         .to_owned();
     drop(first_attached);
     assert_eq!(
+        // SAFETY: The supervisor owns this child and has not reaped it.
         unsafe { libc::kill(first.process_id() as libc::pid_t, libc::SIGKILL) },
         0,
         "failed to crash the exact shared SDK Host generation"
@@ -262,8 +279,7 @@ async fn supervisor_reaps_crashed_host_before_starting_one_successor() {
 
 #[test]
 fn unexpected_host_state_survives_owner_loss_cleanup() {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = crate::fixture_files::private_root();
     let node = test_node_executable();
     let mut owner = spawn_owner_process(root.path(), &node, "owner-host-sentinel");
     let sentinel = owner.runtime_directory.join("unrelated-owner-state");
@@ -303,11 +319,17 @@ fn shared_host_owner_process_fixture() {
     .unwrap();
     let mut supervisor = ClaudeSdkHostSupervisor::new(configuration);
     let lease = supervisor.ensure_started().unwrap();
+    // A named pipe has no parent on disk. This owner started exactly one host.
+    let directories = host_runtime_directories(&root);
+    assert_eq!(directories.len(), 1);
+    let runtime_directory = &directories[0];
+    #[cfg(unix)]
+    assert_eq!(lease.endpoint().parent(), Some(runtime_directory.as_path()));
     write_marker(
         &marker,
         &json!({
             "hostProcessId": lease.process_id(),
-            "runtimeDirectory": lease.endpoint().parent().unwrap(),
+            "runtimeDirectory": runtime_directory,
         }),
     );
     loop {
@@ -320,7 +342,7 @@ fn test_node_executable() -> PathBuf {
         return PathBuf::from(node).canonicalize().unwrap();
     }
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|directory| directory.join("node"))
+        .map(|directory| directory.join(format!("node{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| panic!("Node executable is required"))
         .canonicalize()
@@ -346,7 +368,9 @@ fn spawn_owner_process(root: &Path, node: &Path, generation: &str) -> OwnerProce
         {
             return OwnerProcessFixture {
                 child,
-                host_process_id: Some(marker.host_process_id),
+                host: Some(
+                    hmux_client::exact_local_process_generation(marker.host_process_id).unwrap(),
+                ),
                 runtime_directory: marker.runtime_directory,
             };
         }
@@ -363,23 +387,22 @@ fn spawn_owner_process(root: &Path, node: &Path, generation: &str) -> OwnerProce
 }
 
 fn write_marker(path: &Path, value: &serde_json::Value) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap();
-    file.write_all(&serde_json::to_vec(value).unwrap()).unwrap();
-    file.sync_all().unwrap();
+    crate::fixture_files::write_private(path, serde_json::to_vec(value).unwrap());
 }
 
+#[cfg(unix)]
 fn process_is_live(process_id: u32) -> bool {
+    // SAFETY: Signal zero only queries the recorded process.
     (unsafe { libc::kill(process_id as libc::pid_t, 0) }) == 0
 }
 
-fn wait_for_process_exit(process_id: u32) {
+fn wait_for_process_exit(process: &hmux_client::ProcessDescriptor) {
     let deadline = Instant::now() + WAIT_TIMEOUT;
-    while process_is_live(process_id) {
+    #[cfg(unix)]
+    let live = || process_is_live(process.process_id);
+    #[cfg(windows)]
+    let live = || crate::fixture_process::live(process);
+    while live() {
         assert!(
             Instant::now() < deadline,
             "shared SDK Host remained orphaned"
@@ -400,9 +423,14 @@ fn wait_for_path_absence(path: &Path) {
 }
 
 fn host_runtime_directory_count(root: &Path) -> usize {
+    host_runtime_directories(root).len()
+}
+
+fn host_runtime_directories(root: &Path) -> Vec<PathBuf> {
     fs::read_dir(root)
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("ch."))
-        .count()
+        .map(|entry| entry.path())
+        .collect()
 }
