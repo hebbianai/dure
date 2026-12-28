@@ -225,6 +225,7 @@ async function relayToPhones(
 				server: server.name,
 				notice: notice.id,
 				...(notice.limit && notice.limit.count > 1 ? { limitCount: notice.limit.count } : {}),
+				...(notice.limit ? { limit: notice.limit } : {}),
 				...sender,
 				text: notice.text,
 			});

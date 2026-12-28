@@ -281,6 +281,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
             text: Some("Done"),
             summary_count: None,
             limit_count: None,
+            limit_facts: None,
             server: None,
             key: Some(agent),
             sender: Some(&Sender {

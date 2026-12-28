@@ -18,6 +18,13 @@ pub(super) fn provider_environment(
     )
     .into_iter()
     .map(|key| (OsString::from(key), None))
+    // First of what is set, so the launch's own value replaces it.
+    .chain(
+        dure_provider_hooks::conpty::VISIBLE_CURSOR_ENVIRONMENT
+            .iter()
+            .filter(|(key, _)| std::env::var_os(key).is_none())
+            .map(|(key, value)| (OsString::from(key), Some(OsString::from(value)))),
+    )
     .chain(
         policy
             .remove()
