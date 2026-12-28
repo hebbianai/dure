@@ -379,6 +379,13 @@ impl crate::SqliteDomainStore {
             let Some(effect) = turn_effect_on(&mut tx, session, &id).await? else {
                 continue;
             };
+            // The notice of a cut turn that gives several messages again is
+            // one input under a second ID: the others' words stay with it.
+            if dure_app::refused_steer_original_id(id.as_str()).is_some()
+                && dure_app::cut_notice_messages(&effect.intent.input).len() >= 2
+            {
+                continue;
+            }
             // No second ID can be made of its own.
             let Ok(intent) = requeued(&effect.intent) else {
                 continue;

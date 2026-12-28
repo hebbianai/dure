@@ -496,35 +496,37 @@ fn untold_cut(
     // ID (#3633): the agent hears that message, or nothing once its sender
     // withdrew it, and not that the turn was cut. Where that message was
     // deleted while the turn held it, one that joined the turn was given
-    // again in its place (#4937), by the replacement or in this notice.
-    let held = |first: &str| {
-        first == message
-            || rows[..end]
-                .iter()
-                .rev()
-                .take_while(|row| !turn_boundary(&row.item.body))
-                .any(|row| {
-                    matches!(
-                        row.item.body,
-                        AgentTimelineItemBodyV1::Message {
-                            role: AgentTimelineMessageRoleV1::User,
-                            ..
-                        } | AgentTimelineItemBodyV1::Notice { .. }
-                    ) && row
-                        .item
-                        .client_message_id
-                        .as_ref()
-                        .is_some_and(|id| id.as_str() == first)
-                })
+    // again in its place (#4937), by the replacement or in this notice:
+    // queued after the cut. A steer its provider refused was queued again
+    // before it, and what became of that copy since says nothing of the cut.
+    let joined = |first: &str| {
+        rows[..end]
+            .iter()
+            .rev()
+            .take_while(|row| !turn_boundary(&row.item.body))
+            .any(|row| {
+                matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Message {
+                        role: AgentTimelineMessageRoleV1::User,
+                        ..
+                    } | AgentTimelineItemBodyV1::Notice { .. }
+                ) && row
+                    .item
+                    .client_message_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == first)
+            })
     };
     if rows[end + 1..].iter().any(|row| {
-        matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
-            && row
-                .item
-                .client_message_id
-                .as_ref()
-                .and_then(|id| dure_app::refused_steer_original_id(id.as_str()))
-                .is_some_and(held)
+        let AgentTimelineItemBodyV1::QueuedInput { state } = &row.item.body else {
+            return false;
+        };
+        let of = row.item.client_message_id.as_ref();
+        of.and_then(|id| dure_app::refused_steer_original_id(id.as_str()))
+            .is_some_and(|first| {
+                first == message || (*state == AgentQueuedTurnStateV1::Queued && joined(first))
+            })
     }) {
         return None;
     }
@@ -1213,6 +1215,12 @@ mod tests {
         rows.push(row(9, Some("message-2-queued"), queued(waiting)));
         rows.push(row(10, Some("message-2-queued"), queued(withdrawn)));
         assert_eq!(untold_cut(&rows, &[], &session(), NOW), None);
+
+        // A steer its provider refused was queued again before the cut: its
+        // sender's withdrawal since leaves the cut to tell.
+        let mut rows = cut_turn_of_messages(&["and the linter"]);
+        rows.push(row(9, Some("message-2-queued"), queued(withdrawn)));
+        assert!(untold_cut(&rows, &[], &session(), NOW).is_some());
 
         // Other input that was queued and withdrawn since leaves the cut to
         // tell, also as the copy that waited after a cloud thread was busy.
