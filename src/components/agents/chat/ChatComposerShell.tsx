@@ -141,7 +141,7 @@ export function ChatComposerShell({
 						{to}
 						{header}
 						<ChatComposerDictationLine dictation={dictation} />
-						<div className="sr-only" role="status">
+						<div className="sr-only" aria-live="polite" aria-atomic="true">
 							{draft.announcement && <span key={draft.announcement.id}>{draft.announcement.text}</span>}
 						</div>
 						{/* The grid mirror owns intrinsic height without a geometry read;

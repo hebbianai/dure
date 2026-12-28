@@ -266,7 +266,7 @@ export function useNativeAgentPromptSend({
 		/** Files that could not be read in or saved. */
 		attachmentError,
 		setAttachmentError,
-		/** Send is open and there is something to send. */
+		/** Send readiness and draft content are checked separately while dictating. */
 		canSend,
 		empty,
 		submit,

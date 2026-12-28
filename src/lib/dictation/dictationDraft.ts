@@ -6,18 +6,20 @@ type Selection = { start: number; end: number };
 
 export interface DictationDraft extends DictationWords {
 	parts: Part[];
+	/** Words of this unfinished phrase the person already corrected. */
+	corrected?: number;
 }
 
 /** Keep only speech between renders. A queued message restored to the
  * underlying draft, for example, must survive both Stop and Escape. */
-export function speechRanges({ parts, settled, provisional }: DictationDraft) {
+export function speechRanges({ parts, settled, provisional, corrected }: DictationDraft) {
 	let at = 0;
 	const ranges = [];
 	for (const part of parts) {
 		if (part.kind === "typed") at += part.text.length;
 		else ranges.push({ at, part });
 	}
-	return { ranges, settled, provisional };
+	return { ranges, settled, provisional, corrected };
 }
 
 export function typedDraft(text: string, speech?: ReturnType<typeof speechRanges>): DictationDraft {
@@ -29,7 +31,7 @@ export function typedDraft(text: string, speech?: ReturnType<typeof speechRanges
 		start = at;
 	}
 	if (start < text.length) parts.push({ kind: "typed", text: text.slice(start) });
-	return { parts, settled: speech?.settled ?? "", provisional: speech?.provisional ?? "" };
+	return { parts, corrected: speech?.corrected, settled: speech?.settled ?? "", provisional: speech?.provisional ?? "" };
 }
 
 export function draftText(parts: Part[]): string {
@@ -73,7 +75,21 @@ export function editDictation(draft: DictationDraft, next: string, caret: number
 		if (last?.kind === "typed") last.text += text;
 		else left.push({ kind: "typed", text });
 	}
-	return { ...draft, parts: [...left, ...right] };
+	const parts = [...left, ...right];
+	// An edit inside a guess accepts the visible phrase as corrected. Its
+	// untouched words still belong to this recording for Escape. Further
+	// readings of the same phrase can only extend it.
+	const guess = draft.parts.findIndex((p) => p.kind === "provisional");
+	if (guess >= 0) {
+		const at = draftText(draft.parts.slice(0, guess)).length;
+		if (start < at + draft.parts[guess]!.text.length && end > at) {
+			for (const part of parts) {
+				if (part.kind === "provisional") part.kind = "settled";
+			}
+			return { ...draft, parts, corrected: draft.provisional.split(/\s+/u).length };
+		}
+	}
+	return { ...draft, parts };
 }
 
 function without(parts: Part[], selection: Selection, remove: (part: Part) => boolean) {
@@ -92,14 +108,11 @@ export function discardDictation(draft: DictationDraft, selection: Selection) {
 /** A newer reading replaces the last guess where it appeared. When there
  * is no guess in flight, the next phrase follows the person's cursor. */
 export function followDictation(draft: DictationDraft, words: DictationWords, selection: Selection) {
-	const added = words.settled.slice(draft.settled.length).trim();
-	// Confirmation of the guess must also preserve edits within it.
-	if (added && added === draft.provisional && !words.provisional) {
-		const parts = draft.parts.map((part): Part =>
-			part.kind === "provisional" ? { ...part, kind: "settled" } : part,
-		);
-		return { draft: { ...words, parts }, selection, added };
-	}
+	const phrase = words.settled.slice(draft.settled.length).trim();
+	const corrected = phrase ? undefined : draft.corrected;
+	const remaining = (text: string, count?: number) =>
+		count ? text.split(/\s+/u).slice(count).join(" ") : text;
+	const added = remaining(phrase, draft.corrected);
 	const guess = draft.parts.findIndex((p) => p.kind === "provisional");
 	const kept = without(draft.parts, selection, (p) => p.kind === "provisional");
 	const at = guess < 0 ? kept.selection.end : draftText(draft.parts.slice(0, guess)).length;
@@ -112,7 +125,7 @@ export function followDictation(draft: DictationDraft, words: DictationWords, se
 		parts.push({ kind, text: suffix });
 	};
 	insert(added, "settled");
-	insert(words.provisional, "provisional");
+	insert(remaining(words.provisional, corrected), "provisional");
 	const inserted = draftText(parts).length - at;
 	const space = inserted && /^[^\s\p{P}]/u.test(draftText(right)) ? " " : "";
 	const last = parts[parts.length - 1];
@@ -120,7 +133,7 @@ export function followDictation(draft: DictationDraft, words: DictationWords, se
 	const move = (n: number, before: number) =>
 		n < at || (guess >= 0 && before === at) ? n : n + inserted + (n > at ? space.length : 0);
 	return {
-		draft: { ...words, parts: [...parts, ...right] },
+		draft: { ...words, corrected, parts: [...parts, ...right] },
 		selection: { start: move(kept.selection.start, selection.start), end: move(kept.selection.end, selection.end) },
 		added,
 	};

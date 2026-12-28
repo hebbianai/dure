@@ -23,6 +23,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	attachments,
 	setAttachments,
 	scope,
+	submitTarget,
 	unavailable,
 	onError,
 	onAttach,
@@ -33,6 +34,8 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	attachments: Kept[];
 	setAttachments: Dispatch<SetStateAction<Kept[]>>;
 	scope: string | null;
+	/** A new destination keeps the draft and files, but needs a fresh Send. */
+	submitTarget?: string;
 	unavailable?: string;
 	onError: (error: string) => void;
 	onAttach?: () => void;
@@ -59,6 +62,9 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 			capture.current = null;
 		};
 	}, [scope, unavailable]);
+	useEffect(() => {
+		if (capture.current) capture.current.submitRequested = false;
+	}, [submitTarget]);
 	useEffect(() => {
 		const ticket = capture.current;
 		if (ticket?.submitRequested && ticket.pending === 0) {

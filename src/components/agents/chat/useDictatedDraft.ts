@@ -114,9 +114,10 @@ export function useDictatedDraft({
 		setComposing,
 		change(text: string, caret: number) {
 			noteUserInput();
-			if (!draft) return onValueChange(text);
-			const next = editDictation(draft, text, caret, replaced.current);
+			const before = replaced.current;
 			replaced.current = undefined;
+			if (!draft) return onValueChange(text);
+			const next = editDictation(draft, text, caret, before);
 			setSpeech(speechRanges(next));
 			onValueChange(typedText(next.parts));
 		},

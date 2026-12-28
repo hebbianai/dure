@@ -43,4 +43,14 @@ describe("speech in a draft", () => {
 		const last = followDictation(edit, { settled: "cat", provisional: "" }, caret(3));
 		expect(draftText(last.draft.parts)).toBe("car");
 	});
+
+	it("does not repeat a typed correction when the reading agrees and continues", () => {
+		const first = followDictation(typedDraft(""), { settled: "", provisional: "go left" }, caret(0));
+		const edit = editDictation(first.draft, "go right", 8, { start: 3, end: 7 });
+		const next = followDictation(edit, { settled: "", provisional: "go right now" }, caret(8));
+		expect(draftText(next.draft.parts)).toBe("go right now");
+		expect(typedText(next.draft.parts)).toBe("right");
+		const last = followDictation(next.draft, { settled: "go right now.", provisional: "" }, caret(12));
+		expect(draftText(last.draft.parts)).toBe("go right now.");
+	});
 });
