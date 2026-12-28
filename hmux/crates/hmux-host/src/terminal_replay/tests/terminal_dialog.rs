@@ -530,3 +530,126 @@ fn the_agents_exit_ends_its_dialog_and_a_successor_starts_without_it() {
         "the previous agent's dialog is not the successor's"
     );
 }
+
+// Linux PTY excerpts. Restore the cursor, paste mode and blank margins. The
+// colors and the transcript above the controls do not identify a dialog.
+fn check_drawn_dialog(
+    provider: AgentProvider,
+    width: u16,
+    cursor: (u16, u16),
+    bottom: u16,
+    screen: &str,
+) {
+    let height = if width == 40 { 15 } else { 24 };
+    let mut replay =
+        TerminalReplay::new(fence(), height, width, TerminalReplayLimits::default()).unwrap();
+    replay.observe_provider_start(Some(provider), None);
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(provider)))
+        .unwrap();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    let alternate = if provider == AgentProvider::Cline {
+        "\x1b[?1049h"
+    } else {
+        ""
+    };
+    let paste = if provider == AgentProvider::Continue {
+        "l"
+    } else {
+        "h"
+    };
+    let start = height + 1 - bottom - screen.lines().count() as u16;
+    let (row, col) = cursor;
+    let rows = screen.replace('\n', "\r\n");
+    let frame = format!(
+        "{alternate}\x1b[2J\x1b[?2004{paste}\x1b[?25l\x1b[{start};1H{rows}\x1b[{row};{col}H"
+    );
+    let now = Instant::now();
+    replay.ingest_output_at(frame.as_bytes(), now).unwrap();
+    replay.expire_agent_runtime_state(now).unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention,
+        AgentRuntimeAttention::None
+    );
+    let due = now + TERMINAL_DIALOG_GRACE;
+    replay.expire_agent_runtime_state(due).unwrap();
+    let wait = replay.agent_runtime_state().unwrap();
+    assert_eq!(person_wait(wait), DIALOG_WAIT, "{provider:?} {width}");
+    assert!(wait.approval_request.is_none() && wait.question_request.is_none());
+    assert!(replay.terminal_dialog_open());
+    assert!(replay.dialog_holds_keys());
+    replay.ingest_output_at(b"\x1b[H\x1b[2J", due).unwrap();
+    replay.expire_agent_runtime_state(due).unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention,
+        AgentRuntimeAttention::None
+    );
+    assert!(!replay.terminal_dialog_open());
+
+    // Unknown controls in the right place must still fail closed.
+    let altered = frame
+        .replace("[n]", "[?]")
+        .replace("❯ ", "  ")
+        .replace("  > ", "    ");
+    replay.ingest_output_at(altered.as_bytes(), due).unwrap();
+    assert!(!replay.terminal_dialog_open());
+
+    // The same text in the transcript with the cursor at an editor must
+    // never summon the person. Nor may a different inspected program.
+    for (i, overlay) in [
+        "\x1b[?25h",
+        "\x1b[H",
+        "\x1b[999;1Hchanged\x1b[0m",
+        "\x1b[?2026h",
+        "\x1b[?2026l\x1b[H\x1b[J",
+        "",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if overlay.is_empty() {
+            replay
+                .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                    AgentProvider::Pi,
+                )))
+                .unwrap();
+        }
+        let at = due + TERMINAL_DIALOG_GRACE * (2 * i as u32);
+        replay
+            .ingest_output_at(format!("{frame}{overlay}").as_bytes(), at)
+            .unwrap();
+        replay.expire_agent_runtime_state(at).unwrap();
+        replay
+            .expire_agent_runtime_state(at + TERMINAL_DIALOG_GRACE)
+            .unwrap();
+        assert_eq!(
+            replay.agent_runtime_state().unwrap().attention,
+            AgentRuntimeAttention::None
+        );
+    }
+}
+
+// Cline 3.0.77. OpenTUI leaves the hidden cursor on the progress line.
+#[test]
+fn cline_drawn_dialog_waits_for_permission_or_a_choice() {
+    let mut screens = include_str!("recorded/cline-dialogs.txt")
+        .trim_end()
+        .split("\n---\n");
+    for (width, row) in [(80, 4), (40, 2), (80, 4), (40, 1)] {
+        check_drawn_dialog(
+            AgentProvider::Cline,
+            width,
+            (row, 3),
+            0,
+            screens.next().unwrap(),
+        );
+    }
+}

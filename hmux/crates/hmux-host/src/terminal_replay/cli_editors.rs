@@ -113,6 +113,23 @@ impl CliEditor {
         })
     }
 
+    pub(super) fn shows_dialog(self, replay: &TerminalReplay) -> bool {
+        if replay.terminal.cursor_visible() {
+            return false;
+        }
+        let (row, column) = replay.terminal.cursor_position();
+        match self {
+            Self::Cline
+                if column == 2
+                    && replay.terminal.alternate_screen()
+                    && replay.terminal.bracketed_paste() =>
+            {
+                cline_dialog(replay, row).is_some()
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn read(self, replay: &TerminalReplay) -> Option<Editor> {
         let (row, column) = replay.terminal.cursor_position();
         let visible = replay.terminal.cursor_visible();
@@ -139,6 +156,45 @@ fn cells(replay: &TerminalReplay, row: u16) -> Option<Vec<RowCell>> {
 
 fn row_text(replay: &TerminalReplay, row: u16) -> Option<String> {
     Some(text_of(&cells(replay, row)?))
+}
+
+// Cline 3.0.77 parks the hidden cursor just after the spinner. The
+// controls replace the composer immediately above its mode and project
+// rows. At narrow widths the meter gets its own row.
+fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+    let progress = row_text(replay, cursor)?;
+    let spinner = progress.strip_prefix(' ')?.chars().next()?;
+    if !('\u{2800}'..='\u{28ff}').contains(&spinner) {
+        return None;
+    }
+    let mut rows = (cursor + 1..replay.terminal.size().0)
+        .rev()
+        .map(|r| row_text(replay, r));
+    rows.next()??.strip_suffix(" (Shift+Tab)")?;
+    rows.next()??.strip_prefix(' ')?;
+    let mut mode = rows.next()??;
+    if mode.starts_with(" █") {
+        mode = rows.next()??;
+    }
+    mode.strip_suffix(" (Tab)")?.split_once(" ● ")?;
+    let mut controls = rows
+        .take(10)
+        .filter_map(|line| line.filter(|s| !s.is_empty()));
+    let last = controls.next()?;
+    if progress
+        .strip_prefix(' ')?
+        .strip_prefix(spinner)?
+        .starts_with(" ask_question(")
+    {
+        last.strip_suffix("...")?;
+        let options = std::iter::once(last)
+            .chain(controls)
+            .take_while(|line| line.starts_with("  "));
+        return (options.filter(|line| line.starts_with("  > ")).count() == 1).then_some(());
+    }
+    last.strip_prefix("  [y] ")?.split_once("   [n] ")?;
+    controls.next()?.strip_prefix("   ")?;
+    Some(())
 }
 
 fn rule(row: &[RowCell]) -> bool {
