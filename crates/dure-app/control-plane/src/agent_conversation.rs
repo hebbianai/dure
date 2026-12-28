@@ -46,6 +46,8 @@ pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::A
 pub struct AgentProviderCommandErrorV1 {
     pub code: String,
     pub detail: String,
+    /// The provider surely has nothing of the message.
+    pub(crate) never_sent: bool,
 }
 
 impl AgentProviderCommandErrorV1 {
@@ -53,7 +55,13 @@ impl AgentProviderCommandErrorV1 {
         Self {
             code: bounded_provider_diagnostic(code.into(), 256),
             detail: bounded_provider_diagnostic(detail.into(), 8192),
+            never_sent: false,
         }
+    }
+
+    pub(crate) fn never_sent(mut self) -> Self {
+        self.never_sent = true;
+        self
     }
 
     fn receipt(&self) -> Value {
@@ -87,9 +95,7 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
     )
 }
 
-/// The code of a steer that left Dure and got no answer, as the bridge of
-/// a local provider names it.
-pub(crate) const STEER_UNANSWERED: &str = "steer_unanswered";
+pub(crate) use dure_app::AGENT_STEER_UNANSWERED_ERROR_CODE as STEER_UNANSWERED;
 
 /// The error of a steer that left Dure and got no answer: its provider may
 /// have taken it. [`SteerPolicy`] says what it is recorded as.

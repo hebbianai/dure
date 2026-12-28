@@ -2589,6 +2589,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: false,
         },
     )?;
     if let Some(start) = provider_start::expected(
@@ -5161,7 +5162,10 @@ fn serve_client(
         };
         drop(host);
         drop(publish_order);
-        if let Some(viewport) = viewport_projection {
+        if let Some(mut viewport) = viewport_projection {
+            if hmux_runtime_contract::terminal_exit_tail_permitted(&ack.selected_capabilities) {
+                viewport.projection.request_exit_tail();
+            }
             match state.register_seeded_terminal_view_projection(
                 client_id,
                 viewport.projection,

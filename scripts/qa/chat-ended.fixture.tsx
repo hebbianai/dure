@@ -22,12 +22,17 @@
 // `cloud_unanswered` once Dure took its question back.
 // `failed_words`, `failed_limit` and `failed_again` are a turn that failed:
 // with the provider's words alone, at a limit, and for a cause that may pass.
+// `goes_on` is a turn that a passing fault cut off and Dure repairs by itself
+// (#4529): `goes_on_unreached` while the provider can't be reached,
+// `goes_on_soon` before Dure set the wait, and `goes_on_went` once the agent
+// was told to go on.
 // After the button of a cloud's missing step, `-waiting`, `-other` and `-sent`
 // show what Dure does about it. `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatRepairs } from "@/components/agents/chat/useChatRepairs";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { CloudPushes } from "@/components/settings/CloudPushes";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -38,7 +43,9 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 import "@/index.css";
 
@@ -316,6 +323,17 @@ const FAILURES = {
 	failed_limit: { reason: "usage_limit", code: "usage_limit", words: "You've hit your usage limit. Try again later." },
 	failed_again: { reason: "provider_error", code: "provider_assistant_error", words: "API Error: 529 Overloaded." },
 } as const;
+/** The unread message's turn, which worked and then failed for a provider
+ * error with these facts. */
+function failedRows(error: string, status: number | null, words: string): AgentTimelineRowV1[] {
+	return [
+		...unread.slice(0, 2),
+		row(6, { type: "message", role: "assistant", markdown: "Starting the Windows run." }, "qa-message"),
+		row(7, { type: "provider_evidence", namespace: "provider.claude", kind: "turn_failure_cause", value: { error, status } }, "qa-message"),
+		row(8, { type: "error", code: "provider_assistant_error", message: words }, "qa-message"),
+		row(9, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }, "qa-message"),
+	];
+}
 const failure = Object.hasOwn(FAILURES, scene) ? FAILURES[scene as keyof typeof FAILURES] : undefined;
 if (failure) {
 	const ended = row(8, { type: "lifecycle", state: "turn_failed", detail: failure.reason }, "qa-message");
@@ -330,6 +348,30 @@ if (failure) {
 		row(7, { type: "error", code: failure.code, message: failure.words }, "qa-message"),
 		ended,
 	];
+}
+const goesOn = scene.startsWith("goes_on");
+if (goesOn) {
+	const cut = failedRows("server_error", null, "API Error: Connection dropped (ECONNRESET)");
+	SCENES[scene] = [
+		...cut,
+		...(scene === "goes_on_went"
+			? [
+					row(10, { type: "lifecycle", state: "turn_started", detail: null }, "qa-went-on"),
+					row(11, { type: "notice", notice: { kind: "cut_turn", revision: "cut-turn" }, markdown: "Your last answer was cut off. Check what a command you had started has done, then go on." }, "qa-went-on"),
+					row(12, { type: "message", role: "assistant", markdown: "The Windows run had finished. 212 tests pass." }, "qa-went-on"),
+					row(13, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-went-on"),
+				]
+			: []),
+	];
+	useStore.setState({ agents: [agentFixture({ id: identity.agentId, name: "release-notes", provider: "claude" })] });
+	const waits = scene === "goes_on" || scene === "goes_on_unreached";
+	useAgentAttention.setState({
+		displayStates: { [identity.agentId]: "waiting" },
+		recoveryWaits: waits ? { [identity.agentId]: Date.now() + 60_000 } : {},
+		recoveryFaults: waits
+			? { [identity.agentId]: { agentId: identity.agentId, attemptId: "attempt-1", cause: "connection_lost", ...(scene === "goes_on_unreached" && { unreached: true }) } }
+			: {},
+	});
 }
 const cloudResult = scene.match(/^cloud_result_(.+)$/)?.[1];
 if (cloudResult) {
@@ -460,10 +502,16 @@ const base = qaChatSessionView({
 		!followup && {
 			latestFailure: { itemId: SCENES[scene][3].item.itemId, createdAtMs: 7, reason: cloud.reason, userInput: UNREAD },
 		}),
+	...(goesOn && scene !== "goes_on_went" && {
+		latestFailure: { itemId: "qa-9", createdAtMs: Date.now(), reason: "provider_error", userInput: UNREAD },	}),
 	...(failure && {
 		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
 	}),
 });
+if ((scene === "goes_on" || scene === "goes_on_unreached") && base.page) {
+	const now = Date.now();
+	base.page.recovery = { attemptId: "attempt-1", failureItemId: "qa-9", target: null, resumeAtMs: now + 60_000, stopped: null, turnState: null, createdAtMs: now };
+}
 if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
@@ -498,6 +546,7 @@ function EndedChat() {
 	);
 	const [refused, setRefused] = useState(false);
 	const typography = useChatContentTypography();
+	const repairs = useChatRepairs(identity.agentId, base.page);
 	return (
 		<div
 			className="flex h-screen flex-col"
@@ -516,7 +565,9 @@ function EndedChat() {
 									switchAccount: { targetName: "work", run: () => {} },
 									limit: { resetsAtMs: Date.now() + 7_200_000 },
 								}
-							: undefined
+							: goesOn
+								? repairs
+								: undefined
 				}
 				session={{
 					...base,

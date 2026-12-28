@@ -381,7 +381,7 @@ pub(in crate::workflow_tests) fn record_full_window_for(
 }
 
 /// What the source's Host shows now.
-async fn host(
+pub(super) async fn host(
     state: &ServiceState,
     source: &WorkflowSessionGenerationV1,
 ) -> crate::hmux_session_inspection::HmuxSessionInspection {

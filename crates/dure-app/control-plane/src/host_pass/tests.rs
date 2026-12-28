@@ -229,6 +229,15 @@ impl FakeHosts {
         .unwrap();
     }
 
+    /// `hmux session show` reads the Host of `name` as `health`: `unprobed`
+    /// when it answers too late, `stale_transport` when nobody is there.
+    pub(crate) fn inspect_unanswered(&self, name: &str, health: &str) {
+        let shown = self._root.path().join(format!("show-{name}-session"));
+        let mut inspection: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
+        inspection["health"] = health.into();
+        fs::write(shown, inspection.to_string()).unwrap();
+    }
+
     /// How many times `hmux session show` was asked since the last call.
     pub(crate) fn inspections(&self) -> usize {
         let calls = fs::read_to_string(&self.inspected).unwrap_or_default();

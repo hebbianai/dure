@@ -15,7 +15,10 @@ import {
 	TERMINAL_CONNECTION_FAILURE_MESSAGE_ID,
 	type TerminalFailureMessageId,
 } from "@/lib/terminal/state/terminalFailurePresentation";
+import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
+import { useStore } from "@/store";
 import type {
+	AttachmentRecoveryHighWater,
 	AttachmentRecoveryDisposition,
 	LastGoodTerminalPresentation,
 	PendingAttachmentRecoveryFailure,
@@ -26,7 +29,12 @@ import type {
 
 interface StructuredTerminalAttachmentRecoveryOptions {
 	readonly attachmentKey: string;
-	readonly hostHealthy: boolean;
+	readonly attachmentToken: string;
+	readonly attachmentContextRef: MutableRefObject<{ readonly attachmentToken: string }>;
+	readonly binding: UseStructuredTerminalViewportTransportOptions["binding"];
+	readonly attached: boolean;
+	readonly clearFailure: () => void;
+	readonly recoveryHighWaterRef: MutableRefObject<AttachmentRecoveryHighWater>;
 	readonly connectionFailed: boolean;
 	readonly onAttachPhaseRef: MutableRefObject<
 		UseStructuredTerminalViewportTransportOptions["onAttachPhase"]
@@ -37,15 +45,7 @@ interface StructuredTerminalAttachmentRecoveryOptions {
 	readonly recoverAttachment: (
 		attachment: StructuredTerminalAttachmentIdentity,
 	) => AttachmentRecoveryDisposition;
-	/** Present a session-exited attach refusal through the same exit receipt a
-	 * live stream would deliver, when the surface can consume it — a managed
-	 * pane's exit presentation owns the pane from there. Returns false when no
-	 * such presentation exists (a standalone shell, a surface without an exit
-	 * consumer) so the caller keeps the failure visible instead. */
-	readonly presentSessionExit: (
-		attachment: StructuredTerminalAttachmentIdentity,
-		reason: string,
-	) => boolean;
+	readonly onExitRef: MutableRefObject<UseStructuredTerminalViewportTransportOptions["onExit"]>;
 	readonly reportFailureForAttachment: (
 		attachment: StructuredTerminalAttachmentIdentity,
 		cause: unknown,
@@ -81,12 +81,17 @@ interface StructuredTerminalAttachFailureInput {
 /** Coordinate one bounded attachment recovery episode and its pane-health outcome. */
 export function useStructuredTerminalAttachmentRecovery({
 	attachmentKey,
-	hostHealthy,
+	attachmentToken,
+	attachmentContextRef,
+	binding,
+	attached,
+	clearFailure,
+	recoveryHighWaterRef,
 	connectionFailed,
 	onAttachPhaseRef,
 	isCurrentAttachment,
 	recoverAttachment,
-	presentSessionExit,
+	onExitRef,
 	reportFailureForAttachment,
 	reportTerminalForAttachment,
 	resolveFailureForAttachment,
@@ -96,6 +101,40 @@ export function useStructuredTerminalAttachmentRecovery({
 	attachReconnectRef,
 	setAttachmentGeneration,
 }: StructuredTerminalAttachmentRecoveryOptions) {
+	const reconnectRequestedRef = useRef<string | undefined>(undefined);
+	const reconnect = useCallback(async () => {
+		if (
+			attachmentContextRef.current.attachmentToken !== attachmentToken ||
+			!connectionFailed
+		) {
+			throw new Error("terminal_reconnect_observation_changed");
+		}
+		if (reconnectRequestedRef.current !== attachmentToken) {
+			reconnectRequestedRef.current = attachmentToken;
+			recoveryHighWaterRef.current = { state: "armed" };
+			attachReconnectRef.current = { attachmentKey, failures: 0 };
+			pendingRecoveryFailureRef.current = null;
+			clearFailure();
+			onPaneConnectionStateRef.current?.("recovering");
+			setAttachmentGeneration((generation) => generation + 1);
+		}
+		return { state: "reconnecting", sessionId: binding.sessionId };
+	}, [
+		attachmentContextRef,
+		attachmentToken,
+		attachmentKey,
+		binding.sessionId,
+		connectionFailed,
+		clearFailure,
+		recoveryHighWaterRef,
+		attachReconnectRef,
+		pendingRecoveryFailureRef,
+		onPaneConnectionStateRef,
+		setAttachmentGeneration,
+	]);
+	const hostHealthy = useStore((state) =>
+		managedLocalRuntimeLiveness(binding, state.hmuxSessionMetadata) === "alive",
+	);
 	const previousHealth = useRef({ attachmentKey, hostHealthy });
 	useEffect(() => {
 		const previous = previousHealth.current;
@@ -107,7 +146,7 @@ export function useStructuredTerminalAttachmentRecovery({
 			previous.attachmentKey === attachmentKey &&
 			!previous.hostHealthy &&
 			hostHealthy &&
-			connectionFailed
+			!attached && connectionFailed
 		) {
 			attachReconnectRef.current = { attachmentKey, failures: 0 };
 			setAttachmentGeneration((generation) => generation + 1);
@@ -115,6 +154,7 @@ export function useStructuredTerminalAttachmentRecovery({
 	}, [
 		attachmentKey,
 		hostHealthy,
+		attached,
 		connectionFailed,
 		attachReconnectRef,
 		setAttachmentGeneration,
@@ -266,7 +306,9 @@ export function useStructuredTerminalAttachmentRecovery({
 			// consume the receipt keeps the visible failure, so its own recovery
 			// (the pill, automatic standalone respawn) still engages.
 			if (attachFailure?.code === "hmux_session_exited") {
-				if (presentSessionExit(attachment, attachFailure.message)) {
+				const onExit = onExitRef.current;
+				if (onExit && (binding.runtime === "hmux_managed_v1" || binding.source === "ssh")) {
+					onExit({ reason: attachFailure.message });
 					onPaneConnectionStateRef.current?.("ended");
 					return;
 				}
@@ -334,7 +376,9 @@ export function useStructuredTerminalAttachmentRecovery({
 			attachReconnectRef,
 			isCurrentAttachment,
 			onPaneConnectionStateRef,
-			presentSessionExit,
+			onExitRef,
+			binding.runtime,
+			binding.source,
 			reportFailureForAttachment,
 			reportRecoverableFailure,
 			reportTerminalForAttachment,
@@ -367,6 +411,7 @@ export function useStructuredTerminalAttachmentRecovery({
 	);
 
 	return {
+		reconnect: connectionFailed ? reconnect : undefined,
 		handleAttachFailure,
 		reportAttachmentFailure,
 		reportRecoverableFailure,

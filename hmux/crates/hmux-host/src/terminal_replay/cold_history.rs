@@ -5,7 +5,8 @@ use crate::local_discovery::ColdHistoryStorage;
 use sha2::{Digest, Sha256};
 use terminal_core_ghostty::{
     NativeHistoryAnchor, NativeHistoryArchive, NativeHistoryArchiveBounds,
-    NativeHistoryArchiveChunk, NativeHistoryProjection, NativeHistoryProjectionWork,
+    NativeHistoryArchiveChunk, NativeHistoryMovement, NativeHistoryProjection,
+    NativeHistoryProjectionWork,
 };
 
 use super::cold_history_journal::DurableColdHistoryJournal;
@@ -343,6 +344,64 @@ struct ColdHistoryState {
     logical_line_count: usize,
     resident_encoded_bytes: usize,
     poisoned: bool,
+    /// Rows found by wrapping a line from its start, for the lines used last.
+    line_rows: Vec<LineRows>,
+}
+
+/// Lines whose rows stay known; more than the views on a screen need at once.
+const REMEMBERED_LINES: usize = 16;
+
+/// Where the rows of a line start at one width, as far as they were looked for.
+/// In a line with wide characters that is only known by wrapping it from its
+/// start, which for a long one takes many bounded steps. History never changes,
+/// so what was found stays right.
+struct LineRows {
+    logical_line_id: u64,
+    columns: u16,
+    starts: Vec<u32>,
+    /// The last start is that of the line's last row.
+    complete: bool,
+}
+
+impl LineRows {
+    /// The row that holds the cell at `offset`; `None` if it isn't found yet.
+    fn row_at(&self, offset: u32) -> Option<usize> {
+        let next = self.starts.partition_point(|start| *start <= offset);
+        (self.complete || next < self.starts.len()).then(|| next.saturating_sub(1))
+    }
+
+    /// Adds the rows of a projection that starts at a known row or before it.
+    fn read(&mut self, projection: &NativeHistoryProjection) {
+        for row in &projection.rows {
+            if row.anchor.logical_line_id != self.logical_line_id {
+                continue;
+            }
+            let offset = row.anchor.logical_cell_offset;
+            if self.starts.last().is_none_or(|last| *last < offset) {
+                self.starts.push(offset);
+            }
+            self.complete |= !row.row.wraps;
+        }
+    }
+}
+
+impl ColdHistoryState {
+    /// Takes out the known rows of a line, for `keep_line_rows` to put back.
+    fn take_line_rows(&mut self, logical_line_id: u64, columns: u16) -> Option<LineRows> {
+        let index = self
+            .line_rows
+            .iter()
+            .position(|rows| rows.logical_line_id == logical_line_id && rows.columns == columns)?;
+        Some(self.line_rows.remove(index))
+    }
+
+    fn keep_line_rows(&mut self, rows: LineRows) {
+        self.take_line_rows(rows.logical_line_id, rows.columns);
+        if self.line_rows.len() == REMEMBERED_LINES {
+            self.line_rows.remove(0);
+        }
+        self.line_rows.push(rows);
+    }
 }
 
 #[derive(Clone)]
@@ -451,6 +510,7 @@ impl ColdHistoryStore {
             logical_line_count: 0,
             resident_encoded_bytes: 0,
             poisoned: false,
+            line_rows: Vec::new(),
         };
         match &journal {
             ColdHistoryJournal::InMemory(journal) => {
@@ -863,6 +923,7 @@ impl ColdHistoryProjectionSource {
             source: self.clone(),
             position: ColdAnchorPosition::AfterTail,
             pending_work: Mutex::new(ViewportProjectionWork::default()),
+            searched: Mutex::new(None),
         }
     }
 
@@ -879,6 +940,7 @@ impl ColdHistoryProjectionSource {
             source: self.clone(),
             position: ColdAnchorPosition::At(anchor),
             pending_work: Mutex::new(ViewportProjectionWork::default()),
+            searched: Mutex::new(None),
         })
     }
 }
@@ -1578,6 +1640,19 @@ pub struct ColdHistoryAnchor {
     source: ColdHistoryProjectionSource,
     position: ColdAnchorPosition,
     pending_work: Mutex<ViewportProjectionWork>,
+    /// The line whose rows this anchor looks for. It stays here between two
+    /// steps, so that other views can't make this one start over.
+    searched: Mutex<Option<LineRows>>,
+}
+
+/// What one bounded part of a move did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ColdMoveStep {
+    Moved(i64),
+    /// Came closer to the rows it needs; the next step goes on from there.
+    Searched,
+    /// There is no row further on.
+    End,
 }
 
 impl ColdHistoryAnchor {
@@ -1586,6 +1661,11 @@ impl ColdHistoryAnchor {
             ColdAnchorPosition::At(anchor) => Some(anchor),
             ColdAnchorPosition::AfterTail => None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_pending_work(&self) -> ViewportProjectionWork {
+        std::mem::take(&mut *self.pending_work.lock().unwrap())
     }
 
     /// Moves `delta` rows, or up to the first or last captured row, and returns
@@ -1597,27 +1677,24 @@ impl ColdHistoryAnchor {
     ) -> Result<i64, ViewportAnchorError> {
         let mut moved = 0;
         while moved != delta {
-            // Each step visits a bounded number of lines and then lets go of
-            // the store, so a long way doesn't keep new history waiting.
-            match self.move_rows_step(delta - moved, geometry) {
-                Ok(0) => break,
-                Ok(step) => moved += step,
-                // A line further on can be too long to walk through. This move
-                // ends before it; one that starts there gets the error.
-                Err(_) if moved != 0 => break,
-                Err(error) => return Err(error),
+            // Each step visits a bounded number of lines and rows and then lets
+            // go of the store, so a long way doesn't keep new history waiting.
+            match self.move_rows_step(delta - moved, geometry)? {
+                ColdMoveStep::Moved(rows) => moved += rows,
+                ColdMoveStep::Searched => {}
+                ColdMoveStep::End => break,
             }
         }
         Ok(moved)
     }
 
-    /// One bounded part of a move. Zero means that there is no row further on.
+    /// One bounded part of a move.
     pub(super) fn move_rows_step(
         &mut self,
         delta: i64,
         geometry: &ViewportProjectionGeometry,
-    ) -> Result<i64, ViewportAnchorError> {
-        let state = self.source.store.state.lock().map_err(|_| {
+    ) -> Result<ColdMoveStep, ViewportAnchorError> {
+        let mut state = self.source.store.state.lock().map_err(|_| {
             ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryJournalUnavailable)
         })?;
         if state.poisoned {
@@ -1641,7 +1718,7 @@ impl ColdHistoryAnchor {
                     || self.source.bounds.first_logical_line_id
                         >= self.source.bounds.next_logical_line_id =>
             {
-                return Ok(0);
+                return Ok(ColdMoveStep::End);
             }
             ColdAnchorPosition::AfterTail => {
                 captured_end.map(|logical_line_id| NativeHistoryAnchor {
@@ -1656,16 +1733,7 @@ impl ColdHistoryAnchor {
             let mut movement = state
                 .archive
                 .move_rows(start, geometry.columns, requested, geometry.visit_budget)
-                .map_err(|error| {
-                    if error.0 == -4 {
-                        ViewportAnchorError::Pruned
-                    } else {
-                        ViewportAnchorError::unavailable(native_archive_error(
-                            "move cold archive anchor",
-                            error.0,
-                        ))
-                    }
-                })?;
+                .map_err(|error| native_anchor_error("move cold archive anchor", error.0))?;
             add_projection_work(&mut movement_work, projection_work(movement.work));
             let passed_captured_end = delta > 0
                 && captured_end.is_some_and(|end| {
@@ -1682,62 +1750,70 @@ impl ColdHistoryAnchor {
             }
             break movement;
         };
-        let mut moved = movement.moved_rows;
-        if moved != 0 {
+        let moved = movement.moved_rows;
+        let step = if moved != 0 {
             self.position = movement
                 .anchor
                 .map_or(ColdAnchorPosition::AfterTail, |anchor| {
                     ColdAnchorPosition::At(logical_anchor(anchor))
                 });
-        }
-        if movement.requires_projection {
-            let remaining = delta.checked_sub(moved).ok_or_else(|| {
-                ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryInvariant)
-            })?;
-            let fallback = move_anchor_by_projection(
-                &state,
-                self.source.bounds,
-                &mut self.position,
-                remaining,
+            ColdMoveStep::Moved(moved)
+        } else if movement.requires_projection {
+            let searched = self.searched.get_mut().map_err(|_| lock_error())?;
+            let mut lines = WrappedLines {
+                state: &mut state,
+                bounds: self.source.bounds,
+                searched,
                 geometry,
-            );
-            let (fallback_moved, fallback_work) = match fallback {
-                // The rows before the line that can't be shown still count.
-                Err(_) if moved != 0 => (0, ViewportProjectionWork::default()),
-                fallback => fallback?,
+                work: &mut movement_work,
             };
-            moved = moved.checked_add(fallback_moved).ok_or_else(|| {
-                ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryInvariant)
-            })?;
-            add_projection_work(&mut movement_work, fallback_work);
-        }
-        let mut pending_work = self.pending_work.lock().map_err(|_| {
-            ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryJournalUnavailable)
-        })?;
-        add_projection_work(&mut pending_work, movement_work);
-        Ok(moved)
+            if delta < 0 {
+                lines.move_back(&mut self.position, delta.unsigned_abs())?
+            } else {
+                lines.move_on(&mut self.position, delta.unsigned_abs())?
+            }
+        } else {
+            ColdMoveStep::End
+        };
+        let pending_work = self.pending_work.get_mut().map_err(|_| lock_error())?;
+        add_projection_work(pending_work, movement_work);
+        Ok(step)
     }
 
     pub fn project_rows(
         &self,
         geometry: &ViewportProjectionGeometry,
     ) -> Result<BoundedViewportRows, ViewportAnchorError> {
-        let state = self.source.store.state.lock().map_err(|_| {
-            ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryJournalUnavailable)
-        })?;
-        if state.poisoned {
-            return Err(ViewportAnchorError::unavailable(
-                TerminalReplayError::ColdHistoryRecoveryRequired,
-            ));
+        loop {
+            let mut state = self.source.store.state.lock().map_err(|_| lock_error())?;
+            if state.poisoned {
+                return Err(ViewportAnchorError::unavailable(
+                    TerminalReplayError::ColdHistoryRecoveryRequired,
+                ));
+            }
+            validate_projection_generation(&state, &self.source)?;
+            validate_projection_geometry(&state, geometry)?;
+            let ColdAnchorPosition::At(anchor) = self.position else {
+                return Err(ViewportAnchorError::Pruned);
+            };
+            let mut pending = self.pending_work.lock().map_err(|_| lock_error())?;
+            let mut searched = self.searched.lock().map_err(|_| lock_error())?;
+            // Between two steps the store is free for new history.
+            let Some(row) = (WrappedLines {
+                state: &mut state,
+                bounds: self.source.bounds,
+                searched: &mut searched,
+                geometry,
+                work: &mut pending,
+            })
+            .row_start(anchor)?
+            else {
+                continue;
+            };
+            let mut projected = project_cold_rows(&state, self.source.bounds, row, geometry)?;
+            add_projection_work(&mut projected.work, std::mem::take(&mut *pending));
+            return Ok(projected);
         }
-        validate_projection_generation(&state, &self.source)?;
-        validate_projection_geometry(&state, geometry)?;
-        let mut projected = project_cold_rows(&state, self.source.bounds, self.position, geometry)?;
-        let mut pending = self.pending_work.lock().map_err(|_| {
-            ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryJournalUnavailable)
-        })?;
-        add_projection_work(&mut projected.work, std::mem::take(&mut *pending));
-        Ok(projected)
     }
 
     pub(super) fn project_native_rows(
@@ -1767,34 +1843,342 @@ impl ColdHistoryAnchor {
     }
 }
 
-/// Moves at most one projection's worth of rows. Zero means that there is no
-/// row further on.
-fn move_anchor_by_projection(
-    state: &ColdHistoryState,
+fn lock_error() -> ViewportAnchorError {
+    ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryJournalUnavailable)
+}
+
+/// One bounded step of a view through lines that have to be wrapped to know
+/// their rows.
+struct WrappedLines<'a> {
+    state: &'a mut ColdHistoryState,
     bounds: NativeHistoryArchiveBounds,
-    position: &mut ColdAnchorPosition,
-    delta: i64,
-    geometry: &ViewportProjectionGeometry,
-) -> Result<(i64, ViewportProjectionWork), ViewportAnchorError> {
-    if delta == 0 {
-        return Ok((0, ViewportProjectionWork::default()));
+    searched: &'a mut Option<LineRows>,
+    geometry: &'a ViewportProjectionGeometry,
+    work: &'a mut ViewportProjectionWork,
+}
+
+impl WrappedLines<'_> {
+    /// Moves up to `limit` rows back.
+    fn move_back(
+        &mut self,
+        position: &mut ColdAnchorPosition,
+        limit: u64,
+    ) -> Result<ColdMoveStep, ViewportAnchorError> {
+        let anchor = match *position {
+            ColdAnchorPosition::At(anchor) => anchor,
+            ColdAnchorPosition::AfterTail => LogicalCellAnchor {
+                logical_line_id: self.bounds.next_logical_line_id,
+                logical_cell_offset: 0,
+            },
+        };
+        let line = anchor.logical_line_id;
+        if anchor.logical_cell_offset > 0 {
+            let rows = self.known_rows(line);
+            let Some(row) = rows.row_at(anchor.logical_cell_offset) else {
+                return self.search(rows);
+            };
+            // After a resize the place can be inside a row.
+            let target = row.saturating_sub(usize::try_from(limit).unwrap_or(usize::MAX));
+            *position = at(line, rows.starts[target]);
+            self.state.keep_line_rows(rows);
+            return if target == row {
+                Ok(ColdMoveStep::Searched)
+            } else {
+                moved_rows(row - target).map(|rows| ColdMoveStep::Moved(-rows))
+            };
+        }
+        if line <= self.bounds.first_logical_line_id {
+            return Ok(ColdMoveStep::End);
+        }
+        let previous = line - 1;
+        if !self.needs_wrapping(previous)? {
+            // Within a narrow line the row index alone gives its last row.
+            let last = self.move_natively(previous, i64::MAX)?;
+            *position = at(
+                previous,
+                last.anchor.map_or(0, |last| last.logical_cell_offset),
+            );
+            return Ok(ColdMoveStep::Moved(-1));
+        }
+        if let Some(rows) = self.take_known_rows(previous) {
+            let Some(row) = rows.row_at(u32::MAX) else {
+                return self.search(rows);
+            };
+            *position = at(previous, rows.starts[row]);
+            self.state.keep_line_rows(rows);
+            return Ok(ColdMoveStep::Moved(-1));
+        }
+        self.move_back_through_lines(position, line, limit)
     }
-    let maximum_rows = usize::try_from(delta.unsigned_abs())
-        .unwrap_or(usize::MAX)
-        .min(geometry.visit_budget.saturating_sub(1).max(1));
-    let moved = if delta < 0 {
-        previous_row_anchor(state, bounds, *position, maximum_rows, geometry)?
-            .map(|(anchor, rows, work)| (ColdAnchorPosition::At(anchor), rows, work))
+
+    /// Moves back from the start of `line` through as many whole lines as one
+    /// projection holds. Rows only wrap forwards, so it starts at an earlier
+    /// line and looks for `line`.
+    fn move_back_through_lines(
+        &mut self,
+        position: &mut ColdAnchorPosition,
+        line: u64,
+        limit: u64,
+    ) -> Result<ColdMoveStep, ViewportAnchorError> {
+        let budget = self.geometry.visit_budget;
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut lines = usize::try_from(line - self.bounds.first_logical_line_id)
+            .unwrap_or(usize::MAX)
+            .min(limit)
+            .clamp(1, budget.saturating_sub(1).max(1));
+        loop {
+            let first = line - lines as u64;
+            // Room for lines of two rows. More are not worth copying for a
+            // short way.
+            let projection = self.project(
+                first,
+                0,
+                lines.saturating_mul(2).saturating_add(2).min(budget),
+            )?;
+            let end = projection
+                .rows
+                .iter()
+                .position(|row| row.anchor.logical_line_id >= line)
+                .or((!projection.has_more_after).then_some(projection.rows.len()));
+            if let Some(end) = end {
+                let rows = end.min(limit);
+                let target = projection
+                    .rows
+                    .get(end - rows)
+                    .filter(|_| rows > 0)
+                    .ok_or_else(invariant_error)?;
+                *position = ColdAnchorPosition::At(logical_anchor(target.anchor));
+                self.remember(target.anchor, &projection);
+                return moved_rows(rows).map(|rows| ColdMoveStep::Moved(-rows));
+            }
+            if lines == 1 {
+                // The line before is longer than that.
+                let mut rows = new_line_rows(first, self.geometry.columns);
+                rows.read(&projection);
+                *self.searched = Some(rows);
+                return Ok(ColdMoveStep::Searched);
+            }
+            lines /= 2;
+        }
+    }
+
+    /// Moves up to `limit` rows on.
+    fn move_on(
+        &mut self,
+        position: &mut ColdAnchorPosition,
+        limit: u64,
+    ) -> Result<ColdMoveStep, ViewportAnchorError> {
+        let ColdAnchorPosition::At(anchor) = *position else {
+            return Ok(ColdMoveStep::End);
+        };
+        let line = anchor.logical_line_id;
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        if !self.needs_wrapping(line)? {
+            // The narrow line ends here; the next one has to be wrapped.
+            *position = self.line_after(line);
+            return Ok(ColdMoveStep::Moved(1));
+        }
+        let known = if anchor.logical_cell_offset > 0 {
+            Some(self.known_rows(line))
+        } else {
+            self.take_known_rows(line)
+        };
+        let Some(rows) = known else {
+            return self.move_on_through_lines(position, line, limit);
+        };
+        let Some(row) = rows.row_at(anchor.logical_cell_offset) else {
+            return self.search(rows);
+        };
+        let target = row.saturating_add(limit).min(rows.starts.len() - 1);
+        *position = at(line, rows.starts[target]);
+        if target > row {
+            self.state.keep_line_rows(rows);
+            return moved_rows(target - row).map(ColdMoveStep::Moved);
+        }
+        if !rows.complete {
+            return self.search(rows);
+        }
+        self.state.keep_line_rows(rows);
+        *position = self.line_after(line);
+        Ok(ColdMoveStep::Moved(1))
+    }
+
+    /// Moves on from the start of `line` by what one projection holds.
+    fn move_on_through_lines(
+        &mut self,
+        position: &mut ColdAnchorPosition,
+        line: u64,
+        limit: usize,
+    ) -> Result<ColdMoveStep, ViewportAnchorError> {
+        let limit = limit.min(self.geometry.visit_budget.saturating_sub(1).max(1));
+        let projection = self.project(line, 0, limit.saturating_add(1))?;
+        let rows = if let Some(target) = projection.rows.get(limit) {
+            *position = ColdAnchorPosition::At(logical_anchor(target.anchor));
+            self.remember(target.anchor, &projection);
+            limit
+        } else if projection.has_more_after {
+            return Err(invariant_error());
+        } else {
+            *position = ColdAnchorPosition::AfterTail;
+            projection.rows.len()
+        };
+        moved_rows(rows).map(ColdMoveStep::Moved)
+    }
+
+    /// The start of the row a view at `anchor` begins with, or `None` when this
+    /// step only came closer to it.
+    fn row_start(
+        &mut self,
+        anchor: LogicalCellAnchor,
+    ) -> Result<Option<LogicalCellAnchor>, ViewportAnchorError> {
+        let line = anchor.logical_line_id;
+        if anchor.logical_cell_offset == 0 || !self.needs_wrapping(line)? {
+            return Ok(Some(anchor));
+        }
+        let rows = self.known_rows(line);
+        let Some(row) = rows.row_at(anchor.logical_cell_offset) else {
+            self.search(rows)?;
+            return Ok(None);
+        };
+        let start = rows.starts[row];
+        self.state.keep_line_rows(rows);
+        Ok(Some(LogicalCellAnchor {
+            logical_line_id: line,
+            logical_cell_offset: start,
+        }))
+    }
+
+    fn line_after(&self, line: u64) -> ColdAnchorPosition {
+        if line + 1 < self.bounds.next_logical_line_id {
+            at(line + 1, 0)
+        } else {
+            ColdAnchorPosition::AfterTail
+        }
+    }
+
+    /// The rows of a line only follow from its cells: some are wide.
+    fn needs_wrapping(&mut self, line: u64) -> Result<bool, ViewportAnchorError> {
+        Ok(self.move_natively(line, 1)?.requires_projection)
+    }
+
+    /// Moves from the start of `line` without leaving it.
+    fn move_natively(
+        &mut self,
+        line: u64,
+        delta: i64,
+    ) -> Result<NativeHistoryMovement, ViewportAnchorError> {
+        let start = NativeHistoryAnchor {
+            logical_line_id: line,
+            logical_cell_offset: 0,
+        };
+        let movement = self
+            .state
+            .archive
+            .move_rows(Some(start), self.geometry.columns, delta, 1)
+            .map_err(|error| native_anchor_error("read a cold archive line", error.0))?;
+        add_projection_work(self.work, projection_work(movement.work));
+        Ok(movement)
+    }
+
+    fn take_known_rows(&mut self, line: u64) -> Option<LineRows> {
+        let columns = self.geometry.columns;
+        self.searched
+            .take_if(|rows| rows.logical_line_id == line && rows.columns == columns)
+            .or_else(|| self.state.take_line_rows(line, columns))
+    }
+
+    fn known_rows(&mut self, line: u64) -> LineRows {
+        self.take_known_rows(line)
+            .unwrap_or_else(|| new_line_rows(line, self.geometry.columns))
+    }
+
+    /// Keeps the rows of the target's line that the projection holds from its
+    /// start on. The next step in that line goes on from there.
+    fn remember(&mut self, target: NativeHistoryAnchor, projection: &NativeHistoryProjection) {
+        if target.logical_cell_offset > 0 {
+            let mut rows = self.known_rows(target.logical_line_id);
+            rows.read(projection);
+            self.state.keep_line_rows(rows);
+        }
+    }
+
+    /// Looks for more rows of a line, by one projection.
+    fn search(&mut self, mut rows: LineRows) -> Result<ColdMoveStep, ViewportAnchorError> {
+        let known = rows.starts.len();
+        let last = rows.starts[known - 1];
+        let projection = self.project(
+            rows.logical_line_id,
+            last,
+            self.geometry.visit_budget.max(2),
+        )?;
+        rows.read(&projection);
+        if rows.starts.len() == known && !rows.complete {
+            return Err(invariant_error());
+        }
+        *self.searched = Some(rows);
+        Ok(ColdMoveStep::Searched)
+    }
+
+    fn project(
+        &mut self,
+        line: u64,
+        offset: u32,
+        maximum_rows: usize,
+    ) -> Result<NativeHistoryProjection, ViewportAnchorError> {
+        let anchor = LogicalCellAnchor {
+            logical_line_id: line,
+            logical_cell_offset: offset,
+        };
+        let projection = project_native(
+            self.state,
+            self.bounds,
+            anchor,
+            self.geometry.columns,
+            maximum_rows,
+        )?;
+        add_projection_work(self.work, projection_work(projection.work));
+        if projection
+            .rows
+            .first()
+            .map(|row| logical_anchor(row.anchor))
+            != Some(anchor)
+        {
+            return Err(invariant_error());
+        }
+        Ok(projection)
+    }
+}
+
+fn new_line_rows(logical_line_id: u64, columns: u16) -> LineRows {
+    LineRows {
+        logical_line_id,
+        columns,
+        starts: vec![0],
+        complete: false,
+    }
+}
+
+fn at(logical_line_id: u64, logical_cell_offset: u32) -> ColdAnchorPosition {
+    ColdAnchorPosition::At(LogicalCellAnchor {
+        logical_line_id,
+        logical_cell_offset,
+    })
+}
+
+fn moved_rows(rows: usize) -> Result<i64, ViewportAnchorError> {
+    i64::try_from(rows).map_err(|_| invariant_error())
+}
+
+fn invariant_error() -> ViewportAnchorError {
+    ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryInvariant)
+}
+
+fn native_anchor_error(operation: &'static str, code: i32) -> ViewportAnchorError {
+    if code == -4 {
+        ViewportAnchorError::Pruned
     } else {
-        next_row_anchor(state, bounds, *position, maximum_rows, geometry)?
-    };
-    let Some((next, rows, work)) = moved else {
-        return Ok((0, ViewportProjectionWork::default()));
-    };
-    *position = next;
-    let rows = i64::try_from(rows)
-        .map_err(|_| ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryInvariant))?;
-    Ok((rows * delta.signum(), work))
+        ViewportAnchorError::unavailable(native_archive_error(operation, code))
+    }
 }
 
 impl TerminalViewportAnchor for ColdHistoryAnchor {
@@ -1906,12 +2290,9 @@ fn validate_projection_generation(
 fn project_cold_rows(
     state: &ColdHistoryState,
     bounds: NativeHistoryArchiveBounds,
-    position: ColdAnchorPosition,
+    anchor: LogicalCellAnchor,
     geometry: &ViewportProjectionGeometry,
 ) -> Result<BoundedViewportRows, ViewportAnchorError> {
-    let ColdAnchorPosition::At(anchor) = position else {
-        return Err(ViewportAnchorError::Pruned);
-    };
     let projection = project_native(
         state,
         bounds,
@@ -1921,210 +2302,6 @@ fn project_cold_rows(
     )?;
     super::ghostty_state_projection::native_history_viewport_rows(projection)
         .map_err(ViewportAnchorError::unavailable)
-}
-
-/// The place up to `maximum_rows` further on, and how many rows that is.
-fn next_row_anchor(
-    state: &ColdHistoryState,
-    bounds: NativeHistoryArchiveBounds,
-    position: ColdAnchorPosition,
-    maximum_rows: usize,
-    geometry: &ViewportProjectionGeometry,
-) -> Result<Option<(ColdAnchorPosition, usize, ViewportProjectionWork)>, ViewportAnchorError> {
-    let ColdAnchorPosition::At(anchor) = position else {
-        return Ok(None);
-    };
-    let projection = project_native(
-        state,
-        bounds,
-        anchor,
-        geometry.columns,
-        maximum_rows.saturating_add(1),
-    )?;
-    let work = projection_work(projection.work);
-    let first = projection.rows.first().ok_or(ViewportAnchorError::Pruned)?;
-    if logical_anchor(first.anchor) != anchor {
-        return Err(ViewportAnchorError::unavailable(
-            TerminalReplayError::ColdHistoryInvariant,
-        ));
-    }
-    if let Some(next) = projection.rows.get(maximum_rows) {
-        return Ok(Some((
-            ColdAnchorPosition::At(logical_anchor(next.anchor)),
-            maximum_rows,
-            work,
-        )));
-    }
-    if projection.has_more_after {
-        return Err(ViewportAnchorError::unavailable(
-            TerminalReplayError::ColdHistoryInvariant,
-        ));
-    }
-    Ok(Some((
-        ColdAnchorPosition::AfterTail,
-        projection.rows.len(),
-        work,
-    )))
-}
-
-/// The place up to `maximum_rows` further back, and how many rows that is.
-/// Rows only wrap forwards, so it projects from the start of an earlier line
-/// and looks for the current place.
-fn previous_row_anchor(
-    state: &ColdHistoryState,
-    bounds: NativeHistoryArchiveBounds,
-    position: ColdAnchorPosition,
-    maximum_rows: usize,
-    geometry: &ViewportProjectionGeometry,
-) -> Result<Option<(LogicalCellAnchor, usize, ViewportProjectionWork)>, ViewportAnchorError> {
-    let anchor = match position {
-        ColdAnchorPosition::AfterTail => {
-            if bounds.next_logical_line_id <= bounds.first_logical_line_id {
-                return Ok(None);
-            }
-            let start = LogicalCellAnchor {
-                logical_line_id: bounds.next_logical_line_id - 1,
-                logical_cell_offset: 0,
-            };
-            let projection = project_native(
-                state,
-                bounds,
-                start,
-                geometry.columns,
-                geometry.visit_budget,
-            )?;
-            if projection.has_more_after {
-                return Err(ViewportAnchorError::unavailable(
-                    TerminalReplayError::ColdHistoryProjectionBudgetExceeded,
-                ));
-            }
-            let work = projection_work(projection.work);
-            return Ok(projection
-                .rows
-                .last()
-                .map(|row| (logical_anchor(row.anchor), 1, work)));
-        }
-        ColdAnchorPosition::At(anchor) => anchor,
-    };
-
-    let mut attempted_work = ViewportProjectionWork::default();
-    let lines_before = anchor
-        .logical_line_id
-        .saturating_sub(bounds.first_logical_line_id);
-    let mut lines = if anchor.logical_cell_offset == 0 {
-        lines_before.min(u64::try_from(maximum_rows).unwrap_or(u64::MAX))
-    } else {
-        0
-    };
-    // One projection doesn't reach further than this into a long line.
-    let rows_into_line = usize::try_from(anchor.logical_cell_offset / u32::from(geometry.columns))
-        .unwrap_or(usize::MAX);
-    let within_reach = rows_into_line < geometry.visit_budget;
-    while within_reach && (lines > 1 || anchor.logical_cell_offset > 0) {
-        // Room for lines of two rows. More are not worth copying for a short way.
-        let projected_rows = usize::try_from(lines)
-            .unwrap_or(usize::MAX)
-            .max(rows_into_line)
-            .saturating_mul(2)
-            .saturating_add(2)
-            .min(geometry.visit_budget);
-        let start = LogicalCellAnchor {
-            logical_line_id: anchor.logical_line_id - lines,
-            logical_cell_offset: 0,
-        };
-        let projection = project_native(state, bounds, start, geometry.columns, projected_rows)?;
-        add_projection_work(&mut attempted_work, projection_work(projection.work));
-        if let Some(index) = projection
-            .rows
-            .iter()
-            .position(|row| logical_anchor(row.anchor) == anchor)
-        {
-            let rows = index.min(maximum_rows);
-            return Ok(Some((
-                logical_anchor(projection.rows[index - rows].anchor),
-                rows,
-                attempted_work,
-            )));
-        }
-        // These lines wrap into more rows than one projection holds.
-        lines /= 2;
-        if lines <= 1 {
-            break;
-        }
-    }
-
-    if anchor.logical_cell_offset > 0 {
-        let columns = u32::from(geometry.columns);
-        let candidates = [
-            columns,
-            columns.saturating_sub(1),
-            columns.saturating_add(1),
-            2,
-        ];
-        for distance in candidates {
-            if distance == 0 || distance > anchor.logical_cell_offset {
-                continue;
-            }
-            let candidate = LogicalCellAnchor {
-                logical_line_id: anchor.logical_line_id,
-                logical_cell_offset: anchor.logical_cell_offset - distance,
-            };
-            let projection = match project_native(state, bounds, candidate, geometry.columns, 3) {
-                Ok(projection) => projection,
-                Err(ViewportAnchorError::Pruned) => continue,
-                Err(error) => return Err(error),
-            };
-            add_projection_work(&mut attempted_work, projection_work(projection.work));
-            if let Some(index) = projection
-                .rows
-                .iter()
-                .position(|row| logical_anchor(row.anchor) == anchor)
-            {
-                if index > 0 {
-                    return Ok(Some((
-                        logical_anchor(projection.rows[index - 1].anchor),
-                        1,
-                        attempted_work,
-                    )));
-                }
-            }
-        }
-    }
-
-    if anchor.logical_line_id <= bounds.first_logical_line_id {
-        return Ok(None);
-    }
-    let previous_start = LogicalCellAnchor {
-        logical_line_id: anchor.logical_line_id - 1,
-        logical_cell_offset: 0,
-    };
-    let mut projected_rows = usize::min(2, geometry.visit_budget);
-    loop {
-        let projection = project_native(
-            state,
-            bounds,
-            previous_start,
-            geometry.columns,
-            projected_rows,
-        )?;
-        add_projection_work(&mut attempted_work, projection_work(projection.work));
-        if let Some(index) = projection
-            .rows
-            .iter()
-            .position(|row| logical_anchor(row.anchor) == anchor)
-        {
-            return Ok(index
-                .checked_sub(1)
-                .and_then(|previous| projection.rows.get(previous))
-                .map(|row| (logical_anchor(row.anchor), 1, attempted_work)));
-        }
-        if projected_rows == geometry.visit_budget {
-            return Err(ViewportAnchorError::unavailable(
-                TerminalReplayError::ColdHistoryProjectionBudgetExceeded,
-            ));
-        }
-        projected_rows = projected_rows.saturating_mul(2).min(geometry.visit_budget);
-    }
 }
 
 fn project_native(
@@ -2149,16 +2326,7 @@ fn project_native(
             columns,
             maximum_rows,
         )
-        .map_err(|error| {
-            if error.0 == -4 {
-                ViewportAnchorError::Pruned
-            } else {
-                ViewportAnchorError::unavailable(native_archive_error(
-                    "project cold archive",
-                    error.0,
-                ))
-            }
-        })?;
+        .map_err(|error| native_anchor_error("project cold archive", error.0))?;
     let current_end = state
         .end_boundary
         .as_ref()
@@ -2197,16 +2365,10 @@ fn project_native(
             ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryInvariant)
         })?;
     projection.has_more_after = if projection.has_more_after || removed_newer_rows {
-        let probe = state.archive.project(last, columns, 2).map_err(|error| {
-            if error.0 == -4 {
-                ViewportAnchorError::Pruned
-            } else {
-                ViewportAnchorError::unavailable(native_archive_error(
-                    "bound captured cold archive",
-                    error.0,
-                ))
-            }
-        })?;
+        let probe = state
+            .archive
+            .project(last, columns, 2)
+            .map_err(|error| native_anchor_error("bound captured cold archive", error.0))?;
         if probe.rows.first().map(|row| row.anchor) != Some(last) {
             return Err(ViewportAnchorError::unavailable(
                 TerminalReplayError::ColdHistoryInvariant,

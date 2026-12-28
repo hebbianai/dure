@@ -1,5 +1,6 @@
 mod chat_limits;
 mod parent_account;
+mod passing_fault;
 mod provider_choice;
 mod quota_group;
 
@@ -1811,6 +1812,67 @@ async fn recovery_never_moves_an_agent_onto_a_forgotten_account() {
     assert_eq!(selected_reference(&state, &agent_id).await, "working");
 }
 
+#[tokio::test]
+async fn first_setup_in_accounts_is_observed_on_the_server_by_login() {
+    for provider in ["antigravity", "codex"] {
+        let (_root, state, _, _) = recovery_pool_fixture_on(
+            provider,
+            None,
+            &["new", "done", "unknown"],
+            &[],
+            |_, home| {
+                if provider == "antigravity" {
+                    let account = home.join("accounts/antigravity-unknown");
+                    let cache = account.join(".gemini/antigravity-cli/cache");
+                    fs::write(cache.join("onboarding.json"), "{").unwrap();
+                }
+                false
+            },
+            None,
+        )
+        .await;
+        let observe = || {
+            request_over_test_connection(
+                Arc::clone(&state),
+                "provider_recovery.get",
+                "account_recovery.login_observation.v1",
+                json!({"schemaVersion":1, "providerId":provider, "observeLogins":true}),
+            )
+        };
+        let response = observe().await;
+        let result = &response["result"];
+        let agy = provider == "antigravity";
+        let logins = result["logins"].as_array().unwrap();
+        assert_eq!(logins.len(), 3);
+        for profile in result["profiles"].as_array().unwrap() {
+            let login = logins
+                .iter()
+                .find(|login| login["credentialGeneration"] == profile["credentialGeneration"])
+                .unwrap();
+            let expected = match profile["referenceId"].as_str().unwrap() {
+                "new" if agy => Some(json!(true)),
+                "done" if agy => Some(json!(false)),
+                _ => None,
+            };
+            assert_eq!(login.get("firstSetupOpen"), expected.as_ref(), "{profile}");
+        }
+        assert_eq!(
+            result.get("defaultFirstSetupOpen"),
+            agy.then_some(json!(true)).as_ref()
+        );
+        if agy {
+            let cache = state.home.join(".gemini/antigravity-cli/cache");
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(
+                cache.join("onboarding.json"),
+                r#"{"onboardingComplete":true}"#,
+            )
+            .unwrap();
+            assert_eq!(observe().await["result"]["defaultFirstSetupOpen"], false);
+        }
+    }
+}
+
 /// `provider_recovery.get` serves what this host observes about each
 /// registered login, by the rules recovery acts on, only to a caller that
 /// asks behind its capability, and never names the profile directory.
@@ -3264,7 +3326,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // and its limit is a wait, not a limit nothing continues.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude"] })
+        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude", "codex"] })
     );
     // It stays awake for that (#3928), and rests once nothing continues it.
     use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;

@@ -8,6 +8,7 @@
 pub mod claude;
 mod claude_config;
 pub mod claude_continuation;
+pub mod conpty;
 pub mod first_run_prompt;
 pub mod native_approval;
 pub mod native_question;

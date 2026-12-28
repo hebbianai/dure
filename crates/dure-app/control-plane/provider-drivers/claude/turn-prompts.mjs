@@ -34,6 +34,8 @@ export function createTurnPrompts({ emit, isCurrent, waitingAfterMs }) {
 	const sent = new Map();
 	/** The prompts Claude has not taken up: provider message id → hold. */
 	const waiting = new Map();
+	/** The client message ids Claude took up since `answered` was last asked. */
+	let takenUp = [];
 	const publish = (providerMessageId, state) =>
 		emit(PROMPT_STATE_EVENT, { clientMessageId: sent.get(providerMessageId), state });
 	return Object.freeze({
@@ -76,7 +78,15 @@ export function createTurnPrompts({ emit, isCurrent, waitingAfterMs }) {
 			if (!hold) return;
 			waiting.delete(providerMessageId);
 			clearTimeout(hold.timer);
+			if (state === "started") takenUp.push(sent.get(providerMessageId));
 			if (hold.published && isCurrent()) publish(providerMessageId, state);
+		},
+		/** The client message ids a result answers: what Claude took up since the
+		 * result before it. */
+		answered() {
+			const ids = takenUp;
+			takenUp = [];
+			return ids;
 		},
 		/** The turn ended; no prompt of it is published any more. */
 		close() {

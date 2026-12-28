@@ -253,6 +253,7 @@ export function AgentChatTranscript({
 						<Button
 							size="sm"
 							variant="outline"
+							className="text-foreground"
 							onClick={session.retryConnection}
 						>
 							{t("common.retry")}

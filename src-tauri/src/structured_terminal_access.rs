@@ -229,6 +229,21 @@ impl RequestedTerminalSurfaceAccess {
         }
     }
 
+    fn wants_exit_tail(self) -> bool {
+        // Hidden and alerts are fresh observers at the tail. A scrolled
+        // writer stays attached when its Space leaves the screen.
+        self == Self::Writer
+    }
+
+    pub(crate) fn surface_options(self) -> hmux_client::ConnectionOptions {
+        let options = TerminalSurfaceAttachment::connection_options(self.surface_access(), None);
+        if self.wants_exit_tail() {
+            options.with_terminal_exit_tail()
+        } else {
+            options
+        }
+    }
+
     /// What reaches the WebView named `webview` through this access.
     pub(crate) fn delivery(self, webview: &str) -> StructuredTerminalDelivery {
         match self {
@@ -395,6 +410,15 @@ mod tests {
         assert!(Semantic.runtime_state_options(&[]).is_none());
         for access in [ReadOnly, Alerts, Hidden, Writer] {
             assert!(access.runtime_state_options(&capabilities).is_none());
+        }
+    }
+
+    #[test]
+    fn only_the_writer_can_have_a_pinned_view_to_restore_at_exit() {
+        use RequestedTerminalSurfaceAccess::*;
+        assert!(Writer.wants_exit_tail());
+        for access in [Hidden, Alerts, ReadOnly, Semantic] {
+            assert!(!access.wants_exit_tail());
         }
     }
 
