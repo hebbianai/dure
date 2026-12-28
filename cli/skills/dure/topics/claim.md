@@ -16,7 +16,8 @@ dure claim --release                         # when the work has merged
 ```
 
 A claim belongs to one Git repository, shared by all of its worktrees, and
-replaces the holder's previous claim there. Outside a Session, name the holder:
+replaces the holder's previous claim there. A claim you make under another name
+stands beside your own. Outside a Session or Chat, name the holder:
 `dure claim engine-2 --issue 2 --paths 'Sources/Engine/**'`; only what you pass
 is recorded. Paths are relative to the current directory inside the repository;
 a folder covers everything below it, and `*`, `?` and `**` are wildcards.

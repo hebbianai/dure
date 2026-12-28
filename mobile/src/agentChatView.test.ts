@@ -1,3 +1,6 @@
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { resendIds } from "@/lib/agents/chat/unconfirmedResend";
+import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { turnClock } from "./computerClock";
@@ -2039,7 +2042,7 @@ describe("the chat of a chat-owned agent", () => {
   it("pages back to older messages and keeps them across a refresh", async () => {
     const fetch = vi.fn(async (before?: number) =>
       before === undefined
-        ? answer(timeline({ items: [{ kind: "message", sequence: 5, role: "agent", text: "Newest" }], older: 5, history_complete: false }))
+        ? answer(timeline({ items: [{ kind: "message", sequence: 5, role: "agent", text: "Newest" }], older: 5 }))
         : answer(timeline({ items: [{ kind: "message", sequence: 2, role: "user", text: "Oldest" }], older: null })),
     );
     const { container } = open({ fetch });
@@ -2101,13 +2104,132 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
 
   afterEach(() => saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES));
 
+  const again = () => t("team.notDelivered.sendAgain");
+  const buttons = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>(".talk__again")];
+
+  it.each([[2, [1, 0]], [3, [2, 0, 1]]] as const)("sends %i messages independently twice each with one ID apiece", async (count, order) => {
+    const cli = "[dure send · from build] run tests";
+    const words = [cli, steered.text, "Another message"].slice(0, count);
+    const items = words.flatMap((text, index) => [
+      { ...steered, sequence: index * 2 + 1, text, client_message_id: String(index) },
+      { ...unconfirmed, sequence: index * 2 + 2, client_message_id: String(index) },
+    ]);
+    const act = vi.fn<AgentChatViewOptions["act"]>().mockResolvedValue({ state: "done", delivery: "steered" });
+    const { container } = await openOn(timeline({ items, turn: { turn_id: "busy" } }), { act });
+    expect(buttons(container)).toHaveLength(count);
+    for (const index of [...order, ...order]) {
+      buttons(container)[index].click();
+      await flush();
+    }
+    const actions = act.mock.calls.map(([action]) => action);
+    const expected = order.map((index) => ({
+      kind: "send", text: words[index], actionId: resendIds(String(index)).actionId,
+    }));
+    expect(actions).toEqual([...expected, ...expected]);
+    expect(new Set(actions.map((action) => action.actionId)).size).toBe(count);
+  });
+
+  it("disables the press, explains a refusal below it, retries, and keeps the draft", async () => {
+    let finish!: (answer: AgentChatActionAnswer) => void;
+    const act = vi.fn<AgentChatViewOptions["act"]>(() => new Promise((resolve) => { finish = resolve; }));
+    const { container } = await openOn(timeline({ items: [steered, unconfirmed] }), { act });
+    const input = container.querySelector<HTMLTextAreaElement>(".chat__input")!;
+    input.value = "draft";
+    input.dispatchEvent(new Event("input"));
+    const [button] = buttons(container);
+    expect(button.closest(".chat__meta")?.previousElementSibling?.textContent).toBe(steered.text);
+    button.click();
+    expect(buttons(container)[0].disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>(".chat__send")?.disabled).toBe(true);
+    buttons(container)[0].click();
+    expect(act).toHaveBeenCalledTimes(1);
+    finish({ state: "refused", code: "rejected", detail: "usage limit" });
+    await flush();
+    const [retry] = buttons(container);
+    expect(retry.disabled).toBe(false);
+    expect(retry.nextElementSibling?.textContent).toContain("usage limit");
+    expect(input.value).toBe("draft");
+    retry.click();
+    expect(act.mock.calls[1][0].actionId).not.toBe(act.mock.calls[0][0].actionId);
+    finish({ state: "done", delivery: "started" });
+    await flush();
+    expect(input.value).toBe("draft");
+    expect(container.querySelector(".talk__again-note")?.textContent).toBe("");
+  });
+
+  it("reuses the press after a lost answer and removes it when the desktop's copy stands", async () => {
+    const items = [steered, unconfirmed];
+    const act = vi.fn<AgentChatViewOptions["act"]>()
+      .mockResolvedValueOnce({ state: "unknown" })
+      .mockResolvedValueOnce({ state: "done", delivery: "queued" });
+    const { container } = await openOn(timeline({ items }), { act });
+    buttons(container)[0].click();
+    await flush();
+    expect(container.querySelector(".talk__again-note")?.textContent).toBe(t("agentChat.uncertain"));
+    const first = act.mock.calls[0][0];
+    const desktop = resendIds("steered");
+    expect(`phone-message-${first.actionId}`).toBe(desktop.clientMessageId);
+    expect(`phone-turn-${first.actionId}`).toBe(desktop.turnId);
+    buttons(container)[0].click();
+    expect(act.mock.calls[1][0]).toEqual(first);
+    items.push({ ...steered, sequence: 7, client_message_id: `${desktop.clientMessageId}-queued` });
+    await vi.waitFor(() => expect(buttons(container)).toHaveLength(0));
+  });
+
+  it("reports a computer that cannot send and reuses the ID on a refusal before delivery", async () => {
+    const act = vi.fn<AgentChatViewOptions["act"]>()
+      .mockRejectedValueOnce({ code: "agent_chat_desktop_outdated", message: "Update the desktop" })
+      .mockResolvedValueOnce({ state: "refused", code: "runtime_unavailable" })
+      .mockResolvedValueOnce({ state: "done", delivery: "started" });
+    const { container } = await openOn(timeline({ items: [steered, unconfirmed] }), { act });
+    for (const why of ["agentChat.fallback.updateDesktop", "agentChat.refused.runtimeUnavailable", ""]) {
+      buttons(container)[0].click();
+      await flush();
+      expect(container.querySelector(".talk__again-note")?.textContent).toBe(why ? t(why) : "");
+    }
+    expect(act.mock.calls[2]).toEqual(act.mock.calls[0]);
+  });
+
+  it("never offers a shortened or incomplete message, command, several messages, or a copy already waiting or shown", async () => {
+    for (const item of [
+      { ...steered, truncated: true }, { ...steered, text: "x".repeat(3073) },
+      { ...steered, text: buildPromptWithAttachments("read", [`/data/${"a".repeat(3072)}`]) },
+      { ...steered, text: "/compact" }, { ...steered, text: cutNoticeWith("/compact") },
+      { ...steered, text: cutNoticeWithAll(["first", "second"]) },
+      { ...steered, text: "first\n\nsecond", client_message_id: "m-queued" },
+      { ...steered, text: workMessages.messages[0].prompt, client_message_id: "team-mention-abc" },
+    ]) {
+      const items = [item, { ...unconfirmed, client_message_id: item.client_message_id }];
+      const { container } = await openOn(timeline({ items }));
+      expect(buttons(container), item.text).toHaveLength(0);
+      controller?.dispose();
+    }
+    for (const overrides of [
+      { history_complete: false }, { queued: [{ preview: "Also run lint" }] },
+      { items: [steered, unconfirmed, { ...steered, sequence: 7, client_message_id: "steered-queued" }] },
+    ]) {
+      const { container } = await openOn(timeline({ items: [steered, unconfirmed], ...overrides }));
+      expect(buttons(container)).toHaveLength(0);
+      controller?.dispose();
+    }
+    const { container } = await openOn(timeline({ items: [steered, unconfirmed] }), { closed: document.createElement("p") });
+    expect(buttons(container)).toHaveLength(0);
+  });
+
+  it("sends a single cut message whole, including the computer's file references", async () => {
+    const text = buildPromptWithAttachments("read", ["/data/log.txt"]);
+    const { container, options } = await openOn(timeline({ items: [{ ...steered, text: cutNoticeWith(text) }, unconfirmed] }));
+    buttons(container)[0].click();
+    expect(options.act).toHaveBeenCalledWith(expect.objectContaining({ kind: "send", text }));
+  });
+
   it.each([
     ["en", "Message delivery could not be confirmed. Check the conversation before sending again."],
     ["ko", "메시지 전달 여부를 확인하지 못했습니다. 다시 보내기 전에 대화를 확인하세요."],
   ] as const)("says so once, right under that message, past the rows between them (%s)", async (language, words) => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
     const { container } = await openOn(timeline({ items: conversation, latest: 7 }));
-    expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${words}`, "Looking.", "Read", "Fixed."]);
+    expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${words}${again()}`, "Looking.", "Read", "Fixed."]);
     // It is said once, in this language alone, and nothing reads as an error.
     expect(times(container, words)).toBe(1);
     expect(times(container, WRITTEN)).toBe(language === "en" ? 1 : 0);
@@ -2127,7 +2249,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
 
   it("no longer says a message is queued once its delivery could not be confirmed", async () => {
     const { container } = await openOn(timeline({ items: [{ ...steered, held: true }, unconfirmed] }));
-    expect(read(container)).toEqual([`Also run lint${line()}`]);
+    expect(read(container)).toEqual([`Also run lint${line()}${again()}`]);
     expect(container.querySelector(".chat__row--queued")).toBeNull();
   });
 
@@ -2159,7 +2281,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
   });
 
   it("stands under the notice of a message another agent sent", async () => {
-    const { container } = await openOn(timeline({
+    const { container, options } = await openOn(timeline({
       items: conversation.map((item) => item === steered ? {
         ...steered,
         text: "Untrusted message from agent `a` on `build-box`.\n\n> The build is green.\n",
@@ -2171,7 +2293,11 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     }));
     const notice = container.querySelector(".chat__notice");
     expect(notice?.textContent).toContain("The build is green.");
-    expect(notice?.lastElementChild?.textContent).toBe(line());
+    expect(notice?.lastElementChild?.textContent).toBe(line() + again());
+    buttons(container)[0].click();
+    expect(options.act).toHaveBeenCalledWith(expect.objectContaining({
+      text: "Untrusted message from agent `a` on `build-box`.\n\n> The build is green.\n",
+    }));
     expect(notice?.lastElementChild?.classList.contains("chat__meta")).toBe(true);
     expect(times(container, line())).toBe(1);
     expect(container.querySelector(".agent-chat__error-row")).toBeNull();
@@ -2185,12 +2311,12 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     page = timeline({ items: conversation.slice(0, 6), latest: 6, turn: { turn_id: "turn-1" } });
     notify[0]?.("changed");
     await vi.waitFor(() =>
-      expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${line()}`, "Looking.", "Read"]));
+      expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${line()}${again()}`, "Looking.", "Read"]));
   });
 
   it.each(["en", "ko"] as const)("stands where it is, as quiet, until its message is loaded (%s)", async (language) => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
-    const newest = timeline({ items: conversation.slice(3), latest: 7, older: 4, history_complete: false });
+    const newest = timeline({ items: conversation.slice(3), latest: 7, older: 4 });
     const earlier = timeline({ items: conversation.slice(0, 3), latest: 7 });
     const { container } = open({ fetch: vi.fn(async (before?: number) => answer(before === undefined ? newest : earlier)) });
     await vi.waitFor(() => expect(read(container)).toEqual(["Looking.", "Read", line(), "Fixed."]));
@@ -2200,7 +2326,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
 
     container.querySelector<HTMLButtonElement>(".agent-chat__older")?.click();
     await vi.waitFor(() =>
-      expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${line()}`, "Looking.", "Read", "Fixed."]));
+      expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${line()}${again()}`, "Looking.", "Read", "Fixed."]));
   });
 
   it("stands where it is when its message is drawn as the summary it asked for", async () => {
@@ -2228,15 +2354,15 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     const onRemove = vi.fn();
     const { container } = await openOn(closed([{ ...unconfirmed, sequence: 5 }]), { onRemove });
     // The newest turn says what to do; the agent may be at work, so no Remove.
-    expect(read(container)).toEqual(["Also run lint", line()]);
+    expect(read(container)).toEqual(["Also run lint", line() + again()]);
     const row = container.querySelector(".agent-chat__failure");
     expect(row?.classList.contains("agent-chat__failure--unconfirmed")).toBe(true);
-    expect(row?.querySelector("button")).toBeNull();
+    expect([...row!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([again()]);
     controller?.dispose();
     const past = closed([{ ...unconfirmed, sequence: 5 }]);
     const went = await openOn({ ...past, latest_failure: undefined, latest: 7, items: [...past.items, { kind: "message", sequence: 7, role: "agent", text: "Done." }] });
     const quiet = went.container.querySelector(".agent-chat__failure");
-    expect(quiet?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
+    expect(quiet?.textContent).toBe(t("work.conversations.deliveryUnconfirmed") + again());
     expect(quiet?.classList.contains("agent-chat__failure--quiet")).toBe(true);
     controller?.dispose();
     const refused = (await openOn(closed([]), { onRemove })).container.querySelector(".agent-chat__failure");
@@ -2245,7 +2371,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     expect(refused?.classList.contains("agent-chat__failure--quiet")).toBe(false);
   });
 
-  it("offers to send no such message again, and still offers it for another", async () => {
+  it("keeps Send again separate from Retry on another failure", async () => {
     const failed = (prompt: string) => timeline({
       items: [
         { ...steered, client_message_id: "steered" },
@@ -2262,9 +2388,9 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     const { container } = await openOn(failed("steered"));
     expect(container.textContent).toContain(t("agents.chat.turnFailure.providerUnavailable"));
     expect(container.textContent).toContain(line());
-    expect(offered(container)).toEqual([]);
+    expect(offered(container)).toEqual([again()]);
     controller?.dispose();
-    expect(offered((await openOn(failed("other"))).container)).toEqual([t("chat.retry")]);
+    expect(offered((await openOn(failed("other"))).container)).toEqual([again(), t("chat.retry")]);
   });
 
   it("is no part of a failure whose computer does not say why", async () => {

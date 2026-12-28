@@ -2526,6 +2526,7 @@ async fn agent_spawn_preview_failure(
     // repository changes.
     if code == "agent_spawn_project_not_found"
         || code == workspace_git::AGENT_SPAWN_WORKTREE_BRANCH_EXISTS
+        || code == agent_spawn_preview::SETUP_NEEDS_GIT_FOR_WINDOWS
     {
         return BackendDispatchError::terminal(&code);
     }
@@ -4534,6 +4535,7 @@ async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     request: &BackendRequest,
+    peer: Option<&agent_process::Peer>,
 ) -> Result<Value, BackendDispatchError> {
     if matches!(
         request.operation.as_str(),
@@ -4646,8 +4648,9 @@ async fn dispatch_authorized(
             boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
                 .await
         }
-        "work_claim.put" | "work_claim.list" | "work_claim.release" => {
-            boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
+        work_claim::PUT | "work_claim.list" | "work_claim.release" => {
+            boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body, peer))
+                .await
         }
         heavy_turn::LIST_OPERATION | heavy_turn::CONFIGURE_OPERATION => {
             boxed_operation(|| heavy_turn::invoke(state, &request.operation, &request.body)).await
@@ -5257,7 +5260,7 @@ async fn dispatch(
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
     let authority = validate_request(request, state).map_err(BackendDispatchError::from)?;
-    dispatch_authorized(state, authority, request).await
+    dispatch_authorized(state, authority, request, None).await
 }
 
 fn client_view_error(error: DomainStoreErrorV1) -> BackendDispatchError {
@@ -5553,6 +5556,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                             (serve_secret
                                 || (alone
                                     && (mail
+                                        || request.operation == work_claim::PUT
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
@@ -5587,7 +5591,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                     )
                                     .await;
                                 }
-                                dispatch_authorized(&dispatch_state, authority, &request).await
+                                dispatch_authorized(
+                                    &dispatch_state,
+                                    authority,
+                                    &request,
+                                    peer.as_ref(),
+                                )
+                                .await
                             })
                             .await;
                         execution_result(&request_operation, started.elapsed(), outcome)

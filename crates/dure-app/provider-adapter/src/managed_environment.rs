@@ -113,11 +113,11 @@ pub fn managed_launch_with_command_directory(
         let recorded = launch.command_directory?;
         let directory = current(Path::new(recorded))?;
         let directory = directory.to_str().filter(|current| *current != recorded)?;
-        let mut refreshed =
-            windows_managed_launch_prefix(launcher, launch.channel, Some(directory));
-        refreshed.push(launch.program.to_owned());
-        refreshed.extend_from_slice(launch.arguments);
-        return Some(refreshed);
+        let refreshed = WindowsLaunch {
+            command_directory: Some(directory),
+            ..launch
+        };
+        return Some(refreshed.to_command(launcher));
     }
     let (recorded, rest) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT)
         .filter(|(directory, _)| !directory.is_empty())?;
@@ -200,15 +200,25 @@ mod tests {
                 Some(WindowsLaunch {
                     channel: "stable",
                     command_directory: directory,
+                    setup: None,
                     program: &provider[0],
                     arguments: &provider[1..],
                 })
             );
+            let after_setup = WindowsLaunch {
+                setup: Some("--\nnpm ci && echo \"done\""),
+                ..WindowsLaunch::parse(&command[2..]).unwrap()
+            };
+            let command = after_setup.to_command(&command[0]);
+            assert_eq!(WindowsLaunch::parse(&command[2..]), Some(after_setup));
+            assert_eq!(managed_launch_program(&command), Some(provider[0].as_str()));
         }
         for broken in [
             &["stable"][..],
             &["stable", "--"],
             &["stable", "claude.exe"],
+            &["stable", "--setup", "", "--", "claude.exe"],
+            &["stable", "--setup", "npm ci"],
             &[],
         ] {
             assert_eq!(WindowsLaunch::parse(&strings(broken)), None, "{broken:?}");
@@ -290,6 +300,19 @@ mod tests {
                 Some("new".into())
             }),
             Some(launch(Some("new")))
+        );
+        let after_setup = |directory| {
+            WindowsLaunch {
+                setup: Some("npm ci"),
+                ..WindowsLaunch::parse(&launch(directory)[2..]).unwrap()
+            }
+            .to_command("dure-control-plane")
+        };
+        assert_eq!(
+            managed_launch_with_command_directory(&after_setup(Some("old")), |_| {
+                Some("new".into())
+            }),
+            Some(after_setup(Some("new")))
         );
         for (recorded, current) in [(&recorded, "old"), (&launch(None), "new")] {
             assert_eq!(
