@@ -1,17 +1,13 @@
 import { useRef, useState } from "react";
 import { GitBranch, Info, Pin, Trash2 } from "lucide-react";
-import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
 import type { Project, SshHostConfig } from "@/types";
 import { ProjectInfoDialog } from "./ProjectInfoDialog";
-import { SpacesRepositoryActions } from "./SpacesRepositoryActions";
-import {
-	useRepositoryQuickAdd,
-	type RepositoryAddAgentDialogTarget,
-} from "./useRepositoryQuickAdd";
+import { TerminalGlyph } from "@/components/agents/ProviderLogo";
+import { useRepositoryQuickAdd } from "./useRepositoryQuickAdd";
 
 export function LocationActions({
 	project,
@@ -32,43 +28,24 @@ export function LocationActions({
 }) {
 	const infoButton = useRef<HTMLButtonElement>(null);
 	const [info, setInfo] = useState(false);
-	const [options, setOptions] = useState<RepositoryAddAgentDialogTarget | null>(
-		null,
-	);
-	const {
-		onAddRepositoryTerminal,
-		onAddRepositoryAgent,
-		onAddRepositoryAgentWithOptions,
-	} = useRepositoryQuickAdd(setOptions);
+	const { onAddRepositoryTerminal } = useRepositoryQuickAdd();
 	const hostId = project.kind === "ssh" ? project.sshHostId : undefined;
 	const available =
 		project.kind !== "ssh" || sshHosts.some((host) => host.id === hostId);
 	return (
 		<>
-			{available && (
-				<SpacesRepositoryActions
-					targets={[
-						{
-							label: project.name,
-							projectId: project.id,
-							path: project.path,
-							hostId,
-						},
-					]}
-					sshHosts={sshHosts}
-					onAddTerminal={(target) => {
-						onAddRepositoryTerminal(activeSpaceId, target);
-						onLaunch();
-					}}
-					onAddAgent={(target, provider) =>
-						onAddRepositoryAgent(activeSpaceId, target, provider)
-					}
-					onAddAgentWithOptions={(target) =>
-						onAddRepositoryAgentWithOptions(activeSpaceId, target)
-					}
-				/>
-			)}
 			<span className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity [.group:focus-within_:where(&)]:opacity-100 group-hover:opacity-100">
+				{available && (
+					<IconButton
+						title={t("common.openTerminal")}
+						onClick={() => {
+							onAddRepositoryTerminal(activeSpaceId, { path: project.path, hostId });
+							onLaunch();
+						}}
+					>
+						<TerminalGlyph />
+					</IconButton>
+				)}
 				<IconButton
 					ref={infoButton}
 					title={t("spaces.projectInfo.title")}
@@ -113,9 +90,6 @@ export function LocationActions({
 						infoButton.current?.focus();
 					}}
 				/>
-			)}
-			{options && (
-				<WorktreeAgentDialog {...options} onClose={() => setOptions(null)} />
 			)}
 		</>
 	);

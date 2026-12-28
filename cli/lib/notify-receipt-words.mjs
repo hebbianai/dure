@@ -77,6 +77,12 @@ const PHONE = {
   },
 };
 
+/** Said of a kept message that notified nobody yet, and of one that only an
+ *  app took and has not confirmed: both read like a failure to an agent that
+ *  would send again. */
+const KEPT_ONCE = " The person reads it in your conversation: don't send it again.";
+const MAY_HAVE_SHOWN = " It may have been shown: don't send it again.";
+
 /** On a host with no Dure app of its own, the app that took a message, an
  *  agent's or a command's, runs on the person's computer, which hands it to
  *  the phones paired with it by its own settings (`relayToPhones` in
@@ -170,15 +176,16 @@ function describeKeptReceipt(receipt, appHere) {
       const { atMs, pending } = receipt.summary;
       const time = new Date(atMs).toISOString().slice(11, 19);
       const kept = `Kept for the person from ${sender}. Alert bundled in the Work summary`;
-      if (pending) return `${kept} scheduled for ${time} UTC.`;
+      if (pending) return `${kept} scheduled for ${time} UTC.${KEPT_ONCE}`;
       return `${kept} at ${time} UTC. ${parts[0].toUpperCase()}${parts.slice(1)}`;
     }
     if (receipt.status === "delivered") return `Kept for the person and delivered from ${sender}: ${parts}`;
     const held = heldByComputer(receipt.computerLimit);
-    if (held) return `Kept for the person from ${sender}, with no notification: ${held}.`;
-    return `Kept for the person from ${sender}${unconfirmed ? "" : ", with no notification"}: ${parts}`;
+    if (held) return `Kept for the person from ${sender}, with no notification: ${held}.${KEPT_ONCE}`;
+    return `Kept for the person from ${sender}${unconfirmed ? "" : ", with no notification"}: ${parts}${KEPT_ONCE}`;
   }
   const outcome = receipt.status === "delivered" ? "Delivered" : unconfirmed ? "Sent" : "Not delivered";
-  const line = `${outcome} from ${sender}: ${parts}`;
+  // One Dure should have kept and didn't is the agent's to send again.
+  const line = `${outcome} from ${sender}: ${parts}${outcome === "Sent" && !notKept ? MAY_HAVE_SHOWN : ""}`;
   return notKept ? `Not kept: ${notKept}. ${line}` : line;
 }

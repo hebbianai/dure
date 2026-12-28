@@ -364,6 +364,7 @@ pub(crate) fn answer_request_for_device(
             agent_id,
             before,
             limit,
+            person_views,
         } => {
             let mut result = match admit(box_id) {
                 Ok(sink) => sink.timeline(
@@ -388,6 +389,7 @@ pub(crate) fn answer_request_for_device(
                 timeline.interaction_session_id = None;
             }
             if before.is_none()
+                && *person_views != Some(false)
                 && result.outcome
                     == dure_hub_protocol::agent_chat::AgentChatTimelineOutcome::Timeline
                 && let Some(notices) = notices

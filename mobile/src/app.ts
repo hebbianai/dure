@@ -760,7 +760,7 @@ export function startApp(root: HTMLElement): () => void {
       openTalk(talk);
     },
     resume: { trackScreen: () => trackScreen("session"), refresh: () => readHubs({ fresh: true }), leave: () => setState({ screen: { kind: "home" } }) },
-    agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
+    agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate, inFront: () => inFront(),
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card),
@@ -1009,9 +1009,9 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   const listBeside = () => wideWorkspace() && !!view.querySelector(".workspace__list");
-  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
-    !state.rowMenu && !state.rowInfo && !state.failedStartKey && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
-    document.visibilityState !== "hidden";
+  const sheetOpen = () => !!(state.computersSheet || state.rowMenu || state.rowInfo || state.failedStartKey || state.accountSheet || state.removeConfirm);
+  const inFront = () => !sheetOpen() && (typeof document === "undefined" || document.visibilityState === "visible");
+  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.workSearch && !state.opening && inFront();
   /**
    * Put what home lists into the state and redraw the list where it shows. A
    * background update redraws the list only, keeping its scroll.
@@ -3809,7 +3809,7 @@ export function startApp(root: HTMLElement): () => void {
     if (source.kind === "hub") {
       const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
       return {
-        fetch: after => ipc.hubConversationTranscript(source.id, target, after, CHAT_TRANSCRIPT_LIMIT),
+        fetch: after => ipc.hubConversationTranscript(source.id, target, after, CHAT_TRANSCRIPT_LIMIT, state.screen.kind === "terminal" && state.screen.view === "chat" && chatKeyOf(state.screen) === key && inFront()),
         readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
         // Only a computer that follows this session's transcript is watched.
         ...((session as Partial<HubProbeSession>).chat_watch === true

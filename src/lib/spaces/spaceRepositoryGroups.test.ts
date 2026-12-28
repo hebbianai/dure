@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	groupSpacesByRepository,
-	repositoryRemoteHostId,
 	spaceRepositoryGroupKey,
 } from "@/lib/spaces/spaceRepositoryGroups";
 
@@ -24,13 +23,11 @@ describe("groupSpacesByRepository", () => {
 			{
 				key: '["project","alpha"]',
 				label: "Alpha",
-				projectId: "alpha",
 				spaces: [rows[0], rows[2]],
 			},
 			{
 				key: '["project","beta"]',
 				label: "Beta",
-				projectId: "beta",
 				spaces: [rows[1]],
 			},
 		]);
@@ -64,64 +61,10 @@ describe("groupSpacesByRepository", () => {
 		]);
 	});
 });
-describe("repositoryRemoteHostId", () => {
-	const remoteProject = { id: "remote-app", path: "/repo", sshHostId: "host-a" };
-	const localProject = { id: "local-app", path: "/repo" };
-
-	it("keeps a remote repository remote while only local panes are open", () => {
-		// hostId는 ssh pane과 원격 세션 에이전트만 채운다 — 원격 저장소에 평범한
-		// 로컬 터미널만 떠 있는 순간에도 저장소 정체성은 바뀌지 않아야 한다.
-		const [group] = groupSpacesByRepository([
-			{ key: "term", projectId: "remote-app", projectName: "work" },
-		] satisfies Row[]);
-
-		expect(repositoryRemoteHostId(group, [remoteProject])).toBe("host-a");
-	});
-
-	it("reads a local repository as local even when a pane carries a host", () => {
-		// 기록이 로컬이면 pane이 무엇을 달고 있든 로컬이다 — 폴백은 등록된
-		// 기록이 아예 없는 그룹 전용이다.
-		const [group] = groupSpacesByRepository([
-			{ key: "ssh", projectId: "local-app", projectName: "app", hostId: "host-z" },
-		] satisfies Row[]);
-
-		expect(repositoryRemoteHostId(group, [localProject])).toBeUndefined();
-	});
-
-	it("treats an empty sshHostId as no host rather than a remote identity", () => {
-		const [group] = groupSpacesByRepository([
-			{ key: "term", projectId: "blank-app", projectName: "app" },
-		] satisfies Row[]);
-
-		expect(
-			repositoryRemoteHostId(group, [{ id: "blank-app", path: "/repo", sshHostId: "" }]),
-		).toBeUndefined();
-	});
-
-	it("falls back to the pane host for groups with no registered project", () => {
-		const [group] = groupSpacesByRepository([
-			{ key: "ssh", projectName: "work", hostId: "host-b" },
-		] satisfies Row[]);
-
-		expect(repositoryRemoteHostId(group, [])).toBe("host-b");
-	});
-});
 
 describe("spaceRepositoryGroupKey", () => {
 	it("matches the key groupSpacesByRepository assigns", () => {
 		const row: Row = { key: "k", projectName: "work", hostId: "host-a" };
 		expect(spaceRepositoryGroupKey(row)).toBe(groupSpacesByRepository([row])[0].key);
 	});
-});
-
-describe("group project identity", () => {
-	it("carries the registered project on a project-keyed group and nothing on a location group", () => {
-		const [project, location] = groupSpacesByRepository([
-			{ key: "a", projectId: "alpha", projectName: "Alpha" },
-			{ key: "b", projectName: "로컬" },
-		]);
-		expect(project.projectId).toBe("alpha");
-		expect(location.projectId).toBeUndefined();
-	});
-
 });

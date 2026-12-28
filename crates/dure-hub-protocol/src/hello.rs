@@ -430,6 +430,14 @@ pub enum HubRequest {
         /// answered with what was appended since (`conversation.rs`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<crate::conversation::ConversationCursor>,
+        /// Whether a person is viewing this conversation on the phone screen,
+        /// with the app in front and the phone unlocked (#5012). Absent on
+        /// older phones, which keep today's rule (counting the read as seen).
+        /// `Some(false)` marks a background read (such as fetching alert
+        /// words) so it does not quiet answer alerts. Older hubs ignore this
+        /// field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person_views: Option<bool>,
     },
     /// Read the bytes of one image a transcript answer's entry named
     /// (`conversation::ConversationImage`), while the chat shows it.
@@ -592,6 +600,14 @@ pub enum HubRequest {
         /// `agent_chat::MAX_AGENT_CHAT_ITEMS`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
+        /// Whether a person is viewing this Chat (or its conversation in Work)
+        /// on the phone screen, with the app in front and the phone unlocked
+        /// (#5012). Absent on older phones, which keep today's rule (counting
+        /// the newest-page read as seen). `Some(false)` marks a background
+        /// read (Home, an alert's words, or a hidden/locked phone) so it does
+        /// not quiet answer alerts. Older hubs ignore this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person_views: Option<bool>,
     },
     /// Details asks for counts without opening or marking the Chat read.
     /// Older hubs acknowledge an unsupported request and close.
@@ -1528,6 +1544,7 @@ mod tests {
             session_id: "session-1".to_string(),
             limit: Some(50),
             after: Some(conversation_cursor()),
+            person_views: Some(true),
         };
         let prompt = HubRequest::AgentPromptV1 {
             box_id: "this-laptop".to_string(),
@@ -1596,6 +1613,7 @@ mod tests {
             session_id: "s".to_string(),
             limit: None,
             after: None,
+            person_views: None,
         })
         .expect("to value");
         assert_eq!(
@@ -1871,6 +1889,7 @@ mod tests {
                 agent_id: "agent-1".to_string(),
                 before: Some(41),
                 limit: Some(50),
+                person_views: Some(false),
             },
             HubRequest::AgentChatSendV1 {
                 box_id: "this-laptop".to_string(),
@@ -1983,6 +2002,7 @@ mod tests {
             agent_id: "a".to_string(),
             before: None,
             limit: None,
+            person_views: None,
         })
         .expect("to value");
         assert_eq!(
@@ -2034,6 +2054,7 @@ mod tests {
                 session_id: "s".to_string(),
                 limit: None,
                 after: None,
+                person_views: None,
             }
         );
         let hello: HubHello = serde_json::from_value(serde_json::json!({
@@ -2097,6 +2118,7 @@ mod tests {
                 session_id: "session-1".to_string(),
                 limit: Some(20),
                 after: Some(conversation_cursor()),
+                person_views: Some(true),
             },
             HubRequest::AgentPromptV1 {
                 box_id: "this-laptop".to_string(),
@@ -2505,6 +2527,117 @@ mod attach_tests {
         let ack = read_ack(&mut new.as_slice()).unwrap();
         assert_ne!(read_ack(&mut old.as_slice()).unwrap(), ack);
         assert_eq!(frame::encode(&ack, MAX_HELLO_BYTES).unwrap(), new);
+    }
+
+    #[test]
+    fn person_views_has_three_states_and_stays_compatible_both_ways() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct OlderHello {
+            request: OlderRequest,
+        }
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderRequest {
+            AgentChatTimelineV1 {
+                box_id: String,
+                agent_id: String,
+                #[serde(default)]
+                before: Option<u64>,
+                #[serde(default)]
+                limit: Option<u32>,
+            },
+            ConversationTranscriptV1 {
+                box_id: String,
+                workspace_id: String,
+                session_id: String,
+                #[serde(default)]
+                limit: Option<u32>,
+                #[serde(default)]
+                after: Option<crate::conversation::ConversationCursor>,
+            },
+            #[serde(other)]
+            Unsupported,
+        }
+
+        // Absent (older phone) -> None; true -> Some(true); false -> Some(false).
+        for (state, expected_field) in [
+            (None, None),
+            (Some(true), Some(true)),
+            (Some(false), Some(false)),
+        ] {
+            let timeline = HubRequest::AgentChatTimelineV1 {
+                box_id: "b".to_string(),
+                agent_id: "a".to_string(),
+                before: None,
+                limit: Some(8),
+                person_views: state,
+            };
+            let wire = serde_json::to_value(&timeline).unwrap();
+            assert_eq!(
+                wire.get("person_views"),
+                expected_field.map(serde_json::Value::Bool).as_ref()
+            );
+            let framed = encode_phone_hello_for("token-1", timeline.clone()).unwrap();
+            assert_eq!(
+                read_hello(&mut framed.as_slice()).unwrap().request,
+                timeline
+            );
+            let earlier: OlderHello = frame::read(&mut framed.as_slice(), MAX_HELLO_BYTES).unwrap();
+            assert_eq!(
+                earlier.request,
+                OlderRequest::AgentChatTimelineV1 {
+                    box_id: "b".to_string(),
+                    agent_id: "a".to_string(),
+                    before: None,
+                    limit: Some(8),
+                }
+            );
+
+            let transcript = HubRequest::ConversationTranscriptV1 {
+                box_id: "b".to_string(),
+                workspace_id: "w".to_string(),
+                session_id: "s".to_string(),
+                limit: Some(0),
+                after: None,
+                person_views: state,
+            };
+            let wire = serde_json::to_value(&transcript).unwrap();
+            assert_eq!(
+                wire.get("person_views"),
+                expected_field.map(serde_json::Value::Bool).as_ref()
+            );
+            let framed = encode_phone_hello_for("token-1", transcript.clone()).unwrap();
+            assert_eq!(
+                read_hello(&mut framed.as_slice()).unwrap().request,
+                transcript
+            );
+            let earlier: OlderHello = frame::read(&mut framed.as_slice(), MAX_HELLO_BYTES).unwrap();
+            assert_eq!(
+                earlier.request,
+                OlderRequest::ConversationTranscriptV1 {
+                    box_id: "b".to_string(),
+                    workspace_id: "w".to_string(),
+                    session_id: "s".to_string(),
+                    limit: Some(0),
+                    after: None,
+                }
+            );
+        }
+
+        // An older phone omits `person_views` completely.
+        let older_timeline = bytes(
+            r#"{"hub_hello_version":2,"token":"t","request":{"kind":"agent_chat_timeline_v1","box_id":"b","agent_id":"a","limit":60}}"#,
+        );
+        assert_eq!(
+            read_hello(&mut older_timeline.as_slice()).unwrap().request,
+            HubRequest::AgentChatTimelineV1 {
+                box_id: "b".to_string(),
+                agent_id: "a".to_string(),
+                before: None,
+                limit: Some(60),
+                person_views: None,
+            }
+        );
     }
 }
 
