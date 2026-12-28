@@ -93,6 +93,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "shared-project": {
+    page: "scripts/qa/shared-project.fixture.html",
+    viewport: { width: 720, height: 480 },
+    about: "Adding a Windows project folder other accounts can change",
+  },
   "accounts-setup": {
     ...accountsSetup,
     scenes: ["en", "ko", "dialog"],

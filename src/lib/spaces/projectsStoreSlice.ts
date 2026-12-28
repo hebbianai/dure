@@ -3,6 +3,8 @@
 // sessionRuntimeStoreSlice); implementations moved verbatim so update and
 // error semantics are unchanged. Destructive removal belongs to resourceLifecycle's durable projection transaction.
 import { nanoid } from "nanoid";
+import { pathKey } from "@/lib/files/paths";
+import { admitWindowsProject } from "@/lib/spaces/registerBackendProject";
 import { t } from "@/lib/i18n";
 import { remoteProjectDirectory } from "@/lib/ipc";
 import { track } from "@/lib/ipc/telemetry";
@@ -24,6 +26,7 @@ interface AddedServerProject {
 }
 
 export interface ProjectsStoreSlice {
+	sharedProjectQuestion: { path: string; answer: (allow: boolean) => void } | null;
 	projects: Project[];
 	pinnedProjects: string[];
 
@@ -73,17 +76,36 @@ export function createProjectsStoreSlice(
 		if (!known.has(registered.id)) track("project_added", { kind });
 		return registered;
 	};
+	const ask = (path: string) => new Promise<boolean>((resolve, reject) => {
+		if (get().sharedProjectQuestion) {
+			reject(new Error(t("ipc.dureBackend.sharedProjectAdvice")));
+			return;
+		}
+		const answer = (allow: boolean) => {
+			set(() => ({ sharedProjectQuestion: null }));
+			resolve(allow);
+		};
+		set(() => ({ sharedProjectQuestion: { path, answer } }));
+	});
 	return {
+		sharedProjectQuestion: null,
 		projects: [],
 		pinnedProjects: [],
 		observeProjectRepository,
 
 		addLocalProject: async (path) => {
-			return registerNew(await createLocalProject(path), "local");
+			const project = await createLocalProject(path, (candidate) =>
+				// A link or Git's primary checkout can name a different folder.
+				admitWindowsProject(candidate, pathKey(path) === pathKey(candidate.path) ? ask : undefined),
+			);
+			return registerNew(project, "local");
 		},
 
-		registerLocalProject: async (path) =>
-			registerNew(await inspectLocalProject(path), "local"),
+		registerLocalProject: async (path) => {
+			const project = await inspectLocalProject(path);
+			await admitWindowsProject(project);
+			return registerNew(project, "local");
+		},
 
 		addRemoteProject: async (hostId, path) => {
 			const host = get().sshHosts.find((h) => h.id === hostId);

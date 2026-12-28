@@ -146,6 +146,7 @@ fn own_page(url: &Url, development: Option<&Url>) -> bool {
 /// Only their screens send these. One that a popout or a session window sends
 /// too belongs in [`PANE_WINDOW_COMMANDS`].
 pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
+    "shared_project_forget",
     // The phone connection: pairing, removing, and where it lives.
     "hub_pairing_offer",
     "hub_code_withdraw",
