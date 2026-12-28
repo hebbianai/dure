@@ -591,6 +591,9 @@ enum FreshRestartScenario {
     /// A provider that never reported from its process, so its turns aren't
     /// counted.
     NotReported,
+    /// The Host shows no state: an agent a launcher started on Windows that
+    /// reports nothing, perhaps in the middle of its first task (#4921).
+    NoState,
     /// Text typed between admission and the stop.
     TypedAfterAdmission,
     /// A first message sent between admission and the stop.
@@ -672,6 +675,10 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
         }
         FreshRestartScenario::NotReported => {
             inspection["agentRuntimeState"]["source"] = json!("process_lifecycle");
+            later = inspection.clone();
+        }
+        FreshRestartScenario::NoState => {
+            inspection["agentRuntimeState"] = Value::Null;
             later = inspection.clone();
         }
         FreshRestartScenario::TypedAfterAdmission => {
@@ -756,6 +763,80 @@ async fn exercise_fresh_restart(scenario: FreshRestartScenario) {
                 "nothing was admitted"
             );
         }
+        FreshRestartScenario::NoState => {
+            let mut codes = vec![refused.code];
+            let rest = HibernateBodyV1 {
+                wake_after_stop: false,
+                ..body
+            };
+            codes.push(
+                hibernate(&state, "no-state-rest", rest)
+                    .await
+                    .unwrap_err()
+                    .code,
+            );
+            let model = dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap()),
+                effort: None,
+                permission_mode: None,
+            };
+            let account = AgentExecutionProfileV1::CredentialReference {
+                reference_id: "another-account".into(),
+                credential_generation: None,
+            };
+            for (name, target, account, model) in [
+                (
+                    "no-state-model",
+                    AgentInteractionProfileV1::NativeCli,
+                    None,
+                    Some(model),
+                ),
+                (
+                    "no-state-account",
+                    AgentInteractionProfileV1::NativeCli,
+                    Some(account),
+                    None,
+                ),
+                (
+                    "no-state-chat",
+                    AgentInteractionProfileV1::StructuredProtocol,
+                    None,
+                    None,
+                ),
+            ] {
+                let change = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+                    schema_version: 1,
+                    agent_id: agent_id.clone(),
+                    target_interaction_profile: target,
+                    expected_source_revision: Some(1),
+                    expected_operation_id: None,
+                    expected_journal_revision: None,
+                    source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+                    only_if_ended: false,
+                    share_conversations: false,
+                    target_execution_profile: account,
+                    target_launch_selection: model,
+                    target_provider_id: None,
+                };
+                let refused = agent_runtime_transition_apply::apply(&state, name, change)
+                    .await
+                    .unwrap_err();
+                codes.push(refused.code);
+            }
+            assert_eq!(
+                codes,
+                ["agent_runtime_provider_conversation_unavailable"; 5]
+            );
+            assert_eq!(
+                state
+                    .store
+                    .active_agent_runtime_transition(&agent_id)
+                    .await
+                    .unwrap(),
+                None,
+                "nothing was admitted"
+            );
+        }
         FreshRestartScenario::TypedAfterAdmission | FreshRestartScenario::MessageAfterAdmission => {
             // Admitted on the first look; the stop's own look kept it.
             assert_eq!(refused.code, "agent_runtime_source_retained");
@@ -811,6 +892,11 @@ async fn a_fresh_restart_waits_for_a_host_that_can_say_nothing_is_typed() {
 #[tokio::test]
 async fn a_fresh_restart_waits_for_the_providers_own_report() {
     exercise_fresh_restart(FreshRestartScenario::NotReported).await;
+}
+
+#[tokio::test]
+async fn an_agent_without_a_state_is_neither_restarted_rested_nor_changed() {
+    exercise_fresh_restart(FreshRestartScenario::NoState).await;
 }
 
 #[tokio::test]

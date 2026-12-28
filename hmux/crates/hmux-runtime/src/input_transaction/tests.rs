@@ -203,6 +203,15 @@ fn a_windows_launcher_waits_for_the_editor_and_rechecks_it_at_the_write() {
     );
     host.observe_direct_agent_launch(&fence()).unwrap();
     launch.observe_agent(&mut host, &fence()).unwrap();
+    // It may be at work on the task it was started with, and says nothing.
+    // Whoever would stop or replace it at rest finds no state.
+    let shows_no_state = |host: &SessionHost| {
+        let snapshot = host
+            .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::ViewportOnly)
+            .unwrap();
+        assert_eq!(snapshot.agent_runtime_state, None);
+    };
+    shows_no_state(&host);
     let input = process_observed_fresh_prompt(b"second message");
     let admission = InputAdmission::from_validated_structured(
         input.intent.as_ref().unwrap(),
@@ -249,6 +258,17 @@ fn a_windows_launcher_waits_for_the_editor_and_rechecks_it_at_the_write() {
         InputTransactionOutcome::Written
     );
     assert_eq!(writes, [b"second message\r".to_vec()]);
+    shows_no_state(&host);
+
+    // The provider's own report is what makes its state known.
+    host.apply_agent_state_report(&fence(), waiting_report(AgentRuntimeAttention::None, false))
+        .unwrap();
+    let reported = host
+        .current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::ViewportOnly)
+        .unwrap()
+        .agent_runtime_state
+        .unwrap();
+    assert_eq!(reported.source, AgentRuntimeStateSource::ProviderEvent);
 }
 
 #[test]

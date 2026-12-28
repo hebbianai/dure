@@ -2171,6 +2171,56 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
     }
 }
 
+/// A person's wait or an exit must not loop or be lost while the first state
+/// stays with the Host.
+#[test]
+fn a_launch_state_is_shown_only_once_the_provider_reports_or_ends() {
+    let launched = || {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.observe_direct_agent_launch();
+        replay
+            .observe_agent_identity(AgentIdentityObservation::managed_launch(
+                AgentProvider::QwenCode,
+            ))
+            .unwrap();
+        let first = replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        assert_eq!(first, None);
+        for output in [&b"\x1b]7501;state=blocked:kind=auth\x07"[..], b"text"] {
+            replay.ingest_output(output).unwrap();
+        }
+        replay.record_controller_input();
+        let submitted = replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+            .unwrap();
+        assert_eq!(submitted, None);
+        assert_eq!(replay.agent_runtime_state(), None);
+        assert!(!replay.is_stop_boundary());
+        let revision = replay.agent_runtime_state.as_ref().unwrap().revision;
+        assert_eq!(replay.republish_presentation(Instant::now()).unwrap(), None);
+        let unchanged = replay.agent_runtime_state.as_ref().unwrap().revision;
+        assert_eq!(unchanged, revision);
+        replay
+    };
+    for (observation, lifecycle) in [
+        (
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+            AgentRuntimeLifecycle::Running,
+        ),
+        (
+            AgentRuntimeObservation::exited(),
+            AgentRuntimeLifecycle::Exited,
+        ),
+    ] {
+        let mut replay = launched();
+        replay.observe_agent_runtime_state(observation).unwrap();
+        assert_eq!(replay.agent_runtime_state().unwrap().lifecycle, lifecycle);
+    }
+}
+
 /// Gemini CLI 0.74.1 keeps a message unsent whose Enter comes in the same
 /// write, so nothing is typed into its editor yet.
 #[test]
