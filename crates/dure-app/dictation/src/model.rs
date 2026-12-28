@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -188,6 +188,14 @@ impl ModelStore {
     /// installed models, partial downloads, or anything behind a symlink.
     /// Already-absent files succeed idempotently.
     pub fn remove(&self, engine: &dyn Engine) -> std::io::Result<()> {
+        if !is_single_normal_component(engine.id())
+            || !is_single_normal_component(engine.model().file_name)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "model store path component must be a single normal name",
+            ));
+        }
         let path = self.path(engine);
         let Some(dir) = path.parent() else {
             return Err(std::io::Error::new(
@@ -195,7 +203,10 @@ impl ModelStore {
                 "model path has no parent directory",
             ));
         };
-        for (candidate, label) in [(&self.root, "model store"), (dir, "engine model directory")] {
+        for (candidate, label) in [
+            (self.root.as_path(), "model store"),
+            (dir, "engine model directory"),
+        ] {
             match fs::symlink_metadata(candidate) {
                 Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
                     return Err(std::io::Error::new(
@@ -260,6 +271,11 @@ fn fetch_checked(
         return Err(DictationError::ModelCorrupt);
     }
     Ok(())
+}
+
+fn is_single_normal_component(segment: &str) -> bool {
+    let mut components = Path::new(segment).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 fn hex(digest: impl AsRef<[u8]>) -> String {
@@ -601,5 +617,59 @@ mod tests {
             std::io::ErrorKind::InvalidInput
         );
         assert!(root_victim.exists());
+    }
+
+    #[test]
+    fn removing_refuses_traversal_or_multi_segment_engine_paths() {
+        const TRAVERSAL: ModelDescriptor = ModelDescriptor {
+            file_name: "../escape.bin",
+            url: "https://models.invalid/escape.bin",
+            sha256: MODEL.sha256,
+            bytes: BODY.len() as u64,
+        };
+        struct BadFile;
+        impl Engine for BadFile {
+            fn id(&self) -> &'static str {
+                "fake"
+            }
+            fn model(&self) -> &'static ModelDescriptor {
+                &TRAVERSAL
+            }
+            fn load(&self, _: &[u8]) -> Result<Box<dyn crate::Transcriber>, DictationError> {
+                unreachable!("a store loads nothing")
+            }
+        }
+        struct BadId;
+        impl Engine for BadId {
+            fn id(&self) -> &'static str {
+                "../outside"
+            }
+            fn model(&self) -> &'static ModelDescriptor {
+                &MODEL
+            }
+            fn load(&self, _: &[u8]) -> Result<Box<dyn crate::Transcriber>, DictationError> {
+                unreachable!("a store loads nothing")
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path().join("models"));
+        let escape = root.path().join("models").join("escape.bin");
+        fs::create_dir_all(escape.parent().unwrap()).unwrap();
+        fs::write(&escape, BODY).unwrap();
+        assert_eq!(
+            store.remove(&BadFile).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(escape.exists());
+
+        let outside = root.path().join("outside").join(MODEL.file_name);
+        fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        fs::write(&outside, BODY).unwrap();
+        assert_eq!(
+            store.remove(&BadId).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(outside.exists());
     }
 }

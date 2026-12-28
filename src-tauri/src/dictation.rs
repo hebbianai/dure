@@ -577,18 +577,25 @@ pub(crate) struct DictationModelsState {
 fn snapshot_models(
     shelf: &Shelf,
     download: &Download,
-    recording_model: Option<WhisperModel>,
+    turns: &Mutex<Turns>,
 ) -> DictationModelsState {
-    // Acquire `download.state` before reading `shelf.active` (matching the
-    // completion writer's lock order) and check installed files afterward so
-    // a finishing download never produces a torn snapshot.
-    let (active_model, downloading_model, failure, received_bytes) = {
+    // Acquire locks in global order (`download.state -> turns -> shelf.active`)
+    // and check installed files afterward so neither a finishing download nor a
+    // starting turn produces a torn snapshot.
+    let (active_model, recording_model, downloading_model, failure, received_bytes) = {
         let download_state = lock(&download.state);
+        let recording_model = lock(turns).active_model();
         let active_model = shelf.active_model();
         let downloading_model = download_state.active.as_ref().map(|entry| entry.model);
         let failure = download_state.failure;
         let received_bytes = download.received.load(Ordering::Relaxed);
-        (active_model, downloading_model, failure, received_bytes)
+        (
+            active_model,
+            recording_model,
+            downloading_model,
+            failure,
+            received_bytes,
+        )
     };
     let default_engine = WhisperEngine::new(active_model);
     let models = WhisperModel::ALL
@@ -621,6 +628,32 @@ fn snapshot_models(
     }
 }
 
+/// Switches to an installed model under `download.state` so an earlier
+/// background download cannot overwrite a newer explicit choice. Mutates
+/// download state only after `select_installed` succeeds so a failed switch
+/// never silently cancels another download's pending activation.
+fn activate_installed_model(
+    shelf: &Shelf,
+    download: &Download,
+    target: WhisperModel,
+) -> Result<(), String> {
+    let mut download_state = lock(&download.state);
+    shelf.select_installed(target)?;
+    if let Some(active) = download_state.active.as_mut() {
+        if active.model != target {
+            active.activate_when_ready = false;
+        }
+    }
+    if download_state
+        .failure
+        .is_some_and(|(failed_model, _)| failed_model == target)
+    {
+        download_state.failure = None;
+    }
+    download_state.cancelled = false;
+    Ok(())
+}
+
 /// Removes one installed local model that is neither the active selection,
 /// nor used by an active recording, nor downloading.
 fn remove_unused_model(
@@ -629,18 +662,17 @@ fn remove_unused_model(
     turns: &Mutex<Turns>,
     target: WhisperModel,
 ) -> Result<DictationModelsState, String> {
-    let recording_model = {
+    {
         let mut download_state = lock(&download.state);
         let turns_guard = lock(turns);
-        if shelf.active_model() == target || turns_guard.using(target) {
-            return Err("model_in_use".to_owned());
-        }
-        if download_state
-            .active
-            .as_ref()
-            .is_some_and(|entry| entry.model == target)
+        if shelf.active_model() == target
+            || turns_guard.using(target)
+            || download_state
+                .active
+                .as_ref()
+                .is_some_and(|entry| entry.model == target)
         {
-            return Err("download_in_progress".to_owned());
+            return Err("model_in_use".to_owned());
         }
         let engine = WhisperEngine::new(target);
         if let Err(error) = shelf.store.remove(&engine) {
@@ -656,9 +688,8 @@ fn remove_unused_model(
         {
             download_state.failure = None;
         }
-        turns_guard.active_model()
-    };
-    Ok(snapshot_models(shelf, download, recording_model))
+    }
+    Ok(snapshot_models(shelf, download, turns))
 }
 
 fn resolve_download_target(
@@ -753,8 +784,7 @@ pub(crate) async fn dictation_models<R: Runtime>(
 ) -> Result<DictationModelsState, String> {
     let state = app.state::<DictationState>();
     let shelf = state.shelf()?;
-    let recording_model = lock(&state.turns).active_model();
-    Ok(snapshot_models(&shelf, &state.download, recording_model))
+    Ok(snapshot_models(&shelf, &state.download, &state.turns))
 }
 
 /// Switches the active speech-to-text model to one already installed on this
@@ -768,28 +798,10 @@ pub(crate) async fn dictation_model_select<R: Runtime>(
     let target = WhisperModel::parse(&model_id).ok_or_else(|| "unknown_model".to_owned())?;
     let state = app.state::<DictationState>();
     let shelf = state.shelf()?;
-    {
-        // Serialize with download completion so a newer explicit choice is
-        // never overwritten when an earlier background download finishes.
-        let mut download_state = lock(&state.download.state);
-        if let Some(active) = download_state.active.as_mut() {
-            if active.model != target {
-                active.activate_when_ready = false;
-            }
-        }
-        if download_state
-            .failure
-            .is_some_and(|(failed_model, _)| failed_model == target)
-        {
-            download_state.failure = None;
-        }
-        download_state.cancelled = false;
-        shelf.select_installed(target)?;
-    }
+    activate_installed_model(&shelf, &state.download, target)?;
     state.sync_engine_if_idle(target);
     notify_models_changed(&app);
-    let recording_model = lock(&state.turns).active_model();
-    Ok(snapshot_models(&shelf, &state.download, recording_model))
+    Ok(snapshot_models(&shelf, &state.download, &state.turns))
 }
 
 /// Removes an installed speech-to-text model that isn't currently in use or
@@ -900,22 +912,7 @@ pub(crate) async fn dictation_model_download<R: Runtime>(
         if !explicit_target {
             return Ok(());
         }
-        {
-            let mut download_state = lock(&state.download.state);
-            if let Some(active) = download_state.active.as_mut() {
-                if active.model != target {
-                    active.activate_when_ready = false;
-                }
-            }
-            if download_state
-                .failure
-                .is_some_and(|(failed_model, _)| failed_model == target)
-            {
-                download_state.failure = None;
-            }
-            download_state.cancelled = false;
-            shelf.select_installed(target)?;
-        }
+        activate_installed_model(&shelf, &state.download, target)?;
         state.sync_engine_if_idle(target);
         notify_models_changed(&app);
         return Ok(());
@@ -1062,6 +1059,7 @@ pub(crate) async fn dictation_start<R: Runtime>(
             .ok_or_else(|| refused(DictationError::AlreadyRecording))?;
         (stop, active_model)
     };
+    notify_models_changed(&app);
     let opening = (webview.label() == crate::quick_message::QUICK_MESSAGE_LABEL).then(|| {
         let may_prompt = !state.permission_answered.load(Ordering::Relaxed);
         crate::quick_message::dictation_opening(&app, may_prompt, Arc::clone(&stop))
@@ -1090,7 +1088,6 @@ pub(crate) async fn dictation_start<R: Runtime>(
     .await;
     if started.is_err() {
         lock(&state.turns).end(turn);
-    } else {
         notify_models_changed(&app);
     }
     let answered = permission_answered(&started);
@@ -1551,7 +1548,8 @@ mod tests {
             fresh_composer.download_failure,
             Some(DictationError::ModelDownloadCancelled.code())
         );
-        let fresh_settings = snapshot_models(&fresh_shelf, &fresh_download, None);
+        let fresh_turns = Mutex::new(Turns::default());
+        let fresh_settings = snapshot_models(&fresh_shelf, &fresh_download, &fresh_turns);
         assert!(
             fresh_settings
                 .models
@@ -1619,7 +1617,11 @@ mod tests {
             cancel_notify: Arc::new(tokio::sync::Notify::new()),
         });
 
-        let during = snapshot_models(&shelf, &download, Some(WhisperModel::LargeV3TurboQ5));
+        let turns = Mutex::new(Turns::default());
+        lock(&turns)
+            .begin("main", 1, WhisperModel::LargeV3TurboQ5)
+            .unwrap();
+        let during = snapshot_models(&shelf, &download, &turns);
         assert_eq!(during.active_model_id, WhisperModel::LargeV3TurboQ5.id());
         assert!(during.busy);
         assert_eq!(
@@ -1646,7 +1648,8 @@ mod tests {
             state.active = None;
             state.failure = Some((WhisperModel::LargeV3Q5, "model_download_failed"));
         }
-        let after_failure = snapshot_models(&shelf, &download, None);
+        lock(&turns).end(1);
+        let after_failure = snapshot_models(&shelf, &download, &turns);
         assert_eq!(
             after_failure.active_model_id,
             WhisperModel::LargeV3TurboQ5.id()
@@ -1758,7 +1761,20 @@ mod tests {
             remove_unused_model(&shelf, &download, &turns, WhisperModel::LargeV3Q5)
                 .err()
                 .as_deref(),
-            Some("download_in_progress")
+            Some("model_in_use")
+        );
+        // A failed switch to an uninstalled model must not clear an unrelated
+        // download's pending activation.
+        assert_eq!(
+            activate_installed_model(&shelf, &download, WhisperModel::BaseQ5),
+            Err(DictationError::ModelMissing.code().to_owned())
+        );
+        assert!(
+            lock(&download.state)
+                .active
+                .as_ref()
+                .unwrap()
+                .activate_when_ready
         );
         lock(&download.state).active = None;
 

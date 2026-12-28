@@ -311,11 +311,16 @@ describe("DictationModelSection", () => {
 
 		const smallRow = document.querySelector<HTMLElement>('[data-dictation-model="whisper-small-q5_1"]')!;
 		ipc.removeError = "model_in_use";
+		ipc.state = baseState({ busy: true, recordingModelId: "whisper-small-q5_1" });
 		fireEvent.click(
 			within(smallRow).getByRole("button", { name: t("settings.general.dictation.action.remove") }),
 		);
 		await flush();
 
+		expect(ipc.calls).toEqual(["models", "remove:whisper-small-q5_1", "models"]);
 		expect(screen.getByRole("alert").textContent).toBe(t("settings.general.dictation.error.modelInUse"));
+		expect(
+			within(smallRow).queryByRole("button", { name: t("settings.general.dictation.action.remove") }),
+		).toBeNull();
 	});
 });
