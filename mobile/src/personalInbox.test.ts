@@ -510,6 +510,24 @@ describe("personalInbox", () => {
 		expect(JSON.stringify({ ...localStorage })).not.toContain("Ready on the server.");
 	});
 
+	it("keeps a server draft when the server disappears before its first list arrives", async () => {
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		// Opening through the agent gives the conversation before the recent list.
+		query.mockReturnValueOnce(new Promise(() => {}));
+		const reading = inbox.read(SERVER.id);
+		const paired = (id: string) => inbox.reach().some((place) => place.id === id);
+		const draft = () => keptDraft(localStorage, SERVER.id, "cnv-new");
+		keepDraft(localStorage, SERVER.id, "cnv-new", { text: "Check the build." }, paired);
+		expect(draft()?.text).toBe("Check the build.");
+
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		await reading;
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		expect(draft()?.text).toBe("Check the build.");
+		inbox.observe([], {}, {});
+		expect(draft()).toBeUndefined();
+	});
+
 	it("keeps an answer put back for a paired computer it holds no list of yet", async () => {
 		const other = { id: "hub-2", hubId: "hub-2", label: "Studio" };
 		putBack(localStorage, other.id, "cnv-1", { text: "B, please.", clientId: "alert-1" });
