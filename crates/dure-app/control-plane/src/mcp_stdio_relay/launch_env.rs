@@ -329,7 +329,7 @@ fn exec_selected(server: &SelectedServer) -> io::Result<()> {
 
 pub(super) fn run_from_arguments(arguments: impl Iterator<Item = String>) -> io::Result<()> {
     let options = LaunchEnvOptions::parse(arguments)?;
-    match select_server(&options, std::env::var_os)? {
+    match select_server(&options, |name| std::env::var_os(name))? {
         LaunchSelection::Selected(server) => exec_selected(&server),
         LaunchSelection::NoTools { note } => {
             if let Some(note) = note {
