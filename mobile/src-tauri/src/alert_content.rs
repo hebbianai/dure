@@ -1986,7 +1986,7 @@ mod tests {
                 Some(facts("weekly", now - 1, 1)),
                 phone,
                 agent,
-                "작업이 멈췄습니다. Studio 계정이 사용 한도에 도달했습니다.".into(),
+                "작업이 멈췄습니다.".into(),
             ),
             (
                 "an older computer",
