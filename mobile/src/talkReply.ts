@@ -96,6 +96,15 @@ export function talkMetaNodes(
 	return ordered.filter((node): node is HTMLElement => node !== undefined);
 }
 
+/** Keeps the chosen reply target while new text or files remain; clears a settled quote when empty. */
+export function settledReplyTarget(
+	current: number | undefined,
+	settled: number | undefined,
+	hasRemaining: boolean,
+): number | undefined {
+	return !hasRemaining && settled !== undefined && current === settled ? undefined : current;
+}
+
 /** Syncs every rendered Reply button's pressed and disabled state in place. */
 export function syncReplyButtons(
 	container: HTMLElement,

@@ -46,15 +46,7 @@ import { talkOpenButton } from "./talkAsk";
 import { createTalkDelivery, messageCaption } from "./talkDelivery";
 import { createTalkFiles } from "./talkFiles";
 import { createTalkQuestions } from "./talkQuestion";
-import {
-	createReplyBar,
-	REPLY_PROBLEMS,
-	replyButton,
-	syncReplyButtons,
-	talkMetaNodes,
-	talkQuote,
-	talkQuoteLine,
-} from "./talkReply";
+import { createReplyBar, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
 import { createTalkStatus } from "./talkStatus";
 import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
@@ -580,7 +572,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			input.value = after(text, input.value) ?? input.value;
 			picker.remove(files);
 			lost = lost.filter((id) => !files.includes(id));
-			if (settledReply !== undefined && replyTo === settledReply) replyTo = undefined;
+			const hasRemaining = input.value.trim() !== "" || picker.items.length > 0;
+			replyTo = settledReplyTarget(replyTo, settledReply, hasRemaining);
 		}
 		answer = undefined;
 		problem = undefined;
@@ -623,16 +616,14 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		// It had files, and only others are here: they may be the same, attached again.
 		const anew = unconfirmed.files !== undefined && items.length > 0 && items.length === said.items.length;
 		const something = added !== undefined && !anew && (added !== "" || items.length > 0);
-		// If new text/files are being sent with a quote still chosen, keep the
-		// quote so the addition is never silently posted plain. If nothing new
-		// remains, clear a quote that belonged to the already-arrived reply.
-		const remainingReply = something
-			? said.replyTo
-			: unconfirmed.replyTo !== undefined && said.replyTo === unconfirmed.replyTo
-				? undefined
-				: said.replyTo;
+		const remainingText = added ?? said.text;
+		const remainingReply = settledReplyTarget(
+			said.replyTo,
+			unconfirmed.replyTo,
+			something || remainingText.trim() !== "" || items.length > 0,
+		);
 		return {
-			text: added ?? said.text,
+			text: remainingText,
 			items,
 			...(remainingReply !== undefined ? { replyTo: remainingReply } : {}),
 			...(something ? {} : { why: "talk.refused.arrived" }),
@@ -736,9 +727,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (outcome === "done" && field?.answer?.clientId === name) {
 				const { text, items = [], replyTo: leftReply } = field;
 				const since = items.filter(({ id }) => !own.answer.files?.includes(id));
-				const keptReply = leftReply === own.replyTo ? undefined : leftReply;
+				const remaining = after(own.text, text) ?? text;
+				const keptReply = settledReplyTarget(leftReply, own.replyTo, remaining.trim() !== "" || since.length > 0);
 				options.draft.write({
-					text: after(own.text, text) ?? text,
+					text: remaining,
 					...(since.length > 0 ? { items: since } : {}),
 					...(keptReply !== undefined ? { replyTo: keptReply } : {}),
 				});
@@ -757,10 +749,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (outcome.refused === "unknown_attachment") uploads.forget();
 			// Not sent at all: only an earlier try can have arrived.
 			answer = unsure ? own.answer : again;
-			const refusedKey =
-				own.replyTo !== undefined && outcome.refused === "computer.invalid_request"
-					? "talk.refused.replyUpdate"
-					: (REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other");
+			const refusedKey = own.replyTo !== undefined && outcome.refused === "computer.invalid_request"
+				? "talk.refused.replyUpdate"
+				: (REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other");
 			giveBack(own, refusedKey);
 		}
 		void refresh();

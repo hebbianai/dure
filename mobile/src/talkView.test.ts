@@ -2115,49 +2115,106 @@ describe("talkView", () => {
 			]);
 		});
 
-		it("keeps the reply target on appended text when refresh finds an unconfirmed targeted reply already delivered", async () => {
+		it.each(["send-first", "refresh-first"] as const)(
+			"keeps the reply target on appended text when an unconfirmed targeted reply already delivered (%s)",
+			async (order) => {
+				const messages = [message(1, "Update A."), message(2, "Update B.")];
+				query.mockResolvedValue(page(messages));
+				command.mockImplementation(async (asked) =>
+					asked.do === "post" ? { failed: "unavailable" } : DONE,
+				);
+				openWithDraft();
+				await settle();
+
+				// A loses confirmation, though it actually landed on the computer.
+				replyButtons()[0].click();
+				await write("Ship A");
+				expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+
+				// User appends text while keeping A quoted.
+				input().value = "Ship A\nAlso check the logs.";
+				input().dispatchEvent(new Event("input"));
+				command.mockResolvedValue(DONE);
+				query.mockResolvedValue(
+					page([...messages, mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } })]),
+				);
+
+				if (order === "refresh-first") {
+					// Background refresh settles A before Send: appended text and quote stay intact in UI and saved draft.
+					view!.told();
+					await settle();
+					expect(input().value).toBe("Also check the logs.");
+					expect(replyBar().hidden).toBe(false);
+					expect(replyBarQuote().textContent).toBe("login-fix: Update A.");
+					expect(left).toEqual({ text: "Also check the logs.", replyTo: 1 });
+				}
+
+				host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+				await settle();
+
+				// Only the appended text is posted, and both orders keep answers: { seq: 1 }.
+				expect(sent("post")).toEqual([
+					{
+						do: "post",
+						conversation: "cnv-1",
+						body: "Ship A",
+						clientId: "answer-1",
+						readThrough: 2,
+						answers: { seq: 1 },
+					},
+					{
+						do: "post",
+						conversation: "cnv-1",
+						body: "Also check the logs.",
+						clientId: "answer-2",
+						readThrough: 2,
+						answers: { seq: 1 },
+					},
+				]);
+			},
+		);
+
+		it("keeps or clears the saved draft's reply target on late completion after dispose", async () => {
 			const messages = [message(1, "Update A."), message(2, "Update B.")];
 			query.mockResolvedValue(page(messages));
-			command.mockImplementation(async (asked) =>
-				asked.do === "post" ? { failed: "unavailable" } : DONE,
+			let finish: (outcome: PersonalOutcome) => void = () => {};
+			command.mockImplementation((asked) =>
+				asked.do === "post" ? new Promise((resolve) => (finish = resolve)) : Promise.resolve(DONE),
 			);
 			openWithDraft();
 			await settle();
 
-			// A loses confirmation, though it actually landed on the computer.
+			// Send targeted reply A and leave before confirmation; draft has appended words under A.
 			replyButtons()[0].click();
-			await write("Ship A");
-			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
-
-			// User appends text while keeping A quoted and taps Send.
-			input().value = "Ship A\nAlso check the logs.";
+			input().value = "Ship A";
 			input().dispatchEvent(new Event("input"));
-			command.mockResolvedValue(DONE);
-			query.mockResolvedValue(
-				page([...messages, mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } })]),
-			);
 			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
 			await settle();
+			view!.dispose();
+			left = { text: "Ship A\nAlso check the logs.", answer: left?.answer, replyTo: 1 };
 
-			// Only the appended text is posted, and it keeps answers: { seq: 1 } rather than posting plain.
-			expect(sent("post")).toEqual([
-				{
-					do: "post",
-					conversation: "cnv-1",
-					body: "Ship A",
-					clientId: "answer-1",
-					readThrough: 2,
-					answers: { seq: 1 },
-				},
-				{
-					do: "post",
-					conversation: "cnv-1",
-					body: "Also check the logs.",
-					clientId: "answer-2",
-					readThrough: 2,
-					answers: { seq: 1 },
-				},
-			]);
+			finish(DONE);
+			await settle();
+			expect(left).toEqual({ text: "Also check the logs.", replyTo: 1 });
+
+			// When nothing remains in the saved draft, late completion clears the settled quote too.
+			host.replaceChildren();
+			left = undefined;
+			command.mockImplementation((asked) =>
+				asked.do === "post" ? new Promise((resolve) => (finish = resolve)) : Promise.resolve(DONE),
+			);
+			openWithDraft();
+			await settle();
+			replyButtons()[0].click();
+			input().value = "Ship A";
+			input().dispatchEvent(new Event("input"));
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+			view!.dispose();
+
+			finish(DONE);
+			await settle();
+			expect(left).toBeUndefined();
 		});
 	});
 });

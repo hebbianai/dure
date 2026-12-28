@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TeamMessage } from "@/lib/team/teamModel";
 import { t } from "./i18n";
-import { createReplyBar, replyButton, talkQuote, talkQuoteLine, talkQuoteText } from "./talkReply";
+import { createReplyBar, replyButton, settledReplyTarget, talkQuote, talkQuoteLine, talkQuoteText } from "./talkReply";
 
 const AGENT = "prn-agent";
 const ME = "prn-me";
@@ -87,5 +87,13 @@ describe("talkReply", () => {
 		expect(button.textContent).toBe("");
 		button.click();
 		expect(onClick).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps a reply target while text or files remain and clears a settled target when empty", () => {
+		expect(settledReplyTarget(1, 1, true)).toBe(1);
+		expect(settledReplyTarget(1, 1, false)).toBeUndefined();
+		expect(settledReplyTarget(2, 1, false)).toBe(2);
+		expect(settledReplyTarget(2, 1, true)).toBe(2);
+		expect(settledReplyTarget(undefined, 1, true)).toBeUndefined();
 	});
 });
