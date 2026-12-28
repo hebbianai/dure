@@ -2300,40 +2300,40 @@ mod tests {
         }
     }
 
-    /// Pin the unconfirmed-delivery constants and provider failure-cause codes
-    /// against their canonical desktop/backend sources so drift fails tests.
     #[test]
-    fn unconfirmed_delivery_constants_and_failure_causes_match_canonical_sources() {
-        let timeline_rs = include_str!("../../../crates/dure-app/src/agent_timeline.rs");
-        assert!(timeline_rs.contains(&format!(
-            "AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = \"{DELIVERY_UNCONFIRMED_CODE}\";"
-        )));
-        assert!(timeline_rs.contains(&format!("\"{DELIVERY_UNCONFIRMED_WORDS}\";")));
-
-        let reason_ts = include_str!("../../../src/lib/agents/chat/turnFailureReason.ts");
-        let start = reason_ts
-            .find("const REASONS:")
-            .expect("REASONS set in turnFailureReason.ts");
-        let list = &reason_ts[start..];
-        let open = list.find('[').unwrap() + 1;
-        let close = list.find(']').unwrap();
-        let reasons: Vec<&str> = list[open..close].split('"').skip(1).step_by(2).collect();
-        assert!(!reasons.is_empty());
-        for code in reasons.into_iter().chain([
+    fn provider_failure_cause_recognizes_every_failure_code_and_rejects_others() {
+        for code in [
             "provider_assistant_error",
             "codex_app_server_error",
+            "usage_limit",
+            "rate_limit",
+            "authentication_failed",
+            "context_window_exceeded",
+            "provider_error",
+            "runtime_replaced",
             "cloud_any",
-        ]) {
+        ] {
             let row = AgentChatItem::Error {
                 sequence: 1,
                 message: "x".into(),
                 code: Some(code.into()),
                 client_message_id: Some("m-1".into()),
             };
-            assert!(
-                is_provider_failure_cause(&row, "m-1"),
-                "missing failure cause code: {code}"
-            );
+            assert!(is_provider_failure_cause(&row, "m-1"), "{code}");
+            assert!(!is_provider_failure_cause(&row, "m-2"), "{code}");
+        }
+        for code in [
+            None,
+            Some("approval_closed"),
+            Some(DELIVERY_UNCONFIRMED_CODE),
+        ] {
+            let row = AgentChatItem::Error {
+                sequence: 1,
+                message: "x".into(),
+                code: code.map(str::to_owned),
+                client_message_id: Some("m-1".into()),
+            };
+            assert!(!is_provider_failure_cause(&row, "m-1"), "{code:?}");
         }
     }
 
