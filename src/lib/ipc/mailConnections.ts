@@ -26,7 +26,7 @@ export interface MailConnection {
 }
 
 function invalid(): never {
-	throw new Error("mail_response_invalid");
+	throw new TypeError("Invalid mail settings response");
 }
 
 function readConnection(value: unknown): MailConnection {
@@ -59,11 +59,11 @@ export async function localMailProjects() {
 	if (authority.target.source !== "local") invalid();
 	const request = createDureBackendRequester({
 		profileId,
-		invalidResponseCode: "mail_response_invalid",
+		invalidResponseCode: "contract",
 		invalidResponseMessage: "settings.mail.projectsFailed",
-		backendChangedCode: "mail_backend_changed",
+		backendChangedCode: "authority_changed",
 		backendChangedMessage: "ipc.dureBackend.generationChanged",
-		requestFailedCode: "mail_request_failed",
+		requestFailedCode: "unavailable",
 		requestFailedMessage: "settings.mail.projectsFailed",
 	});
 	const { projects, complete } = await readDureProjects(request, authority, invalid);
