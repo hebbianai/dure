@@ -363,12 +363,50 @@ impl CursorRow {
 
     /// A marked editor between two rules, with its cursor on the first
     /// blank before the placeholder. The placeholder itself is localized.
-    pub(super) fn at_framed_prompt_start(&self) -> bool {
-        self.column == 2
-            && matches!(self.cells.as_slice(),
-                [RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..]
+    fn at_framed_prompt_start(&self, padding: u16) -> bool {
+        self.column == 2 + padding
+            && matches!(self.cells.get(usize::from(padding)..),
+                Some([RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..])
                     if matches!(text.as_str(), ">" | "*"))
             && self.rule_above_line().is_some()
+    }
+
+    /// A menu can have a cursor too. Check the frame around the insertion
+    /// point without depending on the language of the placeholder.
+    pub(super) fn at_launch_prompt(&self, agent: super::AgentProvider) -> bool {
+        use super::AgentProvider::*;
+
+        match agent {
+            QwenCode => self.at_framed_prompt_start(0),
+            Gemini => {
+                self.at_framed_prompt_start(0)
+                    || (self.cells.first() == Some(&RowCell::Blank)
+                        && self.at_framed_prompt_start(1))
+            }
+            // Pi has no marker and allows up to three columns of padding.
+            Pi => {
+                self.column <= 3
+                    && self.cells.iter().all(RowCell::is_blank)
+                    && self.rule_above_line().is_some()
+            }
+            Codex => self.empty_prompt_with_placeholder().is_some(),
+            Claude => {
+                self.column == 2
+                    && matches!(self.cells.first(), Some(RowCell::Text { text, .. }) if text == "❯")
+                    && self.rule_above_line().is_some()
+            }
+            Opencode => {
+                // OpenCode's input has a left border and two columns of padding.
+                let Some(edge) = usize::from(self.column).checked_sub(3) else {
+                    return false;
+                };
+                [self.above.as_ref(), Some(&self.cells), self.below.as_ref()].into_iter().all(|row| {
+                    matches!(row.and_then(|r| r.get(edge..)),
+                        Some([RowCell::Text { text, .. }, RowCell::Blank, RowCell::Blank, ..]) if text == "┃")
+                })
+            }
+            _ => false,
+        }
     }
 
     /// The first empty prompt after a startup panel, as Codex draws it.
