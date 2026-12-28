@@ -1219,11 +1219,13 @@ async fn passing_fault_backoff_never_dismisses_antigravity_limit_menu() {
         .prepare_agent_recovery(
             &agy.agent_id,
             failure.observed_at_ms,
-            Some(dure_app::AgentNativeFailureObservationV1 {
-                failure: &failure,
-                last_turn_finished_at_ms: None,
-                passes: true,
-            }),
+            Some(dure_app::AgentFailureObservationV1::Native(
+                dure_app::AgentNativeFailureObservationV1 {
+                    failure: &failure,
+                    last_turn_finished_at_ms: None,
+                    passes: true,
+                },
+            )),
         )
         .await
         .unwrap()
