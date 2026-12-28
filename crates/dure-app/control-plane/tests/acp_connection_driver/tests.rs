@@ -11,7 +11,8 @@ use tokio::task::JoinHandle;
 #[cfg(unix)]
 use tokio::time::{Duration, Instant, sleep, timeout};
 
-use super::relay::{AcpRelay, Allowed, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD, STEER_METHOD};
+use super::relay::{AcpRelay, Allowed};
+use super::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD, STEER_METHOD};
 #[cfg(unix)]
 use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
 use crate::stdio_connection_driver::{Error, Output, Relay};
