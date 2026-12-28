@@ -209,7 +209,13 @@ fn a_managed_editor_must_be_identified_before_the_first_byte() {
 
 #[test]
 fn autocomplete_guard_is_inside_the_body_or_refuses_before_the_first_byte() {
+    let path = format!("See src/{}", "a".repeat(96));
+    let padded = format!("\x1b[200~{path} \x1b[201~");
+    let limit = "word ".repeat(59) + "limit";
+    let unpadded = format!("\x1b[200~{limit}\x1b[201~");
     for (provider, text, body) in [
+        ("command-code", path.as_str(), Some(padded.as_str())),
+        ("command-code", limit.as_str(), Some(unpadded.as_str())),
         (
             "cline",
             "Tell me what happens after /clear",

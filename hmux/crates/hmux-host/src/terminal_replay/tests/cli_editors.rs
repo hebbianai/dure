@@ -611,7 +611,9 @@ const CARET: &str = "\x1b[7m \x1b[27m";
 
 fn command_code_frame(body: &str, footer: &str) -> Vec<u8> {
     let bar = "─".repeat(40);
-    let rows = format!("{bar}\n❯ {body}\n{bar}\n{footer}");
+    let rows = format!(
+        "\x1b[38;2;138;148;168m{bar}\x1b[0m\n❯ {body}\n\x1b[38;2;138;148;168m{bar}\x1b[0m\n{footer}"
+    );
     frame("command-code", &rows, (rows.lines().count() + 4, 1))
 }
 
@@ -841,4 +843,48 @@ fn an_old_box_without_a_live_cursor_cannot_take_enter() {
             "{provider}"
         );
     }
+}
+
+#[test]
+fn a_long_word_needs_every_glyph_and_a_live_end_cursor() {
+    let bar = "─".repeat(40);
+    let text = format!("See src/{}", "a".repeat(96));
+    let mut replay = ready("cline", 40, false);
+    draws(&mut replay, &interrupted("cline"));
+    let id = reserve(&mut replay, &text);
+    // OpenTUI can omit a glyph at each hard break of an unbroken word.
+    let clipped = format!(
+        "{bar}\n❯ See src/\n  {}\n  {}\n  {}\n{bar}",
+        "a".repeat(38),
+        "a".repeat(38),
+        "a".repeat(18)
+    );
+    draws(&mut replay, &frame("cline", &clipped, (5, 21)));
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+
+    let mut replay = ready("command-code", 40, false);
+    draws(&mut replay, &interrupted("command-code"));
+    let id = reserve(&mut replay, &text);
+    let wrapped = format!(
+        "See\n  src/{}\n{}\n{}\n",
+        "a".repeat(34),
+        "a".repeat(40),
+        "a".repeat(22)
+    );
+    draws(&mut replay, &command_code_frame(&wrapped, ""));
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+    draws(
+        &mut replay,
+        &command_code_frame(&format!("{wrapped}   {CARET}"), ""),
+    );
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
 }
