@@ -17,6 +17,7 @@ import type { BackgroundWorkAnswer } from "../backgroundWork";
 import type { ServerReport } from "../census";
 import type {
   AgentChatActionAnswer,
+  AgentChatContextAnswer,
   AgentChatTimelineAnswer,
   AgentSettingOutcome,
   AttachedSession,
@@ -570,6 +571,10 @@ const handlers: Record<string, Handler> = {
   },
   // The demo computers list no chat-owned agents, so the phone never opens
   // one; asked anyway, the computer answers as one without such an agent.
+  hub_agent_chat_context: (args): AgentChatContextAnswer => {
+    hubState(str(args, "id"));
+    return { code: "agent_not_found" };
+  },
   hub_agent_chat_timeline: (args): AgentChatTimelineAnswer => {
     hubState(str(args, "id"));
     return { outcome: "refused", code: "agent_not_found", detail: "The demo has no chat-owned agents." };

@@ -22,8 +22,8 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
+use super::agent_chat_context::context_usage;
 pub use super::agent_chat_context::{ContextBackoff, SELECTION_CAPABILITY};
-use super::agent_chat_context::{Selection, context_usage};
 use super::agent_chat_delivery::{InputIds, Outcome, PressIds, delivered, recorded, settle};
 use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
 use super::conversation::BoxRoute;
@@ -42,13 +42,14 @@ use dure_app::{
     without_cut_notice,
 };
 use dure_hub_protocol::agent_chat::{
-    AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
-    AgentChatNoticePart, AgentChatNoticeRemote, AgentChatNoticeSender, AgentChatOption,
-    AgentChatPending, AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
-    AgentChatRefusalReason, AgentChatRole, AgentChatSkippedHook, AgentChatStatus,
-    AgentChatTimeline, AgentChatToolState, AgentChatTurn, HubAgentChatActionResult,
+    AgentChatAnswer, AgentChatContext, AgentChatContextUsage, AgentChatDelivery, AgentChatItem,
+    AgentChatItemNotice, AgentChatLatestFailure, AgentChatNoticePart, AgentChatNoticeRemote,
+    AgentChatNoticeSender, AgentChatOption, AgentChatPending, AgentChatPendingKind,
+    AgentChatQuestion, AgentChatQueued, AgentChatRefusal, AgentChatRefusalReason, AgentChatRole,
+    AgentChatSkippedHook, AgentChatStatus, AgentChatTimeline, AgentChatToolState, AgentChatTurn,
+    HUB_AGENT_CHAT_VERSION, HubAgentChatActionResult, HubAgentChatContextResult,
     HubAgentChatTimelineResult, HubAgentChatWatchEvent, MAX_AGENT_CHAT_ITEMS, encode_action,
-    encode_timeline, encode_watch_event, valid_action_id,
+    encode_context, encode_timeline, encode_watch_event, valid_action_id,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
@@ -244,6 +245,7 @@ pub enum ChatAction<'a> {
 
 /// The side that answers the phone's chat requests.
 pub trait AgentChatSink: Send + Sync {
+    fn context(&self, agent_id: &str) -> AgentChatContext;
     fn timeline(
         &self,
         agent_id: &str,
@@ -344,6 +346,16 @@ pub(crate) fn answer_request_for_device(
         encode_action(&result)
     };
     Some(match request {
+        HubRequest::AgentChatContextV1 { box_id, agent_id } => {
+            let context = match admit(box_id) {
+                Ok(sink) => sink.context(agent_id),
+                Err((code, _)) => AgentChatContext::Refused { code },
+            };
+            encode_context(&HubAgentChatContextResult {
+                hub_agent_chat_version: HUB_AGENT_CHAT_VERSION,
+                context,
+            })
+        }
         HubRequest::AgentChatTimelineV1 {
             box_id,
             agent_id,
@@ -516,6 +528,14 @@ struct Bound {
     ended: bool,
 }
 
+impl Bound {
+    fn reports_context(&self) -> bool {
+        matches!(self.binding.provider_id.as_str(), "claude" | "codex")
+    }
+}
+
+type ChatPage = (AgentTimelinePageV1, bool, Option<AgentChatContextUsage>);
+
 /// The only operations a chat can ask for without write permission.
 enum ChatRead {
     Inspect,
@@ -629,6 +649,24 @@ impl Asked<'_> {
             .map(|(page, ..)| page)
     }
 
+    /// Give the optional longer read half the remaining time. Only Chat
+    /// needs the rest for a fallback page with messages and approvals.
+    fn context_tail(&self, bound: &Bound) -> Option<ChatPage> {
+        let backoff = &self.chats.context_backoff;
+        let now = Instant::now();
+        if !backoff.allows(&bound.profile_id, &bound.binding, now) {
+            return None;
+        }
+        let probe = Asked {
+            until: now + self.until.saturating_duration_since(now) / 2,
+            ..*self
+        };
+        probe
+            .page_with_hints(bound, None, MAX_AGENT_CHAT_ITEMS, true)
+            .inspect_err(|_| backoff.failed(&bound.profile_id, &bound.binding, Instant::now()))
+            .ok()
+    }
+
     /// An older backend may omit either hint beside the page.
     fn page_with_hints(
         &self,
@@ -636,7 +674,7 @@ impl Asked<'_> {
         before: Option<u64>,
         limit: usize,
         selection: bool,
-    ) -> Result<(AgentTimelinePageV1, bool, Option<Selection>), Refusal> {
+    ) -> Result<ChatPage, Refusal> {
         let (direction, cursor) = match before {
             None => ("tail", Value::Null),
             Some(sequence) => (
@@ -660,12 +698,13 @@ impl Asked<'_> {
         match field::<AgentTimelineReadV1>(&result, "read").ok_or_else(unreadable)? {
             AgentTimelineReadV1::Page { page } => {
                 let cannot_stop = field(&result, "stops") == Some(false);
-                let hint = if selection {
+                let usage = if selection {
                     field(&result, "selection")
+                        .and_then(|hint| context_usage(&bound.binding, &page, hint))
                 } else {
                     None
                 };
-                Ok((*page, cannot_stop, hint))
+                Ok((*page, cannot_stop, usage))
             }
             AgentTimelineReadV1::Reset { .. } => Err((
                 AgentChatRefusal::Unavailable,
@@ -920,6 +959,28 @@ impl Asked<'_> {
 }
 
 impl AgentChatSink for BackendAgentChats {
+    fn context(&self, agent_id: &str) -> AgentChatContext {
+        let asked = self.asked();
+        let bound = match asked.bound(agent_id) {
+            Ok(bound) if bound.binding.agent_id.as_str() == agent_id => bound,
+            Ok(_) => {
+                return AgentChatContext::Refused {
+                    code: AgentChatRefusal::AgentNotFound,
+                };
+            }
+            Err((code, _)) => return AgentChatContext::Refused { code },
+        };
+        let context_usage = if bound.reports_context() {
+            asked.context_tail(&bound).and_then(|(_, _, usage)| usage)
+        } else {
+            None
+        };
+        AgentChatContext::Reading {
+            provider_id: bound.binding.provider_id.as_str().to_owned(),
+            context_usage,
+        }
+    }
+
     fn timeline(
         &self,
         agent_id: &str,
@@ -941,38 +1002,15 @@ impl AgentChatSink for BackendAgentChats {
                 && before.is_none()
                 && limit >= 60
                 && bound.binding.agent_id.as_str() == agent_id
-                && matches!(bound.binding.provider_id.as_str(), "claude" | "codex");
-            let (page, cannot_stop, selection) = if context
-                && limit < MAX_AGENT_CHAT_ITEMS
-                && self
-                    .context_backoff
-                    .allows(&bound.profile_id, &bound.binding, Instant::now())
-            {
-                // Keep half of the remaining time for the requested messages and approvals.
-                let now = Instant::now();
-                let probe = Asked {
-                    until: now + asked.until.saturating_duration_since(now) / 2,
-                    ..asked
-                };
-                probe
-                    .page_with_hints(&bound, before, MAX_AGENT_CHAT_ITEMS, true)
-                    .or_else(|_| {
-                        self.context_backoff.failed(
-                            &bound.profile_id,
-                            &bound.binding,
-                            Instant::now(),
-                        );
-                        asked.page_with_hints(&bound, before, limit, false)
-                    })?
+                && bound.reports_context();
+            let (page, cannot_stop, usage) = if context && limit < MAX_AGENT_CHAT_ITEMS {
+                match asked.context_tail(&bound) {
+                    Some(tail) => tail,
+                    None => asked.page_with_hints(&bound, before, limit, false)?,
+                }
             } else {
-                asked.page_with_hints(
-                    &bound,
-                    before,
-                    limit,
-                    context && limit == MAX_AGENT_CHAT_ITEMS,
-                )?
+                asked.page_with_hints(&bound, before, limit, context)?
             };
-            let usage = selection.and_then(|hint| context_usage(&bound.binding, &page, hint));
             Ok((bound, page, cannot_stop, usage))
         });
         match read {

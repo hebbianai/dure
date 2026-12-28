@@ -18,11 +18,14 @@ export interface AgentChatLatestFailure {
   user_input?: string | null;
 }
 
-export interface AgentChatTimeline {
+/** Details and the newest Chat page share the same provider reading. */
+export interface AgentChatContext {
   provider_id: string;
-  items: AgentChatItem[];
-  /** Newest page only. Older computers omit it. Validated by contextUsage. */
   context_usage?: unknown;
+}
+
+export interface AgentChatTimeline extends AgentChatContext {
+  items: AgentChatItem[];
   /** Older rows exist: read them with this as `before`. */
   older?: number | null;
   history_complete: boolean;

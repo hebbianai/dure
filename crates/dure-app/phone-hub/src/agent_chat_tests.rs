@@ -1096,6 +1096,123 @@ fn report(seq: i64) -> Value {
     )
 }
 
+fn details_request(box_id: &str, agent_id: &str) -> HubRequest {
+    HubRequest::AgentChatContextV1 {
+        box_id: box_id.into(),
+        agent_id: agent_id.into(),
+    }
+}
+
+fn details_reply(mut stream: impl std::io::Read) -> Value {
+    let bytes = dure_hub_protocol::frame::read_bytes(&mut stream, 4096).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn details_leaves_a_finished_answer_for_this_phone_but_viewing_chat_quiets_it() {
+    use crate::test_hub::{BOX_ID, TestHub};
+    let notices = Arc::new(crate::notice::NoticeStore::default());
+    let backend = context_backend(
+        vec![
+            row(
+                10,
+                json!({"type":"message","role":"assistant","markdown":"private reply"}),
+            ),
+            report(11),
+        ],
+        || Some(selection(&binding(), None)),
+    );
+    let hub = TestHub::start(|services| {
+        services
+            .keeping_notices(notices.clone())
+            .serving_agent_chats(Arc::new(chats(&backend)))
+    });
+    let finished = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let quiet = || notices.activity().quiet_devices("agent-1", finished);
+    let chat = || HubRequest::AgentChatTimelineV1 {
+        box_id: BOX_ID.into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: Some(60),
+    };
+    let answer = details_reply(hub.ask(details_request(BOX_ID, "agent-1")));
+    assert!(quiet().is_empty());
+    assert_eq!(
+        answer,
+        json!({
+            "hub_agent_chat_version":1, "provider_id":"claude",
+            "context_usage":{"used_tokens":300000, "capacity_tokens":1000000}
+        })
+    );
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 128);
+
+    let page = shown(read_timeline(&mut hub.ask(chat())).unwrap());
+    assert_eq!(page.context_usage.unwrap().used_tokens, 300000);
+    assert_eq!(quiet(), [hub.phone_id()]);
+}
+
+#[test]
+fn details_checks_the_box_chat_and_pairing_before_reading_counts() {
+    use crate::test_hub::{BOX_ID, TestHub};
+    use dure_hub_protocol::hello;
+    let backend = Scripted::new(|operation, _| {
+        assert_eq!(operation, "agent_conversation.inspect");
+        Ok(json!({"binding":null}))
+    });
+    let hub = TestHub::start(|services| services.serving_agent_chats(Arc::new(chats(&backend))));
+    for request in [
+        details_request("other-box", "agent-1"),
+        details_request(BOX_ID, "terminal"),
+    ] {
+        let answer = details_reply(hub.ask(request));
+        assert_eq!(answer["code"], "agent_not_found");
+        assert!(answer.get("context_usage").is_none());
+    }
+    assert!(backend.operations().is_empty());
+    let answer = details_reply(hub.ask(details_request(BOX_ID, "agent-1")));
+    assert_eq!(answer["code"], "agent_not_found");
+    assert_eq!(backend.operations(), ["agent_conversation.inspect"]);
+    hub.remove_phone();
+    let frame =
+        hello::encode_phone_hello_for(hub.token(), details_request(BOX_ID, "agent-1")).unwrap();
+    assert!(hello::read_ack(&mut hub.send(&frame)).is_err());
+    assert_eq!(backend.operations(), ["agent_conversation.inspect"]);
+}
+
+#[test]
+fn details_never_falls_back_to_messages_and_shares_the_failed_tail_with_chat() {
+    let backend = Scripted::new(|operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"binding":binding()})),
+        "agent_conversation.read" if body["limit"] == 128 => {
+            Err(failure("backend_transport_output_limit"))
+        }
+        "agent_conversation.read" => Ok(json!({"read":page(true)})),
+        other => unreachable!("{other}"),
+    });
+    let chats = chats(&backend);
+    for _ in 0..2 {
+        let frame = served(
+            Some(&chats),
+            BoxRoute::Local,
+            details_request("this-laptop", "agent-1"),
+        );
+        assert_eq!(
+            details_reply(frame.as_slice()),
+            json!({"hub_agent_chat_version":1,"provider_id":"claude"})
+        );
+    }
+    assert_eq!(backend.bodies_of("agent_conversation.read").len(), 1);
+    let page = shown(read(&chats, "agent-1", None, Some(60)));
+    assert!(!page.pending.is_empty());
+    let reads = backend.bodies_of("agent_conversation.read");
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0]["limit"], 128);
+    assert_eq!(reads[1]["limit"], 60);
+}
+
 #[test]
 fn context_usage_follows_a_pick_and_a_pick_back_without_any_new_row() {
     let pick = Arc::new(Mutex::new("claude-old"));
