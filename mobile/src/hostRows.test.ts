@@ -319,8 +319,12 @@ describe("a computer's rows on a full Host's account", () => {
     placements: { "s-1": { desktop: "Work", project: "dure", order: 0 } },
     desktop_order: ["Work"],
   };
+  const withSidebar = (hubs: HubSessions[], census: CensusRow[] = [], seats = layout) => {
+    const sources = { census, hubs, held };
+    return { ...sources, layout: mergeLayouts({ "SHA256:laptop": seats }, sources) };
+  };
   const listed = (hubs: HubSessions[], census: CensusRow[] = [], seats = layout) =>
-    homeRows({ census, hubs, held, layout: mergeLayouts({ "SHA256:laptop": seats }, { census, hubs, held }) }).rows.map((view) => ({
+    homeRows(withSidebar(hubs, census, seats)).rows.map((view) => ({
       from: view.row.source.kind === "hub" ? view.row.source.hubId : view.row.source.serverId,
       key: view.row.key,
       in: view.desktopName,
@@ -696,7 +700,7 @@ describe("a computer's rows on a full Host's account", () => {
     const computer = laptop([onBox("s-1", { presentation: { agentId: "agent", agentSettings: ["unknown"] } })]);
     const older = { ...laptop([onBox("s-1", { presentation: offers("agent") })]), hubId: "SHA256:older" };
     for (const hubs of [[computer, older], [older, computer]]) {
-      const input = { census: [server("s-1")], hubs, held, layout };
+      const input = withSidebar(hubs, [server("s-1")]);
       const rows = buildUnifiedListing(input).groups.flatMap((group) => group.rows);
       expect(rows).toHaveLength(1);
       expect(rows[0].source.kind).toBe("ssh");
@@ -709,7 +713,7 @@ describe("a computer's rows on a full Host's account", () => {
    *  away and back, also from a computer that went silent. */
   it("keep the title a person gave on a computer", () => {
     const named = (hubs: HubSessions[]) =>
-      buildUnifiedListing({ census: [], hubs, held, layout }).groups[0].rows[0].title;
+      buildUnifiedListing(withSidebar(hubs)).groups[0].rows[0].title;
     const renamed = onBox("s-1", { session_name: "Renamed here", presentation: { titleGiven: true } });
     const own = (reachable: boolean) => host(reachable, [session("s-1", { session_name: "Started as" })]);
     for (const reachable of [true, false, true]) {
@@ -726,12 +730,10 @@ describe("a computer's rows on a full Host's account", () => {
    *  may be made up from the conversation. It names what the Host does not. */
   it("keep the Host's name, and take the computer's where the Host has none", () => {
     const named = (reachable: boolean, own: string | null) =>
-      buildUnifiedListing({
-        census: [],
-        hubs: [laptop([onBox("s-1", { session_name: "Laptop's" })]), host(reachable, [session("s-1", { session_name: own })])],
-        held,
-        layout,
-      }).groups[0].rows[0].title;
+      buildUnifiedListing(withSidebar([
+        laptop([onBox("s-1", { session_name: "Laptop's" })]),
+        host(reachable, [session("s-1", { session_name: own })]),
+      ])).groups[0].rows[0].title;
     for (const reachable of [true, false, true]) {
       expect(named(reachable, "Host's")).toBe("Host's");
       expect(named(reachable, null)).toBe("Laptop's");
