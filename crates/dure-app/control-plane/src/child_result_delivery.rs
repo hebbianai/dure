@@ -5,7 +5,9 @@
 //! one under a policy that reports no turns is held back with them
 //! ([`stops`]). A terminal parent's exact Session receives one durable
 //! Message through the same path as `dure send --track`, and is woken to read
-//! it ([`crate::agent_inbox`]). A Chat parent receives the same text in its
+//! it ([`crate::agent_inbox`]). Several children that end close together for a
+//! terminal parent are gathered into one Message ([`endings`]). A Chat parent
+//! receives the same text in its
 //! conversation: a running turn takes it at the provider's next step, and
 //! otherwise it waits in the parent's queue in one notice for all its
 //! children, each child with its newest outcome
@@ -100,11 +102,13 @@ use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
 
+mod endings;
 mod host_reads;
 mod requests;
 #[cfg(test)]
 pub(crate) use requests::{FAIL_REQUEST_READ, REQUEST_READS};
 mod stops;
+use endings::{EndingWindows, TerminalEnding, TerminalEndingBatch, TerminalParentKey};
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
 pub(crate) use requests::awaiting_first_pass;
@@ -161,9 +165,16 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deliveries = ChildResultDeliveries::new(&state);
     loop {
+        let ending_flush = async {
+            match deliveries.ending_windows.next_flush() {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = interval.tick() => {}
             () = state.child_hosts.became_due() => {}
+            () = ending_flush => {}
         }
         if !state.is_mutation_authority() {
             continue;
@@ -192,6 +203,8 @@ pub(crate) struct ChildResultDeliveries {
     changes: broadcast::Receiver<AgentConversationNotificationV1>,
     /// Which Agents' runtime changed since the last pass.
     lead_changes: AgentChangeFeed,
+    /// Per-terminal-parent coalesce windows for nearby child endings.
+    ending_windows: EndingWindows,
 }
 
 impl ChildResultDeliveries {
@@ -207,6 +220,7 @@ impl ChildResultDeliveries {
             lead_changes: state
                 .agent_runtime_changes
                 .feed_with_coalesce(Duration::ZERO),
+            ending_windows: EndingWindows::default(),
         }
     }
 
@@ -246,14 +260,20 @@ impl ChildResultDeliveries {
     #[cfg(test)]
     pub(crate) fn minutes_later(&mut self, minutes: i64) {
         let passed = minutes * 60 * 1_000;
+        let duration = Duration::from_millis(passed.unsigned_abs());
         for child in self.children.values_mut() {
             child.retry_at_ms = child.retry_at_ms.saturating_sub(passed);
             if let Some((_, since)) = &mut child.settling {
-                *since = since
-                    .checked_sub(Duration::from_millis(passed.unsigned_abs()))
-                    .unwrap();
+                *since = since.checked_sub(duration).unwrap();
             }
         }
+        self.ending_windows.shift_back(duration);
+    }
+
+    /// Expires any pending terminal-ending coalesce windows immediately.
+    #[cfg(test)]
+    pub(crate) fn advance_ending_coalesce(&mut self) {
+        self.ending_windows.flush_now();
     }
 
     /// Forgets the reading of every chat conversation that changed. Streamed
@@ -593,6 +613,7 @@ async fn deliver_outcomes(
 ) -> Result<(), BackendDispatchError> {
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
+    let mut endings: BTreeMap<TerminalParentKey, TerminalEndingBatch> = BTreeMap::new();
     // The leads found unable to receive in this pass, and until when.
     let mut away: BTreeMap<AgentIdV1, i64> = BTreeMap::new();
     let mut requests = if deliveries
@@ -639,10 +660,14 @@ async fn deliver_outcomes(
             match deliver_outcome(state, operation_id, child, unread).await {
                 Ok(None) if child.paused => {}
                 Ok(None) => child.failures = 0,
-                Ok(Some(notice)) => notices
+                Ok(Some(ChildDelivery::Chat(notice))) => notices
                     .entry(notice.conversation())
                     .or_default()
                     .add(operation_id, notice),
+                Ok(Some(ChildDelivery::TerminalEnding(ending))) => {
+                    child.failures = 0;
+                    TerminalEndingBatch::add(&mut endings, operation_id.clone(), *ending);
+                }
                 Err(_) => child.back_off(now),
             }
             // A failed batch read must not evict the last chance to settle.
@@ -699,6 +724,20 @@ async fn deliver_outcomes(
             }
         }
     }
+    deliveries.ending_windows.retain_active(&endings);
+    for (key, batch) in endings {
+        let active_sibling = endings::has_other_active_sibling(&deliveries.children, &batch);
+        if deliveries.ending_windows.is_due(&key, active_sibling) {
+            endings::deliver_batch(state, &key, batch, &mut deliveries.children, now).await;
+        }
+    }
+    if requests.is_none() {
+        for child in deliveries.children.values_mut() {
+            if child.check_requests {
+                child.finished = false;
+            }
+        }
+    }
     let settled: Vec<OperationIdV1> = deliveries
         .children
         .iter()
@@ -728,6 +767,13 @@ impl ConversationNotices {
         self.members.insert(operation_id.clone());
         self.updates.push(notice.update);
     }
+}
+
+/// A deferred delivery produced by one child's pass: either an update to its
+/// Chat parent's notice, or a terminal parent's ending held for coalescing.
+enum ChildDelivery {
+    Chat(ChildNotice),
+    TerminalEnding(Box<TerminalEnding>),
 }
 
 /// A change to a child's part in its Chat parent's notice.
@@ -918,23 +964,26 @@ enum Observation {
     Unknown,
 }
 
-/// Hands the child's newest outcome to its parent. A terminal parent's
-/// Message and a computer's agent's outbox entry are sent here; a change to
-/// a Chat parent's notice is returned for [`crate::child_result_notices`].
+/// Hands the child's newest outcome to its parent. Non-ending terminal
+/// Messages and a computer's agent's outbox entry are sent here; terminal
+/// endings are returned for [`endings`] coalescing, and a change to a Chat
+/// parent's notice is returned for [`crate::child_result_notices`].
 async fn deliver_outcome(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
     unread: Vec<requests::Request>,
-) -> Result<Option<ChildNotice>, BackendDispatchError> {
+) -> Result<Option<ChildDelivery>, BackendDispatchError> {
     let nothing = |child: &LinkedChild| {
-        child.waiting_in.as_ref().map(|conversation| ChildNotice {
-            target: ChildNoticeTarget::Waiting(conversation.clone()),
-            update: NoticeUpdate {
-                operation_id: operation_id.clone(),
-                heard_turn: child.heard_turn.clone(),
-                outcome: None,
-            },
+        child.waiting_in.as_ref().map(|conversation| {
+            ChildDelivery::Chat(ChildNotice {
+                target: ChildNoticeTarget::Waiting(conversation.clone()),
+                update: NoticeUpdate {
+                    operation_id: operation_id.clone(),
+                    heard_turn: child.heard_turn.clone(),
+                    outcome: None,
+                },
+            })
         })
     };
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
@@ -1158,6 +1207,32 @@ async fn deliver_outcome(
             return Ok(None);
         }
         inbox => {
+            if pending.is_none() && endings::is_ending(observed.outcome) {
+                if endings::already_delivered_alone(
+                    state,
+                    &inbox,
+                    operation_id,
+                    &parent,
+                    &observed.marker,
+                )
+                .await?
+                {
+                    child.sent(&observed);
+                    return Ok(None);
+                }
+                return Ok(Some(ChildDelivery::TerminalEnding(Box::new(
+                    TerminalEnding {
+                        key: TerminalParentKey::of(&recipient),
+                        recipient,
+                        recorded_parent: parent,
+                        inbox,
+                        observed,
+                        name: child.name.clone(),
+                        title,
+                        markdown,
+                    },
+                ))));
+            }
             if let (AgentInbox::Session(session), Some((record, delivery))) = (&inbox, pending) {
                 if record.is_settled_message()
                     && !state
@@ -1193,7 +1268,7 @@ async fn deliver_outcome(
             return Ok(None);
         }
     };
-    Ok(Some(ChildNotice {
+    Ok(Some(ChildDelivery::Chat(ChildNotice {
         target: ChildNoticeTarget::Binding(Box::new(binding)),
         update: NoticeUpdate {
             operation_id: operation_id.clone(),
@@ -1209,7 +1284,7 @@ async fn deliver_outcome(
                 markdown,
             }),
         },
-    }))
+    })))
 }
 
 /// Until when the Agent isn't worth a look, by its records alone, while its
@@ -3785,6 +3860,7 @@ mod tests {
             seen_links: 0,
             changes,
             lead_changes: crate::agent_runtime_changes::topic().feed_with_coalesce(Duration::ZERO),
+            ending_windows: EndingWindows::default(),
         };
         let change = |id: &str, kinds: Vec<AgentConversationNotificationKindV1>| {
             AgentConversationNotificationV1 {
