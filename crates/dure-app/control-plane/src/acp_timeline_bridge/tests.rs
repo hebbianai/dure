@@ -1868,6 +1868,23 @@ async fn a_message_a_stop_dropped_is_named_and_shown_once() {
     assert_eq!(said(&page), before);
 }
 
+/// The agent has read a message once it writes the next one.
+#[tokio::test]
+async fn a_stop_names_no_message_the_agent_read() {
+    let (_temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    let taken = steer(&service, &binding, &attached, 2).await;
+    assert_eq!(taken, Ok(AgentTurnEffectStateV1::Accepted));
+    acp.update(reply("m2", "Both"));
+    until(&service, &binding, |page| {
+        page.live_text.iter().any(|text| text.text == "Both")
+    })
+    .await;
+    assert_eq!(dropped_by_stop(&binding, &attached).await, json!([]));
+}
+
 /// A message sent while the agent works joins the turn, which its prompt's
 /// answer still ends. One the agent refuses waits for the next turn. After a
 /// reattach the replay tells the message as a prompt of its own, and what the
@@ -1900,13 +1917,6 @@ async fn a_message_joins_the_running_turn() {
     }
     acp.agent().open.push(permission(7));
     assert_eq!(steer(3).await, Err("Answer it first".into()));
-    // It has read the first one once it writes the next message.
-    acp.update(reply("m2", "Both"));
-    until(&service, &binding, |page| {
-        page.live_text.iter().any(|text| text.text == "Both")
-    })
-    .await;
-    assert_eq!(dropped_by_stop(&binding, &attached).await, json!([]));
     drop(acp);
     drop(attached);
 

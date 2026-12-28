@@ -11,6 +11,8 @@
 //!   and takes off before the agent sees the prompt;
 //! - `_dure/prompt_status` says what became of the prompt with a
 //!   `clientMessageId`: `missing`, `pending`, or `answered` with its answer;
+//! - `_dure/steer` adds a prompt to the turn that the prompt with a
+//!   `joinsClientMessageId` began, whose answer then waits for both;
 //! - `_dure/open_requests` lists the agent's requests nobody has answered.
 
 use std::ffi::OsString;
