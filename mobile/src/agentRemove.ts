@@ -9,7 +9,7 @@
 
 import type { HubAgentRemoveRefusal } from "@/lib/hub/agentRemoveWire";
 import type { WorkListChoices } from "@/lib/work/workSections";
-import type { RowRoute } from "./allSessions";
+import { type RowRoute, type SessionSource, sessionOrigin, type UnifiedRow } from "./allSessions";
 import type { AgentRemoveOutcome } from "./agentRemoveWire";
 import { sendAgentRemoval } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
@@ -23,8 +23,8 @@ export type RemovableAgent = {
   readonly agentId: string;
   readonly title: string;
 } & (
-  | { readonly rowKey: string; readonly startFailedAtMs?: never }
-  | { readonly rowKey?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
+  | { readonly sessionId: string; readonly source: SessionSource; readonly startFailedAtMs?: never }
+  | { readonly sessionId?: never; readonly source?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
 );
 
 export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
@@ -35,14 +35,14 @@ export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
  */
 export function removableAgentOf(
   routes: readonly RowRoute[],
-  title: string,
+  row: Pick<UnifiedRow, "title" | "source">,
 ): RemovableAgent | undefined {
-  for (const { key, hub, session } of routes) {
+  for (const { hub, session } of routes) {
     if (!hub.reachable) continue;
     const { presentation } = session;
     const agentId = presentation?.agentId;
     if (presentation?.removable === true && agentId) {
-      return { hubId: hub.hubId, agentId, rowKey: key, title };
+      return { hubId: hub.hubId, agentId, sessionId: session.session_id, source: sessionOrigin(row.source), title: row.title };
     }
   }
   return undefined;
@@ -51,10 +51,10 @@ export function removableAgentOf(
 /** Row-menu item when this session's computer allows removing the agent. */
 export function removeAgentMenuItem(
   routes: readonly RowRoute[],
-  title: string,
+  row: Pick<UnifiedRow, "title" | "source">,
   onSelect: (target: RemovableAgent) => void,
 ): RowMenuItem | undefined {
-  const target = removableAgentOf(routes, title);
+  const target = removableAgentOf(routes, row);
   if (!target) return undefined;
   return {
     id: "remove",

@@ -32,12 +32,15 @@ function hub(reachable: boolean, removable?: boolean, agentId?: string): HubSess
 
 describe("removableAgentOf", () => {
   it("returns the removal target only when a reachable computer advertises removable", () => {
-    const target = (hub: HubSessions) =>
-      removableAgentOf(routesForRow({ census: [], hubs: [hub] }, "sess-1"), "worker-1");
+    const target = (hub: HubSessions) => removableAgentOf(routesForRow({ census: [], hubs: [hub] }, "sess-1"), {
+      title: "worker-1",
+      source: { kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: hub.reachable, session: hub.sessions[0] },
+    });
     expect(target(hub(true, true, "agent-1"))).toEqual({
       hubId: "hub-1",
       agentId: "agent-1",
-      rowKey: "sess-1",
+      sessionId: "sess-1",
+      source: expect.objectContaining({ id: "hub-1", boxId: "this-laptop" }),
       title: "worker-1",
     });
     expect(target(hub(true, false, "agent-1"))).toBeUndefined();
@@ -56,7 +59,8 @@ describe("removableAgentOf", () => {
 });
 
 describe("createAgentRemover", () => {
-  const target = { hubId: "hub-1", agentId: "agent-1", rowKey: "sess-1", title: "worker-1" };
+  const target = { hubId: "hub-1", agentId: "agent-1", sessionId: "sess-1", title: "worker-1",
+    source: { kind: "hub" as const, id: "hub-1", label: "Laptop", place: "hub-1", boxId: "this-laptop", holder: undefined } };
   const removed: AgentRemoveOutcome = { removed: true, detail: null, code: null };
   const refused = (code: AgentRemoveOutcome["code"]): AgentRemoveOutcome => ({ removed: false, detail: null, code });
   const sent = vi.spyOn(agentRemoveCommands, "hubRemoveAgent");

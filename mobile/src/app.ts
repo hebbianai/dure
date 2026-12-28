@@ -2049,7 +2049,7 @@ export function startApp(root: HTMLElement): () => void {
     }
     // Only where a paired computer said it can switch this session's account
     // (#287) — an older computer never says so, and is never asked.
-    const routes = routesForRow(homeListing(), row.key);
+    const routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source));
     const switchAccount = accountSwitch(row, routes);
     if (switchAccount) items.push({ id: "account", label: t("account.action"), icon: iconKey, run: switchAccount });
     items.push(...secretMenu(row, home.current(), (talk) => { close(); openTalk(talk, true); }));
@@ -2066,7 +2066,7 @@ export function startApp(root: HTMLElement): () => void {
       // list bare in between.
       run: () => setState({ rowMenu: undefined, rowInfo: { rowKey: row.key } }),
     });
-    const removeItem = removeAgentMenuItem(routes, row.title,
+    const removeItem = removeAgentMenuItem(routes, row,
       (target) => setState({ rowMenu: undefined, removeConfirm: target }));
     if (removeItem) items.push(removeItem);
     return renderSessionRowMenu(
@@ -2094,7 +2094,7 @@ export function startApp(root: HTMLElement): () => void {
     const listing = homeListing();
     const facts = sessionInfoFacts({
       row,
-      relayed: routesForRow(listing, row.key)[0]?.session,
+      relayed: routesForRow(listing, row.key, sessionOrigin(row.source))[0]?.session,
       seat: listing.layout.placements[row.key],
       failure: attachFailureFor(state.attachFailures, listing, row),
       now: Date.now(),
@@ -2176,7 +2176,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Opens a session's account switch, or nothing where no computer offers it. */
-  function accountSwitch(row: UnifiedRow, routes = routesForRow(homeListing(), row.key)): (() => void) | undefined {
+  function accountSwitch(row: UnifiedRow, routes = routesForRow(homeListing(), row.key, sessionOrigin(row.source))): (() => void) | undefined {
     const route = accountHub(routes);
     return route && (() => {
       const open: AccountSheet = { rowKey: row.key, sessionId: row.sessionId, hubId: route.hub.hubId, title: row.title,
@@ -2256,7 +2256,9 @@ export function startApp(root: HTMLElement): () => void {
     gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
-      const shown = "session" in screen && currentRowKey(homeListing(), screen.source, screen.session.session_id) === target?.rowKey;
+      const listing = homeListing();
+      const shown = "session" in screen && target?.source &&
+        currentRowKey(listing, screen.source, screen.session.session_id) === currentRowKey(listing, target.source, target.sessionId);
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
@@ -3894,7 +3896,7 @@ export function startApp(root: HTMLElement): () => void {
     const listing = homeListing();
     const key = currentRowKey(listing, source, session.session_id);
     const seat = listing.layout.placements[key];
-    const routes = routesForRow(listing, key);
+    const routes = routesForRow(listing, key, source);
     return swipeDrawer(renderSessionScreen(
       {
         machineLabel: source.label,
@@ -3955,7 +3957,7 @@ export function startApp(root: HTMLElement): () => void {
           // 이 줄이 어느 목록에서 왔는지가 아니라, 이 세션을 아는 컴퓨터가
           // 누구인지로 정한다.
           const current = homeListing();
-          const latest = routesForRow(current, currentRowKey(current, source, session.session_id));
+          const latest = routesForRow(current, currentRowKey(current, source, session.session_id), source);
           const hubId = hubKnowing(latest) ??
             (source.kind === "hub" && latest.some(({ hub, unique }) => hub.hubId === source.id && unique) ? source.id : undefined);
           // 이 줄이 아는 상자를 그대로 들고 간다.

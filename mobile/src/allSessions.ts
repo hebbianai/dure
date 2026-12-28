@@ -75,7 +75,7 @@ export type UnifiedSource =
  * Host's account, that Host's hub and the session (`heldRowKey`), so that no
  * other source's row, nor another hub's word about one, is taken for it.
  */
-export function rowKey(sessionId: string, holder?: Holder): string {
+function rowKey(sessionId: string, holder?: Holder): string {
   return holder ? heldRowKey(holder, sessionId) : sessionId;
 }
 
@@ -92,21 +92,26 @@ export function hubSessionKey(
  * with the same session ID. Only an unambiguous ID can address a request
  * that carries neither the box nor the agent. */
 export interface RowRoute {
-  readonly key: string;
   readonly hub: HubSessions;
   readonly session: HubProbeSession;
   readonly unique: boolean;
 }
 
-export function routesForRow(input: ListingInput, key: string): RowRoute[] {
+export function routesForRow(input: ListingInput, key: string, source?: SessionSource): RowRoute[] {
   const hosts = hostListing(input);
   const routes: RowRoute[] = [];
   for (const hub of input.hubs) {
-    for (const session of hub.sessions) {
-      if (hubSessionKey(hosts, hub, session) !== key) continue;
-      const unique = !hub.sessions.some((other) =>
-        other.session_id === session.session_id && hubSessionKey(hosts, hub, other) !== key);
-      routes.push({ key, hub, session, unique });
+    const matches = hub.sessions.filter((session) => hubSessionKey(hosts, hub, session) === key);
+    if (!matches.length) continue;
+    const id = matches[0].session_id;
+    // Until the Hosts answer, two boxes can still share the bare key.
+    // Only the displayed box can supply an agent in that case.
+    const unresolved = matches.length > 1 && key === id;
+    const unique = !unresolved && !hub.sessions.some((other) =>
+      other.session_id === id && hubSessionKey(hosts, hub, other) !== key);
+    for (const session of matches) {
+      if (unresolved && !(source?.kind === "hub" && source.id === hub.hubId && source.boxId === session.box_id)) continue;
+      routes.push({ hub, session, unique });
     }
   }
   return routes;
