@@ -2276,6 +2276,7 @@ fn a_deleted_message_crosses_without_its_words() {
         agent_id: "agent-1".into(),
         before: None,
         limit: None,
+        person_views: None,
     };
     let permission = crate::permission::PhonePermission::always();
     let sent = answer_request(
