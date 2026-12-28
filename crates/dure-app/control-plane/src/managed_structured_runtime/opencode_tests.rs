@@ -55,6 +55,8 @@ fn live_opencode_keeps_the_exact_conversation_across_settings_and_reconnect() {
         let decoy = json!({"cwd": root.join("workspace-0"), "mcpServers": []});
         driver.request("session/new", decoy).await.unwrap();
     });
+    // The driver serves one connection, which ends with its runtime.
+    drop(observer);
     let (reconnected, observed, _) = run(true);
     assert_eq!(first, reconnected);
     assert_eq!(descriptor.host_instance_id, observed.host_instance_id);
