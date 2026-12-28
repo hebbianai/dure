@@ -738,3 +738,17 @@ fn goose_opens_saved_history_without_sending_an_empty_turn() {
     );
     assert_eq!(with_message[4..], options);
 }
+
+#[test]
+fn continue_does_not_use_a_hub_package_as_a_model_override() {
+    let error = native_provider_launch_plan_with_initial_prompt(
+        &ProviderIdV1::new("continue").unwrap(),
+        &ProviderPermissionModeV1::Default,
+        Some(&dure_app::AgentSpawnModelSelectionV1::parse("local/fixture").unwrap()),
+        None,
+        NativeProviderConversationReference::Fresh,
+        Some("Review the changes"),
+    )
+    .unwrap_err();
+    assert_eq!(error.as_str(), "model_selection_unsupported");
+}

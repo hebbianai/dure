@@ -501,7 +501,8 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         auto_edit_arguments: None,
         plan_arguments: None,
         skip_permissions_argument: None,
-        model_argument: Some(LaunchFlag::Always("--model")),
+        // cn --model adds a Hub package. It does not select the active model.
+        model_argument: None,
         effort_argument: None,
         resume: ResumeArgument::Unsupported,
         exact_identity: ExactIdentity::Any,

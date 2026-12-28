@@ -302,7 +302,6 @@ export const PROVIDERS = {
     resumeCmd: "cn --resume",
     forkFlag: "--fork",
     skipPermFlag: "--auto",
-    modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.continue/config.yaml",
     mcpSetup: "--mcp <slug>",
