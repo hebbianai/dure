@@ -84,6 +84,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.excluded": "Un agent qui utilise un compte exclu reste sur ce compte.",
 	"settings.recovery.continueAfterReset": "Reprendre quand la limite est réinitialisée",
 	"settings.recovery.continueAfterResetDescription": "Si aucun compte autorisé n’est disponible et que le fournisseur a indiqué quand sa limite est réinitialisée, le serveur reprend la même demande une fois, quelques minutes après la réinitialisation, même si Dure est fermé. Si la limite s’applique toujours, la conversation vous attend.",
+	"settings.recovery.goOnWithDescription": "Quand tous les comptes d’ici ont atteint leur limite, un agent de chat passe à {provider} et continue, avec une ligne qui l’indique.",
 	"settings.recovery.server": "Serveur",
 	"settings.recovery.accounts": "Comptes autorisés et ordre",
 	"settings.recovery.runningAgents": "{count} en cours · {names}",

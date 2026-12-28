@@ -197,12 +197,16 @@ try {
     }, "provider executable");
     const events = () => readEvents().slice(active.eventOffset);
     const current = () => command(["session", "show", session.session_id]);
+    // Qwen goes on while its hook's report is still on the way to the Host.
+    const reported = (activity) => waitFor(async () => {
+      const state = (await current()).agentRuntimeState;
+      return state?.activity === activity && state;
+    }, `${name}: Host activity ${activity}`);
     const advanceModel = async () => {
       await waitFor(() => releaseModel, `${name}: model request started`);
-      const state = (await current()).agentRuntimeState;
+      const state = await reported("working");
       (active.working ??= []).push(state);
-      assert.equal(state?.activity, "working", "Qwen model work must reach Host activity");
-      assert.equal(state?.source, "provider_event");
+      assert.equal(state.source, "provider_event");
       assert.equal(state.attention, "none");
       const release = releaseModel; releaseModel = undefined; release();
     };
@@ -212,9 +216,8 @@ try {
       "--expected-fence-json", JSON.stringify(fence), "--key", "Enter"]);
     const approve = async () => {
       await waitFor(async () => (await screen()).toLowerCase().includes("allow once"), `${name}: permission menu rendered`);
-      const blocked = (await current()).agentRuntimeState;
+      const blocked = await reported("waiting");
       (active.blocked ??= []).push(blocked);
-      assert.equal(blocked.activity, "waiting");
       assert.equal(blocked.attention, "approval_required");
       await enter();
     };
