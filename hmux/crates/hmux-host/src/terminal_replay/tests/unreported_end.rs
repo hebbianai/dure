@@ -20,6 +20,7 @@ fn working(ends_turn: fn(&ProgramStatusProjection) -> bool) -> TerminalReplay {
     replay.read_program_status_with(ProgramStatusAdapter {
         is_open_review: |_| false,
         ends_turn,
+        silenced: false,
     });
     begins_turn(&mut replay);
     replay

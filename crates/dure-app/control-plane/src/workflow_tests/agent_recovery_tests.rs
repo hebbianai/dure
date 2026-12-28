@@ -3314,7 +3314,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // and its limit is a wait, not a limit nothing continues.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude"] })
+        json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [], "faults": [], "faultsOver": [], "faultProviders": ["claude", "codex"] })
     );
     // It stays awake for that (#3928), and rests once nothing continues it.
     use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;

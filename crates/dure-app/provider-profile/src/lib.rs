@@ -66,7 +66,7 @@ pub mod usage_scan;
 pub use cloud_push::{
     CloudPushGrant, allow_cloud_push, cloud_push_allowed, cloud_push_grants, take_back_cloud_push,
 };
-pub use codex_sandbox::codex_sandboxed_by_settings;
+pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,
     grant_folder_trust, grant_project_trust, project_trust, take_back_folder_trust,

@@ -453,6 +453,15 @@ pub(crate) async fn wake(
     attempt_id: &str,
     body: WakeBodyV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    wake_reporting(state, attempt_id, body, None).await
+}
+
+pub(crate) async fn wake_reporting(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: WakeBodyV1,
+    prompt: Option<&mut crate::first_prompt::FirstPrompt>,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_journal_revision < 1
     {
@@ -484,7 +493,7 @@ pub(crate) async fn wake(
     }
     if let Some(message) = body.message.clone() {
         let given = matches!(message, WakeMessageV1::Given { .. });
-        let _guard = wake_with_message(state, attempt_id, &body, message, guard).await?;
+        let _guard = wake_with_message(state, attempt_id, &body, message, guard, prompt).await?;
         return inspect_projection_locked(state, body.agent_id)
             .await
             .map_err(|error| {
@@ -572,6 +581,7 @@ async fn wake_with_message(
     body: &WakeBodyV1,
     message: WakeMessageV1,
     mut guard: OwnedMutexGuard<()>,
+    mut prompt: Option<&mut crate::first_prompt::FirstPrompt>,
 ) -> Result<OwnedMutexGuard<()>, crate::BackendDispatchError> {
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 
@@ -644,11 +654,10 @@ async fn wake_with_message(
             hearing: Hearing::OwnTurn,
             chat_notice: None,
         };
-        let given = if started && tries == 0 {
-            inbox.deliver_at_start(state, message).await
-        } else {
-            inbox.deliver(state, message).await
-        };
+        let first = started && tries == 0;
+        let given = inbox
+            .deliver_with(state, message, first, None, prompt.as_deref_mut())
+            .await;
         tries += 1;
         if given.is_ok() || !typed || tries == TYPED_TRIES {
             return given.map(|()| guard);

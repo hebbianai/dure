@@ -528,7 +528,10 @@ async fn observe_source(
 ) -> Result<SourceObservation, SourceStopFailure> {
     match inspect_native_source(state, selection, authority).await {
         Ok(inspection) => Ok(SourceObservation::Inspected(Box::new(inspection))),
-        Err(HmuxSessionInspectionFailure::DescriptorUnavailable) => {
+        Err(
+            HmuxSessionInspectionFailure::DescriptorUnavailable
+            | HmuxSessionInspectionFailure::DescriptorUnprobed,
+        ) => {
             ensure_exited_source_not_replaced(state, authority).await?;
             Ok(SourceObservation::Unreachable)
         }

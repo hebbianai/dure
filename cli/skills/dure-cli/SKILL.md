@@ -189,15 +189,10 @@ that prompt. The receipt ends
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
 SSH). Only the person answers it, in the agent's pane in the app: never press a
-key there for them, also when asked to. Once the folder is trusted Dure types
-the held brief, so don't send it again unless `dure runs show AGENT_ID` says
-that the agent never got it: something else was typed there first, the agent
-ended, or the write failed. It then says why and prints the command that sends
-the brief again; `--json` carries that as `launch.firstPrompt` (`state` is
-`held`, `written`, `let_go` with a `reason`, or `unknown`: its Host stopped, so
-the agent may not have it). An older Host or backend says nothing there. A Host
-older than the hold writes nothing instead: the receipt ends `retry_required` with the same error,
-so retry the Run once the folder is trusted. A Claude Run
+key there for them, also when asked to. After trusting the folder, check
+`dure runs show AGENT_ID` (`launch.firstPrompt` in JSON) before resending the brief.
+If the Host predates held prompts, the receipt ends `retry_required` with
+the same error. Retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a
 dialog open in its terminal, ends the same way with `agent_spawn_prompt_held`:
 Dure types the brief once Claude is ready. `startWait.on` then says what it
@@ -227,7 +222,8 @@ dispatch the Run on another account.
 A Claude account that was never signed in stops Claude at its first-run sign-in,
 before it reads anything. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_held` and `startWait.on: "login"`, and Dure holds the prompt
-and types it in once someone has signed in there, so don't send it again.
+and types it in once someone has signed in there. Check `dure runs show` or
+`dure runs list` before sending it again.
 
 A running Claude agent whose sign-in expires mid-conversation stops the same
 way: `dure ls` shows `signed_out` and `agentRuntimeState.startupGate: "login"`.
@@ -670,8 +666,9 @@ The targets are exclusive, and each rejects the others' flags: with
 allowed, all three of `--task`, `--dispatch` and `--generation` are required,
 and the generation must be a positive integer. `dure workflow delegate` prints
 all three values when it starts a worker. That target completes when the
-worker calls `dure workflow done` for the same three values — see the `dure`
-skill.
+worker calls `dure workflow done` for the same three values. A lost first
+prompt ends the wait with a failure. Check `dure workflow show` for the reason.
+For a child Run, `--children` reports that loss as `launch_failed`.
 
 `wait <agent>` completes on the first Host-reported turn **after** it takes its
 own snapshot, so start it before or right after the `send` it should observe.
@@ -708,6 +705,9 @@ check `dure skills status` for whether this skill reports `outdated`, and run
 the installed CLI.
 
 ## Track a sent message
+
+For a held first message, follow the printed `dure wait` command or use
+`--track` to wait for the answer (`firstPrompt` in JSON).
 
 Use `dure send <agent-or-session> --track --json "message"` for a durable inbox message.
 Use `--workspace ID` with an exact Session ID. This requires an observable managed
