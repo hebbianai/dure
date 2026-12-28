@@ -61,7 +61,7 @@ export function parseLaunchArgs(command, args) {
 
 /** Only an omitted option may generate a fresh key. Each command keeps its own error format. */
 export function checkedIdempotencyKey(value, fail = (message) => { throw new Error(message); }) {
-  if (value === "") return fail("--idempotency-key needs a nonempty key.", 2);
+  if (value === "") return fail("--idempotency-key needs a nonempty key. A key can't begin with --.", 2);
   return value;
 }
 
