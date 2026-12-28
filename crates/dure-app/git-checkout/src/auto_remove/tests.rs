@@ -111,11 +111,15 @@ fn prefs_and_history_fail_closed_and_round_trip_in_disposable_home() {
     let repo_str = repo.root.to_string_lossy().into_owned();
 
     // Off by default.
-    let initial = project_states(home.path(), std::slice::from_ref(&repo_str));
+    let initial = project_states(home.path(), std::slice::from_ref(&repo_str)).unwrap();
     assert_eq!(
         initial.get(&repo_str),
         Some(&WorktreeAutoRemoveProjectState::default())
     );
+
+    // A linked worktree shares the exact same repository_key as main.
+    let linked = repo.created_worktree("shared-key", true);
+    assert_eq!(repository_key(&repo.root), repository_key(&linked));
 
     // Dismissing the offer keeps enabled = false.
     let dismissed =
@@ -143,7 +147,7 @@ fn prefs_and_history_fail_closed_and_round_trip_in_disposable_home() {
         1_700_000_000_000,
     )
     .unwrap();
-    let joined = project_states(home.path(), std::slice::from_ref(&repo_str));
+    let joined = project_states(home.path(), std::slice::from_ref(&repo_str)).unwrap();
     assert_eq!(
         joined.get(&repo_str).unwrap().last_removed,
         Some(WorktreeAutoRemoveHistory {
@@ -153,14 +157,65 @@ fn prefs_and_history_fail_closed_and_round_trip_in_disposable_home() {
         })
     );
 
-    // Corrupt or symlinked prefs fail closed (all off).
-    fs::write(home.path().join(PREFS_FILE), "{not json").unwrap();
+    // Corrupt or symlinked prefs fail closed on read AND refuse to overwrite on write.
+    let corrupt_bytes = b"{not json";
+    fs::write(home.path().join(PREFS_FILE), corrupt_bytes).unwrap();
     assert!(read_prefs(home.path()).is_empty());
+    assert_eq!(
+        update_pref(home.path(), &repo.root, |pref| pref.enabled = true)
+            .unwrap_err()
+            .code,
+        "worktree_auto_remove_corrupt"
+    );
+    assert_eq!(
+        fs::read(home.path().join(PREFS_FILE)).unwrap(),
+        corrupt_bytes,
+        "update_pref must never wipe an unreadable or corrupt prefs file"
+    );
     let target = home.path().join("other.json");
     fs::write(&target, "{\"schemaVersion\":1,\"projects\":{}}\n").unwrap();
     fs::remove_file(home.path().join(PREFS_FILE)).unwrap();
     std::os::unix::fs::symlink(&target, home.path().join(PREFS_FILE)).unwrap();
     assert!(read_prefs(home.path()).is_empty());
+    assert!(update_pref(home.path(), &repo.root, |pref| pref.enabled = true).is_err());
+}
+
+#[test]
+fn packed_authority_ref_still_enforces_24_hour_idle_window() {
+    let repo = TestRepo::new();
+    let merged = repo.created_worktree("packed-ref-wt", true);
+    // Pack all refs so the loose refs/dure/checkout-use/v1/<digest> file is deleted.
+    git(&repo.root, &["pack-refs", "--all"]);
+    assert!(repo.root.join(".git/packed-refs").exists());
+
+    // Before 24 hours: still kept even though the loose authority ref was packed.
+    let before_day = SystemTime::now() + Duration::from_secs(23 * 60 * 60);
+    let early = auto_remove_repository_worktrees(
+        &repo.root,
+        &[],
+        before_day,
+        AUTO_REMOVE_MIN_AGE,
+        16,
+        || false,
+    )
+    .unwrap();
+    assert_eq!(early.removed_count, 0);
+    assert!(merged.exists());
+
+    // After 24 hours: removed cleanly, branch kept.
+    let after_day = SystemTime::now() + AUTO_REMOVE_MIN_AGE + Duration::from_secs(60);
+    let outcome = auto_remove_repository_worktrees(
+        &repo.root,
+        &[],
+        after_day,
+        AUTO_REMOVE_MIN_AGE,
+        16,
+        || false,
+    )
+    .unwrap();
+    assert_eq!(outcome.removed_count, 1);
+    assert!(!merged.exists());
+    assert!(repo.has_branch("packed-ref-wt"));
 }
 
 #[test]

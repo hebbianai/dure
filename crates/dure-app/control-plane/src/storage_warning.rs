@@ -117,6 +117,9 @@ pub(crate) async fn auto_remove_tick(
     if enabled_keys.is_empty() {
         return Ok(0);
     }
+    let Some(walk) = state.storage_inspection.turn().await else {
+        return Ok(0);
+    };
     let catalog = projects_catalog(state).await?;
     let protected: Vec<PathBuf> = catalog
         .projects()
@@ -127,6 +130,7 @@ pub(crate) async fn auto_remove_tick(
         .map(|project| project.root().to_path_buf())
         .collect();
     let results = tokio::task::spawn_blocking(move || {
+        let _walk = walk;
         let deadline = Instant::now() + AUTO_REMOVE_SCAN_BUDGET;
         let mut seen = BTreeSet::new();
         let mut outcomes = Vec::new();

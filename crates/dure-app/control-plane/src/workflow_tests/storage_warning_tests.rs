@@ -286,7 +286,7 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
         "auto-remove sends no per-worktree notice"
     );
     let repo_str = repository_root.to_string_lossy().into_owned();
-    let states = project_states(root.path(), std::slice::from_ref(&repo_str));
+    let states = project_states(root.path(), std::slice::from_ref(&repo_str)).unwrap();
     let history = states
         .get(&repo_str)
         .and_then(|entry| entry.last_removed.as_ref())

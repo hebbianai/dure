@@ -252,12 +252,14 @@ function ProjectWorktrees({
 	project,
 	entry,
 	autoRemove,
+	autoRemoveLoaded,
 	autoRemoveBusy,
 	autoRemoveError,
 }: {
 	project: Project;
 	entry: ProjectWorktreeReclaim | undefined;
 	autoRemove: WorktreeAutoRemoveProjectState | undefined;
+	autoRemoveLoaded: boolean;
 	autoRemoveBusy: boolean;
 	autoRemoveError: string | undefined;
 }) {
@@ -468,7 +470,7 @@ function ProjectWorktrees({
 					id={switchId}
 					aria-describedby={`${switchId}-desc`}
 					checked={autoRemoveEnabled}
-					disabled={autoRemoveBusy}
+					disabled={!autoRemoveLoaded || autoRemoveBusy}
 					onCheckedChange={(checked) =>
 						void setProjectWorktreeAutoRemove(project.path, checked)
 					}
@@ -583,6 +585,7 @@ export function ProjectStorageSection() {
 					project={project}
 					entry={state.projects[project.path]}
 					autoRemove={state.autoRemove[project.path]}
+					autoRemoveLoaded={Boolean(state.autoRemoveLoaded[project.path])}
 					autoRemoveBusy={Boolean(state.autoRemoveBusy[project.path])}
 					autoRemoveError={state.autoRemoveError[project.path]}
 				/>

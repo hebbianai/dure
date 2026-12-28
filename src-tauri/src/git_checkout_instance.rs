@@ -163,9 +163,7 @@ pub fn read_worktree_auto_remove(
         });
     }
     let dure_home = auto_remove_dure_home()?;
-    Ok(dure_git_checkout::auto_remove::project_states(
-        &dure_home, &repos,
-    ))
+    dure_git_checkout::auto_remove::project_states(&dure_home, &repos)
 }
 
 /// Turns per-project automatic finished-worktree removal on or off (#4806).

@@ -2,28 +2,34 @@
 //!
 //! Two private JSON records under `DURE_HOME`, each with a single writer:
 //! - `worktree-auto-remove-v1.json`: written only by the desktop app (Settings
-//!   → Storage) when the person turns `"Remove finished worktrees"` on/off or
-//!   dismisses the one-time offer; read-only by `dure-control-plane`.
+//!   → Storage) under an exclusive file lock when the person turns `"Remove
+//!   finished worktrees"` on/off or dismisses the one-time offer; read-only by
+//!   `dure-control-plane`.
 //! - `worktree-auto-remove-history-v1.json`: written only by
 //!   `dure-control-plane` when a background pass removes worktrees; read-only
 //!   by the desktop app to display one quiet line naming what went and when.
 //!
 //! Off by default. Any missing, unreadable, symlinked, or malformed preference
-//! file fails closed (nothing is removed automatically).
+//! file fails closed (nothing is removed automatically), and write paths refuse
+//! to overwrite a corrupt or unreadable file so other projects' settings are
+//! never silently wiped.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
 use super::authority::authority_ref_path;
 use super::disposable::head_is_merged_into_default_branch;
-use super::reclaim::{GitCheckoutReclaimOutcome, reclaim_checkout};
-use super::storage::{GitCheckoutReclaimReason, list_checkouts};
+use super::reclaim::{
+    GitCheckoutReclaimOutcome, classify, reclaim_checkout_if, repository_worktrees,
+};
+use super::storage::git_repository_identity;
 use super::{
     GitCheckoutInstanceError, GitCheckoutInstanceV1, INSTANCE_TOKEN_FILE, observe_repository,
     path_string,
@@ -34,6 +40,7 @@ pub const AUTO_REMOVE_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 const SCHEMA_VERSION: u16 = 1;
 const PREFS_FILE: &str = "worktree-auto-remove-v1.json";
+const PREFS_LOCK_FILE: &str = "worktree-auto-remove-v1.lock";
 const HISTORY_FILE: &str = "worktree-auto-remove-history-v1.json";
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
 const MAX_ENTRIES: usize = 256;
@@ -88,24 +95,83 @@ struct HistoryFile {
     projects: BTreeMap<String, WorktreeAutoRemoveHistory>,
 }
 
-/// Canonical repository checkout root used as the shared key across Settings →
-/// Storage and `dure-control-plane`.
+/// Shared repository key reusing [`git_repository_identity`] (`git_common_dir`)
+/// so the main checkout, subdirectories, and registered linked worktrees of one
+/// repository share one setting and one history entry.
 pub fn repository_key(path: &Path) -> Option<String> {
-    let root = observe_repository(path).ok()?.checkout_root;
-    path_string(&root, "repository checkout root").ok()
+    let identity = git_repository_identity(path).ok()?;
+    path_string(&identity, "repository identity").ok()
 }
 
 fn prefs_path(dure_home: &Path) -> PathBuf {
     dure_home.join(PREFS_FILE)
 }
 
+fn prefs_lock_path(dure_home: &Path) -> PathBuf {
+    dure_home.join(PREFS_LOCK_FILE)
+}
+
 fn history_path(dure_home: &Path) -> PathBuf {
     dure_home.join(HISTORY_FILE)
 }
 
+#[cfg(windows)]
+fn is_sharing_violation(error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
+#[cfg(not(windows))]
+fn is_sharing_violation(_error: &io::Error) -> bool {
+    false
+}
+
+/// Reads an owner-only record, retrying brief Windows sharing violations when
+/// another process atomically replaces it.
+fn read_owned_file_with_retry(path: &Path) -> io::Result<Vec<u8>> {
+    let mut attempt = 0;
+    loop {
+        match dure_private_files::read_owned_file(path, MAX_RECORD_BYTES) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) if is_sharing_violation(&error) && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+enum StrictRead<T> {
+    Missing,
+    Present(T),
+}
+
+fn read_private_json_strict<T: for<'de> Deserialize<'de>>(
+    path: &Path,
+) -> Result<StrictRead<T>, GitCheckoutInstanceError> {
+    match read_owned_file_with_retry(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(StrictRead::Present)
+            .map_err(|error| {
+                GitCheckoutInstanceError::new(
+                    "worktree_auto_remove_corrupt",
+                    format!("auto-remove record could not be parsed: {error}"),
+                )
+            }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(StrictRead::Missing),
+        Err(error) => Err(GitCheckoutInstanceError::new(
+            "worktree_auto_remove_io",
+            format!("auto-remove record could not be read: {error}"),
+        )),
+    }
+}
+
 fn read_private_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    let bytes = dure_private_files::read_owned_file(path, MAX_RECORD_BYTES).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    match read_private_json_strict(path) {
+        Ok(StrictRead::Present(value)) => Some(value),
+        _ => None,
+    }
 }
 
 fn write_private_json<T: Serialize>(
@@ -136,7 +202,7 @@ fn write_private_json<T: Serialize>(
         ".worktree-auto-remove-{}-{nanos:x}-{seq:x}.tmp",
         std::process::id()
     ));
-    let write_result = (|| -> std::io::Result<()> {
+    let write_result = (|| -> io::Result<()> {
         let mut file = dure_private_files::create_private_file(&temp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -154,16 +220,50 @@ fn write_private_json<T: Serialize>(
     Ok(())
 }
 
+fn lock_prefs(dure_home: &Path) -> Result<fs::File, GitCheckoutInstanceError> {
+    let io_error =
+        |message: String| GitCheckoutInstanceError::new("worktree_auto_remove_io", message);
+    dure_private_files::create_private_folders(dure_home)
+        .map_err(|error| io_error(format!("failed to prepare Dure home: {error}")))?;
+    let lock_path = prefs_lock_path(dure_home);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = options
+        .open(&lock_path)
+        .map_err(|error| io_error(format!("failed to open auto-remove lock: {error}")))?;
+    file.lock_exclusive()
+        .map_err(|error| io_error(format!("failed to lock auto-remove preferences: {error}")))?;
+    Ok(file)
+}
+
+fn read_prefs_strict(
+    dure_home: &Path,
+) -> Result<BTreeMap<String, WorktreeAutoRemovePref>, GitCheckoutInstanceError> {
+    match read_private_json_strict::<PrefsFile>(&prefs_path(dure_home))? {
+        StrictRead::Missing => Ok(BTreeMap::new()),
+        StrictRead::Present(file) => {
+            if file.schema_version != SCHEMA_VERSION || file.projects.len() > MAX_ENTRIES {
+                return Err(GitCheckoutInstanceError::new(
+                    "worktree_auto_remove_corrupt",
+                    "auto-remove preferences have an unsupported schema or exceed entry limit",
+                ));
+            }
+            Ok(file.projects)
+        }
+    }
+}
+
 /// Reads per-repository auto-remove preferences from `dure_home`.
 /// Missing, unreadable, symlinked, or invalid records fail closed (all off).
 pub fn read_prefs(dure_home: &Path) -> BTreeMap<String, WorktreeAutoRemovePref> {
-    let Some(file) = read_private_json::<PrefsFile>(&prefs_path(dure_home)) else {
-        return BTreeMap::new();
-    };
-    if file.schema_version != SCHEMA_VERSION || file.projects.len() > MAX_ENTRIES {
-        return BTreeMap::new();
-    }
-    file.projects
+    read_prefs_strict(dure_home).unwrap_or_default()
 }
 
 /// Reads per-repository last auto-removal summaries from `dure_home`.
@@ -182,8 +282,8 @@ pub fn read_history(dure_home: &Path) -> BTreeMap<String, WorktreeAutoRemoveHist
 pub fn project_states(
     dure_home: &Path,
     repos: &[String],
-) -> BTreeMap<String, WorktreeAutoRemoveProjectState> {
-    let prefs = read_prefs(dure_home);
+) -> Result<BTreeMap<String, WorktreeAutoRemoveProjectState>, GitCheckoutInstanceError> {
+    let prefs = read_prefs_strict(dure_home)?;
     let history = read_history(dure_home);
     let mut states = BTreeMap::new();
     for repo in repos {
@@ -203,11 +303,12 @@ pub fn project_states(
             },
         );
     }
-    states
+    Ok(states)
 }
 
 /// Updates one repository's preference in `worktree-auto-remove-v1.json`
-/// (desktop Settings → Storage only) and returns its current combined state.
+/// (desktop Settings → Storage only) under an exclusive file lock, refusing to
+/// overwrite a corrupt or unreadable record, and returns its current state.
 pub fn update_pref(
     dure_home: &Path,
     repository: &Path,
@@ -219,7 +320,8 @@ pub fn update_pref(
             "auto-remove setting requires a valid local Git repository",
         )
     })?;
-    let mut projects = read_prefs(dure_home);
+    let _lock = lock_prefs(dure_home)?;
+    let mut projects = read_prefs_strict(dure_home)?;
     let entry = projects.entry(key.clone()).or_default();
     update(entry);
     let pref = entry.clone();
@@ -286,17 +388,30 @@ pub fn record_history(
     )
 }
 
+fn symlink_mtime(path: &Path) -> Option<SystemTime> {
+    fs::symlink_metadata(path).ok()?.modified().ok()
+}
+
 /// Latest observed activity time for a linked worktree across its authority
-/// reference (updated when claims are acquired or released), its private Git
-/// admin files, and the worktree root itself. Uses `symlink_metadata` so
-/// symlinks are never followed.
+/// reference (updated when claims are acquired or released; falling back to
+/// `packed-refs` / `reftable/tables.list` if packed, and failing closed when
+/// none can be observed), its private Git admin files, and the worktree root.
 pub fn checkout_last_used_at(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
 ) -> Option<SystemTime> {
+    // Authority ref update time is mandatory: if we cannot observe when the
+    // last claim was released (loose ref, packed-refs, or reftable), fail
+    // closed rather than falling back to older worktree mtimes.
+    let ref_path = authority_ref_path(repository, instance)?;
+    let git_common_dir = Path::new(&instance.git_common_dir);
+    let authority_mtime = symlink_mtime(&ref_path)
+        .or_else(|| symlink_mtime(&git_common_dir.join("packed-refs")))
+        .or_else(|| symlink_mtime(&git_common_dir.join("reftable").join("tables.list")))?;
+
     let git_dir = Path::new(&instance.git_dir);
     let checkout = Path::new(&instance.canonical_path);
-    let mut paths = vec![
+    let paths = [
         git_dir.to_path_buf(),
         git_dir.join("HEAD"),
         git_dir.join("index"),
@@ -305,23 +420,15 @@ pub fn checkout_last_used_at(
         checkout.to_path_buf(),
         checkout.join(".git"),
     ];
-    if let Some(ref_path) = authority_ref_path(repository, instance) {
-        paths.push(ref_path);
-    }
-    let mut latest: Option<SystemTime> = None;
+    let mut latest = authority_mtime;
     for path in paths {
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        latest = Some(match latest {
-            Some(current) if current >= modified => current,
-            _ => modified,
-        });
+        if let Some(modified) = symlink_mtime(&path)
+            && modified > latest
+        {
+            latest = modified;
+        }
     }
-    latest
+    Some(latest)
 }
 
 /// True only when a worktree's last-use time can be read and is at least
@@ -341,14 +448,18 @@ pub fn is_idle_for(
 }
 
 /// Removes up to `max_removals` finished worktrees in `repository` that meet
-/// every automatic-removal condition:
+/// every automatic-removal condition without walking the main checkout or
+/// kept worktrees' build output:
 /// 1. Dure created it, no claim or retained working directory holds it (live
 ///    agent, shell/program, or kept stopped agent), unlocked, no nested repo.
-/// 2. Everything in it is on the default branch (squash merges included),
-///    re-checked right before removal.
-/// 3. At least `min_age` (24 hours) has passed since its last use.
+/// 2. At least `min_age` (24 hours) has passed since its last use.
+/// 3. Everything in it is on the default branch (squash merges included).
 /// 4. Part 1's ignored-files rule lets it go (`include_ignored` is always
 ///    empty; plain `git worktree remove` keeps branches and commits).
+///
+/// Conditions (2) and (3) are re-verified after acquiring the authoritative
+/// removal permit (`reclaim_checkout_if`) so no commit or use can slip in
+/// between inspection and removal.
 pub fn auto_remove_repository_worktrees(
     repository: &Path,
     protected_roots: &[PathBuf],
@@ -360,37 +471,35 @@ pub fn auto_remove_repository_worktrees(
     if max_removals == 0 || stopped() {
         return Ok(WorktreeAutoRemoveOutcome::default());
     }
-    let storage = list_checkouts(repository, protected_roots)?.measure(&stopped);
+    let root = observe_repository(repository)?.checkout_root;
+    let worktrees = repository_worktrees(&root)?;
+    let occupants = worktrees.occupants(protected_roots);
     let mut outcome = WorktreeAutoRemoveOutcome::default();
     let mut attempted = 0_usize;
-    for entry in storage.checkouts {
+    for worktree in &worktrees.linked {
         if attempted >= max_removals || stopped() {
             break;
         }
-        if entry.reclaim_reason != Some(GitCheckoutReclaimReason::Merged) {
-            continue;
-        }
-        let Some(candidate) = entry.reclaim else {
+        let Some(candidate) = classify(&root, worktree, &occupants) else {
             continue;
         };
         if candidate.hold.is_some() {
             continue;
         }
-        if !is_idle_for(repository, &candidate.instance, now, min_age) {
+        if !is_idle_for(&root, &candidate.instance, now, min_age) {
             continue;
         }
         let checkout_path = Path::new(&candidate.instance.canonical_path);
-        // Re-check merged state live (including squash merges) right before
-        // removing, in case the worktree gained a commit since the scan.
         if !head_is_merged_into_default_branch(checkout_path).unwrap_or(false) {
             continue;
         }
-        if !is_idle_for(repository, &candidate.instance, now, min_age) {
-            continue;
-        }
         attempted += 1;
+        let instance = &candidate.instance;
         if let GitCheckoutReclaimOutcome::Removed { freed_bytes } =
-            reclaim_checkout(repository, &candidate.instance, protected_roots, &[])
+            reclaim_checkout_if(&root, instance, protected_roots, &[], |admitted_path| {
+                is_idle_for(&root, instance, now, min_age)
+                    && head_is_merged_into_default_branch(admitted_path).unwrap_or(false)
+            })
         {
             outcome.removed_count = outcome.removed_count.saturating_add(1);
             outcome.freed_bytes = outcome.freed_bytes.saturating_add(freed_bytes);

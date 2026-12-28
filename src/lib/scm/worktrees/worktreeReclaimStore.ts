@@ -67,6 +67,7 @@ export interface WorktreeReclaimState {
 	/** Per-project automatic finished-worktree removal preferences and quiet
 	 *  last-removed summaries, keyed by registered local path (#4806). */
 	autoRemove: Readonly<Record<string, WorktreeAutoRemoveProjectState>>;
+	autoRemoveLoaded: Readonly<Record<string, boolean>>;
 	autoRemoveBusy: Readonly<Record<string, boolean>>;
 	autoRemoveError: Readonly<Record<string, string>>;
 	lowDisk: LowDiskSpace | null;
@@ -78,11 +79,16 @@ export interface WorktreeReclaimState {
 const store = createValueStore<WorktreeReclaimState>({
 	projects: {},
 	autoRemove: {},
+	autoRemoveLoaded: {},
 	autoRemoveBusy: {},
 	autoRemoveError: {},
 	lowDisk: null,
 	lowDiskDismissed: false,
 });
+
+/** Monotonic mutation epoch per project path so an earlier in-flight read
+ *  never overwrites a newer user toggle or dismissal. */
+const autoRemoveEpoch = new Map<string, number>();
 
 export const subscribeWorktreeReclaim = store.subscribe;
 export const getWorktreeReclaimState = store.get;
@@ -271,20 +277,43 @@ export function lowDiskOffer(state: WorktreeReclaimState): LowDiskOffer | null {
 }
 
 /** Loads per-project auto-remove settings and quiet history for `paths`.
- *  Failures leave the default off state intact rather than blocking storage. */
+ *  Drops stale reads for any path mutated while this load was in flight, and
+ *  records read errors rather than leaving the switch enabled on unknown state. */
 export async function loadWorktreeAutoRemove(
 	paths: readonly string[],
 ): Promise<void> {
 	if (paths.length === 0) return;
+	const epochs = new Map(
+		paths.map((path) => [path, autoRemoveEpoch.get(path) ?? 0]),
+	);
 	try {
 		const loaded = await readWorktreeAutoRemove(paths);
 		const state = store.get();
+		const nextAutoRemove = { ...state.autoRemove };
+		const nextLoaded = { ...state.autoRemoveLoaded };
+		const nextErrors = { ...state.autoRemoveError };
+		for (const path of paths) {
+			if ((autoRemoveEpoch.get(path) ?? 0) !== epochs.get(path)) continue;
+			if (loaded[path]) {
+				nextAutoRemove[path] = loaded[path];
+				nextLoaded[path] = true;
+				delete nextErrors[path];
+			}
+		}
 		store.set({
 			...state,
-			autoRemove: { ...state.autoRemove, ...loaded },
+			autoRemove: nextAutoRemove,
+			autoRemoveLoaded: nextLoaded,
+			autoRemoveError: nextErrors,
 		});
-	} catch {
-		// Leave default off state on read failure (fail-closed).
+	} catch (cause) {
+		const state = store.get();
+		const nextErrors = { ...state.autoRemoveError };
+		for (const path of paths) {
+			if ((autoRemoveEpoch.get(path) ?? 0) !== epochs.get(path)) continue;
+			nextErrors[path] = message(cause);
+		}
+		store.set({ ...state, autoRemoveError: nextErrors });
 	}
 }
 
@@ -294,6 +323,7 @@ async function mutateAutoRemove(
 ): Promise<void> {
 	const before = store.get();
 	if (before.autoRemoveBusy[path]) return;
+	autoRemoveEpoch.set(path, (autoRemoveEpoch.get(path) ?? 0) + 1);
 	const { [path]: _cleared, ...restErrors } = before.autoRemoveError;
 	store.set({
 		...before,
@@ -307,8 +337,15 @@ async function mutateAutoRemove(
 		store.set({
 			...state,
 			autoRemove: { ...state.autoRemove, [path]: updated },
+			autoRemoveLoaded: { ...state.autoRemoveLoaded, [path]: true },
 			autoRemoveBusy: restBusy,
 		});
+		// Sibling registered projects pointing into the same Git repository
+		// share this setting by git_common_dir; refresh them in the background.
+		const siblings = registeredProjectRoots().filter((root) => root !== path);
+		if (siblings.length > 0) {
+			void loadWorktreeAutoRemove(siblings);
+		}
 	} catch (cause) {
 		const state = store.get();
 		const { [path]: _busy, ...restBusy } = state.autoRemoveBusy;
@@ -336,9 +373,11 @@ export function dismissProjectWorktreeAutoRemoveOffer(
 /** Tests only. */
 export function resetWorktreeReclaimStoreForTest(): void {
 	scansInFlight.clear();
+	autoRemoveEpoch.clear();
 	store.set({
 		projects: {},
 		autoRemove: {},
+		autoRemoveLoaded: {},
 		autoRemoveBusy: {},
 		autoRemoveError: {},
 		lowDisk: null,

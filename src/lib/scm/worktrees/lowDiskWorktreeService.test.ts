@@ -13,6 +13,7 @@ function fixture(spaces: Record<string, typeof LOW | null>) {
 	let state: WorktreeReclaimState = {
 		projects: {},
 		autoRemove: {},
+		autoRemoveLoaded: {},
 		autoRemoveBusy: {},
 		autoRemoveError: {},
 		lowDisk: null,

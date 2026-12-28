@@ -55,7 +55,7 @@ impl Default for InspectionWalk {
 
 impl InspectionWalk {
     /// The turn to walk, or `None` while another inspection keeps it.
-    async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+    pub(crate) async fn turn(&self) -> Option<OwnedSemaphorePermit> {
         tokio::time::timeout(WALK_WAIT, Arc::clone(&self.0).acquire_owned())
             .await
             .ok()?
