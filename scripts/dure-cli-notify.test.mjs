@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport-error.mjs";
+import { profileForDescriptor } from "../cli/lib/local-backend-profile.mjs";
 import { isUnseenCharacter, runNotifyCommand } from "../cli/lib/notify-command.mjs";
 
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -232,9 +233,9 @@ function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend
       appRequests.push(request);
       return typeof app.receipt === "function" ? app.receipt() : app.receipt;
     },
-    requestBackend: async (_profile, request, options) => {
+    requestBackend: async (_profile, request) => {
       backendRequests.push(request);
-      return answer(request, options);
+      return answer(request);
     },
     pause: async (ms) => { pauses.push(ms); },
   });
@@ -452,16 +453,30 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
   const notSent = (reason) => ({ status: "not_sent", reason });
 
   it("waits for a late kept receipt and prints the message number without sending again", async () => {
-    const result = { status: "kept", kept, agent: builder, desktop: { status: "unconfirmed" }, phone: notSent("off") };
-    const late = withBackend({ app: APP, answer: (_request, { deadlineMs }) => {
+    const generation = "generation-1";
+    const profile = profileForDescriptor({ generation, socketPath: "fixture" }, ["phone_hub.v1"]);
+    const requests = [];
+    const localExchange = async (_endpoint, bytes, { deadlineMs }) => {
+      const { operation, apiVersion, requestId } = JSON.parse(bytes.toString("utf8"));
+      requests.push([operation, deadlineMs]);
       // Saved near the backend's 20 s deadline, with the reply still in transit.
-      if (!(deadlineMs > 20_500)) throw new BackendTransportError("backend_transport_timeout");
-      return { result };
-    } });
-    expect(await late.run(["x".repeat(1536)], { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" })).toBe(0);
-    expect(late.output.stdout).toContain("This is message 9.");
-    expect(late.backendRequests).toHaveLength(1);
-    expect(late.appRequests).toEqual([]);
+      if (deadlineMs <= 20_500) return { kind: "timeout", stdout: Buffer.alloc(0) };
+      const response = { schemaVersion: 1, apiVersion, requestId, kind: "dure.backend.response",
+        backend: { id: profile.expected.backendId, generation, protocol: profile.expected.protocol.maximum,
+          capabilities: profile.expected.capabilities, observedAtMs: Date.now() },
+        result: { status: "kept", kept, agent: builder, desktop: { status: "unconfirmed" }, phone: notSent("off") } };
+      return { kind: "success", stdout: Buffer.from(JSON.stringify(response)) };
+    };
+    let stdout = "";
+    const code = await runNotifyCommand(["x".repeat(1536)], {
+      environment: { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" },
+      loadBackend: async () => ({ profile, transportOptions: { localExchange } }),
+      loadDescriptor: () => null,
+      stdout: (text) => { stdout += text; },
+    });
+    expect(requests).toEqual([["phone_hub.notify", 30_000]]);
+    expect(code).toBe(0);
+    expect(stdout).toContain("This is message 9.");
   });
 
   it("sends a long message whole and exits 0 when it is kept, with or without a notification", async () => {
