@@ -471,3 +471,6 @@ VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, 'agent-2', 'a
 
 -- step 114 -> 115
 UPDATE agent_spawn_events SET started_by_agent = 1 WHERE sequence = 1;
+
+-- step 115 -> 116
+UPDATE agent_runtime_transition_requests SET restart_outcomes_json = '{"drop":[{"pid":42,"start_time":12,"stopped":"sleep"}]}' WHERE idempotency_key = 'at-rest-5f2d0c1b9a7e4d3c8b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0';
