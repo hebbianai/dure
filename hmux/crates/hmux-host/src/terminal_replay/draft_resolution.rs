@@ -125,7 +125,7 @@ impl TerminalReplay {
     /// Whether keys written now reach the line editor: no dialog, question
     /// or approval takes them instead.
     pub(super) fn keys_reach_line_editor(&self) -> bool {
-        !self.terminal_dialog_open() && !self.has_open_provider_prompt()
+        !self.dialog_holds_keys() && !self.has_open_provider_prompt()
     }
 
     /// The cursor, its row and the row below it, as the screen shows them.

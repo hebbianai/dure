@@ -318,7 +318,7 @@ pub(super) fn says_pasting(row: &[RowCell]) -> bool {
 }
 
 /// The character drawn in every column of `row`, if one is.
-fn drawn_rule(row: &[RowCell]) -> Option<&RowCell> {
+pub(super) fn drawn_rule(row: &[RowCell]) -> Option<&RowCell> {
     let first = row.first().filter(|cell| !cell.is_blank())?;
     row.iter().all(|cell| cell == first).then_some(first)
 }

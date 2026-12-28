@@ -1527,6 +1527,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
             silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
+            menu_row: dure_provider_hooks::program_status::menu_row,
         },
     )?;
     // ConPTY may keep the program's own status (OSC 7501) from the Host.
