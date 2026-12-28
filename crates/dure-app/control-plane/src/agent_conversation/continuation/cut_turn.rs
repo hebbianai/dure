@@ -41,7 +41,10 @@
 //! other was not told that it was delivered, and the store never sends such
 //! a message again by itself. A turn that held a notice of Dure's own, or a
 //! prompt its provider dropped, is told of in the plain words
-//! ([`dure_app::cut_turn_only_messages`]). A second ID has none of its own,
+//! ([`dure_app::cut_turn_only_messages`]). A message its sender deleted
+//! while the turn held it is no message of the turn any more (#4937): the
+//! notice leaves it out, takes the second ID of the first that is left, and
+//! is not given where none is. A second ID has none of its own,
 //! so the store does not queue this notice again, and when the turn it began
 //! or joined is cut too, the agent is told of that cut in the plain words,
 //! once.
@@ -49,10 +52,11 @@
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentNoticeV1, AgentQueuedInputRouteV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
-    AgentTurnEffectStateV1, AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    AgentQueuedTurnStateV1, AgentQueuedTurnStore as _, AgentTimelineItemBodyV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1,
+    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
@@ -266,6 +270,29 @@ pub(crate) async fn cut_to_tell(
     ) else {
         return Ok(None);
     };
+    // A message its sender deleted while the turn held it, or took back
+    // since the store queued it again, is withdrawn under its second ID. No
+    // later input holds it: the notice is given with the others, and not at
+    // all for a turn that held no other (#4937).
+    if let Some(given) = cut.given_again.take() {
+        let mut left = Vec::with_capacity(given.messages.len());
+        for (id, text) in given.messages {
+            if !withdrawn(store, &binding.interaction_session_id, &id).await? {
+                left.push((id, text));
+            }
+        }
+        let Some((first, _)) = left.first() else {
+            return Ok(None);
+        };
+        // An ID may be too long to make a second ID of.
+        let again = dure_app::refused_steer_queue_id(first.as_str());
+        cut.given_again = AgentClientMessageIdV1::new(again.clone())
+            .is_ok()
+            .then_some(GivenAgain {
+                again,
+                messages: left,
+            });
+    }
     // A message its provider never acknowledged read as undelivered to its
     // sender, who decides whether to send it again: the notice leaves the
     // turn's messages out, as the store never queues such a message again by
@@ -295,6 +322,26 @@ pub(crate) async fn cut_to_tell(
         .map(|(agent, admitted, moved)| (agent, *admitted, *moved))
         .collect();
     Ok((!transitioned(&transitions, partial, &binding.agent_id, cut.since_ms)).then_some(cut))
+}
+
+/// Whether the input that would wait again for `message` is withdrawn.
+async fn withdrawn(
+    store: &SqliteDomainStore,
+    session: &AgentInteractionSessionIdV1,
+    message: &AgentClientMessageIdV1,
+) -> Result<bool, Stalled> {
+    let again = dure_app::refused_steer_queue_id(message.as_str());
+    let Ok(again) = AgentClientMessageIdV1::new(again) else {
+        return Ok(false);
+    };
+    let kept = store.inspect_agent_input(session, &again).await;
+    let kept = kept.map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+    Ok(match kept {
+        Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
+            receipt.state == AgentQueuedTurnStateV1::Canceled
+        }
+        _ => false,
+    })
 }
 
 /// The newest `limit` rows of the conversation, while no turn runs and

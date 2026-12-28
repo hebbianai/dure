@@ -516,10 +516,15 @@ pub(crate) async fn withdraw(
 /// input itself, its copy under a second ID (a steer was refused, or its
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
-/// input, and leaves such a copy. What a turn took, typed text and a
-/// Session's inbox are past taking back. So is the notice of a cut turn
-/// that gives several messages again: it is one input, under the second ID
-/// of the first, and the others' words stay with it.
+/// input, and leaves such a copy. Typed text and a Session's inbox are past
+/// taking back. So is the notice of a cut turn that gives several messages
+/// again: it is one input, under the second ID of the first, and the others'
+/// words stay with it.
+///
+/// What a turn took is past taking back too, but a turn that ends without
+/// reading it, or whose provider refuses it, gives it back. It is left
+/// withdrawn where it would wait then (#4937), before the queue is read, so
+/// that nothing given back meanwhile is missed.
 pub(crate) async fn withdraw_all(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -533,7 +538,14 @@ pub(crate) async fn withdraw_all(
         return Ok(());
     };
     let (store, session) = (&state.store, binding.interaction_session_id);
-    let (original, mut after, mut done) = (ids.input_id.as_str(), Some(0), Ok(()));
+    let (original, mut after) = (ids.input_id.as_str(), Some(0));
+    let mut done = match AgentClientMessageIdV1::new(original) {
+        Ok(held) => store
+            .withdraw_held_agent_input(&session, &held)
+            .await
+            .map_err(|_| BackendDispatchError::from("agent_queue_store_failed")),
+        Err(_) => Ok(()),
+    };
     while let Some(sequence) = after {
         let page = store.read_queued_agent_turns(&session, sequence);
         let page = page.await.map_err(|_| "agent_queue_store_failed")?;

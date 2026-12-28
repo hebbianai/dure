@@ -565,6 +565,46 @@ async fn a_message_deleted_while_it_is_handed_on_leaves_the_queue() {
     assert_eq!(listed.says().await, [false, false, true]);
 }
 
+/// A message deleted while a turn holds it cannot be taken back from that
+/// turn, and a turn that ends without reading it gave it back: it waited
+/// again, deleted (#4937). The delete now leaves it withdrawn under its
+/// second ID, where it would wait, so what gives it back queues nothing.
+#[tokio::test]
+async fn a_message_deleted_while_a_turn_holds_it_does_not_wait_again() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("taken").await;
+    let (gone, queue) = (listed.newest().await, chat.queue().await);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert!(chat.queue().await.is_empty());
+
+    listed.delete(gone).await;
+
+    let (store, session) = (&chat.state.store, &binding.interaction_session_id);
+    let first = AgentClientMessageIdV1::new(&queue[0]).unwrap();
+    let taken = store.agent_input_effect(session, &first).await;
+    let again = dure_app::refused_steer_queue_id(first.as_str());
+    let again = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+        turn_id: AgentTurnIdV1::new(&again).unwrap(),
+        ..taken.unwrap().unwrap().intent
+    };
+    let conversations = &chat.state.agent_conversations;
+    let withdrawn = conversations.input_state(session, &again.client_message_id);
+    assert_eq!(
+        withdrawn.await.unwrap(),
+        crate::agent_conversation_api::InputState::Canceled
+    );
+    // The turn ends without reading it and gives it back.
+    let given_back = store.enqueue_agent_turn(&again, None).await.unwrap();
+    assert_eq!(given_back.state, dure_app::AgentQueuedTurnStateV1::Canceled);
+    assert!(chat.queue().await.is_empty());
+}
+
 /// The row says it too of a message its provider took and ended without
 /// reading. The person's Resume queues such a message again under a second
 /// ID, as after a cut turn, and it begins the next turn. Where the answer

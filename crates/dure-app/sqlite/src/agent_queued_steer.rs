@@ -4,7 +4,9 @@
 //! Input the agent never heard waits again under its second ID, written in
 //! the transaction that records what became of it under its own: a steer its
 //! provider refused ([`requeue_refused_on`]), and the messages of a turn its
-//! provider's process ended without reading ([`requeue_unread_on`]).
+//! provider's process ended without reading ([`requeue_unread_on`]). Input
+//! whose sender deleted its message while a turn held it is withdrawn there
+//! ahead of that ([`crate::SqliteDomainStore::withdraw_held_agent_input`]).
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
@@ -17,8 +19,8 @@ use sqlx::{SqliteConnection, SqlitePool};
 use crate::agent_queue::{queue_at_on, receipt_on, record_state_on};
 use crate::agent_runtime_transition::active_transition_on;
 use crate::agent_timeline::{
-    CutTurn, active_turn_for_session, record_steer_intent_on, timeline_row_from_row,
-    turn_effect_on, validate_current_runtime,
+    CutTurn, active_turn_for_session, binding_on, record_steer_intent_on, timeline_cursor_on,
+    timeline_row_from_row, turn_effect_on, validate_current_runtime,
 };
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
@@ -326,6 +328,103 @@ fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, D
     })
 }
 
+impl crate::SqliteDomainStore {
+    /// Withdraws what turns hold of `original`, a message its sender deleted
+    /// (#4937): the message itself and its edits. Nothing takes input back
+    /// from a turn, but a turn gives it back: it waits again under its second
+    /// ID when its provider refuses it, or ends without reading it. So each
+    /// is left withdrawn under that second ID, and every give-back leaves
+    /// such input alone ([`again_on`], [`requeue_refused_on`],
+    /// [`requeue_busy_on`]).
+    ///
+    /// The record is the queue's alone. The input never waited there, and a
+    /// reader of the timeline takes a queue row under a second ID for a
+    /// steer its provider refused ([`dure_app::input_shown_once`]).
+    pub async fn withdraw_held_agent_input(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        original: &AgentClientMessageIdV1,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let failed = |error| map_sqlx("withdraw_held_agent_input", error);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(failed)?;
+        let Some(binding) = binding_on(&mut tx, session).await? else {
+            return Ok(());
+        };
+        // Domain IDs cannot contain GLOB metacharacters.
+        let held: Vec<String> = sqlx::query_scalar(
+            "SELECT client_message_id FROM agent_turn_effects WHERE interaction_session_id = ?1 \
+             AND (client_message_id = ?2 OR client_message_id GLOB ?3)",
+        )
+        .bind(session.as_str())
+        .bind(original.as_str())
+        .bind(format!(
+            "{}*",
+            dure_app::edited_input_prefix(original.as_str())
+        ))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?;
+        for id in held {
+            // An edit's second ID is never given again ([`again_on`]).
+            if dure_app::refused_steer_original_id(&id).is_some() {
+                continue;
+            }
+            let id = AgentClientMessageIdV1::new(id)
+                .map_err(|error| corrupt_identifier("held client_message_id", error))?;
+            let Some(effect) = turn_effect_on(&mut tx, session, &id).await? else {
+                continue;
+            };
+            // No second ID can be made of its own.
+            let Ok(intent) = requeued(&effect.intent) else {
+                continue;
+            };
+            let record = AgentQueuedTurnRecordV1 {
+                intent,
+                state: AgentQueuedTurnStateV1::Canceled,
+                timeline_cursor: timeline_cursor_on(&mut tx, &binding).await?,
+            };
+            // What waits under it, or a turn took, stays as it is.
+            sqlx::query(
+                "INSERT INTO agent_queued_turns \
+                 (interaction_session_id, client_message_id, queued_sequence, record_json) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(interaction_session_id, client_message_id) DO NOTHING",
+            )
+            .bind(session.as_str())
+            .bind(record.intent.client_message_id.as_str())
+            .bind(record.timeline_cursor.sequence.max(1))
+            .bind(
+                serde_json::to_string(&record)
+                    .map_err(|error| serialization("queued agent input", error))?,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+}
+
+/// Whether the input that would wait again for `message` is withdrawn: its
+/// sender took it back from the queue, or deleted the message while a turn
+/// held it ([`crate::SqliteDomainStore::withdraw_held_agent_input`]).
+async fn withdrawn_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    message: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let again = dure_app::refused_steer_queue_id(message.as_str());
+    let Ok(again) = AgentClientMessageIdV1::new(again) else {
+        return Ok(false);
+    };
+    let record = receipt_on(connection, session, &again).await?;
+    Ok(record.is_some_and(|record| record.state == AgentQueuedTurnStateV1::Canceled))
+}
+
 pub(crate) async fn release_reservation_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -366,6 +465,11 @@ pub(crate) async fn requeue_busy_on(
         .await?
         .unwrap_or(effect.timeline_cursor.sequence.max(1));
     let body = crate::agent_queue::confirm_dispatch_on(connection, binding, intent, at_ms).await?;
+    // Its sender deleted the message while this start held it (#4937): the
+    // start ends here, and nothing waits in its place.
+    if withdrawn_on(connection, session, id).await? {
+        return Ok(false);
+    }
     queue_at_on(connection, binding, &queued, place, at_ms).await?;
     copy_origin_on(connection, intent, &queued).await?;
     if let AgentTimelineItemBodyV1::Notice { notice, .. } = body {
@@ -644,7 +748,9 @@ struct Unread {
 /// transition replaces the runtime, as a Resume after the person's Stop or a
 /// move to another account does: what the person or the agent chose, which
 /// this never undoes. None either where the message that began the turn is
-/// not given again: what followed a message is not given without it.
+/// not given again: what followed a message is not given without it. A
+/// message its sender withdrew is left out alone, as one deleted while the
+/// turn held it is (#4937), and the next stands in its place.
 async fn unread_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -678,24 +784,27 @@ async fn unread_on(
     }
     let mut unread = Vec::new();
     for message in dure_app::cut_turn_unread_messages(&rows, &cut.failure) {
-        match again_on(connection, session, message).await? {
-            Some((queued, place)) => unread.push(Unread {
-                first: message.clone(),
-                queued,
-                place,
-                notice: rows.iter().find_map(|row| match &row.item.body {
-                    AgentTimelineItemBodyV1::Notice { notice, .. }
-                        if row.item.client_message_id.as_ref() == Some(message) =>
-                    {
-                        Some(notice.clone())
-                    }
-                    _ => None,
-                }),
+        let Some((queued, place)) = again_on(connection, session, message).await? else {
+            // What followed a message is not given without it, unless its
+            // sender withdrew it.
+            if unread.is_empty() && !withdrawn_on(connection, session, message).await? {
+                break;
+            }
+            continue;
+        };
+        unread.push(Unread {
+            first: message.clone(),
+            queued,
+            place,
+            notice: rows.iter().find_map(|row| match &row.item.body {
+                AgentTimelineItemBodyV1::Notice { notice, .. }
+                    if row.item.client_message_id.as_ref() == Some(message) =>
+                {
+                    Some(notice.clone())
+                }
+                _ => None,
             }),
-            // What followed a message is not given without it.
-            None if unread.is_empty() => break,
-            None => {}
-        }
+        });
     }
     Ok(unread)
 }
@@ -710,6 +819,9 @@ async fn unread_on(
 /// - It waited under a second ID before, as a refused steer or as a message
 ///   given again, or waits under one now. A provider that ends on a message
 ///   each time would otherwise be given it for ever.
+/// - Its sender deleted it while a turn held it, which left it withdrawn
+///   under its second ID
+///   ([`crate::SqliteDomainStore::withdraw_held_agent_input`]).
 async fn again_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
