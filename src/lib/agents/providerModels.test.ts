@@ -7,10 +7,13 @@ import {
 	catalogEffortOptions,
 	catalogModelMenu,
 	humanizeModelId,
+	observedEffortLevel,
 	parseProviderCatalog,
 	parseProviderModels,
 	providerCatalogFailureReason,
 	providerCatalogFailureText,
+	sameObservedTurnEffort,
+	sameObservedTurnModel,
 } from "@/lib/agents/providerModels";
 
 describe("humanizeModelId", () => {
@@ -227,5 +230,53 @@ describe("provider catalog failure reasons", () => {
 			false,
 		);
 		expect(catalogAllowsSignIn("gemini", "not_signed_in", false)).toBe(false);
+	});
+});
+
+describe("turn settings confirmation matching", () => {
+	const claudeCatalog = [
+		{
+			value: "opus",
+			resolvedModel: "claude-opus-5-6",
+			displayName: "Opus",
+			supportsEffort: true,
+			supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+		},
+		{
+			value: "sonnet",
+			resolvedModel: "claude-sonnet-5-6",
+			displayName: "Sonnet",
+			supportsEffort: true,
+			supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+		},
+	];
+
+	it("matches Claude model aliases, context suffixes, and dated releases without false positives (#2718)", () => {
+		expect(sameObservedTurnModel("claude", "opus", "claude-opus-5-6", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "claude-opus-5-6", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6", "opus[1m]", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6[1m]", "claude-opus-5-6", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "claude-opus-5-6", "opus", claudeCatalog)).toBe(true);
+		expect(sameObservedTurnModel("claude", "claude-haiku-4-5", "claude-haiku-4-5-20251001")).toBe(true);
+		expect(sameObservedTurnModel("claude", "opus", "claude-opus-5-6")).toBe(true);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "opus", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus", "opus[1m]", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus[1m]", "opus[200k]", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus", "claude-sonnet-5-6", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus", "sonnet", claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("claude", "opus", null, claudeCatalog)).toBe(false);
+		expect(sameObservedTurnModel("codex", "gpt-5.6-sol", "gpt-5.6-sol")).toBe(true);
+		expect(sameObservedTurnModel("codex", "gpt-5.6-sol", "gpt-5.6-luna")).toBe(false);
+	});
+
+	it("maps Claude ultracode to its xhigh effort rung when confirming picks (#2718)", () => {
+		expect(observedEffortLevel("claude", "ultracode")).toBe("xhigh");
+		expect(observedEffortLevel("claude", "max")).toBe("max");
+		expect(observedEffortLevel("codex", "ultracode")).toBe("ultracode");
+		expect(sameObservedTurnEffort("claude", "ultracode", "xhigh")).toBe(true);
+		expect(sameObservedTurnEffort("claude", "xhigh", "ultracode")).toBe(true);
+		expect(sameObservedTurnEffort("claude", "ultracode", "high")).toBe(false);
+		expect(sameObservedTurnEffort("claude", "max", "high")).toBe(false);
+		expect(sameObservedTurnEffort("codex", "ultracode", "xhigh")).toBe(false);
 	});
 });

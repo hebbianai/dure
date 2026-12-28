@@ -1,4 +1,5 @@
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
+import { sameObservedTurnModel } from "@/lib/agents/providerModels";
 import {
 	isRecord,
 	nonBlankString,
@@ -106,6 +107,7 @@ export function contextUsage(
 	)
 		return;
 
+	const models = (catalog ?? contextCatalog(session))?.models;
 	let reading = carry(session, previous);
 	let reported: string | undefined;
 	for (let index = rows.length - 1; index >= 0; index--) {
@@ -123,8 +125,12 @@ export function contextUsage(
 		if (body.namespace !== `provider.${providerId}`) continue;
 		if (kind === "provider_session_initialized" || kind === "turn_settings") {
 			if (isRecord(value) && nonBlankString(value.model)) {
-				if (reported && reported !== value.model) return;
-				reported = value.model;
+				if (
+					reported &&
+					!sameObservedTurnModel(providerId, reported, value.model, models)
+				)
+					return;
+				reported ??= value.model;
 			}
 			continue;
 		}
@@ -157,7 +163,13 @@ export function contextUsage(
 		};
 		break;
 	}
-	if (!reading || (reported && reported !== reading.model)) return;
+	if (
+		!reading ||
+		(reported &&
+			(!reading.model ||
+				!sameObservedTurnModel(providerId, reported, reading.model, models)))
+	)
+		return;
 	const selected = selection?.model;
 	if (selected && selected !== reading.model) {
 		// An unresolved Claude alias alone says nothing about the running model.

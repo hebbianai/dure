@@ -129,6 +129,60 @@ describe("context usage", () => {
 		).toBeUndefined();
 	});
 
+	it("keeps a Claude context reading when turn_settings names the same model by alias (#2718)", () => {
+		const claudeCatalog = {
+			lastSequence: 5,
+			models: [
+				{
+					value: "opus",
+					resolvedModel: "claude-opus-5-6",
+					displayName: "Opus",
+					supportsEffort: true,
+					supportedEffortLevels: ["high"],
+				},
+				{
+					value: "sonnet",
+					resolvedModel: "claude-sonnet-5-6",
+					displayName: "Sonnet",
+					supportsEffort: true,
+					supportedEffortLevels: ["high"],
+				},
+			],
+		};
+		const claudeUsage = evidence(
+			{ usedTokens: 62_000, capacityTokens: 100_000, model: "claude-opus-5-6" },
+			"context_usage",
+			"claude",
+		);
+		const claudeChat = (...items: Parameters<typeof conversation>) => {
+			const chat = conversation(...items);
+			chat.page.binding.providerId = "claude";
+			return chat;
+		};
+		expect(
+			contextUsage(
+				claudeChat(
+					claudeUsage,
+					evidence({ phase: "ran", model: "opus", scope: "in_session" }, "turn_settings", "claude"),
+				),
+				undefined,
+				undefined,
+				claudeCatalog,
+			)?.percent,
+		).toBe(62);
+		expect(
+			contextUsage(
+				claudeChat(
+					claudeUsage,
+					evidence({ phase: "ran", model: "sonnet", scope: "in_session" }, "turn_settings", "claude"),
+				),
+				undefined,
+				undefined,
+				claudeCatalog,
+			),
+		).toBeUndefined();
+	});
+
 	it("ignores other providers, account readings and malformed or missing numbers", () => {
 		expect(contextUsage(conversation())).toBeUndefined();
 		expect(

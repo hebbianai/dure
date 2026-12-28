@@ -2637,3 +2637,75 @@ test("a pick for a Query that ended is refused and kept as its selection", async
 	await assert.rejects(client.bind(prepared), /runtime_generation_conflict/u);
 	client.detach();
 });
+
+test("a Query that takes turn settings advertises them on initialized and new turn starts, never on steers (#2718)", async () => {
+	const taken = [];
+	let finishTurn;
+	let openOwn;
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-6",
+		createQuery: async ({ ownTurn, terminal }) => {
+			openOwn = ownTurn;
+			return {
+				...passiveInteractionControls(),
+				startTurn() {
+					return new Promise((resolve) => {
+						finishTurn = () => resolve({ stopReason: "end_turn" });
+					});
+				},
+				steerTurn() {},
+				async takeTurnSettings(pick) {
+					taken.push(pick);
+				},
+				takesTurnSettings: () => true,
+				async close() {
+					terminal({ code: 0, signal: null });
+				},
+				async invalidate(reason) {
+					terminal({ reason });
+				},
+			};
+		},
+	});
+	const client = attach(host, "client-turn-settings-6");
+	const prepared = { ...binding(750), effort: "low", model: "opus" };
+	await client.bind(prepared);
+
+	await client.takeTurnSettings(prepared.identity, { effort: "high", model: "sonnet" });
+	client.startTurn(prepared.identity, { clientMessageId: "prompt-1", input: "hello" });
+	client.steerTurn(prepared.identity, { clientMessageId: "steer-1", input: "also" });
+	finishTurn();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+
+	await client.takeTurnSettings(prepared.identity, { effort: "ultracode", model: "fable" });
+	let finishOwn;
+	await openOwn({
+		clientMessageId: "provider-turn-750",
+		completion: new Promise((resolve) => {
+			finishOwn = () => resolve({ stopReason: "end_turn" });
+		}),
+	});
+	finishOwn();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+
+	const events = client.replay(prepared.identity, 0).events;
+	const byKind = (kind) => events.filter((event) => event.kind === kind);
+	assert.deepEqual(byKind("initialized")[0].payload, {
+		providerSessionId: null,
+		takesTurnSettings: true,
+		model: "opus",
+		effort: "low",
+	});
+	const accepted = byKind("user_message_accepted");
+	assert.deepEqual(accepted[0].payload, {
+		clientMessageId: "prompt-1",
+		turnSettings: { model: "sonnet", effort: "high" },
+	});
+	// A steer into the running turn carries no new turnSettings.
+	assert.deepEqual(accepted[1].payload, { clientMessageId: "steer-1" });
+	assert.deepEqual(byKind("turn_started")[0].payload, {
+		clientMessageId: "provider-turn-750",
+		turnSettings: { model: "fable", effort: "ultracode" },
+	});
+	client.detach();
+});

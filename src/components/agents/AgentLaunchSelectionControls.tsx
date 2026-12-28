@@ -318,7 +318,11 @@ export function useAgentLaunchSelectionOwner({
 	const models =
 		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
 	const nextTurn = launch
-		? nextTurnPresentation(launch, turnSettings)
+		? nextTurnPresentation(launch, turnSettings, {
+				provider,
+				models,
+				turnRunning,
+			})
 		: undefined;
 	const allowCustomModel = catalogAllowsCustomModel(
 		provider,
@@ -547,7 +551,9 @@ export function AgentLaunchSelectionSurfaceControls({
 		? t("agents.runtime.pickRestarts")
 		: t("agents.runtime.pickRestartsAgent");
 	const turnSettingEffect = nextTurn
-		? t("agents.runtime.pickAppliesNextTurn")
+		? nextTurn.scope === "in_session" && restartsAfterTurn !== undefined
+			? t("agents.runtime.pickAppliesNextStep")
+			: t("agents.runtime.pickAppliesNextTurn")
 		: restarts;
 	// A pick waiting, running or refused says where it stands instead.
 	const effectBeside = (unconfirmed: boolean | undefined) =>
@@ -557,6 +563,7 @@ export function AgentLaunchSelectionSurfaceControls({
 	const pickNote = nextTurn
 		? {
 				next_turn: t("agents.runtime.fromNextTurn"),
+				next_step: t("agents.runtime.fromNextStep"),
 				this_turn: t("agents.runtime.fromThisTurn"),
 				not_taken: t("agents.runtime.pickNotTaken"),
 			}[nextTurn.state]

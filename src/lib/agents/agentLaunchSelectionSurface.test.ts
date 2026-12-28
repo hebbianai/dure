@@ -276,6 +276,100 @@ describe("launch selection presentation", () => {
 		expect(state(ran)).toBe("next_turn");
 	});
 
+	it("confirms Claude aliases and ultracode, marks mid-turn picks as next_step, and serializes in_session scope (#2718)", () => {
+		const claudeCatalog = [
+			{
+				value: "opus",
+				resolvedModel: "claude-opus-5-6",
+				displayName: "Opus",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+			{
+				value: "sonnet",
+				resolvedModel: "claude-sonnet-5-6",
+				displayName: "Sonnet",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+		];
+		const claudeLaunch = launchView({ model: "opus", effort: "ultracode" });
+		// Resolved model + xhigh effort confirm alias + ultracode.
+		expect(
+			nextTurnPresentation(
+				claudeLaunch,
+				{ model: "claude-opus-5-6", effort: "xhigh", scope: "in_session" },
+				{ provider: "claude", models: claudeCatalog, turnRunning: false },
+			),
+		).toEqual({
+			modelWaiting: false,
+			effortWaiting: false,
+			state: "next_turn",
+			scope: "in_session",
+		});
+		// Mid-turn pick uses next_step while the turn runs, and next_turn once idle.
+		expect(
+			nextTurnPresentation(
+				claudeLaunch,
+				{ model: "claude-sonnet-5-6", effort: "low", scope: "in_session" },
+				{ provider: "claude", models: claudeCatalog, turnRunning: true },
+			),
+		).toEqual({
+			modelWaiting: true,
+			effortWaiting: true,
+			state: "next_step",
+			scope: "in_session",
+		});
+		// Clamped effort after a carrying turn ends reports not_taken.
+		expect(
+			nextTurnPresentation(
+				launchView({ model: "opus", effort: "max" }),
+				{
+					model: "claude-opus-5-6",
+					effort: "high",
+					scope: "in_session",
+					started: { model: "opus", effort: "max", ended: true },
+				},
+				{ provider: "claude", models: claudeCatalog, turnRunning: false },
+			),
+		).toEqual({
+			modelWaiting: false,
+			effortWaiting: true,
+			state: "not_taken",
+			scope: "in_session",
+		});
+		// Cross-window serialization round-trips scope and next_step, rejecting unknown scope.
+		const settings = agentRuntimeSettingActions({
+			provider: "claude",
+			launch: claudeLaunch,
+			models: claudeCatalog,
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+			takesTurnSettings: true,
+		});
+		const presentation = agentLaunchSelectionPresentation({
+			launch: claudeLaunch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle", provider: "claude" },
+			nextTurn: {
+				modelWaiting: true,
+				effortWaiting: false,
+				state: "next_step",
+				scope: "in_session",
+			},
+		});
+		const sent = JSON.parse(JSON.stringify(presentation));
+		expect(parseAgentLaunchSelectionPresentation(sent)).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				nextTurn: { ...sent.nextTurn, scope: "immediately" },
+			}),
+		).toBeUndefined();
+	});
+
 	it("sends what waits for the next turn and why a restart waits for the turn", () => {
 		const launch = launchView();
 		const settings = agentRuntimeSettingActions({

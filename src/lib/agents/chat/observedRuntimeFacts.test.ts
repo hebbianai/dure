@@ -431,6 +431,73 @@ describe("observedTurnSettings", () => {
 		expect(observedTurnSettings(page([]))).toBeUndefined();
 		expect(observedTurnSettings(undefined)).toBeUndefined();
 	});
+
+	it("preserves in_session scope and drops started picks after a failed, canceled or silent turn (#2718)", () => {
+		const ran = evidence("ran-1", 1, "turn_settings", {
+			phase: "ran",
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			scope: "in_session",
+		});
+		const started = evidence("started-2", 2, "turn_settings", {
+			phase: "started",
+			model: "opus",
+			effort: "high",
+			scope: "in_session",
+		});
+		const lifecycle = (
+			sequence: number,
+			state: "turn_failed" | "turn_canceled" | "turn_completed",
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `${state}-${sequence}`,
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: sequence,
+				body: { type: "lifecycle", state, detail: null },
+			},
+		});
+
+		expect(observedTurnSettings(page([ran, started]))).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			scope: "in_session",
+			started: { model: "opus", effort: "high", ended: false },
+		});
+		for (const state of ["turn_failed", "turn_canceled", "turn_completed"] as const) {
+			expect(
+				observedTurnSettings(page([ran, started, lifecycle(3, state)])),
+			).toEqual({
+				model: "claude-sonnet-5-6",
+				effort: "low",
+				scope: "in_session",
+			});
+		}
+		// When `ran` follows `turn_completed`, `started.ended` stays true so
+		// unconfirmed picks can be reported as not taken.
+		expect(
+			observedTurnSettings(
+				page([
+					ran,
+					started,
+					lifecycle(3, "turn_completed"),
+					evidence("ran-4", 4, "turn_settings", {
+						phase: "ran",
+						model: "claude-sonnet-5-6",
+						effort: "low",
+						scope: "in_session",
+					}),
+				]),
+			),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			scope: "in_session",
+			started: { model: "opus", effort: "high", ended: true },
+		});
+	});
 });
 
 describe("observedProviderCatalog", () => {

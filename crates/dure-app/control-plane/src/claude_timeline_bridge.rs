@@ -20,6 +20,7 @@ use dure_app::{
     AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
+use dure_provider_profile::transcript::{TranscriptRoots, read_session_settings_roots};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -32,6 +33,9 @@ use crate::claude_sdk_host_client::{
     ClaudeDch1Client, ClaudeDch1EventFrame, ClaudeDch1ProviderEvent, ClaudeDch1QueryIdentity,
 };
 use crate::managed_conversation_identity::ProviderConversationObserver;
+
+mod turn_settings;
+use turn_settings::{ClaudeTurnSettings, ClaudeTurnSettingsTracker, TURN_SETTINGS_EVIDENCE_KIND};
 
 /// What the ID of every row this bridge writes begins with.
 pub(crate) const ITEM_ID_PREFIX: &str = "claude-item-";
@@ -144,6 +148,9 @@ pub struct ClaudeTimelineBridge<S, T> {
     /// The Claude state directory whose `projects` hold the Query's
     /// transcript, where a continued history finds where the held rows end.
     transcript_home: Option<PathBuf>,
+    /// Tracks in-place model/effort confirmation evidence for Queries whose
+    /// SDK host supports `take_turn_settings` (#2718).
+    turn_settings: ClaudeTurnSettingsTracker,
 }
 
 impl<S, T> ClaudeTimelineBridge<S, T>
@@ -171,6 +178,7 @@ where
             service,
             transport,
             transcript_home: None,
+            turn_settings: ClaudeTurnSettingsTracker::default(),
         })
     }
 
@@ -215,7 +223,7 @@ where
             .get("queries")
             .and_then(Value::as_array)
             .ok_or_else(|| ClaudeTimelineBridgeError::new("snapshot_invalid"))?;
-        let found = queries.iter().any(|query| {
+        let found = queries.iter().find(|query| {
             object(query, "snapshot_invalid")
                 .ok()
                 .and_then(|query| query.get("identity"))
@@ -224,8 +232,11 @@ where
                 })
                 .is_some_and(|identity| identity == self.identity)
         });
-        if !found {
+        let Some(query) = found else {
             return Err(ClaudeTimelineBridgeError::new("query_missing"));
+        };
+        if query.get("takesTurnSettings").and_then(Value::as_bool) == Some(true) {
+            self.turn_settings.enable();
         }
         Ok(())
     }
@@ -301,7 +312,7 @@ where
                         return Err(ClaudeTimelineBridgeError::new("replay_sequence_unordered"));
                     }
                     let terminal = event.kind == "query_exited";
-                    self.commit_event(&event).await?;
+                    self.commit_event(&event, false).await?;
                     after = event.sequence;
                     if terminal {
                         if page_has_more || page_latest_sequence != after {
@@ -560,7 +571,7 @@ where
             .await
             .map_err(conversation_error)?;
         if frame.event.sequence <= cursor.committed_through_sequence {
-            self.commit_event(&frame.event).await?;
+            self.commit_event(&frame.event, true).await?;
             if frame.event.kind == "query_exited" {
                 self.reconcile_terminal_pending(&cursor.runtime, cursor.committed_through_sequence)
                     .await?;
@@ -572,7 +583,7 @@ where
             self.reconcile().await?;
             return Ok(true);
         }
-        self.commit_event(&frame.event).await?;
+        self.commit_event(&frame.event, false).await?;
         if frame.event.kind == "query_exited" {
             self.reconcile_terminal_pending(&cursor.runtime, frame.event.sequence)
                 .await?;
@@ -581,16 +592,84 @@ where
         Ok(true)
     }
 
+    /// Reads the newest main-thread `assistant` turn's recorded model and
+    /// effort from Claude's JSONL transcript (#2718).
+    async fn recorded_turn_settings(&self) -> Option<ClaudeTurnSettings> {
+        let home = self.transcript_home.clone()?;
+        let session_id = match self.turn_settings.provider_session_id() {
+            Some(session_id) => session_id,
+            None => {
+                self.service
+                    .binding(&self.interaction_session_id)
+                    .await
+                    .ok()??
+                    .provider_conversation_ref?
+            }
+        };
+        let recorded = tokio::task::spawn_blocking(move || {
+            read_session_settings_roots(
+                &TranscriptRoots::in_state_directory(&home),
+                "claude",
+                &session_id,
+                None,
+            )
+        })
+        .await
+        .ok()?
+        .ok()?;
+        ClaudeTurnSettings::named(recorded.model, recorded.effort)
+    }
+
     async fn commit_event(
         &self,
         event: &ClaudeDch1ProviderEvent,
+        duplicate: bool,
     ) -> Result<(), ClaudeTimelineBridgeError> {
+        let recorded_turn_settings = if !duplicate
+            && event.kind == "turn_completed"
+            && self
+                .turn_settings
+                .should_read_transcript_on_turn_completed()
+        {
+            self.recorded_turn_settings().await
+        } else {
+            None
+        };
+        let observed_at_ms = now_ms()?;
         let mut commit = map_event(
             &self.interaction_session_id,
             &self.identity,
             event,
-            now_ms()?,
+            observed_at_ms,
         )?;
+        let turn_settings_plan = if duplicate {
+            None
+        } else {
+            event.payload.as_object().map(|payload| {
+                self.turn_settings
+                    .plan(&event.kind, payload, recorded_turn_settings)
+            })
+        };
+        if let Some((phase, settings)) = turn_settings_plan
+            .as_ref()
+            .and_then(|plan| plan.evidence.as_ref())
+        {
+            commit.mutations.push(AgentTimelineMutationV1::Append {
+                item: item(
+                    &self.identity,
+                    event.sequence,
+                    "turn-settings",
+                    AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.claude".into(),
+                        kind: TURN_SETTINGS_EVIDENCE_KIND.into(),
+                        value: settings.evidence(phase),
+                    },
+                    None,
+                    None,
+                    observed_at_ms,
+                )?,
+            });
+        }
         // A Query that moves to this build's host ends without a word: the
         // conversation goes on there at once, so no row says its session
         // ended, and the next launch's start adds none either (#2553).
@@ -606,6 +685,9 @@ where
             .commit_provider_event(&commit)
             .await
             .map_err(conversation_error)?;
+        if let Some(plan) = turn_settings_plan {
+            plan.apply(&self.turn_settings);
+        }
         if let Some(observer) = &self.conversation_observer {
             for mutation in &commit.mutations {
                 if let AgentTimelineMutationV1::EstablishProviderConversation {

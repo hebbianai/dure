@@ -298,3 +298,123 @@ export function catalogEffortOptions(
 	}
 	return options;
 }
+
+/** Providers whose model picks include aliases or context-window qualifiers
+ * (`[1m]`) that resolve to canonical or dated model ids in transcripts. */
+const MODEL_ALIAS_RULES: Partial<
+	Record<
+		Provider,
+		{
+			readonly canonicalPrefix: string;
+			readonly families: ReadonlySet<string>;
+		}
+	>
+> = {
+	claude: {
+		canonicalPrefix: "claude-",
+		families: new Set(["fable", "haiku", "opus", "sonnet"]),
+	},
+};
+
+function stripModelWindowSuffix(model: string): string {
+	return model.split("[", 1)[0];
+}
+
+function isDatedModelRelease(
+	canonicalPrefix: string,
+	canonical: string,
+	candidate: string,
+): boolean {
+	if (
+		!canonical.startsWith(canonicalPrefix) ||
+		!candidate.startsWith(`${canonical}-`)
+	) {
+		return false;
+	}
+	return /^\d{8}$/u.test(candidate.slice(canonical.length + 1));
+}
+
+/** Effort level a provider runs and records in its transcript for `effort`.
+ * Differs only for session-mode extensions such as Claude's `ultracode`, which
+ * runs at its gate rung (`xhigh`). */
+export function observedEffortLevel(
+	provider: Provider | string,
+	effort: string,
+): string {
+	const extensions = SESSION_EFFORT_EXTENSIONS[provider as Provider];
+	const extension = extensions?.find((entry) => entry.option.value === effort);
+	return extension ? extension.gate : effort;
+}
+
+/** Whether a turn's recorded effort confirms the selected effort. */
+export function sameObservedTurnEffort(
+	provider: Provider | string,
+	selected: string | null,
+	observed: string | null,
+): boolean {
+	if (selected === observed) return true;
+	if (selected === null || observed === null) return false;
+	return (
+		observedEffortLevel(provider, selected) ===
+		observedEffortLevel(provider, observed)
+	);
+}
+
+/** Whether a turn's recorded model confirms the selected model, resolving
+ * provider aliases (such as Claude's `opus` / `opus[1m]` against
+ * `claude-opus-5-6` and dated releases) via the session catalog when present. */
+export function sameObservedTurnModel(
+	provider: Provider | string,
+	selected: string | null,
+	observed: string | null,
+	models?: readonly ObservedProviderModelV1[],
+): boolean {
+	if (selected === observed) return true;
+	if (selected === null || observed === null) return false;
+	const rules = MODEL_ALIAS_RULES[provider as Provider];
+	const selHasSuffix = rules !== undefined && selected.includes("[");
+	const obsHasSuffix = rules !== undefined && observed.includes("[");
+	if (selHasSuffix && obsHasSuffix) return false;
+	if (selHasSuffix && !observed.startsWith(rules.canonicalPrefix)) return false;
+	if (obsHasSuffix && !selected.startsWith(rules.canonicalPrefix)) return false;
+	const sel = rules ? stripModelWindowSuffix(selected) : selected;
+	const obs = rules ? stripModelWindowSuffix(observed) : observed;
+	if (sel === obs) return true;
+	const matchCanonical = (canonical: string, target: string) =>
+		target === canonical ||
+		(rules !== undefined &&
+			isDatedModelRelease(rules.canonicalPrefix, canonical, target));
+	const selectedEntry = models?.find(
+		(entry) =>
+			entry.value === selected ||
+			(rules !== undefined && stripModelWindowSuffix(entry.value) === sel),
+	);
+	if (selectedEntry?.resolvedModel) {
+		const canonical = rules
+			? stripModelWindowSuffix(selectedEntry.resolvedModel)
+			: selectedEntry.resolvedModel;
+		return matchCanonical(canonical, obs);
+	}
+	const observedEntry = models?.find(
+		(entry) =>
+			entry.value === observed ||
+			(rules !== undefined && stripModelWindowSuffix(entry.value) === obs),
+	);
+	if (observedEntry?.resolvedModel) {
+		const canonical = rules
+			? stripModelWindowSuffix(observedEntry.resolvedModel)
+			: observedEntry.resolvedModel;
+		return matchCanonical(canonical, sel);
+	}
+	if (!rules) return false;
+	if (rules.families.has(sel)) {
+		return obs.startsWith(rules.canonicalPrefix) && obs.split("-").includes(sel);
+	}
+	if (rules.families.has(obs)) {
+		return sel.startsWith(rules.canonicalPrefix) && sel.split("-").includes(obs);
+	}
+	return (
+		isDatedModelRelease(rules.canonicalPrefix, sel, obs) ||
+		isDatedModelRelease(rules.canonicalPrefix, obs, sel)
+	);
+}

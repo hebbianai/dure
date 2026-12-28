@@ -617,6 +617,102 @@ describe("AgentLaunchSelectionControls", () => {
 		}
 	});
 
+	it("keeps a Claude Chat's model and effort unlocked during a turn, says next step, and confirms aliases and ultracode (#2718)", () => {
+		const catalog = [
+			{
+				value: "opus",
+				resolvedModel: "claude-opus-5-6",
+				displayName: "Opus",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+			{
+				value: "sonnet",
+				resolvedModel: "claude-sonnet-5-6",
+				displayName: "Sonnet",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+		];
+		const launch = launchView({
+			loaded: true,
+			model: "opus",
+			effort: "ultracode",
+			permissionMode: "default",
+			conversationId: "claude-session-1",
+		});
+		const renderClaude = (
+			turnRunning: boolean,
+			turnSettings: Parameters<typeof AgentLaunchSelectionControls>[0]["turnSettings"],
+		) => (
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="claude"
+				catalog={catalog}
+				launch={launch}
+				busy={false}
+				turnRunning={turnRunning}
+				turnSettings={turnSettings}
+			/>
+		);
+
+		// 1. Confirmed alias (`opus` -> `claude-opus-5-6`) and `ultracode` (-> `xhigh`):
+		// no waiting status, and during a turn the menu says "Applies from the next step".
+		const { rerender } = render(
+			renderClaude(true, {
+				model: "claude-opus-5-6",
+				effort: "xhigh",
+				scope: "in_session",
+			}),
+		);
+		const modelPill = screen.getByRole("combobox", { name: t("agents.chat.modelLabel") });
+		const effortPill = screen.getByRole("combobox", { name: t("agents.chat.effortLabel") });
+		const permissionPill = screen.getByRole("combobox", {
+			name: t("agents.chat.permissionLabel"),
+		});
+		expect([modelPill, effortPill, permissionPill].map((pill) => pill.hasAttribute("disabled")))
+			.toEqual([false, false, true]);
+		expect(screen.queryByRole("status")).toBeNull();
+
+		openSelect(modelPill);
+		const listbox = screen.getByRole("listbox");
+		expect([...listbox.querySelectorAll("p")].map((row) => row.textContent)).toEqual([
+			t("agents.runtime.pickAppliesNextStep"),
+		]);
+		fireEvent.click(screen.getByRole("option", { name: "Sonnet" }));
+		expect(vi.mocked(launch.switchSelection).mock.calls[0]?.[2]).toEqual({
+			inPlace: true,
+		});
+
+		// 2. Mid-turn unconfirmed pick says "From the next step".
+		rerender(
+			renderClaude(true, {
+				model: "claude-sonnet-5-6",
+				effort: "low",
+				scope: "in_session",
+			}),
+		);
+		const nextStep = t("agents.runtime.fromNextStep");
+		expect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.modelLabel")}: ${nextStep}`,
+			}),
+		).toBeTruthy();
+		expect(screen.getByRole("status").textContent).toBe(nextStep);
+
+		// 3. Once the turn ends without confirming, it falls back to "From the next turn".
+		rerender(
+			renderClaude(false, {
+				model: "claude-sonnet-5-6",
+				effort: "low",
+				scope: "in_session",
+			}),
+		);
+		expect(screen.getByRole("status").textContent).toBe(
+			t("agents.runtime.fromNextTurn"),
+		);
+	});
+
 	it("returns effort to Auto without changing the other source fields", () => {
 		const launch = launchView({
 			loaded: true,
