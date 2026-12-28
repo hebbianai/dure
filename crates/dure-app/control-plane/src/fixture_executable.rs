@@ -13,11 +13,15 @@
 //! This crate's unit and integration tests share this file, and other crates'
 //! tests (Hmux's too) include it by path, so fixtures are written one way.
 
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 /// Writes `script` to `path` as an owner-only executable, replacing any
@@ -25,6 +29,11 @@ use std::process::Command;
 /// the writer as one argument, so it must fit the platform's argument limit
 /// (128 KiB on Linux); copy anything larger from a file.
 pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRef<[u8]>) {
+    // Some fixtures only name a program or inspect its contents. Tests
+    // that actually launch a shell script need Unix.
+    #[cfg(windows)]
+    fs::write(path, script).unwrap();
+    #[cfg(unix)]
     run_writer(
         path.as_ref(),
         r#"printf '%s' "$1""#,
@@ -35,6 +44,9 @@ pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRe
 /// Copies the file at `source` to `path` as an owner-only executable,
 /// replacing any existing file. Takes the same arguments as `fs::copy`.
 pub(crate) fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
+    #[cfg(windows)]
+    fs::copy(source, path).unwrap();
+    #[cfg(unix)]
     run_writer(path.as_ref(), r#"cat -- "$1""#, source.as_ref().as_os_str());
 }
 
@@ -51,6 +63,7 @@ pub(crate) fn rewrite_fixture_executable(path: impl AsRef<Path>) {
 
 /// Has a writer process redirect `producer`, which reads `input` as `$1`,
 /// into `path`.
+#[cfg(unix)]
 fn run_writer(path: &Path, producer: &str, input: &OsStr) {
     let status = Command::new("/bin/sh")
         .arg("-c")
@@ -68,7 +81,7 @@ fn run_writer(path: &Path, producer: &str, input: &OsStr) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

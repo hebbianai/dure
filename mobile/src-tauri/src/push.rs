@@ -207,6 +207,10 @@ pub struct AlertActions {
     /// not land (`failed`). An older mirror leaves the relay's text intact.
     #[serde(default)]
     pub(crate) turn_failed: String,
+    /// The body of a Chat turn's alert when delivery could not be confirmed.
+    /// Empty in an older mirror, which keeps `turn_failed`.
+    #[serde(default)]
+    pub(crate) delivery_unconfirmed: String,
     /// The reply action, its send button and its field's placeholder.
     reply: String,
     send: String,
@@ -695,6 +699,7 @@ pub fn push_alert_actions(
         &actions.more,
         &actions.failed,
         &actions.turn_failed,
+        &actions.delivery_unconfirmed,
         &actions.reply,
         &actions.send,
         &actions.placeholder,
@@ -1154,6 +1159,7 @@ pub(super) mod tests {
             answer_failed: "Dure could not send your answer.".into(),
             via: "via {server}".into(),
             turn_failed: "Turn failed".into(),
+            delivery_unconfirmed: "Delivery not confirmed".into(),
             summary_one: "1 new message in Work".into(),
             summary_many: "{count} new messages in Work".into(),
             stopped_agents: "{count} agents stopped".into(),
@@ -1655,6 +1661,12 @@ pub(super) mod tests {
             AlertActions::load(&path).unwrap().server_command_title(),
             ""
         );
+        // And one written before the unconfirmed-delivery line, which keeps
+        // `turn_failed`.
+        let mut older = serde_json::to_value(&actions).unwrap();
+        older.as_object_mut().unwrap().remove("deliveryUnconfirmed");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert_eq!(AlertActions::load(&path).unwrap().delivery_unconfirmed, "");
         // And one written before a limit's sentences, which then says the
         // computer's text.
         let mut older = serde_json::to_value(&actions).unwrap();

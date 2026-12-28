@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
@@ -6,9 +7,7 @@ const LOG_FILE: &str = "fixture.log";
 
 /// A backend root as `backend_runtime_root::ensure` leaves it: owner-only.
 fn backend_root() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    root
+    crate::fixture_files::private_root()
 }
 
 fn open(backend_root: &Path) -> Result<BoundedLog, ControlPlaneError> {
@@ -59,24 +58,32 @@ fn the_log_is_the_owners_only_and_refuses_a_wider_file_or_a_link() {
     let root = backend_root();
     let mut log = open(root.path()).unwrap();
     log.append(b"{}\n").unwrap();
-    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(log.path().parent().unwrap()), 0o700);
-    assert_eq!(mode(log.path()), 0o600);
+    crate::fixture_files::assert_private_directory(log.path().parent().unwrap());
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(log.path()).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    #[cfg(windows)]
+    dure_private_files::assert_owner_regular_file(log.path()).unwrap();
 
     // A file someone else may read is not written to.
     let wider = backend_root();
     let directory = ensure_owner_subdirectory(wider.path(), LOGS_DIRECTORY).unwrap();
-    fs::write(directory.join(LOG_FILE), b"").unwrap();
-    fs::set_permissions(directory.join(LOG_FILE), fs::Permissions::from_mode(0o644)).unwrap();
+    crate::fixture_files::write_private(&directory.join(LOG_FILE), b"");
+    dure_backend_client::test_support::for_everyone(&directory.join(LOG_FILE));
     assert!(open(wider.path()).unwrap().append(b"{}\n").is_err());
 
     // Nor is a link in its place.
-    let linked = backend_root();
-    let directory = ensure_owner_subdirectory(linked.path(), LOGS_DIRECTORY).unwrap();
-    let elsewhere = linked.path().join("elsewhere");
-    std::os::unix::fs::symlink(&elsewhere, directory.join(LOG_FILE)).unwrap();
-    assert!(open(linked.path()).unwrap().append(b"{}\n").is_err());
-    assert!(!elsewhere.exists());
+    #[cfg(unix)]
+    {
+        let linked = backend_root();
+        let directory = ensure_owner_subdirectory(linked.path(), LOGS_DIRECTORY).unwrap();
+        let elsewhere = linked.path().join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, directory.join(LOG_FILE)).unwrap();
+        assert!(open(linked.path()).unwrap().append(b"{}\n").is_err());
+        assert!(!elsewhere.exists());
+    }
 }
 
 #[test]
@@ -84,7 +91,7 @@ fn a_logs_directory_someone_else_may_read_is_refused() {
     let root = backend_root();
     let directory = root.path().join(LOGS_DIRECTORY);
     fs::create_dir(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::fixture_files::share_directory(&directory);
     assert!(open(root.path()).is_err());
 
     // Neither is a full log in it moved over the previous one.
