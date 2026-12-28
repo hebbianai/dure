@@ -1138,6 +1138,56 @@ fn a_long_word_needs_every_glyph_even_when_ink_loses_the_cursor() {
     );
 }
 
+// Neither another copy of an unseen paste nor a person's keys are
+// necessarily visible in the final rows. An occupied editor clearing
+// does account for the previous paste, even after the writer timed out.
+fn assert_clipped_paste_guards(
+    provider: &str,
+    width: u16,
+    height: u16,
+    empty: &[u8],
+    text: &str,
+    tail: &[u8],
+) {
+    let start = || {
+        let mut replay = ready_in_pane(provider, width, height, false);
+        draws(&mut replay, empty);
+        let id = reserve(&mut replay, text);
+        (replay, id)
+    };
+
+    let (mut replay, id) = start();
+    draws(&mut replay, tail);
+    draws(&mut replay, b"\x1b[H\x1b[2J");
+    for key in ["a", "b"] {
+        replay.record_controller_key_input();
+        super::line_steps::types(&mut replay, key);
+    }
+    draws(&mut replay, tail);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+
+    for appeared in [false, true] {
+        let (mut replay, first) = start();
+        let expired = first + Duration::from_secs(10);
+        assert_eq!(replay.deferred_enter(first, expired), None);
+        replay.settle_sent_message(expired);
+        if appeared {
+            draws(&mut replay, tail);
+        }
+        draws(&mut replay, empty);
+        let next = reserve(&mut replay, text);
+        draws(&mut replay, tail);
+        assert_eq!(
+            replay.deferred_enter(next, Instant::now() + SETTLE),
+            Some(appeared)
+        );
+    }
+}
+
 // Cline 3.0.77 keeps the chevron and both rules around the last five
 // rows. At the pane edge the last column of a hard wrap is off screen.
 #[test]
@@ -1208,6 +1258,7 @@ fn cline_needs_the_whole_five_row_tail_and_its_end_cursor() {
                 Some(false)
             );
             assert_settles_after_redraw(&mut replay, id, &draw(tail, col));
+            assert_clipped_paste_guards("cline", width, height, &empty, &text, &draw(tail, col));
             replay.record_controller_key_input();
             assert_eq!(replay.deferred_enter(id, Instant::now() + SETTLE), None);
         }
@@ -1249,6 +1300,7 @@ fn continue_needs_bordered_rows_to_the_pane_edge_even_with_a_blank_cursor_row() 
         );
     }
     let draft = draw(&rows);
+    assert_clipped_paste_guards("continue", 40, 15, &empty, &text, &draft);
     draws(&mut replay, &draft);
     assert!(!replay.at_empty_paste_editor());
     draws(&mut replay, DIALOG.as_bytes());
