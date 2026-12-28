@@ -1421,14 +1421,12 @@ async fn an_agent_in_plan_is_not_moved_by_itself() {
 }
 
 pub(super) async fn folder_questions(state: &ServiceState) -> Vec<Value> {
-    let listed = crate::folder_questions::list(state, &json!({ "schemaVersion": 1 }));
-    listed.await.unwrap()["questions"]
-        .as_array()
-        .unwrap()
-        .clone()
+    let all = json!({ "schemaVersion": 1 });
+    let listed = crate::folder_questions::list(state, &all).await;
+    listed.unwrap()["questions"].as_array().unwrap().clone()
 }
 
-async fn answered(
+async fn try_answer(
     state: &ServiceState,
     question: &Value,
     outcome: &str,
@@ -1441,7 +1439,7 @@ async fn answered(
 }
 
 pub(super) async fn answer(state: &ServiceState, question: &Value, outcome: &str) -> Value {
-    answered(state, question, outcome).await.unwrap()["receipt"]["status"].clone()
+    try_answer(state, question, outcome).await.unwrap()["receipt"]["status"].clone()
 }
 
 /// Trust in the folder given to Claude is none for Codex: the move asks what a
@@ -1548,7 +1546,7 @@ async fn at_a_limit_an_untrusted_folder_is_asked_about_and_the_agent_waits() {
                  record_json = json_set(record_json, '$.attempt_id', 'later')",
             )
             .await;
-            let late = answered(&state, &asked[0], "go_on").await;
+            let late = try_answer(&state, &asked[0], "go_on").await;
             assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
             assert_eq!(selected_provider(&state).await, "claude");
         }
@@ -1576,7 +1574,7 @@ async fn an_agent_ended_meanwhile_takes_its_question_with_it() {
         .await
         .unwrap();
     fixture.trust.given.store(true, Ordering::SeqCst);
-    let late = answered(state, &asked[0], "go_on").await;
+    let late = try_answer(state, &asked[0], "go_on").await;
     assert_eq!(late.unwrap_err().code, "agent_spawn_operation_not_found");
     assert!(folder_questions(state).await.is_empty());
     assert!(fixture.codex.opens.lock().unwrap().is_empty());

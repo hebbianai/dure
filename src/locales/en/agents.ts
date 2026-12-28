@@ -816,7 +816,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 		"Where the agent runs, Codex doesn't use the folder of “{account}”, so nothing was changed.",
 	"agents.move.unsentText": "You have unsent text in {name}'s terminal. Send or clear it, then go on with {to}.",
 	"agents.move.conversationUnread": "Dure can't read this agent's {from} conversation, so {to} would start without it.",
-	"agents.move.asksFolder": "Dure first asks you whether {to} may trust this folder. {name} stays on {from} until you answer.",
+	"agents.move.asksFolder": "{to} doesn't trust this agent's folder yet. Allow it in Dure's question, and {name} moves by itself.",
 	"agents.move.stays": "{name} stays on {from}.",
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.accountFolder":

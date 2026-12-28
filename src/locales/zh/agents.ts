@@ -812,7 +812,7 @@ export const agents: Record<string, string> = {
 		"在代理运行的位置，Codex 没有使用账户“{account}”的文件夹，因此未做任何更改。",
 	"agents.move.unsentText": "{name} 的终端里有未发送的文本。请先发送或清除，然后用 {to} 继续。",
 	"agents.move.conversationUnread": "Dure 无法读取此智能体的 {from} 对话，{to} 将在没有该对话的情况下开始。",
-	"agents.move.asksFolder": "Dure 会先询问 {to} 是否可以信任此文件夹。在你回答之前，{name} 会留在 {from}。",
+	"agents.move.asksFolder": "{to} 尚未信任此智能体的文件夹。在 Dure 的询问中选择信任后，{name} 会自动移过去。",
 	"agents.move.stays": "{name} 仍留在 {from}。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
 	"agents.accountSwitch.accountFolder":

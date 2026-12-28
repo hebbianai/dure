@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dure_app::{AgentSpawnJournalStore, OperationIdV1};
+use dure_app::OperationIdV1;
 use dure_phone_hub::signed_answers::{
     TrustedFolder, folder_take_back_bytes, folder_trust_bytes, project_trust_bytes,
 };
@@ -30,7 +30,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::agent_spawn_support::store_error;
 use crate::folder_questions::{Asked, asked, asked_agent};
 use crate::owner_write_access::{AccountDirectory, SystemAccounts};
 use crate::phone_hub::signed_answers::{GoesBy, goes_by};
