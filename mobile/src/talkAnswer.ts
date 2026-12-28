@@ -17,6 +17,8 @@ export const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	[undefined, UNREACHABLE],
 	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
 	["invalid_body.too_long", "talk.refused.tooLong"],
+	["unknown_message", "team.message.notHere"],
+	["computer.phone_not_allowed", "talk.refused.replyNotAllowed"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
@@ -26,10 +28,11 @@ export function after(answer: string, typed: string): string | undefined {
 	return typed.startsWith(`${answer}\n`) ? typed.slice(answer.length + 1) : undefined;
 }
 
-/** What an answer says, and the files it carries. */
+/** What an answer says, the files it carries, and the message it replies to. */
 export interface Said {
 	readonly text: string;
 	readonly items: readonly ComposerItem[];
+	readonly replyTo?: number;
 }
 
 /** One on its way, under its name. */
@@ -39,11 +42,14 @@ export interface Sending extends Said {
 
 const idsOf = (items: readonly ComposerItem[]) => items.map(({ id }) => id);
 
-export function named(clientId: string, { text, items }: Said): Sending {
+export function named(clientId: string, { text, items, replyTo }: Said): Sending {
 	const files = items.length > 0 ? { files: idsOf(items) } : {};
-	return { text, items, answer: { text, clientId, ...files } };
+	const target = replyTo !== undefined ? { replyTo } : {};
+	return { text, items, ...target, answer: { text, clientId, ...files, ...target } };
 }
 
-/** Whether the field holds that answer still, words and files. */
-export const isSame = (answer: Answer | undefined, { text, items }: Said) =>
-	answer?.text === text && (answer.files ?? []).join() === idsOf(items).join();
+/** Whether the field holds that answer still, words, files and reply target. */
+export const isSame = (answer: Answer | undefined, { text, items, replyTo }: Said) =>
+	answer?.text === text &&
+	(answer.files ?? []).join() === idsOf(items).join() &&
+	answer.replyTo === replyTo;
