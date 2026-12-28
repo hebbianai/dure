@@ -67,8 +67,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
     let (root, state) = hosting().await;
     seed_native_owner(&state, "reader", "worker", "work").await;
     let directory = root.path().join("registered");
-    fs::create_dir(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&directory).unwrap();
     let folder = dunce::canonicalize(directory)
         .unwrap()
         .to_str()
@@ -245,8 +244,7 @@ async fn an_existing_connection_cannot_follow_a_replacement_at_the_registered_pa
     crate::agent_spawn_apply::validate_authority(&launch, &original).unwrap();
     let path = root.path().join("registered");
     fs::rename(&path, root.path().join("original")).unwrap();
-    fs::create_dir(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&path).unwrap();
     assert!(read(&state, body()).await.is_err());
     crate::project_catalog::register_project(
         &state.projects_catalog_path,
@@ -384,36 +382,28 @@ async fn a_disconnect_during_a_read_discards_the_result() {
     assert!(read(&state, body()).await.is_err());
 }
 
+// This fixture checks a direct Unix socket. The Windows CLI instead
+// requires a separate native gateway to identify the pipe owner.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mcp_bridge_reads_once_and_returns_a_forwarding_request_only_as_data() {
     let (root, state, calls) = connected().await;
     allow(&state);
     // A new agent need not open a direct conversation first.
-    let path = root.path().join("mail.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let path = crate::fixture_stream::endpoint(root.path(), "mail.sock");
+    let listener = dure_backend_client::local_stream::LocalListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let profile = json!({
-        "id":"local","default":true,"deadlineMs":10000,
-        "transport":{"kind":"local","endpoint":{"kind":"unix_socket","path":path}},
-        "auth":{"kind":"peer"},"trust":{"kind":"local_peer"},
-        "expected":{"backendId":state.descriptor.backend_id,"generation":state.descriptor.generation,
-        "protocol":{"minimum":{"major":1,"minor":0},"maximum":{"major":1,"minor":0}},
-        "capabilities":[apps::CAPABILITY, "apps.list.v1", "apps.search.v1"]}
-    });
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let catalog = root.path().join("backend-profiles.json");
-    fs::write(
-        &catalog,
-        serde_json::to_vec(
-            &json!({"schemaVersion":1, "kind":"dure.backend_profiles","profiles":[profile]}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    fs::set_permissions(catalog, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut profile = dure_backend_client::test_support::local_profile(&path);
+    profile["deadlineMs"] = json!(10000);
+    profile["expected"]["backendId"] = json!(state.descriptor.backend_id);
+    profile["expected"]["generation"] = json!(state.descriptor.generation);
+    profile["expected"]["capabilities"] =
+        json!([apps::CAPABILITY, "apps.list.v1", "apps.search.v1"]);
+    dure_backend_client::test_support::write_catalog(root.path(), profile);
     let serve = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        handle_connection(state, stream.into()).await.unwrap();
+        handle_connection(state, listener.accept().await.unwrap())
+            .await
+            .unwrap();
     });
     let output = tokio::process::Command::new("node")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../cli"))
