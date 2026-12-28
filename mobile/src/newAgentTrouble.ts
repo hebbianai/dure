@@ -23,7 +23,8 @@ export interface NewTrouble {
 export function newAgentRefusal(error: NewFailure, computer: string): NewTrouble {
 	const step = providerRefusal(error);
 	// An older computer may have sent an explanation with no details at all.
-	if (!step || (error.details === undefined && error.message !== error.code)) return { next: error.message };
+	// The sentences name the computer, so they need one.
+	if (!step || !computer || (error.details === undefined && error.message !== error.code)) return { next: error.message };
 	return { next: startStepSentence(step, computer, t), details: startStepDetails(step) };
 }
 
