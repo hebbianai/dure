@@ -1083,10 +1083,6 @@ const MAX_PREPARATION_CHECK_BYTES: usize = 240;
 /// the checked item ("profile directory must be owned by the current user").
 /// Keep that message only while it is one short line without a path, so a
 /// future message cannot carry a private locator into a client receipt.
-/// The failed check a launch preparation's `detail` names, from its code on,
-/// when it is one a person can do something about, as
-/// [`ProviderCredentialLaunchFailureV1::public_check`] says.
-
 fn public_preparation_check(error: &str) -> String {
     let (code, message) = error.split_once(':').unwrap_or((error, ""));
     let code = code.trim();
