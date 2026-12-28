@@ -153,14 +153,17 @@ fn user_text(v: &serde_json::Value) -> Option<String> {
 /// 같은 thread id가 파일 3개). 키가 없는 항목(None)은 병합 근거가 없으므로
 /// 전부 남긴다 — 잘못 합치는 것보다 중복이 낫다.
 fn keep_newest_by_key(mut rows: Vec<(Conversation, Option<String>)>) -> Vec<Conversation> {
+    retain_newest(&mut rows);
+    rows.into_iter().map(|(row, _)| row).collect()
+}
+
+// Once fifty distinct conversations precede a row, later segments can
+// replace those representatives but cannot bring the row into view.
+fn retain_newest(rows: &mut Vec<(Conversation, Option<String>)>) {
     rows.sort_by_key(|(conversation, _)| std::cmp::Reverse(conversation.mtime));
-    let mut seen = std::collections::HashSet::new();
-    rows.into_iter()
-        .filter_map(|(conversation, key)| match key {
-            Some(key) => seen.insert(key).then_some(conversation),
-            None => Some(conversation),
-        })
-        .collect()
+    let mut seen = HashSet::new();
+    rows.retain(|(_, key)| key.as_ref().is_none_or(|key| seen.insert(key.clone())));
+    rows.truncate(MAX_CONVERSATIONS);
 }
 
 fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
@@ -179,6 +182,9 @@ fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
             if id.is_empty() {
                 continue;
             }
+            if out.len() == 2 * MAX_CONVERSATIONS {
+                retain_newest(&mut out);
+            }
             let (title, identity) = claude_session_title::title_and_identity(&p);
             out.push((
                 Conversation {
@@ -191,9 +197,7 @@ fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
         }
     }
     // keep_newest_by_key가 mtime 내림차순 정렬까지 맡는다.
-    let mut out = keep_newest_by_key(out);
-    out.truncate(MAX_CONVERSATIONS);
-    out
+    keep_newest_by_key(out)
 }
 
 /// 파일 끝쪽 max_bytes를 읽는다. 경계에서 잘린 앞부분의 불완전한 줄 하나는

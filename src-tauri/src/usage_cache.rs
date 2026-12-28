@@ -24,8 +24,8 @@ use std::{
 };
 
 pub use dure_provider_profile::usage_scan::{
-    for_each_marked_line, for_each_marked_line_from, head_fingerprint, recent_jsonl, resume_at,
-    scan_plan, ClaudeRecord, FileStamp, Resume, ResumePlan,
+    for_each_marked_line, for_each_marked_line_from, head_fingerprint, resume_at, scan_plan,
+    visit_recent_jsonl, ClaudeRecord, FileStamp, Resume, ResumePlan,
 };
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -651,7 +651,9 @@ impl UsageScanCache {
                 break;
             };
             self.codex.remove(&key);
-            self.mark_codex_dirty(&key);
+            // Capacity eviction is local. The writer only accepts tombstones
+            // for deleted files, and independently enforces the same limits.
+            self.dirty_codex.remove(&key);
             changed = true;
         }
         loop {
@@ -706,6 +708,20 @@ impl UsageScanCache {
         if self.claude.len() <= MAX_CACHE_ENTRIES_PER_PROVIDER && held <= MAX_CLAUDE_RECORDS {
             return false;
         }
+        // A cold scan beyond capacity replaces one file at a time. Avoid
+        // copying and sorting the whole cache for each subsequent file.
+        if held <= MAX_CLAUDE_RECORDS && self.claude.len() == MAX_CACHE_ENTRIES_PER_PROVIDER + 1 {
+            if let Some((key, _)) = self
+                .claude
+                .iter()
+                .min_by_key(|(_, entry)| entry.stamp.mtime)
+            {
+                let key = key.clone();
+                self.claude.remove(&key);
+                self.dirty_claude.remove(&key);
+            }
+            return true;
+        }
         let mut keys = self
             .claude
             .iter()
@@ -738,7 +754,7 @@ impl UsageScanCache {
             }
             if let Some(entry) = self.claude.remove(key) {
                 held -= entry.records.len();
-                self.mark_claude_dirty(key);
+                self.dirty_claude.remove(key);
             }
         }
         true
@@ -757,6 +773,19 @@ impl UsageScanCache {
         for key in changed {
             self.mark_claude_dirty(&key);
         }
+    }
+
+    // Only cached paths can need pruning. Check those directly instead of
+    // retaining a second inventory of every log in the statistics window.
+    pub fn retain_recent(&mut self, since: SystemTime) {
+        let recent = |key: &String| {
+            let path = Path::new(key);
+            (fs::metadata(path).and_then(|m| m.modified()).ok()? >= since)
+                .then(|| path.to_path_buf())
+        };
+        let claude = self.claude.keys().filter_map(recent).collect::<Vec<_>>();
+        let codex = self.codex.keys().filter_map(recent).collect::<Vec<_>>();
+        self.retain_seen(&claude, &codex);
     }
 
     /// 이번 스캔에서 본 파일만 남긴다. 지우지 않으면 캐시가 삭제된 세션까지
@@ -1357,6 +1386,24 @@ mod tests {
         let records = again.claude_cached(&f).expect("저장한 항목이 살아 있어야 한다");
         assert_eq!(records[0].id.as_deref(), Some("msg_1"));
         assert_eq!(records[0].cache_write, 4);
+    }
+
+    #[test]
+    fn capacity_evictions_do_not_queue_every_path_for_the_writer() {
+        let mut cache = UsageScanCache::empty();
+        for i in 0..=MAX_CACHE_ENTRIES_PER_PROVIDER {
+            let path = PathBuf::from(format!("{i}.jsonl"));
+            cache.put_claude(&path, FileStamp::default(), Resume::default(), vec![]);
+            cache.put_codex(
+                &path,
+                FileStamp::default(),
+                Resume::default(),
+                Default::default(),
+            );
+        }
+        cache.enforce_capacity();
+        assert!(cache.dirty_claude.len() <= MAX_CACHE_ENTRIES_PER_PROVIDER);
+        assert!(cache.dirty_codex.len() <= MAX_CACHE_ENTRIES_PER_PROVIDER);
     }
 
     #[test]
