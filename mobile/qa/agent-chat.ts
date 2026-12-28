@@ -34,6 +34,11 @@
  * - `queued`: while a turn runs, the person's own queued message, then one
  *   from an agent on another backend (#2340). `&long`: that one is one long
  *   paragraph.
+ * - `cut-off`: Dure goes on by itself after a fault that passes (#4529), in
+ *   `&minutes=` that many. `&state=soon`: its computer listed no wait yet;
+ *   `&state=unreached`: the provider can't be reached; `&state=not-reached`: a
+ *   press that did not reach the computer; `&state=went`: it went on;
+ *   `&state=gave-up`: Dure gave up.
  * `&limit=<minutes>` with any: the agent's usage limit resets in that many
  * minutes (#2170).
  * `&remove` with any: the computer lets this phone remove the agent (#3587).
@@ -59,6 +64,7 @@ import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { allowRefusals } from "../src/allowRefusals";
+import { goesOn } from "../src/goesOn";
 import { watchTextSize } from "../src/textSize";
 import { chatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
@@ -326,6 +332,17 @@ if (shown === "notices" || shown === "diff") {
     },
     said("agent", "All 42 login tests pass."),
   );
+} else if (shown === "cut-off") {
+  items.push(...turn("prompt-2", "Run the login suite now.", FAILURES.connection));
+  if (query.get("state") === "went") {
+    items.push({
+      kind: "message",
+      sequence: ++sequence,
+      role: "user",
+      text: "Your last answer was cut off. Check what a command you had started has done, then go on.",
+      notice: { kind: "other", summary: "Dure tells the agent that its last turn was cut off." },
+    }, said("agent", "The suite had finished. All 42 login tests pass."));
+  }
 } else if (shown === "running") {
   items.push(said("user", "Run the login suite now.", "prompt-2"));
 } else if (shown === "stopped") {
@@ -347,7 +364,8 @@ if (shown === "hooks") {
   if (query.get("list") === "new") items.length = 0;
   items.unshift({ kind: "skipped_hooks", sequence: 0, count: query.get("list") === "long" ? 23 : 2, hooks });
 }
-const last = [...items].reverse().find((item) => item.kind === "status");
+const wentOn = shown === "cut-off" && query.get("state") === "went";
+const last = wentOn ? undefined : [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
   provider_id: cloud || shown === "diff" ? "codex" : "claude",
@@ -397,6 +415,15 @@ const chat = createAgentChatView({
   copyText: async () => true,
   openLink: () => {},
   limitResetsAtMs: () => limited?.limitResetsAtMs,
+  repairs: () => {
+    const state = query.get("state");
+    if (shown !== "cut-off" || state === "gave-up") return undefined;
+    if (state === "soon") return {};
+    const now = Date.now();
+    const atMs = state === "unreached" ? undefined : now + Number(query.get("minutes") ?? 1) * 60_000;
+    const wait = { cause: "connection_lost", attemptId: "attempt-1", ...(atMs === undefined ? {} : { atMs }) };
+    return { goesOn: goesOn(wait, now, "laptop", { of: () => (state === "not-reached" ? "not_reached" : undefined), choose: async () => {} }) };
+  },
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(

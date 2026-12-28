@@ -426,6 +426,7 @@ async fn phone_resume_keeps_the_account_change_waiting_for_rest() {
                     ..Default::default()
                 },
                 shares_conversations: false,
+                goes_on_from: None,
                 asked_at_ms: now,
                 deadline_ms: now + 60000,
                 cause: None,
