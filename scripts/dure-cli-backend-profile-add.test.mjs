@@ -607,6 +607,16 @@ describe("dure profiles add", () => {
     expect(JSON.parse(readFileSync(join(root, "backend-ssh-routes.json"), "utf8")).routes).toEqual([]);
   });
 
+  it("gives key advice instead of network advice for a refused login", async () => {
+    const remote = remoteHost({ shell: { kind: "nonzero", code: 255, loginDenied: true } });
+    const error = await refusal(addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id }, dependencies(seededHome(), remote),
+    ));
+    expect(error.code).toBe("backend_profiles_add_ssh_failed");
+    expect(error.message).toContain("Key file");
+    expect(error.message).not.toContain("network");
+  });
+
   it("names where it dialled and how ssh ended when the host can't be reached", async () => {
     const remote = remoteHost({ shell: { kind: "nonzero", code: 255, stdout: Buffer.alloc(0) } });
     const error = await refusal(

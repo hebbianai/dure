@@ -1168,6 +1168,10 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
 
 /// What one request over an SSH child that exits with `status` fails with.
 async fn ended_ssh(endpoint: ProfileEndpoint, status: &str) -> DureBackendTransportError {
+    ended_ssh_script(endpoint, &format!("exit {status}")).await
+}
+
+async fn ended_ssh_script(endpoint: ProfileEndpoint, script: &str) -> DureBackendTransportError {
     let temporary = tempfile::Builder::new()
         .prefix("dure-persistent-ssh-ended-")
         .tempdir_in("/tmp")
@@ -1175,11 +1179,7 @@ async fn ended_ssh(endpoint: ProfileEndpoint, status: &str) -> DureBackendTransp
     let root = temporary.path();
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let fake_ssh = root.join("ssh-exit");
-    write_owner_file(
-        &fake_ssh,
-        format!("#!/bin/sh\nexit {status}\n").as_bytes(),
-        true,
-    );
+    write_owner_file(&fake_ssh, format!("#!/bin/sh\n{script}\n").as_bytes(), true);
     let known_hosts = root.join("known-hosts");
     write_owner_file(&known_hosts, b"fixture-host key\n", false);
     let mut selected = ssh_selected(endpoint);
@@ -1256,6 +1256,24 @@ async fn a_script_runs_on_the_machine_with_the_pinned_key_alone() {
 
 async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {
     ended_ssh(endpoint, status).await.code
+}
+
+#[tokio::test]
+async fn ssh_drains_stderr_but_only_reports_a_login_refusal_on_status_255() {
+    for status in [1, 255] {
+        let endpoint = ProfileEndpoint::UnixSocket {
+            path: "/srv/dure/backend/control-plane.sock".into(),
+        };
+        let script = format!(
+            "head -c 131072 /dev/zero >&2\n\
+            printf '/private/hidden: Permission den' >&2\n\
+            printf 'ied (publickey).\\n' >&2\nexit {status}"
+        );
+        let error = ended_ssh_script(endpoint, &script).await;
+        assert_eq!(error.code, "backend_transport_ssh_failed");
+        assert_eq!(error.message.contains("Key file"), status == 255);
+        assert!(!error.message.contains("hidden"));
+    }
 }
 
 #[tokio::test]
@@ -1442,7 +1460,7 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
         )
         .collect();
     assert_eq!(arguments[..fixed.len()], fixed);
-    assert!(arguments.contains(&"IdentityFile=none".into()));
+    assert!(!arguments.iter().any(|arg| arg.starts_with("IdentityFile=")));
     assert!(arguments.contains(&"IdentitiesOnly=no".into()));
     assert!(arguments.contains(&"127.0.0.1:4681".into()));
     assert_eq!(
@@ -1529,16 +1547,17 @@ fn a_followed_alias_dials_the_saved_name_through_its_route_command() {
 }
 
 #[test]
-fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
+fn auto_needs_an_agent_socket_or_a_readable_default_key() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
         port: 4681,
     });
     assert!(matches!(selected.profile.auth, ProfileAuth::SshAgent));
     let directory = tempfile::tempdir().unwrap();
+    let home = Some(directory.path());
     let socket = directory.path().join("agent.sock");
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    assert!(require_ssh_agent_at(&selected, Some(socket.as_os_str())).is_ok());
+    assert!(require_ssh_agent_at(&selected, Some(socket.as_os_str()), home).is_ok());
     let file = directory.path().join("not-a-socket");
     std::fs::write(&file, "").unwrap();
     let gone = directory.path().join("gone.sock");
@@ -1548,9 +1567,28 @@ fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
         Some(file.as_os_str()),
         Some(gone.as_os_str()),
     ] {
-        let error = require_ssh_agent_at(&selected, missing).unwrap_err();
+        let error = require_ssh_agent_at(&selected, missing, home).unwrap_err();
         assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
+        assert!(error.message.contains("No ssh-agent") && error.message.contains("~/.ssh"));
     }
+    let ssh = directory.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    std::fs::create_dir(ssh.join("id_rsa")).unwrap();
+    std::fs::write(ssh.join("id_ed25519.pub"), "public").unwrap();
+    let key = ssh.join("id_ed25519");
+    std::fs::write(&key, "possibly encrypted").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can read even mode 000.
+    if std::fs::File::open(&key).is_err() {
+        assert_eq!(
+            require_ssh_agent_at(&selected, None, home)
+                .unwrap_err()
+                .code,
+            SSH_AGENT_UNAVAILABLE_CODE
+        );
+    }
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(require_ssh_agent_at(&selected, None, home).is_ok());
 }
 
 #[test]

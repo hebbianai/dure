@@ -1266,14 +1266,13 @@ pub(super) async fn this_client(state: &ServiceState) -> Result<ClientOutboxClie
         .map_err(|_| LinkFailure::Local)
 }
 
-/// Whether `selected` can log in from here, with `socket` as its
-/// `SSH_AUTH_SOCK`: one that logs in with the SSH agent needs one. Without it
-/// the link parks as this computer's own failure.
+/// Park an unattended link when Auto has neither an agent nor a default key.
 fn agent_ready(
     selected: &SelectedProfile,
     socket: Option<&std::ffi::OsStr>,
+    account_home: Option<&Path>,
 ) -> Result<(), LinkFailure> {
-    require_ssh_agent_at(selected, socket).map_err(|_| LinkFailure::Local)
+    require_ssh_agent_at(selected, socket, account_home).map_err(|_| LinkFailure::Local)
 }
 
 /// The remote backends' outboxes over each profile's SSH, through
@@ -1330,11 +1329,8 @@ impl ProfileLink {
     /// `capability`. `config` names this computer's Hmux, which carries a
     /// profile that follows an SSH config alias along its route.
     ///
-    /// A profile that logs in with the SSH agent needs one here. This
-    /// computer's backend links with no person present, often while the app
-    /// is closed, so without an agent socket nothing is dialled and the link
-    /// parks as this computer's own failure, until something changes, rather
-    /// than trying a login that can't succeed again and again.
+    /// While the app is closed, park an Auto link without credentials
+    /// locally so it doesn't keep trying a login that can't succeed.
     pub(crate) async fn open(
         home: &Path,
         config: &RuntimeConfig,
@@ -1351,7 +1347,11 @@ impl ProfileLink {
         }
         let required =
             required_capabilities(&selected, capability).map_err(|_| LinkFailure::Unsupported)?;
-        agent_ready(&selected, std::env::var_os("SSH_AUTH_SOCK").as_deref())?;
+        agent_ready(
+            &selected,
+            std::env::var_os("SSH_AUTH_SOCK").as_deref(),
+            crate::owner_write_access::account_home().as_deref(),
+        )?;
         let deadline =
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
         let connection = PersistentConnection::connect(&selected, config, deadline)
@@ -1522,29 +1522,32 @@ mod tests {
         .unwrap()
     }
 
-    /// With no agent to log in with, a link to a profile that needs one
-    /// dials nothing and parks, rather than trying again and again; a profile
-    /// that logs in with a key file needs none.
     #[test]
-    fn a_profile_that_needs_an_agent_parks_without_one() {
+    fn auto_parks_only_without_an_agent_and_default_keys() {
         let mut selected = ssh_selected(ProfileEndpoint::Tcp {
             host: "127.0.0.1".into(),
             port: 4681,
         });
         let directory = tempfile::tempdir().unwrap();
+        let home = Some(directory.path());
         let gone = directory.path().join("agent.sock");
         for socket in [None, Some(gone.as_os_str())] {
-            let failure = agent_ready(&selected, socket).unwrap_err();
+            let failure = agent_ready(&selected, socket, home).unwrap_err();
             assert_eq!(failure, LinkFailure::Local);
             assert!(failure.parks());
         }
         let listening = std::os::unix::net::UnixListener::bind(&gone).unwrap();
-        assert_eq!(agent_ready(&selected, Some(gone.as_os_str())), Ok(()));
+        assert_eq!(agent_ready(&selected, Some(gone.as_os_str()), home), Ok(()));
         drop(listening);
+        let ssh = directory.path().join(".ssh");
+        std::fs::create_dir(&ssh).unwrap();
+        std::fs::write(ssh.join("id_rsa"), "unparsed").unwrap();
+        assert_eq!(agent_ready(&selected, None, home), Ok(()));
+        std::fs::remove_file(ssh.join("id_rsa")).unwrap();
         selected.profile.auth = dure_backend_client::ProfileAuth::IdentityFile {
             reference: "credential-profile:remote-build".into(),
         };
-        assert_eq!(agent_ready(&selected, None), Ok(()));
+        assert_eq!(agent_ready(&selected, None, home), Ok(()));
     }
 
     /// A refusal the backend sent is a refusal, even one that borrows this

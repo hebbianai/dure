@@ -170,7 +170,7 @@ export class BackendProfileError extends Error {
   constructor(code, options = {}) {
     const message = MESSAGES[code] ?? "backend profiles operation failed";
     const stated = options.detail === undefined ? message : `${message}: ${options.detail}`;
-    const nextStep = NEXT_STEPS[code];
+    const nextStep = options.loginDenied ? undefined : NEXT_STEPS[code];
     super(nextStep === undefined ? stated : `${stated}. ${nextStep}`, options);
     this.code = code;
     this.detail = options.detail;

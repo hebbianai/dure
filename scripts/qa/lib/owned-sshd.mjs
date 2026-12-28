@@ -49,6 +49,7 @@ export async function startOwnedSshd(root, home = join(root, "home")) {
       "PasswordAuthentication no",
       "KbdInteractiveAuthentication no",
       "UsePAM no",
+      "PermitUserRC no",
       "PrintMotd no",
       `SetEnv HOME=${join(root, "login-home")}`,
       "LogLevel VERBOSE",

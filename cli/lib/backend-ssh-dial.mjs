@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import {
   readRouteRefusal,
   requireRouteCommand,
@@ -38,15 +39,36 @@ const SSH_ENDINGS = Object.freeze({
   unavailable: "ssh could not run",
 });
 
+function agentSocket() {
+  const socket = process.env.SSH_AUTH_SOCK;
+  if (!socket) return false;
+  try {
+    return statSync(socket).isSocket();
+  } catch {
+    return false;
+  }
+}
+
+function loginFailure(auth) {
+  if (auth.kind === "identity_file") {
+    return "The server rejected the selected key. Check Key file for this Host and the server's authorized keys.";
+  }
+  const tried = agentSocket()
+    ? "The server accepted no key. Dure tried the ssh-agent and the default keys in ~/.ssh."
+    : "No ssh-agent is running here, and the server accepted none of the default keys in ~/.ssh.";
+  return tried + " Choose Key file for this Host, or load a key with a passphrase into an ssh-agent using ssh-add.";
+}
+
 /** How a failed ssh run ended and, when the result says, where it went.
  * ssh's own output stays withheld (`exchangeSshStdio`). */
 export function describeSshFailure(exchange) {
-  const ending =
+  const ending = exchange?.loginFailure ?? (
     exchange?.kind === "nonzero"
       ? exchange.signal
         ? `ssh was ended by ${exchange.signal}`
         : `ssh exited with status ${exchange.code}`
-      : (SSH_ENDINGS[exchange?.kind] ?? SSH_ENDINGS.unavailable);
+      : (SSH_ENDINGS[exchange?.kind] ?? SSH_ENDINGS.unavailable)
+  );
   return exchange?.destination
     ? `${describeSshDestination(exchange.destination)}: ${ending}`
     : ending;
@@ -120,7 +142,11 @@ export async function exchangeOverSshProfile(
       const refusal = readRouteRefusal(material.routeReport);
       if (refusal !== undefined) throw refusal;
     }
-    return { ...(exchange ?? { kind: "unavailable" }), destination };
+    return {
+      ...(exchange ?? { kind: "unavailable" }),
+      destination,
+      ...(exchange?.loginDenied && { loginFailure: loginFailure(profile.auth) }),
+    };
   } finally {
     material.dispose();
   }

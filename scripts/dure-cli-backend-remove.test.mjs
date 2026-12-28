@@ -513,6 +513,14 @@ describe("the plan for removing a backend", () => {
     await expect(computer({ ssh }).plan()).rejects.toMatchObject({ code: "backend_remove_host_unreadable" });
   });
 
+  it("distinguishes a refused login from an unreachable server", async () => {
+    const ssh = { kind: "nonzero", code: 255, loginDenied: true };
+    await expect(computer({ ssh }).plan()).rejects.toMatchObject({
+      code: "backend_remove_ssh_failed",
+      message: expect.stringMatching(/^(?!.*can't be reached).*Key file/),
+    });
+  });
+
   it("says only that it changed nothing on a server it can't reach, which may be off", async () => {
     await expect(computer({ ssh: { kind: "nonzero", code: 255 } }).plan()).rejects.toMatchObject({
       code: "backend_remove_ssh_failed",

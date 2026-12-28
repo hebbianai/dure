@@ -539,7 +539,8 @@ function buildSshTransportArgv(
       `IdentityFile=${resolvedReferences.identityFile}`,
     );
   } else if (profile.auth.kind === "ssh_agent") {
-    argv.push("-o", "IdentitiesOnly=no", "-o", "IdentityFile=none");
+    // With -F /dev/null, omitting IdentityFile lets ssh try its defaults after the agent.
+    argv.push("-o", "IdentitiesOnly=no");
   } else {
     fail("backend_transport_invalid_request");
   }
