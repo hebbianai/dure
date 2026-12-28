@@ -469,7 +469,7 @@ pub(crate) struct DictationOpening<R: Runtime> {
     #[cfg(all(target_os = "macos", not(test)))]
     state: Option<(AppHandle<R>, u64)>,
     #[cfg(not(all(target_os = "macos", not(test))))]
-    _runtime: std::marker::PhantomData<R>,
+    _runtime: std::marker::PhantomData<fn() -> R>,
 }
 
 /// Marks dictation as opening from the box. When `may_prompt` is true on
