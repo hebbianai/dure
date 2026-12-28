@@ -25,8 +25,8 @@ use dure_app::{
     AGENT_START_QUEUE_REMOVE_OPERATION as REMOVE_OPERATION,
     AGENT_START_QUEUE_REORDER_OPERATION as REORDER_OPERATION,
     AGENT_START_QUEUE_START_NOW_OPERATION as START_NOW_OPERATION, AgentExecutionProfileV1,
-    AgentIdV1, AgentStartQueueStore, DomainStore, ProviderIdV1, ProviderLaunchDefaultV1,
-    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
+    AgentIdV1, ProviderIdV1, ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchPermissionModeV1,
 };
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 use serde_json::{Value, json};
