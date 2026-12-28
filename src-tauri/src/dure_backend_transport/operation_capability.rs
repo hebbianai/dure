@@ -422,7 +422,7 @@ pub(super) fn schedule_progress(operation: &str, declared: &[String]) -> Option<
     const PROGRESS: &str = "schedule.progress_v1";
     (matches!(
         operation,
-        "schedule.list" | "schedule.show" | "schedule.occurrences" | "schedule.inspect"
+        "schedule.list" | "schedule.occurrences" | "schedule.inspect"
     ) && declared.iter().any(|name| name == PROGRESS))
     .then_some(PROGRESS)
 }
@@ -487,7 +487,6 @@ const NEWER_FORMS: &[(&str, &str)] = &[
     // whatever else its body asks for (#3508): the app reads both kinds. One
     // that predates them answers the schedules that start agents.
     ("schedule.list", AGENT_TARGETS),
-    ("schedule.show", AGENT_TARGETS),
     ("schedule.put", AGENT_TARGETS),
     ("schedule.run_once", AGENT_TARGETS),
     ("schedule.occurrences", AGENT_TARGETS),
@@ -987,7 +986,6 @@ mod tests {
             ("schedule.inspect", json!({})),
             ("schedule.occurrences", json!({"includeRuntime": true})),
             ("schedule.inspect", json!({"includeRuntime": true})),
-            ("schedule.show", json!({})),
             ("schedule.put", json!({})),
             ("schedule.run_once", json!({})),
         ] {
