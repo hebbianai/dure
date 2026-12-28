@@ -44,7 +44,8 @@
 //! ([`dure_app::cut_turn_only_messages`]). A message its sender deleted
 //! while the turn held it is no message of the turn any more (#4937): the
 //! notice leaves it out, takes the second ID of the first that is left, and
-//! is not given where none is. A second ID has none of its own,
+//! is not given where none is. One deleted once the notice is put together
+//! leaves it in the store's own writes (#5005). A second ID has none of its own,
 //! so the store does not queue this notice again, and when the turn it began
 //! or joined is cut too, the agent is told of that cut in the plain words,
 //! once.
