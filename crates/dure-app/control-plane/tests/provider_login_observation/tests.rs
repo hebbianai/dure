@@ -1217,18 +1217,16 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
         scope: Some("Fable".into()),
         resets_at_ms: NOW_MS + 1000,
     };
+    let (matching, models): MoveWindow<'_> = (&limit, &[Some("fable".into()), Some("opus".into())]);
     assert_eq!(
         login
-            .move_window(&limit, &[Some("fable".into())])
+            .move_window(matching, &models[..1])
             .unwrap()
             .used_percent,
         90.
     );
     assert_eq!(
-        login
-            .move_window(&limit, &[Some("fable".into()), Some("opus".into())])
-            .unwrap()
-            .used_percent,
+        login.move_window(matching, models).unwrap().used_percent,
         100.
     );
     let mut mixed = login.clone();
