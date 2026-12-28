@@ -118,6 +118,13 @@ pub struct ProviderTranscriptEntry {
     /// did not say it.
     #[serde(skip)]
     pub reports_error: bool,
+    /// Whether it is a command the person ran in the provider's program that
+    /// asked the agent for nothing, such as `/usage` ([`claude_command_caveat`]).
+    #[serde(skip)]
+    pub asks_nothing: bool,
+    /// Whether the agent ended its turn with it.
+    #[serde(skip)]
+    pub ends_turn: bool,
 }
 
 /// What an entry is that neither the person nor the agent said.
@@ -168,6 +175,8 @@ impl ProviderTranscriptEntry {
             origin,
             attached_files: Vec::new(),
             reports_error: false,
+            asks_nothing: false,
+            ends_turn: false,
         }
     }
 
@@ -215,6 +224,8 @@ impl ProviderTranscriptEntry {
                 command: None,
             }),
             reports_error: false,
+            asks_nothing: false,
+            ends_turn: false,
         }
     }
 
@@ -985,6 +996,7 @@ fn read_window(
             .reading(typed);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
+    let mut asks_nothing = false;
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
     let (mut tool_bytes, mut tool_calls) = (0usize, 0usize);
     // Records left out at the front stay for an older page, which starts
@@ -1031,6 +1043,8 @@ fn read_window(
         };
         unterminated_tail = !terminated;
         final_turn.record(provider, &value, record_offset, parse);
+        asks_nothing |= provider == "claude" && claude_command_caveat(&value);
+        let mut ends_turn = false;
         if let Some(text) =
             provider_final_response(provider, &value).filter(|text| !text.trim().is_empty())
         {
@@ -1038,6 +1052,7 @@ fn read_window(
                 return Err("provider final response exceeds the output limit".to_string());
             }
             final_response = Some(text);
+            ends_turn = true;
         }
         let mut entry = None;
         let mut taken = false;
@@ -1063,6 +1078,10 @@ fn read_window(
                 let mut made = ProviderTranscriptEntry::new(role, text, attachments);
                 made.attached_files = attached_files;
                 made.reports_error = provider == "claude" && claude_main_thread_error(&value);
+                made.asks_nothing = role == ConversationTurnRole::User
+                    && std::mem::take(&mut asks_nothing)
+                    && made.text.starts_with('/');
+                made.ends_turn = ends_turn && role == ConversationTurnRole::Agent;
                 entry = Some(made);
             }
         } else {

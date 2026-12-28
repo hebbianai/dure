@@ -90,29 +90,19 @@ pub(super) async fn stop_source(
     let operation_id = &transition.intent.operation_id;
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
     keep_ended_source(state, transition, authority, &observed).await?;
-    // At the limit, the exact stop a discarding change takes: fenced to the
-    // conversation, which the target resumes. A legacy move keeps its plan.
-    // A change that continues a turn asks the login's reading again, as
-    // admission did where nothing typed the limit.
-    // A change asked to wait for rest ends no work, so on its own account it
-    // waits at the limit too (#3902). The journal alone says so here.
-    let waits_on_its_account = transition.never_ends_work() && !transition.intent.moves_account();
+    let requires_idle = transition.intent.source_stop_policy.requires_idle();
     let at_limit = match &observed {
+        // A move to another provider ends no unsent text (#2857), so a
+        // settled session takes the fenced stop, which its Host refuses once
+        // a key is typed.
         SourceObservation::Inspected(inspection)
-            if transition.intent.workspace_move.is_none() && !waits_on_its_account =>
+            if !(transition.intent.moves_provider() && inspection.is_stop_boundary()) =>
         {
-            let policy = &transition.intent.source_stop_policy;
-            let starts_now = transition.deferred_target.is_none();
-            // A move to another provider ends no unsent text (#2857), so a
-            // settled session takes the fenced stop, which its Host refuses
-            // once a key is typed.
-            !(transition.intent.moves_provider() && inspection.is_stop_boundary())
-                && (limit_change_goes_over(policy, starts_now, inspection).is_some()
-                    || stop_reads_limit(state, transition).await)
+            stops_at_limit(state, transition, inspection).await
         }
         _ => false,
     };
-    if !transition.intent.source_stop_policy.requires_idle() || at_limit {
+    if !requires_idle || at_limit {
         match observed {
             SourceObservation::Inspected(inspection) => {
                 admit_stop(transition, &inspection)?;
@@ -120,16 +110,21 @@ pub(super) async fn stop_source(
                     let provider = inspection.live_provider_process();
                     left_work::note(state, operation_id, provider).await;
                     if transition.intent.moves_provider() {
-                        // Nothing fences this stop to an empty prompt, so the
-                        // last thing before it is another look.
-                        if let SourceObservation::Inspected(now) =
+                        // Nothing fences this stop to an empty prompt or to
+                        // the limit, so the last thing before it is another
+                        // look.
+                        let SourceObservation::Inspected(now) =
                             observe_source(state, &transition.intent.source, authority).await?
-                        {
-                            admit_stop(transition, &now)?;
-                            if !now.is_exited_exact() && now.controller_input_pending != Some(false)
-                            {
-                                return Err(kept_busy(AgentBusyReason::StateUnavailable));
-                            }
+                        else {
+                            return Err(kept_busy(AgentBusyReason::StateUnavailable));
+                        };
+                        admit_stop(transition, &now)?;
+                        let as_seen = now.is_exited_exact()
+                            || now.controller_input_pending == Some(false)
+                                && (!requires_idle
+                                    || stops_at_limit(state, transition, &now).await);
+                        if !as_seen {
+                            return Err(kept_busy(AgentBusyReason::StateUnavailable));
                         }
                     }
                     stop_exact(
@@ -403,6 +398,30 @@ pub(crate) async fn reading_keeps_waiting(
     waiting_limit(state, reading, source, conversation, now)
         .await
         .is_some()
+}
+
+/// Whether `inspection` shows the source at its limit, where a change takes
+/// the exact stop a discarding one does: fenced to the conversation, which the
+/// target resumes. A legacy move keeps its plan. A change that continues a
+/// turn asks the login's reading again, as admission did where nothing typed
+/// the limit.
+async fn stops_at_limit(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    inspection: &HmuxSessionInspection,
+) -> bool {
+    // A change asked to wait for rest ends no work, so on its own account it
+    // waits at the limit too (#3902). The journal alone says so here.
+    let waits_on_its_account = transition.never_ends_work() && !transition.intent.moves_account();
+    transition.intent.workspace_move.is_none()
+        && !waits_on_its_account
+        && (limit_change_goes_over(
+            &transition.intent.source_stop_policy,
+            transition.deferred_target.is_none(),
+            inspection,
+        )
+        .is_some()
+            || stop_reads_limit(state, transition).await)
 }
 
 /// Whether the stop of a change that continues a turn its admission let go

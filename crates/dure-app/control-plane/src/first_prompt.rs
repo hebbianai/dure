@@ -167,7 +167,7 @@ impl FirstPrompts {
 
     /// Remembers `answer`. One that says nothing, as from a Host that stopped
     /// meanwhile, does not take the place of what the Host had said.
-    fn answered(&self, session: &WorkflowSessionGenerationV1, answer: FirstPrompt) {
+    pub(crate) fn answered(&self, session: &WorkflowSessionGenerationV1, answer: FirstPrompt) {
         let terminal_epoch = &session.terminal_epoch;
         let mut known = self.known();
         known.starts.remove(terminal_epoch);

@@ -3023,6 +3023,11 @@ async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_use
         notice(&state).await,
         json!({ "state": "uncertain", "revision": 1, "handover": true })
     );
+    // The Host typed it after that backend had ended.
+    state
+        .first_prompts
+        .answered(&typed[0].session, crate::first_prompt::FirstPrompt::Written);
+    assert!(notice(&state).await.is_null());
     agent_runtime_close_apply::apply(
         &state,
         "close-cut-move-fixture",

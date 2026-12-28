@@ -37,12 +37,14 @@ pub fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTim
     if entries.is_empty() && activity.tools.is_empty() {
         return Vec::new();
     }
-    // A summary the provider wrote is no input. Where the read reaches no
-    // input at all, it is one long turn.
+    // A summary the provider wrote is no input, nor is a command that asked
+    // the agent for nothing. Where the read reaches no input at all, it is one
+    // long turn.
     let turn = entries
         .iter()
         .rposition(|entry| {
             entry.role == ConversationTurnRole::User
+                && !entry.asks_nothing
                 && !matches!(
                     entry.origin,
                     Some(TranscriptEntryOrigin::ConversationSummary { .. })
@@ -51,23 +53,17 @@ pub fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTim
         .unwrap_or_default();
     // Work a background task's end or a scheduled prompt starts has no input of
     // its own here, so an answer ends the turn only when nothing follows it.
-    let finished = activity
-        .transcript
-        .final_response
-        .as_deref()
-        .is_some_and(|response| {
-            let answer = entries.iter().rposition(|entry| {
-                entry.role == ConversationTurnRole::Agent && entry.text == response
-            });
-            answer.is_none_or(|answer| {
-                entries[answer + 1..]
+    let finished = entries
+        .iter()
+        .rposition(|entry| entry.ends_turn)
+        .is_some_and(|answer| {
+            entries[answer + 1..]
+                .iter()
+                .all(|entry| entry.origin.is_some() || entry.asks_nothing)
+                && activity
+                    .tools
                     .iter()
-                    .all(|entry| entry.origin.is_some())
-                    && activity
-                        .tools
-                        .iter()
-                        .all(|call| call.after_entries <= answer)
-            })
+                    .all(|call| call.after_entries <= answer)
         });
     let mut tools = activity.tools.into_iter().peekable();
     let mut bodies = Vec::new();
@@ -90,10 +86,11 @@ pub fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTim
             bodies.push(lifecycle(AgentTimelineLifecycleStateV1::TurnStarted));
         }
         // What neither the person nor the agent said, such as Dure's own wake
-        // or the provider's word that a limit stopped it.
+        // or the provider's word that a limit stopped it, and commands to the
+        // old program, such as `/usage`.
         let Some(entry) = entries
             .get(index)
-            .filter(|entry| entry.origin.is_none() && !entry.reports_error)
+            .filter(|entry| entry.origin.is_none() && !entry.reports_error && !entry.asks_nothing)
         else {
             continue;
         };
@@ -743,6 +740,15 @@ mod tests {
                 { "type": "text", "text": "You've hit your session limit · resets 4pm" }] }
         }));
         assert_eq!(told(&read(started.clone() + &limit)), stopped);
+        // Nor is a command that asked the agent for nothing a new turn.
+        let command = line(json!({
+            "type": "user", "isMeta": true, "message": { "role": "user", "content":
+                "<local-command-caveat>Not sent to you as a request.</local-command-caveat>" }
+        })) + &user(
+            "<command-name>/usage</command-name>\n<command-message>usage</command-message>\n\
+             <command-args></command-args>",
+        ) + &user("<local-command-stdout>Limit reached</local-command-stdout>");
+        assert_eq!(told(&read(started.clone() + &limit + &command)), stopped);
         let answered =
             started + &assistant(json!([{ "type": "text", "text": "Fixed." }]), "end_turn");
         // A background task's end started more work, which the limit stopped.
@@ -762,7 +768,8 @@ mod tests {
         assert!(went_on.contains(" and stopped before it finished:"));
         assert!(went_on.contains("Its last words to the person: \"Fixed.\""));
         assert!(went_on.ends_with("Go on from where the last turn stopped."));
-        let finished = told(&read(answered));
+        let finished = told(&read(answered.clone()));
+        assert_eq!(told(&read(answered + &command)), finished);
         assert!(finished.contains("Its last words to the person: \"Fixed.\""));
         assert!(
             finished.ends_with(

@@ -10,6 +10,8 @@ use dure_app::{
 };
 use serde_json::{Value, json};
 
+use crate::first_prompt::FirstPrompt;
+
 const CHANGED: &str = "agent_runtime_native_changed";
 const UNCONFIRMED: &str = "agent_runtime_native_input_unconfirmed";
 
@@ -147,16 +149,43 @@ pub(super) async fn pending(
     else {
         return Ok(None);
     };
-    Ok(
-        (receipt.state == OperationReceiptStateV1::Running).then_some(ScheduleNotice {
-            revision: receipt.last_sequence,
-            handover: transition.intent.moves_provider(),
-            state: match receipt.current_stage.as_deref() {
-                Some("failed") => Delivery::Failed,
-                _ => Delivery::Uncertain,
-            },
-        }),
-    )
+    if receipt.state != OperationReceiptStateV1::Running {
+        return Ok(None);
+    }
+    let notice = ScheduleNotice {
+        revision: receipt.last_sequence,
+        handover: transition.intent.moves_provider(),
+        state: match receipt.current_stage.as_deref() {
+            Some("failed") => Delivery::Failed,
+            _ => Delivery::Uncertain,
+        },
+    };
+    // The backend before this one gave the handover to the Host, which may
+    // still hold it or have typed it since.
+    if notice.handover
+        && notice.state == Delivery::Uncertain
+        && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority
+    {
+        let session = WorkflowSessionGenerationV1::from_checkpoint_authority(
+            authority,
+            transition.intent.target_provider_id(),
+        );
+        if let Ok(host) = crate::agent_inbox::prompt_host(state, &session).await {
+            match state
+                .first_prompts
+                .standing(&session.terminal_epoch, Some(&host))
+            {
+                FirstPrompt::Held => return Ok(None),
+                FirstPrompt::Written => {
+                    let told = Event::Succeeded { result_code: None };
+                    let _ = record(state, &id, notice.revision + 1, told).await;
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(Some(notice))
 }
 
 /// Called under the native input lock after checking the person's selection

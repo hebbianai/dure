@@ -108,7 +108,7 @@ const states = TALKS.map((_, at) => (at === 0 ? STATES[shown] : scene.startsWith
 const agents = TALKS.map(({ name }) =>
 	managedAgentFixture({
 		id: `agent-${name}`, name, branch: name, worktreePath: `/repo/.worktrees/${name}`, provider: untold ? "codex" : "claude", sessionId: `session-${name}`,
-		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...(untold && { stopFence: stopFenceFixture() }) }),
+		runtimeBinding: managedBindingFixture({ sessionId: `session-${name}`, ...((limited || untold) && { stopFence: stopFenceFixture({ terminalEpoch: "terminal-1" }) }) }),
 		...(limited && { credentialId: "claude-work" }),
 	}),
 );
@@ -149,7 +149,8 @@ if (limited) {
 			return { fiveHours: report, twentyFourHours: report, telemetry: {} };
 		}
 		if (command === "dure_backend_profiles")
-			return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local" }, missingCapabilities: [], protocolSupported: true }] };
+			return { schemaVersion: 1, profiles: [{ id: "local", default: true, kind: "local", target: { source: "local", hostId: "local" }, missingCapabilities: [], protocolSupported: true }] };
+		if (command === "dure_backend_route_assert") return testDureBackendRouteAuthority("backend", "generation");
 		if (command === "dure_backend_request" && refusal) throw { ...refusal, message: "refused" };
 		return original(command, args);
 	};
