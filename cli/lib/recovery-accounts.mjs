@@ -3,12 +3,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   CHECK_ERROR_SIGNED_OUT,
+  formatLoginExpiryRow,
   formatSignedOutNote,
   formatSignedOutRow,
   mergeSignedOutDetails,
+  parseLoginExpiresAtMs,
   parseSignedOutDetail,
   signedOutFromCheckError,
 } from "./contracts/signed-out-detail.mjs";
@@ -275,6 +278,23 @@ export function ownConversationFolders(result, providerId) {
       ...(Number.isSafeInteger(staysBehind) && staysBehind > 0 ? { staysBehind } : {}) }]));
 }
 
+/** Registered logins whose folder holds conflicting own entries where Dure
+ * links shared provider state, by credential generation, or null from a
+ * backend that predates `blockedProfiles` (#3530). Unreadable folders stay
+ * out of the list so unknown status never blocks switching. */
+export function blockedProfileFolders(result, providerId) {
+  if (!Array.isArray(result?.blockedProfiles)) return null;
+  const blocked = new Map();
+  for (const profile of result.blockedProfiles) {
+    if (profile?.providerId !== providerId || !isDureDomainIdV1(profile.credentialGeneration) ||
+        !OWN_ENTRY_CHECKS.includes(profile.check) || !Array.isArray(profile.entries) ||
+        profile.entries.length === 0 || !profile.entries.every(isAccountFolderEntryName)) continue;
+    const more = Number.isSafeInteger(profile.more) && profile.more > 0 ? profile.more : 0;
+    blocked.set(profile.credentialGeneration, { check: profile.check, names: profile.entries, more });
+  }
+  return blocked;
+}
+
 /** Shown beside a login no Agent ran on: its provider may open on one-time
  * notices that wait for a person. */
 const NO_AGENT_RAN = "No agent has run on this account through Dure yet";
@@ -346,6 +366,9 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
           ? mergeSignedOutDetails(parseSignedOutDetail(login?.usage?.signedOut), signedOutFromCheck(usage))
           : null,
       ) : null;
+    const loginExpiresAtMs = signedIn !== false
+      ? parseLoginExpiresAtMs(login?.loginExpiresAtMs)
+      : null;
     return {
       referenceId,
       aliasReferenceIds: ids.filter((id) => id !== referenceId),
@@ -356,6 +379,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       // that still looks valid to the backend.
       signedIn,
       ...(signedOutDetail ? { signedOut: signedOutDetail } : {}),
+      ...(loginExpiresAtMs !== null ? { loginExpiresAtMs } : {}),
       usage,
       organization: organizationSummary(login?.organization),
       ...(result.agents && { agents: ids.flatMap((id) => {
@@ -539,8 +563,10 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
   const labelWidth = Math.max(0, ...accounts.map((account) => accountLabel(account).length));
   for (const account of accounts) {
     const isSignedOut = account.signedIn === false;
+    const expiryRow = !isSignedOut ? formatLoginExpiryRow(account.loginExpiresAtMs, nowMs) : null;
     const summary = [
       isSignedOut ? formatSignedOutRow(account.signedOut, nowMs) : null,
+      expiryRow,
       account.recoveryListed === false ? NOT_LISTED : null,
       boundary ? formatOrganization(account.organization) : null,
       formatUsage(account.usage, nowMs, { signedOut: isSignedOut }),
@@ -588,8 +614,9 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
   lines.push(...listings.flatMap(({ providerId, accounts }) =>
     signInLines({ providerId, accounts, environment, homeDirectory })));
   if (listings.some(({ boundary }) => boundary)) {
-    lines.push("Automatic recovery moves an agent only to an account of its own organization, between two " +
-      "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
+    lines.push("Automatic recovery moves an agent only within a recovery group when either account is named " +
+      "in one; otherwise to an account of its own organization or between two personal plans " +
+      "(an unknown organization or plan counts as another one).");
   }
   if (listings.some(({ accounts }) => accounts.some(({ recoveryListed }) => recoveryListed === false))) {
     lines.push(`An account ${NOT_LISTED} is one automatic recovery never moves an agent to, and an agent on it ` +

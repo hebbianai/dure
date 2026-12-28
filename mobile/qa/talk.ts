@@ -51,6 +51,10 @@
  *   with the model its computer offers (#4621), `&name=` for another name;
  *   `asks-failed-model-moving`: while it changes; `asks-failed-model-failed`,
  *   `asks-failed-model-untold`: after a press that came to that.
+ *   `asks-failed-model-waits`, `-input`, `-byhand`: the change waits for
+ *   background work or typed text, or the person tells the agent then.
+ * - `go-on-untold`: it runs another model after a limit and wasn't told to go
+ *   on (#4621).
  * - `goes-on`: it goes on by itself after a passing fault (#4529);
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
  *   cause its computer doesn't know. With `&choice` its computer takes the
@@ -70,6 +74,7 @@
  * `&works` has the agent work now.
  */
 import "../src/styles.css";
+import "./device.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
 import { sha256Hex } from "@/lib/platform/sha256";
@@ -88,7 +93,7 @@ import { talkAskCard } from "../src/talkAsk";
 import type { HubProbeSession } from "../src/ipc";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
+import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
 import { fixtureText } from "@/qa/teamChannelsTexts";
@@ -98,6 +103,7 @@ import { picturePng } from "./pictures";
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 watchTextSize();
+if (query.has("light")) document.documentElement.classList.add("qa-light");
 document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
@@ -293,6 +299,45 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		me(1, "And add a line to the release notes."),
 		me(0, "Also tell docs-search about it."),
 	],
+	reply: () => [
+		me(52, "Check both the migration and the lint failure."),
+		agent(14, "Migration is ready on branch fix/auth-refresh."),
+		agent(14, "Lint is green after fixing the unused import."),
+	],
+	"reply-sent": () => {
+		const asked = me(52, "Check both the migration and the lint failure.");
+		const first = agent(14, "Migration is ready on branch fix/auth-refresh.");
+		const second = agent(14, "Lint is green after fixing the unused import.");
+		return [
+			asked,
+			first,
+			second,
+			said("me", 2, "Ship that one first.", { answers: { seq: first.seq } }),
+			agent(1, "Starting the migration deploy now."),
+		];
+	},
+	"reply-many": () => {
+		const asked = me(48, "Please triage all four items from the release checklist.");
+		const item1 = agent(40, "1. Auth token rotation passes all integration tests.");
+		const item2 = agent(35, "2. Push notification badge count resets on read.");
+		const item3 = agent(30, "3. Build script skips macOS signing in local dry runs.");
+		const item4 = agent(
+			25,
+			"4. Release notes draft is ready in docs/releases/v0.3.92.md for a very long review cycle with several stakeholders.",
+		);
+		return [
+			asked,
+			item1,
+			item2,
+			item3,
+			item4,
+			said("me", 18, "Good, merge #1 right away.", { answers: { seq: item1.seq } }),
+			said("me", 10, "Hold #3 until the release tag is cut.", { answers: { seq: item3.seq } }),
+			agent(4, "Merged #1 and holding #3."),
+		];
+	},
+	"reply-update": () => SCENES.reply(),
+	"reply-not-allowed": () => SCENES.reply(),
 	files: async () => [
 		me(52, "The sign-in button sits too low on small phones.", [await shot(0, "sign-in.png", 390, 844)]),
 		agent(31, "Fixed. Before and after, and the numbers for every size I checked:", {
@@ -394,6 +439,7 @@ const attached = [
 ];
 const ITEMS: Record<string, readonly ComposerItem[]> = {
 	attach: attached,
+	reply: [attached[0]],
 	sending: attached,
 	"attach-refused": attached,
 	"attach-many": [
@@ -405,12 +451,28 @@ const ITEMS: Record<string, readonly ComposerItem[]> = {
 };
 const items = ITEMS[scene];
 const filesLost = scene === "attach-lost";
-const left = givenBack ?? ((items || filesLost) && "B, please. This is how it should look.");
-const draft = left && {
-	text: left,
+const seqAt = (index: number) => (messages[index] as { seq?: number } | undefined)?.seq;
+const replyDraft =
+	scene === "reply" || scene === "reply-update" || scene === "reply-not-allowed"
+		? seqAt(1)
+		: scene === "reply-many"
+			? seqAt(4)
+			: undefined;
+const left =
+	givenBack ??
+	(scene === "reply"
+		? "Ship that one first."
+		: scene === "reply-many"
+			? "Looks good — add the mobile screenshot note."
+			: scene === "reply-update" || scene === "reply-not-allowed"
+				? "Ship that one first."
+				: (items || filesLost) && "B, please. This is how it should look.");
+const draft = (left || replyDraft !== undefined) && {
+	text: left || "",
+	...(replyDraft !== undefined ? { replyTo: replyDraft } : {}),
 	...(items ? { items } : {}),
 	...(filesLost ? { filesLost: ["item-sign-in.png"] } : {}),
-	...(scene === "given-back-unsure" ? { answer: { text: left, clientId: "alert-4" } } : {}),
+	...(scene === "given-back-unsure" ? { answer: { text: left || "", clientId: "alert-4" } } : {}),
 };
 const reached = async (outcome: PersonalOutcome) => {
 	if (away) throw new Error("away");
@@ -447,7 +509,8 @@ const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<Pe
  * stays on its way after two parts (`halted`). */
 let halted = false;
 const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
-	if (scene === "attach-refused") return reached({ failed: "invalid_request" });
+	if (scene === "attach-refused" || scene === "reply-update") return reached({ failed: "invalid_request" });
+	if (scene === "reply-not-allowed") return reached({ failed: "phone_not_allowed" });
 	if (asked.do === "post" && asked.answers) {
 		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
 	}
@@ -495,16 +558,26 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-model-moving": ["error", true],
 	"asks-failed-model-failed": ["error", true],
 	"asks-failed-model-untold": ["error", true],
+	"asks-failed-model-waits": ["error", true],
+	"asks-failed-model-waits-input": ["error", true],
+	"asks-failed-model-waits-byhand": ["error", true],
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
+	"go-on-untold": ["waiting", true],
 };
 /** The model the computer offers in the `asks-failed-model` scenes. */
-const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") ? {
+const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") && !scene.startsWith("asks-failed-model-waits") ? {
 	group: "Claude and GPT models", stop: "4", model: "gemini-4-neon", name: query.get("name") ?? "Gemini 4 Neon",
 	...(scene.endsWith("-moving") ? { moving: true } : {}),
 	...(scene.endsWith("-failed") ? { failed: "unchanged" } : {}),
 	...(scene.endsWith("-untold") ? { failed: "untold" } : {}),
+} : undefined;
+/** The change of model that waits in the `asks-failed-model-waits` scenes. */
+const modelWait: HubModelChangeWait | undefined = scene.startsWith("asks-failed-model-waits") ? {
+	group: "Claude and GPT models", name: query.get("name") ?? "Gemini 4 Neon",
+	after: scene.endsWith("-input") ? "input" : "work",
+	...(scene.endsWith("-byhand") ? {} : { told: true }),
 } : undefined;
 const LIMITED = { reason: "usage_limit", words: "Individual quota reached." };
 /** How the turn of each `asks-failed` scene ended, as its timeline says. */
@@ -520,6 +593,9 @@ const FAILED: Record<string, { readonly reason: string; readonly error?: string;
 	"asks-failed-model-moving": LIMITED,
 	"asks-failed-model-failed": LIMITED,
 	"asks-failed-model-untold": LIMITED,
+	"asks-failed-model-waits": LIMITED,
+	"asks-failed-model-waits-input": LIMITED,
+	"asks-failed-model-waits-byhand": LIMITED,
 };
 const failedTurn = FAILED[scene];
 const asking = scene in ASKING ? ASKING[scene] : undefined;
@@ -557,6 +633,8 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
+		...(modelWait ? { modelChangeWaits: modelWait } : {}),
+		...(scene === "go-on-untold" ? { goOnUntold: true as const } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",
@@ -619,7 +697,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" || modelOffer || modelWait || (scene === "asks-failed-terminal" && query.has("limit")) ? { switchAccount: () => () => {} } : {}),
 				modelOffer: createModelOfferPresses({
 					apply: async () => ({ applied: true, code: null }),
 					hubs: () => listing().hubs,
@@ -738,6 +816,13 @@ if (scene === "files-opening" || scene === "files-failed") {
 			chip.click();
 			while (chip.getAttribute("aria-busy") === "true") await soon();
 		}
+	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "reply-update" || scene === "reply-not-allowed") {
+	while (!document.querySelector(".talk__reply-bar:not([hidden])")) await soon();
+	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+	const refused = t(scene === "reply-update" ? "talk.refused.replyUpdate" : "talk.refused.replyNotAllowed", { computer });
+	while (!document.body.textContent?.includes(refused)) await soon();
 	document.documentElement.dataset.tapped = "all";
 }
 if (scene === "versions-open") {

@@ -38,6 +38,15 @@ pub(crate) struct HibernateBodyV1 {
     /// when false, so that existing attempt identities stay unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stop_background_work: bool,
+    /// The processes the person agreed to lose by that restart, exactly as
+    /// `backgroundProcesses` of `agent_runtime.at_rest.inspect` named them
+    /// (#4681). Once the old session has ended, Dure stops those of them that
+    /// it noted itself right before (`left_work`). Only with
+    /// `stop_background_work`. It needs no capability of its own: only a
+    /// backend that answered with that list is sent one. Left out when empty,
+    /// which stops none, so that existing attempt identities stay unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) stop_processes: Vec<left_work::AgreedProcessV1>,
     /// Start an Agent whose session already ended by itself again, on this
     /// conversation or, where its person chose so, on a new one
     /// (`agent_runtime.hibernate.wake_after_stop.ended_conversation.v1`).
@@ -160,6 +169,25 @@ pub(crate) async fn hibernate(
     hibernate_locked(state, attempt_id, body, AgentStartCauseV1::Request).await
 }
 
+/// What became of the processes that the restart `body` asked for under
+/// `attempt_id` was to stop. `None` where it carried no list, or made no stop
+/// of its own that this backend still knows of.
+pub(crate) async fn after_agreed(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: &HibernateBodyV1,
+) -> Option<left_work::AfterStopV1> {
+    if body.stop_processes.is_empty() {
+        return None;
+    }
+    let activation = body.activation();
+    let (_, domain) = HIBERNATION_WAYS
+        .iter()
+        .find(|(way, _)| *way == activation)?;
+    let (operation, _) = runtime_operation_identity(domain, &[attempt_id.as_bytes()]).ok()?;
+    left_work::after_agreed(state, &operation).await
+}
+
 /// [`hibernate`], for a caller that holds the Agent's operation lock from
 /// its own check on: a Chat's move to this build (#2553). `cause` is what
 /// starts the Agent when it wakes after its stop.
@@ -169,11 +197,47 @@ pub(crate) async fn hibernate_locked(
     body: HibernateBodyV1,
     cause: AgentStartCauseV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    // Keep the shared transition future off the caller's stack. The idle
+    // and explicit hibernation paths can both be nested in a larger turn.
+    Box::pin(change_locked(state, attempt_id, body, cause, false)).await
+}
+
+/// Only a persisted handover can choose a fresh successor. Nothing in an
+/// external hibernate request (including its attempt ID) can select it.
+pub(crate) async fn handover_locked(
+    state: &ServiceState,
+    action: &dure_app_sqlite::ContextAction,
+) -> Result<(), crate::BackendDispatchError> {
+    let body = HibernateBodyV1 {
+        schema_version: 1,
+        agent_id: action.agent.clone(),
+        expected_source_revision: action.revision,
+        expected_idle: None,
+        wake_after_stop: true,
+        scheduled_work_holds: true,
+        stop_background_work: false,
+        stop_processes: Vec::new(),
+        ended_conversation: None,
+    };
+    change_locked(state, &action.key, body, AgentStartCauseV1::Request, true)
+        .await
+        .map(|_| ())
+}
+
+async fn change_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+    cause: AgentStartCauseV1,
+    handover: bool,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
         || (body.wake_after_stop && body.expected_idle.is_some())
         || (body.scheduled_work_holds && !body.wake_after_stop)
         || (body.stop_background_work && (!body.wake_after_stop || body.scheduled_work_holds))
+        || (!body.stop_processes.is_empty() && !body.stop_background_work)
+        || body.stop_processes.len() > left_work::MOST_AGREED
         || body.ended_conversation.as_ref().is_some_and(|ended| {
             !body.wake_after_stop
                 || body.scheduled_work_holds
@@ -205,7 +269,14 @@ pub(crate) async fn hibernate_locked(
     let activation = body.activation();
     let mut asked = None;
     for (way, domain) in HIBERNATION_WAYS {
-        let identity = runtime_operation_identity(domain, &[attempt_id.as_bytes()])?;
+        let identity = if handover && way == activation {
+            (
+                runtime_operation_identity(b"dure-handover/v1", &[attempt_id.as_bytes()])?.0,
+                attempt_id.to_owned(),
+            )
+        } else {
+            runtime_operation_identity(domain, &[attempt_id.as_bytes()])?
+        };
         if way == activation {
             asked = Some(identity);
         } else if state
@@ -257,7 +328,8 @@ pub(crate) async fn hibernate_locked(
     // the revision it named gone and is refused as for any other change.
     // The start of an ended session never takes one that runs, so there the
     // change goes on waiting.
-    if body.ended_conversation.is_none()
+    if !handover
+        && body.ended_conversation.is_none()
         && at_rest::try_locked(state, &body.agent_id, at_rest::Look::AtRest)
             .await
             .restarted()
@@ -317,6 +389,9 @@ pub(crate) async fn hibernate_locked(
     let AdmissionOutcome::Transition(transition, prepared) = admission else {
         return Err("agent_runtime_transition_conflict".into());
     };
+    state
+        .left_work
+        .agree(&transition.intent.operation_id, &body.stop_processes);
     state.agent_runtime_recovery_wake.notify_one();
     // A stop that woke its runtime goes on to start it here, as recovery
     // would after a restart.
@@ -420,6 +495,15 @@ pub(crate) async fn wake(
     attempt_id: &str,
     body: WakeBodyV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    wake_reporting(state, attempt_id, body, None).await
+}
+
+pub(crate) async fn wake_reporting(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: WakeBodyV1,
+    prompt: Option<&mut crate::first_prompt::FirstPrompt>,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_journal_revision < 1
     {
@@ -451,7 +535,7 @@ pub(crate) async fn wake(
     }
     if let Some(message) = body.message.clone() {
         let given = matches!(message, WakeMessageV1::Given { .. });
-        let _guard = wake_with_message(state, attempt_id, &body, message, guard).await?;
+        let _guard = wake_with_message(state, attempt_id, &body, message, guard, prompt).await?;
         return inspect_projection_locked(state, body.agent_id)
             .await
             .map_err(|error| {
@@ -539,6 +623,7 @@ async fn wake_with_message(
     body: &WakeBodyV1,
     message: WakeMessageV1,
     mut guard: OwnedMutexGuard<()>,
+    mut prompt: Option<&mut crate::first_prompt::FirstPrompt>,
 ) -> Result<OwnedMutexGuard<()>, crate::BackendDispatchError> {
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 
@@ -611,11 +696,10 @@ async fn wake_with_message(
             hearing: Hearing::OwnTurn,
             chat_notice: None,
         };
-        let given = if started && tries == 0 {
-            inbox.deliver_at_start(state, message).await
-        } else {
-            inbox.deliver(state, message).await
-        };
+        let first = started && tries == 0;
+        let given = inbox
+            .deliver_with(state, message, first, None, prompt.as_deref_mut())
+            .await;
         tries += 1;
         if given.is_ok() || !typed || tries == TYPED_TRIES {
             return given.map(|()| guard);
@@ -808,9 +892,9 @@ pub(crate) async fn message_wake(
     let Ok(now) = now_ms() else {
         return MessageWake::Wakes;
     };
-    let launch = intent.effective_launch_selection();
-    let model = launch.model.as_ref().map(|model| model.as_str());
     let login = &intent.target_execution_profile;
+    let launch = super::session_settings::inherited_launch_selection(state, intent).await;
+    let model = launch.model.as_ref().map(|model| model.as_str());
     let logins = &state.credential_profiles;
     let reset = logins.observe_launch_limit_reset(provider_id, login, model, now);
     let Some(resets_at_ms) = reset.await else {

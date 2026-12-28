@@ -5,6 +5,7 @@ import {
 	AgentContextMenu,
 	type AgentContextMenuStandardSlots,
 } from "@/components/agents/AgentContextMenu";
+import { AgentFollowChecksItem } from "@/components/agents/AgentFollowChecksItem";
 import { AgentKeepAwakeItem } from "@/components/agents/AgentKeepAwakeItem";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
@@ -224,6 +225,7 @@ function WorkRowMenuBody({
 		<>
 			{rest.slice(0, toggles).map(draw)}
 			{agent && <AgentKeepAwakeItem agent={agent} Item={Item} />}
+			{agent && <AgentFollowChecksItem agent={agent} Item={Item} />}
 			{rest.slice(toggles).map(draw)}
 		</>
 	);

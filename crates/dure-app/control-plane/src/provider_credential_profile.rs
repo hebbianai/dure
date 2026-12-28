@@ -202,6 +202,18 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         Ok(())
     }
 
+    /// Read-only inspection of own entries in `directory` that block shared
+    /// provider links (`credential_overlay_wrong_type` or
+    /// `credential_overlay_wrong_target`). Returns `None` when none block or
+    /// the folder cannot be inspected (#3530).
+    fn blocked_links(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        None
+    }
+
     /// Where the providers' own folders are.
     fn platform_home(&self) -> Option<&Path> {
         None
@@ -303,7 +315,9 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
                 .await
                 .map(|signed_in| {
                     if signed_in {
-                        ClaudeAuthStatus::SignedIn
+                        ClaudeAuthStatus::SignedIn {
+                            login_expires_at_ms: None,
+                        }
                     } else {
                         ClaudeAuthStatus::NotSignedIn
                     }
@@ -450,6 +464,19 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             .map_err(|error| {
                 ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
             })
+    }
+
+    fn blocked_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        let home = self.platform_home()?;
+        dure_provider_profile::inspect_provider_profile_blocked_links(
+            provider_id.as_str(),
+            home,
+            directory,
+        )
     }
 
     fn prepare(
@@ -617,7 +644,9 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                 .await
                 .map(|signed_in| {
                     if signed_in {
-                        ClaudeAuthStatus::SignedIn
+                        ClaudeAuthStatus::SignedIn {
+                            login_expires_at_ms: None,
+                        }
                     } else {
                         ClaudeAuthStatus::NotSignedIn
                     }
@@ -937,6 +966,19 @@ pub(crate) fn account_folder_environment(
         .collect();
     ProviderStateEnvironment::from_mutations(values, removals)
         .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable)
+}
+
+/// One registered account whose folder holds conflicting own entries where
+/// Dure links shared provider state, served by `provider_recovery.get` (#3530).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BlockedProfileV1 {
+    #[serde(flatten)]
+    pub(crate) profile: ProviderCredentialProfileV1,
+    pub(crate) check: &'static str,
+    pub(crate) entries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) more: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1522,16 +1564,34 @@ where
         else {
             return false;
         };
-        let home = match &registration {
-            Some(registered) => registered.directory.canonical_path.as_path(),
+        self.first_setup_at(
+            provider,
+            registration
+                .as_ref()
+                .map(|r| r.directory.canonical_path.as_path()),
+        )
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Both Accounts and the launch check read the login on the host that
+    /// owns it. A registered login already has a resolved directory.
+    pub(crate) async fn first_setup_at(
+        &self,
+        provider: &ProviderIdV1,
+        directory: Option<&Path>,
+    ) -> Option<bool> {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
+            return None;
+        }
+        let home = match directory {
+            Some(directory) => directory,
             // The inherited launcher variable can redirect the default login.
             None if std::env::var_os(agy.state_variable()).is_some_and(|dir| !dir.is_empty()) => {
-                return false;
+                return None;
             }
-            None => match self.launch_preparer.platform_home() {
-                Some(home) => home,
-                None => return false,
-            },
+            None => self.launch_preparer.platform_home()?,
         };
         let [folder, login] = agy.login_directories(home);
         tokio::task::spawn_blocking(move || {
@@ -1541,10 +1601,11 @@ where
             // Windows files carry no user number to compare.
             #[cfg(windows)]
             let owner = None;
-            dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], owner)
+            dure_provider_hooks::start::first_setup_status(agy.provider(), [&folder, &login], owner)
         })
         .await
-        .unwrap_or(false)
+        .ok()
+        .flatten()
     }
 
     /// A Run can check for conflicts before it acquires a workspace. This
@@ -1562,6 +1623,42 @@ where
                 .check_links(provider_id, &profile.directory.canonical_path)?;
         }
         Ok(())
+    }
+
+    /// Registered accounts whose folder already holds conflicting own entries
+    /// where Dure links shared provider state, for `provider_recovery.get` to
+    /// disclose before a client suggests interrupting work (#3530). Unreadable
+    /// or missing folders stay out of the list so unknown status never blocks.
+    pub(crate) async fn blocked_profiles(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+    ) -> Vec<BlockedProfileV1> {
+        let mut blocked = Vec::new();
+        for profile in registered {
+            let execution = AgentExecutionProfileV1::CredentialReference {
+                reference_id: profile.reference_id.clone(),
+                credential_generation: Some(profile.credential_generation.clone()),
+            };
+            let Ok(Some(observed)) = self
+                .inspect_registration(provider_id, &execution, AccountLookup::Registered)
+                .await
+            else {
+                continue;
+            };
+            if let Some(conflict) = self
+                .launch_preparer
+                .blocked_links(provider_id, &observed.directory.canonical_path)
+            {
+                blocked.push(BlockedProfileV1 {
+                    profile: profile.clone(),
+                    check: conflict.check,
+                    entries: conflict.entries,
+                    more: (conflict.more > 0).then_some(conflict.more),
+                });
+            }
+        }
+        blocked
     }
 
     /// Resolve a public execution profile into a private, generation-fenced
@@ -2118,11 +2215,18 @@ where
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
         terminal: bool,
-    ) -> RecoveryPoolObservationV1 {
+    ) -> Result<RecoveryPoolObservationV1, &'static str> {
         let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
+        let mut pool = RecoveryPoolObservationV1::default();
+        // Without the registered accounts, aliases of grouped logins cannot be
+        // recognized; fail the look rather than poisoning the attempt or
+        // risking a cross-group move.
+        if !read_registered && !policy.groups.is_empty() {
+            return Err("agent_recovery_store_failed");
+        }
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -2132,10 +2236,10 @@ where
                 .await
                 .unwrap_or_default(),
         };
-        let mut pool = RecoveryPoolObservationV1::default();
         if matching.is_some() && !source_login.allows_alternative(source) {
-            return pool;
+            return Ok(pool);
         }
+        let mut eligible = Vec::with_capacity(policy.accounts.len());
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
             // list it: only one already on it keeps it.
@@ -2152,10 +2256,39 @@ where
                 pool.set_aside.unusable.push(account.profile.clone());
                 continue;
             }
+            eligible.push((account, target));
+        }
+        let claude_expiries: Vec<Option<i64>> = if provider_id.as_str() == "claude" {
+            futures_util::future::join_all(eligible.iter().map(|(account, target)| {
+                let generation = account.profile.credential_generation.as_str();
+                async move {
+                    let resolved = self
+                        .inspect_launch_profile(provider_id, target)
+                        .await
+                        .ok()
+                        .flatten()?;
+                    let environment =
+                        native_provider_state_environment(provider_id, Some(&resolved)).ok()?;
+                    let stored = self.launch_preparer.stored_login(provider_id, &environment);
+                    let ask = |stored| {
+                        self.listed_sign_in(provider_id, &environment, stored, observed_at_ms)
+                    };
+                    self.listed_sign_ins
+                        .sign_in(generation, observed_at_ms, |_| true, stored, ask)
+                        .await
+                        .login_expires_at_ms
+                }
+            }))
+            .await
+        } else {
+            vec![None; eligible.len()]
+        };
+        for ((account, target), login_expires_at_ms) in eligible.into_iter().zip(claude_expiries) {
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.may_move(
+            if !policy.may_move_with(
+                &registered,
                 ProviderRecoveryLoginV1 {
                     login: source,
                     organization: source_login.organization.as_ref(),
@@ -2195,6 +2328,7 @@ where
                         observed_at_ms: window.captured_at_ms,
                     },
                     week: login.week(&models, observed_at_ms),
+                    login_expires_at_ms,
                 });
             }
             let own = login.account.is_some() && login.account == source_login.account;
@@ -2205,7 +2339,7 @@ where
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }
-        pool
+        Ok(pool)
     }
 
     /// When one login's limit resets, as its provider last reported the
@@ -2290,12 +2424,12 @@ where
         provider: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
         now: i64,
-    ) -> Result<Option<bool>, ProviderCredentialProfileErrorV1> {
+    ) -> Result<Option<ClaudeAuthStatus>, ProviderCredentialProfileErrorV1> {
         let resolved = self.inspect_launch_profile(provider, profile).await?;
         let environment = native_provider_state_environment(provider, resolved.as_ref())?;
         Ok(self
             .launch_preparer
-            .login_signed_in(provider, &environment, now)
+            .login_auth_status(provider, &environment, now)
             .await)
     }
 
@@ -2481,6 +2615,9 @@ where
             observed_at_ms,
         );
         let generation = &profile.credential_generation;
+        let first_setup_open = self
+            .first_setup_at(provider_id, Some(resolved.directory()))
+            .await;
         let observation = |sign_in: &ListedSignIn| {
             let renewed_at_ms = sign_in.written_at_ms.max(login.usage.captured_at_ms);
             let check_signed_out = login.signed_out.filter(|detail| {
@@ -2497,14 +2634,19 @@ where
             let signed_out = (sign_in.signed_in == Some(false))
                 .then(|| LoginSignedOutV1::merge(sign_in.signed_out, check_signed_out))
                 .flatten();
+            let login_expires_at_ms = (sign_in.signed_in != Some(false))
+                .then_some(sign_in.login_expires_at_ms)
+                .flatten();
             let mut usage = login.usage.clone();
             if sign_in.signed_in == Some(true) || check_signed_out.is_none() {
                 usage.signed_out = None;
             }
             RegisteredLoginObservationV1 {
+                first_setup_open,
                 credential_generation: generation.clone(),
                 signed_in: sign_in.signed_in,
                 signed_out,
+                login_expires_at_ms,
                 confirmed: sign_in.confirmed,
                 renewed_at_ms,
                 usage: Some(usage).filter(|usage| !usage.is_unknown()),
@@ -2566,10 +2708,13 @@ where
         );
         ListedSignIn {
             signed_in,
-            confirmed: status == Some(ClaudeAuthStatus::SignedIn),
+            confirmed: matches!(status, Some(ClaudeAuthStatus::SignedIn { .. })),
             written_at_ms: stored.written_at_ms,
             signed_out: (signed_in == Some(false))
                 .then(|| status.and_then(ClaudeAuthStatus::signed_out_detail))
+                .flatten(),
+            login_expires_at_ms: (signed_in != Some(false))
+                .then(|| status.and_then(ClaudeAuthStatus::login_expires_at_ms))
                 .flatten(),
         }
     }
@@ -3600,8 +3745,8 @@ mod tests {
         // what to move, and even the longest list passes the public check.
         fs::remove_file(&credential).unwrap();
         fs::create_dir_all(profile_path.join("projects/own")).unwrap();
-        let move_out = "where Dure links the shared ones from the provider's home; move them out \
-                        of the folder and try again";
+        let move_out = "where Dure links the shared ones from the provider's home; leave them \
+                        intact; use another account or add a new one";
         assert_eq!(
             failure("acc-profile-a", profile.credential_generation.clone()).await,
             format!(

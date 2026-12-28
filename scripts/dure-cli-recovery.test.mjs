@@ -62,21 +62,50 @@ test("continuing after a reset is sent only when on and requires its capability"
     "[]", "--expected-revision", "0", "--continue-after-reset", "yes"]));
 });
 
-test("recovery groups are sent only when named and require the boundary capability", async () => {
+test("recovery groups are sent only when named, require the boundary capability, and warn about unlisted accounts", async () => {
   const requests = [];
+  const warnings = [];
   const f = fixture(async (_, request) => {
     requests.push(request);
     return { result: { schemaVersion: 1, policy: { revision: 1 } } };
   });
+  const options = { ...f.options, warn: (line) => warnings.push(line) };
   const groups = [{ name: "Both jobs", accounts: ["team", "default"] }];
   for (const named of [JSON.stringify(groups), "[]"]) {
     assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
-      "--expected-revision", "0", "--groups", named], f.options), true);
+      "--expected-revision", "0", "--groups", named], options), true);
   }
   assert.deepEqual(requests.map(({ body, requiredCapabilities }) => [body.groups, requiredCapabilities]), [
     [groups, ["account_recovery.v1", "account_recovery.boundary.v1"]],
     [undefined, ["account_recovery.v1"]],
   ]);
+  // `team` is not on `--accounts`, so put warns; `default` is excluded.
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes("team") && warnings[0].includes("Both jobs"));
+  assert.ok(!warnings[0].includes("default"));
+  assert.deepEqual(f.output[0].warnings, [warnings[0].replace(/^Warning: /, "")]);
+  assert.equal(f.output[1].warnings, undefined);
+
+  // When every non-default grouped account is on `--accounts`, no warning is emitted.
+  warnings.length = 0;
+  const listed = JSON.stringify([{ profile: claudeProfile("team", "credential-v2-team"), name: "Team" }]);
+  assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", listed,
+    "--expected-revision", "1", "--groups", JSON.stringify(groups)], options), true);
+  assert.deepEqual(warnings, []);
+
+  // When a backend reports `warnings: []` (for example after matching a login
+  // alias), the CLI trusts it and does not emit a false raw-ID warning.
+  const aliasWarnings = [];
+  const aliasFixture = fixture(async () => ({
+    result: { schemaVersion: 1, policy: { revision: 2 }, warnings: [] },
+  }));
+  assert.equal(await runRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
+    "--expected-revision", "1", "--groups", JSON.stringify(groups)], {
+    ...aliasFixture.options, warn: (line) => aliasWarnings.push(line),
+  }), true);
+  assert.deepEqual(aliasWarnings, []);
+  assert.equal(aliasFixture.output[0].warnings, undefined);
+
   assert.throws(() => parseRecoveryCommand(["put", "claude", "--enabled", "true", "--accounts", "[]",
     "--expected-revision", "0", "--groups", "{}"]));
 });
@@ -665,6 +694,47 @@ test("a login an agent found signed out reads as signed out on any backend", asy
   assert.deepEqual(jsonAccount.signedOut, { sinceMs: NOW - HOUR, lastSeen: "login_refused" });
 });
 
+test("accounts list says when a sign-in ends once within a week and exposes loginExpiresAtMs in json", async () => {
+  const soon = NOW + 3 * DAY;
+  const far = NOW + 10 * DAY;
+  const soonDate = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric" }).format(new Date(soon));
+  const { home, environment } = localAccountsFixture({
+    profiles: { "claude-soon": "credential-v2-soon", "claude-far": "credential-v2-far" },
+  });
+  const result = {
+    schemaVersion: 1,
+    policy: null,
+    signedOut: [],
+    profiles: [
+      claudeProfile("acc-soon", "credential-v2-soon"),
+      claudeProfile("acc-far", "credential-v2-far"),
+    ],
+    logins: [
+      { credentialGeneration: "credential-v2-soon", signedIn: true, loginExpiresAtMs: soon, usage: null },
+      { credentialGeneration: "credential-v2-far", signedIn: true, loginExpiresAtMs: far, usage: null },
+    ],
+  };
+  const human = accountsCommand({ result, kind: "local", home, environment });
+  assert.equal(await human.run(), true);
+  const text = human.output.join("\n");
+  assert.match(text, new RegExp(`acc-soon\\s+claude-soon\\s+sign-in ends ${soonDate} · usage unknown`));
+  assert.match(text, /acc-far\s+claude-far\s+usage unknown/);
+  assert.doesNotMatch(text, /acc-far.*sign-in ends/);
+
+  const jsonCmd = accountsCommand({ result, kind: "local", home, environment, args: ["--json"] });
+  assert.equal(await jsonCmd.run(), true);
+  assert.deepEqual(
+    JSON.parse(jsonCmd.output[0]).registeredAccounts.map(({ referenceId, loginExpiresAtMs }) => ({
+      referenceId,
+      loginExpiresAtMs,
+    })),
+    [
+      { referenceId: "acc-soon", loginExpiresAtMs: soon },
+      { referenceId: "acc-far", loginExpiresAtMs: far },
+    ],
+  );
+});
+
 test("unreadable or ambiguous markers and malformed observations leave the name or usage unknown", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-work": "credential-v2-work", "claude-copy": "credential-v2-work" },
@@ -780,7 +850,7 @@ test("the login the backend serves is presented as the control plane's test tabl
   assert.equal((await run([])).split("\n")[1], `  acc-work  name unknown  signed out · ${usage}`);
   const bounded = (await run([], [LOGIN_OBSERVATION_CAPABILITY, RECOVERY_BOUNDARY_CAPABILITY])).split("\n");
   assert.equal(bounded[1], `  acc-work  name unknown  signed out · organization Example Team (claude_team) · ${usage}`);
-  assert.ok(bounded.some((line) => line.startsWith("Automatic recovery moves an agent only to an account of its own organization")));
+  assert.ok(bounded.some((line) => line.startsWith("Automatic recovery moves an agent only within a recovery group")));
   assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].organization,
     { id: "org-work", name: "Example Team", plan: "claude_team", kind: "company" });
   assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].usage, {

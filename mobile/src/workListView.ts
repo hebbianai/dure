@@ -138,11 +138,17 @@ function time(item: WorkItem, now: number): HTMLElement | undefined {
 }
 
 /** Nobody knows whether the row's agent has a message of the person's
- * (#4301): the row waits for them and says why, as the desktop's does. */
+ * (#4301): the row says so, as the desktop's does, and waits for them
+ * unless its agent is stopped (`unconfirmedWaits`). */
 function deliveryUnconfirmed(item: WorkItem): boolean {
 	const row = item.talk?.row;
 	return row !== undefined && readerMessageUnconfirmed(row);
 }
+
+/** Its last turn ended because nobody confirmed the message, not because it
+ * failed (#4817). */
+const endedUnconfirmed = ({ card, asksLead }: WorkItem): boolean =>
+	(card ?? asksLead)?.failure?.unconfirmed === true;
 
 /** What the orange mark says, for a screen reader. */
 function unreadText(item: WorkItem): string {
@@ -212,7 +218,11 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	const stop = workItemStop(item, now);
 	if (stop === "limit" && !limitSaid(item, now)) return { text: t(AGENT_STATUS_MARK.limit.labelKey), namesState: true };
-	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
+	if (stop === "stopped" && !limitSaid(item, now))
+		return {
+			text: t(endedUnconfirmed(item) ? "work.conversations.deliveryUnconfirmed" : "agents.chat.lifecycle.turn_failed"),
+			namesState: true,
+		};
 	if (stop) return undefined;
 	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
 		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
@@ -318,9 +328,12 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// reader hears its state beside its name, as the desktop's row says it.
 	const away = workItemAway(item);
 	const lost = !item.failedStart && deliveryUnconfirmed(item);
+	// Its words are read whole also where the row calls nobody, as a stopped
+	// agent's does.
+	if (lost) item$.classList.add("work-row--unconfirmed");
 	if (away && (!away.inPlace || lost)) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
 	// Nor do such words say that its turn failed.
-	else if (lost && workItemStop(item, model.now) === "stopped" && !limitSaid(item, model.now))
+	else if (lost && !endedUnconfirmed(item) && workItemStop(item, model.now) === "stopped" && !limitSaid(item, model.now))
 		head.append(element("span", "work-row__spoken", `, ${t("agents.chat.lifecycle.turn_failed")}`));
 	const when = time(item, model.now);
 	if (when) head.append(when);

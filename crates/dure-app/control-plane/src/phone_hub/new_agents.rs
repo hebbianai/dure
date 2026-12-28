@@ -233,6 +233,9 @@ async fn offer(
             let signed_out_detail = is_signed_out
                 .then(|| observed.and_then(|login| login.signed_out))
                 .flatten();
+            let login_expires_at_ms = (!is_signed_out)
+                .then(|| observed.and_then(|login| login.login_expires_at_ms))
+                .flatten();
             let usage = observed
                 .and_then(|login| login.usage.as_ref())
                 .and_then(|usage| usage.limiting_window())
@@ -248,6 +251,9 @@ async fn offer(
                 "availability": availability, "usage":usage.map(|used|format!("{used:.0}%"))});
             if let Some(detail) = signed_out_detail {
                 row["signedOut"] = json!(detail);
+            }
+            if let Some(expires_at_ms) = login_expires_at_ms {
+                row["loginExpiresAtMs"] = json!(expires_at_ms);
             }
             accounts.push(row);
         }
@@ -477,12 +483,14 @@ async fn observe_accounts_for_offer<S: ProviderCredentialProfileStore>(
             .observe_profile_login(provider, &execution, now_ms)
             .await;
         let mut entry = crate::provider_login_observation::RegisteredLoginObservationV1 {
+            first_setup_open: None,
             credential_generation: profile.credential_generation.clone(),
             signed_in: observed.as_ref().and_then(|login| login.signed_in),
             signed_out: observed
                 .as_ref()
                 .filter(|login| login.signed_in == Some(false))
                 .and_then(|login| login.signed_out),
+            login_expires_at_ms: None,
             confirmed: false,
             renewed_at_ms: observed
                 .as_ref()

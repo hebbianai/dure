@@ -164,7 +164,7 @@ pub(super) struct ServedHub<'a> {
     pub untold: Option<&'a super::untold::Untold>,
     /// The notices its phones may read. None: it keeps none, and a phone's
     /// question reads as unknown.
-    pub notices: Option<&'a super::notice::NoticeStore>,
+    pub notices: Option<&'a Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them. None:
     /// no desktop app publishes any here.
     pub key_asks: Option<&'a super::ssh_key_asks::KeyAsks>,
@@ -384,7 +384,7 @@ impl HubServices {
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
             untold: self.untold.as_deref(),
-            notices: self.notices.as_deref(),
+            notices: self.notices.as_ref(),
             key_asks: self.key_asks.as_ref(),
             folder_questions: self.folder_questions.as_ref(),
         }
@@ -1516,10 +1516,14 @@ impl CatalogSource for LocalSessions {
                             row.paste_images = takes_pastes;
                         });
                         catalog.sessions.extend(rows);
-                        // The account the rows were read as: a phone that holds
-                        // that account's own hub takes them as its (#2247).
+                        // The account the rows were read as, with the desktop's
+                        // display name for this SSH host (#2247, #2690).
                         if let Some(account) = account {
-                            catalog.name_box(host.id.clone(), account);
+                            catalog.name_box_labeled(
+                                host.id.clone(),
+                                account,
+                                Some(host.name.as_str()),
+                            );
                         }
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
@@ -1537,9 +1541,14 @@ impl CatalogSource for LocalSessions {
             // A server whose rows weren't read, by the account its backend proved
             // to the app: it may run chat agents alone, or none from here, and a
             // phone that holds its hub says by this which server that is (#2247).
-            for HubBox { box_id, account } in &layout.box_accounts {
+            for HubBox {
+                box_id,
+                box_label,
+                account,
+            } in &layout.box_accounts
+            {
                 if !read.contains(&box_id) {
-                    catalog.name_box(box_id.clone(), account.clone());
+                    catalog.name_box_labeled(box_id.clone(), account.clone(), box_label.as_deref());
                 }
             }
             self.questions.budget(&mut catalog.sessions);

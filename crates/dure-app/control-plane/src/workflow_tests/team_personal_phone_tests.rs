@@ -198,9 +198,9 @@ async fn a_second_answer_to_a_question_hears_that_it_was_answered() {
         attachments: Vec::new(),
         answers: Some(PersonalAnswers {
             seq: asked,
-            value: PersonalAnswerValue::Select {
+            value: Some(PersonalAnswerValue::Select {
                 option_ids: vec![option.into()],
-            },
+            }),
         }),
     };
     let first = backend.through_hub(answer("c-phone-1", "o2")).await;
@@ -219,6 +219,58 @@ async fn a_second_answer_to_a_question_hears_that_it_was_answered() {
     assert_eq!(question["ask"]["settledBy"], settled_by, "{question}");
     let answers = messages.iter().filter(|it| it.get("answers").is_some());
     assert_eq!(answers.count(), 1, "{read}");
+}
+
+/// A phone replies in words to the older of two agent messages: the backend
+/// keeps the sequence reference, desktop reads it back, and retrying with the
+/// same `client_id` posts once without a duplicate (#4837).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_replies_to_an_earlier_message_and_retries_without_duplicate() {
+    let backend = backend().await;
+    let direct = direct_with(&backend.state, AGENT).await;
+    let first_msg = command(
+        &backend.state,
+        Some(AGENT),
+        &post(
+            &direct,
+            "First update: database migration is ready.",
+            "c-agent-1",
+        ),
+    )
+    .await
+    .unwrap();
+    let first_seq = first_msg["reply"]["seq"].as_u64().expect("first seq");
+    let second_msg = command(
+        &backend.state,
+        Some(AGENT),
+        &post(&direct, "Second update: lint passed.", "c-agent-2"),
+    )
+    .await
+    .unwrap();
+    let second_seq = second_msg["reply"]["seq"].as_u64().expect("second seq");
+    let reply = PersonalCommand::Post {
+        conversation: direct.as_str().to_owned(),
+        body: "Ship that one.".into(),
+        client_id: "c-phone-reply-1".into(),
+        read_through: Some(second_seq),
+        attachments: Vec::new(),
+        answers: Some(PersonalAnswers {
+            seq: first_seq,
+            value: None,
+        }),
+    };
+    let first = backend.through_hub(reply.clone()).await;
+    assert_eq!(first["reply"]["reply"], "posted", "{first}");
+    let seq = first["reply"]["seq"].as_u64().expect("its number");
+    // A lost response retried with the same client_id posts once.
+    let again = backend.through_hub(reply).await;
+    assert_eq!(again["reply"]["seq"].as_u64(), Some(seq), "{again}");
+
+    let desktop = query(&backend.state, None, &latest(&direct)).await.unwrap();
+    let messages = desktop["answer"]["with"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3, "{desktop}");
+    assert_eq!(messages[2]["body"], "Ship that one.");
+    assert_eq!(messages[2]["answers"], json!({ "seq": first_seq }));
 }
 
 /// A phone reads what the desktop reads, and answers as the person. The same

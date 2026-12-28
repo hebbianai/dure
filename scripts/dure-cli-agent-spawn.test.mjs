@@ -413,13 +413,13 @@ describe("agent spawn query contract", () => {
           // As the transport keeps a backend's refusal.
           throw new BackendTransportError("backend_transport_remote_error", {
             details: remoteRefusalDetails(profile(), { code, message: `${code}: the account folder has its own ` +
-              "skills and history.jsonl where Dure links the shared ones from the provider's home; move them " +
-              "out of the folder and try again" }),
+              "skills and history.jsonl where Dure links the shared ones from the provider's home; leave them " +
+              "intact; use another account or add a new one" }),
           });
         },
       });
       const said = "The account folder has its own skills and history.jsonl where Dure links the shared ones " +
-        "from the provider's home; move them out of the folder and try again.";
+        "from the provider's home; leave them intact; use another account or add a new one.";
       expect(report.error).toMatchObject({ remoteCode: code, message: said });
       expect(formatAgentSpawnQuery(report)).toBe(`Dure agent spawn unavailable: ${code}\n${said}`);
       // Any other remote text stays private.
@@ -3582,6 +3582,21 @@ describe("dure run and spawn CLI", () => {
       expect(result.status, args.join(" ")).toBe(reuse ? 1 : 2);
       expect(result.stderr).toContain(reuse ? "dure run — backend-owned Run" : "Unknown flag --send-delivery.");
     }
+  });
+
+  it.each([
+    ["run", []], ["run", [""]], ["spawn", []], ["spawn", [""]],
+  ])("never generates a fresh retry key for %s with --idempotency-key %j", (command, value) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const result = runCli(root, [command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
+      prompt, "--idempotency-key", ...value], {
+      HOME: root, HMUX_DISCOVERY_ROOT: join(root, "hmux"), DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
+    });
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain("--idempotency-key");
+    expect(result.stderr).not.toContain("Retry key:");
+    expect(existsSync(remote.log)).toBe(false);
   });
 
   it("rejects empty dedicated overrides before contacting the backend", () => {

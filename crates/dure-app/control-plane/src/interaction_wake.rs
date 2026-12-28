@@ -303,6 +303,7 @@ async fn prepare_claim(
         handoff,
         claim.backlog.as_ref().and_then(held_messages),
         separate,
+        Some(reference),
     )
     .await?;
     Ok(PreparedClaim {
@@ -345,7 +346,16 @@ pub(crate) async fn prepare_wake_request(
     handoff: String,
     held_messages: Option<HeldMessagesV1>,
     work_message: bool,
+    receipt: Option<&str>,
 ) -> Result<WorkflowPromptDeliveryRequestV1, &'static str> {
+    if state
+        .store
+        .context_holds_terminal(&session.session_id, receipt)
+        .await
+        .map_err(|_| "provider_wake_authority_unavailable")?
+    {
+        return Err("workflow_prompt_provider_busy");
+    }
     let run_authority = state
         .store
         .orchestration_run_authority_for_exact_session(session)
@@ -477,12 +487,20 @@ pub(crate) async fn recorded_limit_reset(
         .agent_runtime_selection(&owner.binding.agent_id)
         .await
         .ok()??;
+    let conversation =
+        crate::agent_runtime_transition_apply::terminal_conversation(state, &selection).await;
+    let model = crate::agent_runtime_transition_apply::running_model(
+        state,
+        &selection,
+        conversation.as_deref(),
+    )
+    .await;
     state
         .credential_profiles
         .observe_launch_limit_reset(
             &selection.provider_id,
             &selection.execution_profile,
-            selection.model.as_ref().map(|model| model.as_str()),
+            model.as_deref(),
             now_ms().ok()?,
         )
         .await
@@ -665,7 +683,7 @@ const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 /// exact Session was not ready for a prompt yet, moved to a new Session
 /// (#2429), or an earlier wake to its inbox was not read yet. Other reasons
 /// cannot change by waiting.
-const RETRYABLE_WAKE_REASONS: &[&str] = &[
+pub(crate) const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
     WORK_REBOUND_WAKE_REASON,
     work::CHECK_AT_REST,
@@ -698,7 +716,7 @@ const IMMEDIATE_FLUSH_WAKE_REASONS: &[&str] = &[
 const WAKE_RETRY_TICK: Duration = Duration::from_secs(15);
 const WAKE_RETRY_MIN_INTERVAL_MS: i64 = 30_000;
 const WAKE_RETRY_MAX_INTERVAL_MS: i64 = 5 * 60_000;
-const WAKE_RETRY_WINDOW_MS: i64 = 24 * 60 * 60_000;
+pub(crate) const WAKE_RETRY_WINDOW_MS: i64 = 24 * 60 * 60_000;
 const WAKE_RETRY_LIMIT: u32 = 256;
 const WAKE_RETRY_ATTEMPTS_PER_TICK: usize = 8;
 

@@ -666,6 +666,8 @@ vi.mock("@tauri-apps/api/core", () => ({
           { index: 0, hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
           { index: 1, hub_conversation_version: 1, outcome: "image", media_type: "image/png", data_b64: "iVBORw0KGgo=" },
         ]);
+      case "hub_mark_agent_read":
+        return Promise.resolve({ applied: true, readThrough: (args.input as { readThrough: number }).readThrough, code: null });
       case "hub_agent_chat_timeline":
         return Promise.resolve({
           outcome: "timeline",
@@ -5715,6 +5717,30 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
   });
 
+  it("shares a result seen in the agent's chat when the next Work refresh first lists its turn", async () => {
+    hubRows = [hubRow()];
+    const chat = {
+      ...remoteSession(), session_id: "build", session_class: "chat_owned", provider_id: "claude",
+      workspace_id: "", box_id: "this-laptop", box_label: "Laptop", agent_chat: true, mark_read: true,
+    };
+    const read = { terminalEpoch: "chat-build", turns: 0, readThrough: 0 };
+    hubCatalogSessions = [{ ...chat, presentation: { displayState: "working", read } }];
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await vi.waitFor(() => expect(root.textContent).toContain("The build passes."));
+    const activityAt = Date.now();
+    pick(root, ".list-back").click();
+    await settle();
+    const marks = () => invocations.filter(({ command }) => command === "hub_mark_agent_read");
+    expect(marks()).toHaveLength(0);
+
+    hubCatalogSessions = [{ ...chat, presentation: { displayState: "waiting", activityAt, read: { ...read, turns: 1 } } }];
+    await pullDown(root);
+    expect(marks().map(({ args }) => args)).toEqual([
+      { id: HUB_ID, input: { agentId: "build", terminalEpoch: "chat-build", readThrough: 1 } },
+    ]);
+  });
+
   /** #3089: home stands over the agent last open, as a drawer, and keeps it
    * across launches. */
   it("stands home over the agent last open, and its edge opens that agent again", async () => {
@@ -6038,7 +6064,7 @@ describe("페어링한 컴퓨터", () => {
 
     it("selects the second paired computer even with the same agent ID", async () => {
       const { root } = await waitingTalk("this-laptop", "waiting", "SHA256:studio");
-      pick(root, ".talk .chat__meta button").click();
+      pick(root, ".talk .chat__meta .talk__terminal").click();
       await settle();
       expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args))
         .toEqual([expect.objectContaining({ hubId: "SHA256:studio", session: expect.objectContaining({ session_id: "studio-this-laptop" }) })]);
@@ -6083,9 +6109,9 @@ describe("페어링한 컴퓨터", () => {
       expect(root.querySelector<HTMLTextAreaElement>(".talk textarea")?.value).toBe("Still writing");
       expect(root.querySelector(".talk .chat__scroll")?.scrollTop).toBe(120);
       // The computer may still list a session after the place stopped answering.
-      expect(root.querySelector(".talk .chat__meta button")).not.toBeNull();
+      expect(root.querySelector(".talk .chat__meta .talk__terminal")).not.toBeNull();
       disconnect();
-      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta button")).toBeNull());
+      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta .talk__terminal")).toBeNull());
     });
   });
 

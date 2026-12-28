@@ -16,10 +16,12 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
-import { useModelOffers } from "@/lib/hub/modelOffers";
+import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
+import { pressModelOffer, useModelOffers, useUntoldAgents } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -41,7 +43,9 @@ const calls = vi.hoisted(() => ({
 	launch: vi.fn<() => unknown>(),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
+	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
 }));
+vi.mock("@/lib/ipc/dureAgentRuntimeHold", () => ({ readAgentRuntimeHold: calls.hold }));
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
 	showErrorToast: calls.toast,
@@ -831,6 +835,114 @@ it.each(["refused", "failed", "pending"] as const)("tells the agent nothing whil
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
 });
 
+it.each([
+	["agent_background_work", "this stop"],
+	["agent_input_pending", "this stop"],
+	// The agent worked since and stopped again: its backend tells it nothing.
+	["agent_background_work", "an earlier stop"],
+	["agent_input_pending", undefined],
+	[undefined, "this stop"],
+] as const)("says what holds the change of model, %s, and who tells the agent then, going on from %s (#4621)", async (reason, from) => {
+	const at = 14_030;
+	const model = "Gemini 4 Neon";
+	calls.hold.mockResolvedValue(reason);
+	groupLimit(2, {
+		pending: {
+			requestId: "change-1",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			...(from && { goesOnFrom: `epoch-1:${from === "this stop" ? `failed-${at}` : "failed-1"}` }),
+		},
+	});
+	stoppedAtGroup(at);
+	const until = t(
+		reason === undefined
+			? "agents.chat.recovery.goOnWithModelAfterRest"
+			: reason === "agent_input_pending"
+				? "agents.chat.recovery.goOnWithModelAfterInput"
+				: "agents.chat.recovery.goOnWithModelAfterWork",
+		{ model },
+	);
+	const then = t(
+		from !== "this stop"
+			? "agents.chat.recovery.goOnWithModelThenTell"
+			: reason === "agent_input_pending"
+				? "agents.chat.recovery.goOnWithModelThenToldIfCleared"
+				: "agents.chat.recovery.goOnWithModelThenTold",
+	);
+	expect(await screen.findByText(`${until} ${then}`)).toBeTruthy();
+	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	expect(calls.tell).not.toHaveBeenCalled();
+	// The phone's row says the same, also while this window is hidden.
+	cleanup();
+	calls.hold.mockClear();
+	const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.waits).toEqual({
+		group: claudeGroup,
+		name: model,
+		after: reason === undefined ? "rest" : reason === "agent_input_pending" ? "input" : "work",
+		...(from === "this stop" && { told: true }),
+	}));
+	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
+	expect(() => pressModelOffer("chatty", { stop: `epoch-1:failed-${at}`, model: "gemini-4-neon" })).toThrow();
+	hidden.mockRestore();
+});
+
+it("still says a change of model waits once another agent used up the group it moves to (#4621)", async () => {
+	const at = 14_037;
+	calls.hold.mockResolvedValue("agent_background_work");
+	groupLimit(100, {
+		pending: {
+			requestId: "change-full",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: `epoch-1:failed-${at}`,
+		},
+	});
+	stoppedAtGroup(at);
+	expect(await screen.findByText(t("agents.chat.recovery.goOnWithModelAfterWork", { model: "Gemini 4 Neon" }), { exact: false })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.waits).toMatchObject({ after: "work", told: true }));
+});
+
+it("knows a Chat's stop in the wish its backend keeps (#4621)", async () => {
+	groupLimit(2, {
+		pending: {
+			requestId: "change-chat",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: "failed-kept",
+		},
+	});
+	const { page } = chatComposerSessionFixture("claude");
+	const latestFailure = { itemId: "failed-kept", createdAtMs: 14_034, reason: "usage_limit" as const, userInput: "Review the login" };
+	failed("usage_limit", { page: page && { ...page, latestFailure } }, groupedChat, true);
+	expect(await screen.findByText(t("agents.chat.recovery.goOnWithModelThenTold"), { exact: false })).toBeTruthy();
+});
+
+it("asks for the wish with its press, and leaves the telling to the backend that keeps the change (#4621)", async () => {
+	const switchSelection = vi.fn(async (..._asked: unknown[]) => ({ outcome: "pending" as const }));
+	groupLimit(2, { switchSelection: switchSelection as never });
+	stoppedAtGroup(14_032);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(switchSelection.mock.calls[0]?.[2]).toMatchObject({ goesOn: true });
+	expect(calls.tell).not.toHaveBeenCalled();
+});
+
+it("offers the press again once the change of model ended without applying (#4621)", async () => {
+	groupLimit(2, {
+		pending: {
+			requestId: "change-ended",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: "epoch-1:failed-14033",
+			error: "deadline_passed",
+		},
+	});
+	stoppedAtGroup(14_033);
+	expect(await screen.findByRole("button", { name: withNeon })).toBeTruthy();
+});
+
 it("offers the same in the Chat beside the card, and a press in either answers both (#4621)", async () => {
 	const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
 	calls.tell.mockResolvedValue({ taken: true });
@@ -901,7 +1013,7 @@ it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and
 	expect(calls.tell).toHaveBeenCalledTimes(2);
 });
 
-it("says on the desktop that a restarted terminal agent wasn't told, where a phone pressed (#4621)", async () => {
+it("says on the desktop and on the phone's row that a restarted terminal agent wasn't told (#4621)", async () => {
 	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
 	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
 	groupLimit(2);
@@ -910,12 +1022,38 @@ it("says on the desktop that a restarted terminal agent wasn't told, where a pho
 	useStore.setState({ agents: [grouped] });
 	render(<HubModelOffers />);
 	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
-	await act(async () => useModelOffers.getState().chatty?.run());
+	await act(async () => pressModelOffer("chatty", useModelOffers.getState().chatty?.offer as HubModelOffer));
 	expect(calls.tell).toHaveBeenCalledOnce();
 	// The model's own runtime took over. The backend still lists the old stop.
 	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
 	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
 	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
+	// The phone's row says it too, until the agent works again.
+	const untold = () => useUntoldAgents.getState().chatty;
+	expect(untold()).toBe(true);
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" } }));
+	expect(untold()).toBeDefined();
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "working" } }));
+	expect(untold()).toBeUndefined();
+});
+
+it.each([
+	["works", ["working"], 14_038],
+	["worked and rests again", ["working", "waiting"], 14_039],
+] as const)("keeps nothing for the phone where the agent %s by the time its message is refused (#4621)", async (_, states, at) => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	const card = stoppedAtGroup(at);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+	// Someone told it in its terminal meanwhile.
+	for (const state of states) act(() => useAgentAttention.setState({ displayStates: { chatty: state } }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalled();
+	expect(useUntoldAgents.getState().chatty).toBeUndefined();
 });
 
 it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {
@@ -929,7 +1067,7 @@ it("offers a phone no model, and a desktop no press, while the agent's account c
 	// Its model stays, so the button doesn't say that it changes.
 	expect((screen.getByRole("button", { name: withNeon }) as HTMLButtonElement).disabled).toBe(true);
 	act(() => ended());
-	await waitFor(() => expect(useModelOffers.getState().chatty?.offer.moving).toBeUndefined());
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer?.moving).toBeUndefined());
 	expect(useModelOffers.getState().chatty).toBeDefined();
 });
 
@@ -1457,4 +1595,55 @@ it("keeps an unchanged Chat limit's reference when another agent's changes (#474
 	expect(useAgentAttention.getState().chatLimits).toBe(first);
 	setRecoveryFacts({ ...noFacts, chatLimits: { a: limit("a"), b: limit("b") } });
 	expect(useAgentAttention.getState().chatLimits.a).toBe(first.a);
+});
+
+/** The session of a start its backend closed: one nobody confirmed, or one its
+ * host refused (#4817). */
+function closedStart(unconfirmed: boolean) {
+	const { page } = chatComposerSessionFixture("claude");
+	const row = page?.rows[0];
+	if (!page || !row) throw new Error("the fixture has a row");
+	const at = (sequence: number, body: typeof row.item.body) => ({
+		cursor: { ...row.cursor, sequence },
+		item: { ...row.item, itemId: `start-${sequence}`, clientMessageId: "message-1", body },
+	});
+	return {
+		page: {
+			...page,
+			// Its own time: an earlier test answered the failure of another.
+			latestFailure: { itemId: "start-2", createdAtMs: 15_030, reason: "provider_error" as const, userInput: "Review the login" },
+			rows: [
+				at(0, { type: "message", role: "user", markdown: "Review the login" }),
+				...(unconfirmed ? [at(1, { type: "error", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS })] : []),
+				at(2, { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+			],
+		},
+	};
+}
+
+it("says that a message's delivery is not confirmed, without a failure's colour, and sends it again", async () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	failed("provider_error", closedStart(false));
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.providerError"));
+	expect(names()).toContain(t("agents.chat.recovery.goOn"));
+	cleanup();
+	const sendUnconfirmedAgain = vi.fn(async () => {});
+	failed("provider_error", { ...closedStart(true), sendUnconfirmedAgain });
+	expect(screen.getByRole("status").textContent).toContain(t("work.conversations.deliveryUnconfirmed"));
+	expect(screen.getByRole("status").className).not.toContain("text-status-error");
+	expect(document.querySelector('[data-tone="danger"]')).toBeNull();
+	expect(screen.getByText(t("agents.chat.turnFailure.sendAgainIfUnanswered"))).toBeTruthy();
+	expect(names()).toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
+	await press(t("team.notDelivered.sendAgain"));
+	expect(sendUnconfirmedAgain).toHaveBeenCalledWith("message-1");
+});
+
+it("says to write such a message again where the page doesn't hold it", () => {
+	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
+	const start = closedStart(true);
+	failed("provider_error", { page: { ...start.page, rows: start.page.rows.slice(1) } });
+	expect(screen.getByText(t("agents.chat.turnFailure.writeAgainIfUnanswered"))).toBeTruthy();
+	expect(names()).not.toContain(t("team.notDelivered.sendAgain"));
+	expect(names()).not.toContain(t("agents.chat.recovery.goOn"));
 });

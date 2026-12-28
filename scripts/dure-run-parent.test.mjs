@@ -603,6 +603,23 @@ describe("dure wait <chat agent>", () => {
     expect(observeRun).toHaveBeenCalledTimes(4);
   });
 
+  it("counts a turn that finishes between resolving the Chat agent and polling it", async () => {
+    const { result } = waitOnAgent("agent-a", [conversation(), finishedTurn("2")]);
+    expect(await result).toMatchObject({
+      state: "completed", exitCode: 0, target: { afterTurnSequence: null }, observation: { turnCompletedSequence: "2" },
+    });
+  });
+
+  it("rejects a conversation replaced between resolving the Chat agent and polling it", async () => {
+    const replacement = { interactionSessionId: "chat-b", timelineEpoch: "timeline-b" };
+    const { result } = waitOnAgent("agent-a", [
+      conversation(), conversation(replacement), { ...finishedTurn("2"), ...replacement },
+    ]);
+    expect(await result).toMatchObject({
+      exitCode: 2, error: { code: "wait_generation_changed" }, target: { interactionSessionId: "chat-a" },
+    });
+  });
+
   it("completes on the first finished turn of a conversation that had none", async () => {
     const { result } = waitOnAgent("a", [conversation(), conversation(), finishedTurn("2")], {
       registry: registry([{ id: "agent-a", name: "a" }]),
@@ -726,6 +743,8 @@ describe("the Run observation request", () => {
 });
 
 const REPORTS = [AGENT_SPAWN_PARENT_LINK_CAPABILITY, AGENT_SPAWN_CHILDREN_CAPABILITY];
+
+const page = (runs, nextCursor = null) => ({ schemaVersion: 1, runs, nextCursor });
 
 /** A Run as a backend with agent_spawn.children.v1 lists it. */
 const reported = (name, settlement, overrides = {}) => run(name, { settlement, ...overrides });
@@ -1083,7 +1102,6 @@ describe("dure wait --children next", () => {
 
 describe("the children request", () => {
   const reporting = backend({ capabilities: REPORTS });
-  const page = (runs, nextCursor = null) => ({ schemaVersion: 1, runs, nextCursor });
   const full = Array.from({ length: 64 }, (_, index) =>
     reported(`c${String(index).padStart(2, "0")}`, { state: "working", turnCompletedCount: "0" }));
 
@@ -1118,6 +1136,64 @@ describe("the children request", () => {
     expect(sent.at(-1).request.body).toEqual({ schemaVersion: 1, parentAgent: PARENT_AGENT });
   });
 
+  it.each(["any", "all", "next"])("reports the turn after a second send for --children %s", async (mode) => {
+    const firstPrompt = { state: "let_go", reason: "write_failed" };
+    const launchState = "prompt_delivery_uncertain";
+    const child = (settlement) => reported("a", settlement, { launchState, firstPrompt });
+    const prior = await waitOnReported("any", [[child(undefined)]]).result;
+    const requestBackend = vi.fn().mockResolvedValueOnce({ result: page([child({ state: "working", turnCompletedCount: "0" })]) })
+      .mockResolvedValue({ result: page([child({ state: "turn_completed", turnCompletedCount: "1" })]) });
+    const { result } = waitOnReported(mode === "next" ? [mode, "--after", prior.observation.cursor] : mode, [], {
+      runBackend: async () => backend({ capabilities: [...REPORTS, "agent_spawn.first_prompt.v1"] }),
+      readChildren: (query) => readChildren({ ...query, requestBackend }),
+    });
+    expect(await result).toMatchObject({ state: "completed", observation: { children: [
+      { launchState, firstPrompt, state: "turn_completed" },
+    ] } });
+    expect(requestBackend).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["let_go", "unknown"])("keeps unread and ended children distinct from a first prompt %s", async (state) => {
+    const firstPrompt = state === "let_go" ? { state, reason: "write_failed" } : { state };
+    const child = (settlement) => reported("a", settlement, { launchState: "prompt_delivery_uncertain", firstPrompt });
+    for (const end of ["stopped", "exited"]) {
+      const { result, read } = waitOnReported("all", [[child({ state: "unavailable", errorCode: "timeout" })],
+        [child({ state: end, turnCompletedCount: null })]]);
+      expect(await result).toMatchObject({ observation: { children: [{ state: "exited", firstPrompt }] } });
+      expect(read).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("prints a child's first prompt loss beside its finished turn", async () => {
+    const firstPrompt = { state: "let_go", reason: "person_prompt" };
+    const readChildren = async () => ({ children: [reported("a", { state: "turn_completed" },
+      { launchState: "prompt_delivery_uncertain", firstPrompt })] });
+    const output = vi.fn();
+    await runWaitCommand(["--children", "all"], { output, resolveContext: async () => ({
+      backend: null, runBackend: async () => backend({ capabilities: REPORTS }), environment: CALLER_ENV, readChildren,
+    }) });
+    expect(output.mock.calls[0][0]).toContain("may belong to");
+  });
+
+  it("keeps the first prompt failure when the agent exited before taking it", async () => {
+    const firstPrompt = { state: "let_go", reason: "agent_exited" };
+    const child = reported("a", { state: "launch_failed", turnCompletedCount: null },
+      { launchState: "prompt_delivery_uncertain", firstPrompt });
+    expect(await waitOnReported("any", [[child]]).result).toMatchObject({
+      state: "failed", observation: { children: [{ state: "launch_failed", firstPrompt }] },
+    });
+  });
+
+  it("reports a sign-in while held and a finished turn after a resume", async () => {
+    const child = (prompt, state) => reported("a", { state }, {
+      launchState: "prompt_delivery_uncertain", firstPrompt: { state: prompt },
+    });
+    expect(await waitOnReported("all", [[child("held", "input_required")]]).result)
+      .toMatchObject({ exitCode: 1, observation: { children: [{ state: "attention_required" }] } });
+    expect(await waitOnReported("all", [[child("unknown", "turn_completed")]]).result)
+      .toMatchObject({ exitCode: 0, observation: { children: [{ state: "turn_completed" }] } });
+  });
+
   it("refuses a listing that names another parent or a malformed settlement", async () => {
     const answer = (runs) => readChildren({
       backend: reporting, parent: PARENT, requestBackend: async () => ({ result: page(runs) }),
@@ -1137,4 +1213,47 @@ describe("the children request", () => {
       await expect(answer(runs)).rejects.toMatchObject({ code: "runs_response_invalid" });
     }
   });
+});
+
+it.each([
+  [{ state: "let_go", reason: "write_failed" }, undefined, "failed", "launch_failed"],
+  [{ state: "unknown" }, undefined, "unknown", "unobservable"],
+  [{ state: "written" }, { state: "turn_completed", turnCompletedCount: "1" }, "completed", "turn_completed"],
+])("a child with a held first prompt reaches %j", async (firstPrompt, settlement, state, childState) => {
+  const launchState = "prompt_delivery_uncertain";
+  const { result, read } = waitOnReported("all", [
+    [run("a", { launchState, firstPrompt: { state: "held" } })],
+    [run("a", { launchState, firstPrompt, settlement })],
+  ]);
+  expect(await result).toMatchObject({ state, observation: { children: [{ launchState, firstPrompt, state: childState }] } });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("keeps waiting for a resumed child after an unread start", async () => {
+  const launchState = "prompt_delivery_uncertain";
+  const firstPrompt = { state: "unknown" };
+  const requestBackend = vi.fn()
+    .mockResolvedValueOnce({ result: page([reported("a", { state: "unavailable", errorCode: "timeout" }, { launchState })]) })
+    .mockResolvedValueOnce({ result: page([reported("a", { state: "working" }, { launchState, firstPrompt })]) })
+    .mockResolvedValue({ result: page([reported("a", { state: "turn_completed" }, { launchState, firstPrompt })]) });
+  const { result } = waitOnReported("all", [], {
+    runBackend: async () => backend({ capabilities: [...REPORTS, "agent_spawn.first_prompt.v1"] }),
+    readChildren: query => readChildren({ ...query, requestBackend }),
+  });
+  expect(await result).toMatchObject({ exitCode: 0, observation: { children: [{ state: "turn_completed", firstPrompt }] } });
+  expect(requestBackend).toHaveBeenCalledTimes(3);
+});
+
+it("reports an exit before the second send finished a turn without a resend line", async () => {
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const child = reported("a", { state: "exited", turnCompletedCount: "0" },
+    { launchState: "prompt_delivery_uncertain", firstPrompt });
+  const output = vi.fn();
+  await runWaitCommand(["--children", "all"], { output, resolveContext: async () => ({
+    backend: null, runBackend: async () => backend({ capabilities: REPORTS }), environment: CALLER_ENV,
+    readChildren: async () => ({ children: [child] }),
+  }) });
+  expect(output.mock.calls[0][0]).toContain("exited");
+  expect(output.mock.calls[0][0]).toContain("couldn't type");
+  expect(output.mock.calls[0][0]).not.toMatch(/send it again/i);
 });

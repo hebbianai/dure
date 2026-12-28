@@ -1,4 +1,5 @@
 use super::*;
+use std::pin::Pin;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TargetActivation {
@@ -159,7 +160,30 @@ async fn keep_current_login(
     })
 }
 
-pub(super) async fn load_or_admit_with_activation(
+/// Admission waits on the heap: held in place, it added to the stack of every
+/// caller, and a debug build ran out of its 2 MiB.
+pub(super) fn load_or_admit_with_activation<'a>(
+    state: &'a ServiceState,
+    body: &'a AgentRuntimeTransitionApplyBodyV1,
+    operation: (OperationIdV1, String),
+    fingerprint: &'a str,
+    activation: TargetActivation,
+    ended_conversation: Option<&'a deferred::EndedConversationV1>,
+    at_rest: &'a at_rest::AtRest,
+) -> Pin<Box<dyn Future<Output = Result<AdmissionOutcome, crate::BackendDispatchError>> + Send + 'a>>
+{
+    Box::pin(load_or_admit(
+        state,
+        body,
+        operation,
+        fingerprint,
+        activation,
+        ended_conversation,
+        at_rest,
+    ))
+}
+
+async fn load_or_admit(
     state: &ServiceState,
     body: &AgentRuntimeTransitionApplyBodyV1,
     (operation_id, idempotency_key): (OperationIdV1, String),
@@ -517,7 +541,10 @@ pub(super) async fn load_or_admit_with_activation(
                     return Err("agent_runtime_transition_conflict".into());
                 }
                 let needs_publication = match &inspected {
-                    Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable) => true,
+                    Err(
+                        crate::HmuxSessionInspectionFailure::DescriptorUnavailable
+                        | crate::HmuxSessionInspectionFailure::DescriptorUnprobed,
+                    ) => true,
                     Ok(inspection) => inspection.is_exited_exact(),
                     Err(_) => false,
                 };
@@ -927,6 +954,26 @@ pub(super) async fn load_or_admit_with_activation(
     // Another provider starts a conversation of its own.
     let (target_provider_id, target_conversation) = match &target_provider {
         Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),
+        None if idempotency_key.starts_with("handover-") => {
+            let action = state
+                .store
+                .context_action(&source.agent_id)
+                .await
+                .map_err(store_error)?
+                .filter(|a| {
+                    a.key == idempotency_key
+                        && a.revision == source.revision
+                        && matches!(a.step, dure_app_sqlite::ContextStep::Ready(_))
+                        && Some(a.conversation.as_str()) == provider_conversation_ref.as_option()
+                });
+            if action.is_none() {
+                return Err("agent_runtime_transition_conflict".into());
+            }
+            (
+                &source.provider_id,
+                AgentProviderConversationPlanV1::fresh(),
+            )
+        }
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {
@@ -968,12 +1015,23 @@ pub(super) async fn load_or_admit_with_activation(
         Ok::<_, crate::BackendDispatchError>(if in_place {
             None
         } else {
-            Some(Box::new(
-                state
-                    .credential_profiles
-                    .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
-                    .await?,
-            ))
+            match state
+                .credential_profiles
+                .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
+                .await
+            {
+                Ok(prepared) => Some(Box::new(prepared)),
+                Err(failure) => {
+                    return Err(Box::pin(occupied_target_refusal(
+                        state,
+                        &source,
+                        target_provider_id,
+                        &target_execution_profile,
+                        failure,
+                    ))
+                    .await);
+                }
+            }
         })
     };
     let prepared = match target_checks.await {
@@ -1030,7 +1088,10 @@ pub(super) async fn load_or_admit_with_activation(
         None
     } else {
         stopped_turn
-    });
+    })
+    .going_on_with_another_model(at_rest.goes_on());
+    // Boxed, as it reads the conversation: every apply holds this frame.
+    let intent = super::session_settings::with_recorded_chat_selection(state, intent).await;
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
@@ -1072,6 +1133,50 @@ pub(super) async fn load_or_admit_with_activation(
     }
     .map_err(store_error)?;
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
+}
+
+fn is_own_entries_check(detail: Option<&str>) -> bool {
+    matches!(
+        crate::runtime_login_failures::preparation_check(detail),
+        Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
+    )
+}
+
+/// Convert a target login launch failure into its wire refusal, enriching
+/// occupied-folder conflicts (`credential_overlay_wrong_type` /
+/// `credential_overlay_wrong_target`) with the next usable account that has
+/// room (`details.alternative`) via the single backend owner
+/// `provider_recovery_api::suggested` (#3530).
+async fn occupied_target_refusal(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    target_provider_id: &ProviderIdV1,
+    target_execution_profile: &AgentExecutionProfileV1,
+    failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+) -> crate::BackendDispatchError {
+    let own_entries = is_own_entries_check(failure.detail.as_deref());
+    let mut refused = crate::BackendDispatchError::from(failure);
+    if !own_entries || target_provider_id != &source.provider_id {
+        return refused;
+    }
+    let excluded_target = target_execution_profile.reference_id();
+    let candidate = crate::provider_recovery_api::suggested(state, &source.agent_id)
+        .await
+        .filter(|profile| Some(profile.reference_id.as_str()) != excluded_target);
+    if let Some(profile) = candidate {
+        let mut details = refused
+            .details
+            .take()
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(map) = details.as_object_mut() {
+            map.insert(
+                "alternative".into(),
+                serde_json::Value::String(profile.reference_id),
+            );
+        }
+        refused = refused.with_details(details);
+    }
+    refused
 }
 
 /// Before refusing a person's switch to another login as busy, check whether
@@ -1118,12 +1223,16 @@ async fn refuse_occupied_or(
         .credential_profiles
         .check_launch_links(target_provider_id, target_execution_profile)
         .await
-        && matches!(
-            crate::runtime_login_failures::preparation_check(failure.detail.as_deref()),
-            Some("credential_overlay_wrong_type" | "credential_overlay_wrong_target")
-        )
+        && is_own_entries_check(failure.detail.as_deref())
     {
-        return failure.into();
+        return occupied_target_refusal(
+            state,
+            source,
+            target_provider_id,
+            target_execution_profile,
+            failure,
+        )
+        .await;
     }
     busy
 }
@@ -1195,6 +1304,10 @@ async fn commit_in_place(
             );
         }
     }
+    Box::pin(super::successor_prompt::tell_changed_in_place(
+        state, &committed,
+    ))
+    .await;
     crate::agent_runtime_changes::announce(state, &target.agent_id).await;
     Ok(AdmissionOutcome::Transition(Box::new(committed), None))
 }
@@ -1448,9 +1561,14 @@ pub(super) async fn validate_replay(
         || !execution_matches
         || !names_target_provider(body, &transition.intent)
         // A move stores the launch it picked (#2857), which its request asks
-        // for only in part.
+        // for only in part. One into Chat that names none stores the one the
+        // conversation last ran on (#1925).
         || if transition.intent.moves_provider() {
             !asks_admitted_launch(body, &transition.intent)
+        } else if body.target_launch_selection.is_none()
+            && super::session_settings::enters_chat(&transition.intent)
+        {
+            false
         } else {
             transition.intent.target_launch_selection != body.target_launch_selection
         }

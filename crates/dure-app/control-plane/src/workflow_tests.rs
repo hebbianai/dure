@@ -1461,7 +1461,7 @@ async fn fixture_with_source_launch_authority(
                         "codex",
                         "fixture-account",
                         "fixture-generation",
-                        fs::canonicalize(profile_directory).unwrap(),
+                        dunce::canonicalize(profile_directory).unwrap(),
                     ),
                 ),
             )
@@ -3691,8 +3691,8 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     assert_eq!(
         preparation_error.message,
         "credential_overlay_wrong_type: the account folder has its own skills where Dure \
-         links the shared ones from the provider's home; move them out of the folder and \
-         try again"
+         links the shared ones from the provider's home; leave them intact; use another \
+         account or add a new one"
     );
     // Beside the registry's code, the check from the closed list the
     // clients word (#2662).
@@ -3937,8 +3937,8 @@ fn test_request(
 /// What the backend answers `request` with on a connection of its own:
 /// nothing for a line it can't read.
 async fn exchange_over_test_connection(state: Arc<ServiceState>, request: &Value) -> Vec<u8> {
-    let (mut client, server) = UnixStream::pair().unwrap();
-    let handled = tokio::spawn(handle_connection(state, server));
+    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+    let handled = tokio::spawn(handle_connection(state, server.into()));
     let mut source = serde_json::to_vec(request).unwrap();
     source.push(b'\n');
     client.write_all(&source).await.unwrap();

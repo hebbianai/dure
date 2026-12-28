@@ -122,6 +122,7 @@ export async function switchAgentLaunchSelection(
 				...(backendProfileId === undefined ? {} : { backendProfileId }),
 				update,
 				expected,
+				...(options?.goesOn && { goesOn: options.goesOn }),
 				isCurrent,
 			},
 			{

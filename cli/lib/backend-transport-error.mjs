@@ -5,6 +5,7 @@
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import { accountFolderSentence, firstSetupLogin } from "./contracts/account-preparation-check.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
 const MAX_TOKEN_LENGTH = 128;
@@ -38,6 +39,8 @@ const MESSAGES = Object.freeze({
   backend_transport_jump_host_untrusted:
     "a jump host on the route this backend profile follows isn't trusted yet",
   backend_transport_malformed_response: "the backend response is malformed",
+  backend_transport_other_rights:
+    "the Dure backend or this command runs as administrator and the other does not; start both the same way",
   backend_transport_output_limit:
     "the backend response exceeded its byte bound",
   backend_transport_peer_untrusted: "the local backend peer is not trusted",
@@ -171,7 +174,7 @@ export function environmentRecipeRefusalDetails(details) {
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
-  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId } = error.details ?? {};
+  const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId, alternative } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
   const remoteMessage = firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
@@ -187,6 +190,9 @@ export function remoteRefusalDetails(profile, error) {
     // The check of an account's folder a refused login failed, beside the
     // code: a reader words only a check it knows (#2662).
     ...(validTransportToken(reasonCheck) ? { reasonCheck } : {}),
+    // Another registered account with room offered beside an occupied-folder
+    // refusal (#3530). Account referenceIds use the domain-ID grammar.
+    ...(isDureDomainIdV1(alternative) ? { alternative } : {}),
     // The login a kept source's reason is about, when it isn't the
     // session's own: the codes are the same for both (#2662).
     ...(validTransportToken(reasonLogin) ? { reasonLogin } : {}),
@@ -248,4 +254,12 @@ function firstSetupRefusal({ code, details }) {
   return details?.unchanged
     ? "Nothing changed. " + reason + " Start an agent on it without a task and answer its questions in its terminal. Then try again."
     : reason + " Start this one as a Chat (--runtime chat).";
+}
+
+/** Null for a backend that gave no answer, which a later try can still get.
+ * One that refuses this command's rights runs, and only the person can start
+ * both the same way, so that error goes on to them. */
+export function noAnswer(error) {
+  if (error?.code === "backend_transport_other_rights") throw error;
+  return null;
 }

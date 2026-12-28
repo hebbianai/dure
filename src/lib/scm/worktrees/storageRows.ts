@@ -9,6 +9,7 @@
 import {
 	type CheckoutStorage,
 	type CheckoutStorageEntry,
+	type WorktreeIgnoredFiles,
 	type WorktreeReclaimCandidate,
 	type WorktreeReclaimHold,
 	type WorktreeReclaimReason,
@@ -18,7 +19,11 @@ import {
 
 export type StorageRowStatus =
 	| { kind: "removable"; reason: WorktreeReclaimReason | null }
-	| { kind: "kept"; hold: WorktreeReclaimHold }
+	| {
+			kind: "kept";
+			hold: WorktreeReclaimHold;
+			ignoredFiles?: WorktreeIgnoredFiles;
+	  }
 	/** A worktree Dure did not create: never removed, listed for its build output. */
 	| { kind: "notCreated" }
 	| { kind: "main" };
@@ -60,8 +65,18 @@ function candidateRow(
 	return {
 		...base,
 		sizeBytes:
-			entry && entry.buildOutputBytes > 0 ? entry.buildOutputBytes : null,
-		status: { kind: "kept", hold: candidate.hold },
+			candidate.hold === "ignored_files" && candidate.sizeBytes !== null
+				? candidate.sizeBytes
+				: entry && entry.buildOutputBytes > 0
+					? entry.buildOutputBytes
+					: null,
+		status: {
+			kind: "kept",
+			hold: candidate.hold,
+			...(candidate.ignoredFiles
+				? { ignoredFiles: candidate.ignoredFiles }
+				: {}),
+		},
 	};
 }
 

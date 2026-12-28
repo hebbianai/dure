@@ -1,9 +1,9 @@
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { type AccountMenuItems, useAccountActions } from "@/components/settings/AccountActions";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
+import { type AccountLogin, AccountRow } from "@/components/settings/AccountRow";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { BackendServerSelect } from "@/components/common/BackendServerSelect";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -35,18 +35,11 @@ import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { CHECKED_PROVIDERS, isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
 import { accountLoginUsage, SERVED_LOGINS } from "@/lib/usage/accountUsageSnapshots";
-import {
-	type SignedOutDetail,
-	hasSignedOutContext,
-} from "@/lib/usage/signedOutDetail";
-import { accountSignedOutText } from "@/lib/usage/usageLabels";
 import { useOnShown } from "@/components/usage/useOnShown";
 import type { AgentPart } from "@/lib/settings/settingsNavigation";
 import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
-import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
-import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { providerSignIn } from "@/lib/agents/providerSignIn";
+import { antigravitySetup, providerSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
@@ -54,187 +47,16 @@ import {
 	supportsAccounts,
 	supportsLimitResetContinuation,
 	supportsStructuredChat,
-	codexSignInHome,
 } from "@/lib/agents/providers";
+import { cannotRunHere, keepsToSystemLogin } from "@/lib/agents/windowsLimits";
 import { registryKeeps, directoryName, loginReferenceIds } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+import { WholeWords } from "@/components/ui/whole-words";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
-
-/** The login a row stands for: an account profile, or the provider's default
- *  login without `account`. */
-interface AccountLogin {
-	provider: Provider;
-	account?: AccountProfile;
-	/** The row's name, which titles its sign-in pane. */
-	name: string;
-	issue?: ReactNode;
-	onIdentity?: (id: string, out: boolean) => void;
-	usage: ReactNode;
-	/** Why the usage shown is not current, and what renews it. */
-	usageNote?: { label: string; hint: string };
-	/** Whether a launch on this computer finds the login signed in, as its
-	 * backend observed it; null or absent when that is not known. */
-	signedIn?: boolean | null;
-	/** When and how Dure last saw this login signed out, if known. */
-	signedOutDetail?: SignedOutDetail | null;
-	onSignIn: () => void;
-	first?: boolean;
-}
-
-/** A row's identity line and trailing slot: who its login is signed in as
- *  and the login's usage, or, once the provider holds no login there or the
- *  backend found the one it holds refused, "Signed out" and a sign-in in
- *  place of the stale usage and its note. The active login says what that
- *  costs, since new agents start on it. */
-function useAccountLoginParts(
-	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, signedOutDetail, onSignIn, first }: AccountLogin,
-	active: boolean,
-	items?: AccountMenuItems,
-): {
-	desc: ReactNode;
-	trailing: ReactNode;
-	usageNote?: AccountLogin["usageNote"];
-	signInNote?: ReactNode;
-	menu?: ReactNode;
-} {
-	const identity = useLoginIdentity(provider, account?.dir);
-	const home = first ? undefined : codexSignInHome(provider, account?.dir);
-	const refused = identity?.status === "unauthenticated";
-	useEffect(() => {
-		onIdentity?.(account?.id ?? `system:${provider}`, refused);
-	}, [account?.id, provider, refused, onIdentity]);
-	const signedOut = !issue && (refused || signedIn === false);
-	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items);
-	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
-	if (issue) return { ...actions, desc: detail, trailing: <span className="text-xs text-status-warn">{issue}</span> };
-	const reserve = !detail && actions.pending && !actions.signInNote;
-	if (!signedOut)
-		// On first open, hold the address slot until both reads finish.
-		// A returning warning already reserves its own space.
-		return {
-			desc: reserve ? "\u00a0" : detail,
-			trailing: usage,
-			usageNote,
-			...actions,
-		};
-	const signedOutStatus = accountSignedOutText(signedOutDetail, provider);
-	return {
-		...actions,
-		desc: active ? (
-			<span className="whitespace-normal font-medium text-status-warn">
-				{hasSignedOutContext(signedOutDetail)
-					? t("settings.accounts.activeSignedOutDetail", { status: signedOutStatus })
-					: t("settings.accounts.activeSignedOut")}
-			</span>
-		) : (
-			<>
-				<span className="text-status-warn">{signedOutStatus}</span>
-				{detail && ` · ${detail}`}
-			</>
-		),
-		trailing: (
-			<Button
-				type="button"
-				size="xs"
-				variant={active ? "default" : "outline"}
-				className="shrink-0"
-				aria-label={signInTitle(provider, name)}
-				onClick={(event) => {
-					// The row itself selects the account.
-					event.stopPropagation();
-					onSignIn();
-				}}
-			>
-				{t("common.login")}
-			</Button>
-		),
-	};
-}
-
-/** A fact about the account under its description, with what it means as
- *  its tooltip when it needs one. */
-function AccountNote({ slot, text, hint }: { slot: string; text: string; hint?: string }) {
-	return (
-		<Titled title={hint}>
-			<p data-slot={slot} className="w-full text-meta text-muted-foreground">
-				{text}
-			</p>
-		</Titled>
-	);
-}
-
-function AccountRow({
-	active,
-	login,
-	onSelect,
-	items,
-	editor,
-	note,
-}: {
-	active: boolean;
-	login: AccountLogin;
-	onSelect: () => void;
-	items?: AccountMenuItems;
-	/** A fact about the account under its description. */
-	note?: string;
-	editor?: ReactNode;
-}) {
-	const { desc, trailing, usageNote, signInNote, menu } = useAccountLoginParts(login, active, items);
-	return (
-		<div
-			onClick={onSelect}
-			className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 py-1.5 outline-offset-2 @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]"
-			role="radio"
-			aria-checked={active}
-			aria-label={login.name}
-			tabIndex={0}
-			onKeyDown={(event) => {
-				if (event.target !== event.currentTarget) return;
-				if (event.key.startsWith("Arrow")) {
-					event.preventDefault();
-					const options = Array.from(event.currentTarget.parentElement!.querySelectorAll<HTMLElement>('[role="radio"]'));
-					const delta = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
-					const next = options[(options.indexOf(event.currentTarget) + options.length + delta) % options.length];
-					next.focus();
-					next.click();
-				} else if (event.key === " " || event.key === "Enter") {
-					event.preventDefault();
-					onSelect();
-				}
-			}}
-		>
-			<span
-				className={cn(
-					"flex size-3.5 items-center justify-center rounded-full border",
-					active ? "border-primary" : "border-border",
-				)}
-			>
-				{active && <span className="size-2 rounded-full bg-primary" />}
-			</span>
-			<div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{editor ?? login.name}</div>
-			{desc && <div className="col-start-2 col-end-[-1] text-xs text-muted-foreground [overflow-wrap:anywhere]">{desc}</div>}
-			<div className="col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end">{trailing}</div>
-			{/* Every row keeps the menu's column, so the usage column lines up. */}
-			<span
-				aria-hidden={menu ? undefined : true}
-				className="col-start-3 row-start-1 flex h-5 @md:col-start-4 w-6 items-center justify-center"
-				onClick={menu ? (e) => e.stopPropagation() : undefined}
-			>
-				{menu}
-			</span>
-			{(signInNote || usageNote || note) && (
-				<div className="col-start-2 col-end-[-1] flex min-w-0 flex-col gap-1.5">
-					{signInNote}
-					{usageNote && <AccountNote slot="account-usage-note" text={usageNote.label} hint={usageNote.hint} />}
-					{note && <AccountNote slot="account-note" text={note} />}
-				</div>
-			)}
-		</div>
-	);
-}
 
 function AccountRecoveryNotice({ recovery }: { recovery: CredentialProfileRecovery }) {
 	return (
@@ -326,7 +148,14 @@ export function AccountsPage({
 	const [newAccountId, setNewAccountId] = useState<string>();
 	const signIn = (provider: Provider, name: string, account?: AccountProfile, first = false) => {
 		setNewAccountId(first ? account?.id : undefined);
-		void terminal.open(providerSignIn(provider, name, account, first));
+		const target = providerSignIn(provider, name, account, first);
+		void terminal.open({
+			...target,
+			onSignedIn: () => {
+				target.onSignedIn();
+				void refreshBackendLogins("local", provider);
+			},
+		});
 	};
 
 	const add = async (provider: Provider) => {
@@ -393,7 +222,19 @@ export function AccountsPage({
 	}
 	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
 	function renderProvider(provider: Provider) {
-		const manageable = supportsAccounts(provider);
+		const systemLoginOnly = local && keepsToSystemLogin(provider);
+		const notHere = local ? cannotRunHere(provider, { hostId: null }) : undefined;
+		const manageable = supportsAccounts(provider) && (!notHere || accounts.some((a) => a.provider === provider));
+		const setupFor = (open: boolean | undefined, account?: AccountProfile): AccountLogin["setup"] => {
+			if (!open || !PROVIDERS[provider].accountsThroughDure) return;
+			const status = cli.status(provider).key;
+			if (status === "missing" || status === "unusable" || (status !== "installed" && !cli.installed.includes(provider)))
+				return "cli";
+			return (label) => {
+				setNewAccountId(undefined);
+				void terminal.open(antigravitySetup(label, account));
+			};
+		};
 		const activeId = activeAccounts[provider];
 		const pool = local && manageable ? accounts.filter((a) => a.provider === provider) : [];
 		const entry = observed.get(provider);
@@ -467,7 +308,7 @@ export function AccountsPage({
 						use: agentAccountUsage(provider, choice.id, nowSec, null, choice.reading),
 					}))
 				: rows;
-		const systemOut = local && !active && signedOut.has(`system:${provider}`);
+		const systemOut = local && manageable && !active && signedOut.has(`system:${provider}`);
 		const attention = accountAttention(logins, systemOut);
 		const shown = !embedded || opened === provider;
 		const selected = rule.supportedProviders.includes(provider) && opened === provider;
@@ -540,6 +381,7 @@ export function AccountsPage({
 									signedOutDetail: localSignedOut(undefined),
 									usage: <AccountUsageSummary use={own} />,
 									usageNote: own?.note,
+									setup: setupFor(entry?.defaultFirstSetupOpen),
 									onSignIn: () => signIn(provider, system),
 								}}
 								onSelect={() => setActiveAccount(provider, undefined)}
@@ -592,6 +434,8 @@ export function AccountsPage({
 												first: a.id === newAccountId && !!terminal.dialog,
 												signedIn: reading?.signedIn,
 												signedOutDetail: reading ? reading.signedOut : localSignedOut(a.id),
+												loginExpiresAtMs: reading?.loginExpiresAtMs,
+												setup: setupFor(reading?.firstSetupOpen, a),
 												usage: <AccountUsageSummary use={use} />,
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),
@@ -600,7 +444,7 @@ export function AccountsPage({
 											note={
 												old.length
 													? t("settings.agents.readded", { names: old.join(", ") })
-													: withoutAgentRuns.has(a.id)
+													: !reading?.firstSetupOpen && withoutAgentRuns.has(a.id)
 														? t("settings.accounts.noAgentRanYet")
 														: undefined
 											}
@@ -665,18 +509,17 @@ export function AccountsPage({
 							))}
 						</div>
 					)}
-					{local && !manageable && (
+					{notHere && <span>{notHere}</span>}
+					{local && !manageable && !notHere && (
 						<span>
-							<span>{system}</span> ·{" "}
-							{PROVIDERS[provider].accountsThroughDure
-								? t("settings.accounts.separationNeedsPosix", { label: PROVIDERS[provider].label })
-								: t("settings.accounts.separationUnsupported")}
+							<span>{system}</span>
+							{!keepsToSystemLogin(provider) && <> · {t("settings.accounts.separationUnsupported")}</>}
 						</span>
 					)}
 					{embedded && selected && (
 						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
 					)}
-					{local && manageable && (
+					{local && manageable && !systemLoginOnly && (
 						<>
 							<Button
 								data-part="add"
@@ -784,6 +627,11 @@ export function AccountsPage({
 							</p>
 						)}
 					</>
+				)}
+				{local && detectDesktopPlatform() === "windows" && (
+					<p className="text-sm text-muted-foreground">
+						<WholeWords text={t("settings.accounts.oneSignInOnWindows")} />
+					</p>
 				)}
 				<div data-section="providers" key={rule.backendId}>
 					{offline ? (

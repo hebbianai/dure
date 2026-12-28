@@ -27,6 +27,7 @@ pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
 mod cloud_push;
+mod cloud_use;
 mod codex_sandbox;
 mod codex_trust;
 #[cfg(unix)]
@@ -52,6 +53,7 @@ mod fixture_executable;
 pub mod left_undone;
 pub mod login_usage;
 pub mod regenerated_copy;
+mod repository_grants;
 pub mod resume_settings;
 pub mod sign_in;
 mod trust_file;
@@ -66,7 +68,11 @@ pub mod usage_scan;
 pub use cloud_push::{
     CloudPushGrant, allow_cloud_push, cloud_push_allowed, cloud_push_grants, take_back_cloud_push,
 };
-pub use codex_sandbox::codex_sandboxed_by_settings;
+pub use cloud_use::{
+    CloudUseGrant, allow_cloud_use, cloud_use_allowed, cloud_use_answers, cloud_use_grants,
+    decline_cloud_use, take_back_cloud_use,
+};
+pub use codex_sandbox::{codex_base_url, codex_sandboxed_by_settings};
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,
     grant_folder_trust, grant_project_trust, project_trust, take_back_folder_trust,
@@ -447,8 +453,19 @@ use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
 use left_undone::{LeftUndone, report};
-pub use overlay_topology::check_provider_profile_links;
+pub use overlay_topology::{check_provider_profile_links, inspect_provider_profile_blocked_links};
 pub use platform::prepare_provider_profile_launch;
+
+/// Own entries in an account folder that block Dure's shared provider links
+/// (`credential_overlay_wrong_type` or `credential_overlay_wrong_target`),
+/// reported read-only so clients can disclose the conflict before suggesting
+/// a stop (#3530).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockedProfileLinks {
+    pub check: &'static str,
+    pub entries: Vec<String>,
+    pub more: usize,
+}
 use platform::{FileGeneration, restrict_mode};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1088,6 +1105,36 @@ pub fn resolve_account_profile_directory_at_app_root(
         ));
     }
     Ok(account_directory)
+}
+
+/// Open agy interactively on the same private login as its sign-in.
+/// A standalone shell inherits the person's environment, so remove any
+/// credentials that would take precedence over the selected account.
+#[cfg(unix)]
+#[must_use]
+pub fn antigravity_setup_command(app_root: &Path, directory: &str) -> Option<String> {
+    let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+    let account =
+        resolve_account_profile_directory_at_app_root(agy.provider(), app_root, directory).ok()?;
+    agy.require_private_login(&account).ok()?;
+    if !agy.holds_login(&account).ok()? {
+        return None;
+    }
+    let policy = provider_credential_environment_policy_v1(agy.provider())?;
+    let mut words = vec!["env".to_string()];
+    for name in policy.selected_environment_removals() {
+        words.extend(["-u".to_string(), (*name).to_string()]);
+    }
+    words.extend(
+        agy.environment()
+            .iter()
+            .map(|(key, value)| format!("{key}={value}")),
+    );
+    words.push("agy".to_string());
+    for argument in agy.arguments(&account) {
+        words.push(argument.into_string().ok()?);
+    }
+    Some(dure_app::shell_words::join(words))
 }
 
 /// Read-only consumers that operate on one registered credential profile use
@@ -2959,6 +3006,53 @@ command = "/unchanged/server"
             create_account_profile_directory("codex", absolute_home.to_str().unwrap(), "migrated",)
                 .is_ok()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_setup_uses_only_the_selected_private_account_and_no_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("someone's home");
+        std::fs::create_dir(&home).unwrap();
+        let profile =
+            create_account_profile_directory("antigravity", home.to_str().unwrap(), "work")
+                .unwrap();
+        let root = home.join(".dure");
+        let setup = |dir: &Path| antigravity_setup_command(&root, dir.to_str().unwrap());
+        assert!(setup(&home).is_none());
+        assert!(setup(&profile).is_none(), "signed out");
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        let [_, login] = agy.login_directories(&profile);
+        for suffix in ["", "-session"] {
+            std::fs::write(
+                login.join(format!("antigravity-oauth-token-unified{suffix}")),
+                "",
+            )
+            .unwrap();
+        }
+        agy.secure_login(&profile).unwrap();
+        let words = dure_app::shell_words::split(&setup(&profile).unwrap()).unwrap();
+        assert_eq!(words[0], "env");
+        assert!(
+            words
+                .windows(2)
+                .any(|pair| pair == ["-u", "GEMINI_API_KEY"])
+        );
+        assert_eq!(
+            &words[words.len() - 4..],
+            [
+                "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
+                "agy",
+                "--gemini_dir",
+                profile.join(".gemini").to_str().unwrap()
+            ]
+        );
+        std::fs::set_permissions(
+            login.join("antigravity-oauth-token-unified"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
+        assert!(setup(&profile).is_none());
     }
 
     #[cfg(unix)]

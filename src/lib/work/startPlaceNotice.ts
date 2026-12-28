@@ -32,6 +32,17 @@ export function startNoteReset({ accountNotice, placeNotice }: StartNotices): nu
 	return placeNotice?.place.kind === "cloud" ? placeNotice.place.resetsAtMs : undefined;
 }
 
+/** Whether the start's question about the cloud still stands: it goes once the
+ * person writes to the agent. */
+export function offerStands(
+	started: { readonly seq: number; readonly cloudOffer?: unknown },
+	messages: readonly { readonly seq: number; readonly author: string }[] | undefined,
+	viewer: string | undefined,
+): boolean {
+	return started.cloudOffer !== undefined &&
+		!messages?.some(({ seq, author }) => seq > started.seq && author === viewer);
+}
+
 /** The one line about everything Dure chose for a start. */
 export function startNote(
 	{ accountNotice, placeNotice }: StartNotices,
@@ -42,7 +53,16 @@ export function startNote(
 	if (!placeNotice) return account;
 	const { place, provider } = placeNotice;
 	const cloud = cloudProvider(provider)?.name ?? provider;
-	if (place.kind === "cloud") return cloudNote(place, cloud, placeNotice.account, expired);
+	if (place.kind === "cloud") {
+		const note = cloudNote(place, cloud, placeNotice.account, expired);
+		const repository = place.setFor;
+		return repository === undefined
+			? note
+			: {
+					text: sentences([note.text, t("work.place.setFor", { repository })]),
+					whole: [...(note.whole ?? []), repository],
+				};
+	}
 	const why = whyHere(place.why, placeNotice, cloud);
 	const text = why ? t("work.place.here", { why }) : t("work.place.hereOnly");
 	if (!account) return { text };
@@ -139,6 +159,8 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 			return t("work.place.why.account", { account: elsewhere ?? why.id ?? "", cloud });
 		case "room":
 			return t("work.place.why.room", { cloud });
+		case "unmeasured":
+			return t("work.place.why.unmeasured");
 		case "unused":
 			return t("work.place.why.unused", { cloud });
 		case "refused":

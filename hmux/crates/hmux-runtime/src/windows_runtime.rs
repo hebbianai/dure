@@ -1526,9 +1526,10 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
         },
     )?;
-    // ConPTY may drop the program's own status (OSC 7501).
+    // ConPTY may keep the program's own status (OSC 7501) from the Host.
     if let Some(start) = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,
@@ -1877,6 +1878,7 @@ impl WindowsServerState {
         input: crate::input_transaction::PtyInput<'_>,
         input_effect: ControllerInputEffect,
         admission: crate::input_transaction::InputAdmission,
+        input_actor: Option<hmux_host::local_protocol::InputActor>,
     ) -> Result<
         std::result::Result<
             crate::input_transaction::InputTransaction,
@@ -1884,13 +1886,14 @@ impl WindowsServerState {
         >,
     > {
         let mut controller_submit = lock(&self.controller_submit)?;
-        let transaction = crate::input_transaction::apply_input_transaction(
+        let transaction = crate::input_transaction::apply_input_transaction_with_actor(
             host,
             &self.fence,
             &mut controller_submit,
             input,
             input_effect,
             admission,
+            input_actor,
             |bytes| {
                 let (written, outcome) = self.provider.write_with_progress(bytes);
                 let outcome = outcome.map_err(|_| {
@@ -1934,6 +1937,7 @@ impl WindowsServerState {
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission.clone(),
+            None,
         )? {
             Ok(transaction) => transaction,
             Err(failure) => return Ok(Some(failure.outcome())),
@@ -2068,6 +2072,7 @@ impl WindowsServerState {
                 record_id,
                 record,
                 admission,
+                ..
             } => Some(self.validated_input_admission(
                 *record_id,
                 record,
@@ -2086,7 +2091,10 @@ impl WindowsServerState {
         let _publication = lock(&self.structured_publication)?;
         match upstream {
             StructuredUpstream::Input {
-                record_id, record, ..
+                record_id,
+                record,
+                input_actor,
+                ..
             } => {
                 let (receipt, publish_viewport) = self.apply_structured_input(
                     client_id,
@@ -2094,6 +2102,7 @@ impl WindowsServerState {
                     record_id,
                     &record,
                     input_admission.expect("input record must carry prepared admission"),
+                    input_actor,
                     agent_prompt_wait,
                 )?;
                 self.enqueue_terminal_record(client_id, receipt)?;
@@ -2180,6 +2189,7 @@ impl WindowsServerState {
             .map(Some)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_structured_input(
         self: &Arc<Self>,
         client_id: u64,
@@ -2187,6 +2197,7 @@ impl WindowsServerState {
         record_id: u64,
         record: &terminal_state_protocol::TerminalStateRecord,
         admission: PreparedStructuredInput,
+        input_actor: Option<hmux_host::local_protocol::InputActor>,
         agent_prompt_wait: Option<crate::agent_prompt_admission::AgentPromptWaitOutcome>,
     ) -> Result<(terminal_state_protocol::TerminalStateRecord, bool)> {
         use terminal_state_protocol::{
@@ -2421,6 +2432,7 @@ impl WindowsServerState {
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission,
+            input_actor,
         )?;
         let (outcome, detail) = match &applied {
             Ok(transaction) => (transaction.outcome, None),
@@ -2481,6 +2493,7 @@ impl WindowsServerState {
                         crate::input_transaction::PtyInput::Bytes(&application.pty_bytes),
                         ControllerInputEffect::ControlOnly,
                         crate::input_transaction::InputAdmission::Ordinary,
+                        None,
                     )? {
                         Ok(transaction) => transaction.outcome.is_written(),
                         Err(_) => false,
@@ -3016,6 +3029,7 @@ fn serve_client(
                 &selected_capabilities,
                 managed_agent_prompt_selection,
             )?;
+            let surface = surface.with_input_actor(hello.input_actor);
             (Some(Arc::new(Mutex::new(surface))), Some(records))
         } else {
             (None, None)
@@ -3150,7 +3164,12 @@ fn serve_client(
             let decoded = codec.decode_payload_for_dispatch(&payload)?.into_valid()?;
             match decoded.body {
                 FrameBody::Input(input) => {
-                    let receipt = apply_input(&state, owns_control || shared_writer, input);
+                    let receipt = apply_input(
+                        &state,
+                        owns_control || shared_writer,
+                        hello.input_actor,
+                        input,
+                    );
                     state.enqueue(
                         client_id,
                         WindowsOutboundRecord::Control(Box::new(FrameBody::InputReceipt(receipt))),
@@ -3331,6 +3350,7 @@ fn serve_client(
 fn apply_input(
     state: &WindowsServerState,
     writable: bool,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     input: hmux_host::local_protocol::Input,
 ) -> InputReceipt {
     if !writable {
@@ -3377,6 +3397,7 @@ fn apply_input(
                 crate::input_transaction::PtyInput::Bytes(&input.bytes),
                 ControllerInputEffect::DraftCapable,
                 crate::input_transaction::InputAdmission::Ordinary,
+                input_actor,
             )
             .map_err(|_| {
                 (

@@ -6,12 +6,13 @@ import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplay
 import type { Agent } from "@/types";
 
 /** That press for a terminal agent, while its Host reports the error it
- * stands at. */
+ * stands at. The stop has the ID its backend gives it in a waiting change's
+ * `goesOnFrom`. */
 export function useTerminalGoOn(agent: Agent): GoOn | undefined {
 	const { runtime } = useNativeAgentResponseState(agent);
 	const stop =
 		runtime?.lifecycle === "running" && runtime.attention === "error"
-			? JSON.stringify([runtime.terminalEpoch, runtime.attentionId ?? runtime.attentionSinceUnixMs])
+			? `${runtime.terminalEpoch}:${runtime.attentionId ?? runtime.attentionSinceUnixMs}`
 			: undefined;
 	return useGoOn(agent, stop);
 }

@@ -284,10 +284,16 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 		if (request.checkOnly)
 			throw new NewAgentNotStarted(new Error(t("work.new.notStarted")));
 		try {
+			const prepared = await placeStart(request, await prepare(request));
+			const { chosenPlace } = prepared;
 			attempt = {
 				schemaVersion: 1,
-				request,
-				prepared: await placeStart(request, await prepare(request)),
+				// New hadn't read the repository's choice yet. An older app reads a
+				// chosen place only beside `cloudIfPossible`.
+				request: chosenPlace && !request.cloudIfPossible
+					? { ...request, cloudIfPossible: true, cloudSetFor: (chosenPlace.kind === "cloud" && chosenPlace.setFor) || "" }
+					: request,
+				prepared,
 				uncertain: false,
 			};
 		} catch (cause) {
@@ -596,6 +602,7 @@ async function completeStart(
 				...(chosen.kind === "here" && chosen.why.id !== undefined ? { elsewhere: nameOf(chosen.why.id) } : {}),
 			} }
 			: {}),
+		...(start.cloudOffer ? { cloudOffer: { provider: request.provider, body: start.cloudOffer } } : {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
 		conversation: note.conversation,

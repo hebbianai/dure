@@ -215,16 +215,16 @@ fn entry(
     stopped: impl Fn() -> bool,
 ) -> Result<GitCheckoutStorageEntry, StoppedWalk> {
     let path = checkout_path(worktree);
-    let removable = reclaim
+    let whole = reclaim
         .as_mut()
-        .filter(|candidate| candidate.hold.is_none());
-    let what = if removable.is_some() {
+        .filter(|candidate| candidate.needs_whole_walk());
+    let what = if whole.is_some() {
         Measure::Everything
     } else {
         Measure::BuildOutput
     };
     let usage = measure(&path, what, stopped)?;
-    let reclaim_reason = removable.and_then(|candidate| {
+    let reclaim_reason = whole.and_then(|candidate| {
         settle_removable(candidate, &usage);
         candidate.hold.is_none().then(|| {
             if head_is_merged_into_default_branch(&path).unwrap_or(false) {

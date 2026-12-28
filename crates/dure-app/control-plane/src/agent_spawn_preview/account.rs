@@ -318,6 +318,7 @@ pub(crate) async fn candidate(
             .credential_profiles
             .observe_recovery_pool(source, model, matching, &policy, now, terminal)
             .await
+            .ok()?
     } else {
         crate::agent_recovery::observe_pool(state, &policy, source, model, now, terminal)
             .await

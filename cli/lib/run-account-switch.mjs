@@ -21,7 +21,9 @@ import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-s
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
-import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+import { accountFolderConflictSentence, accountFolderSentence, OWN_ENTRY_CHECKS }
+  from "./contracts/account-preparation-check.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
 import { confirmedSwitchArgs } from "./run-account-switch-format.mjs";
 import { busyNews, isSourceBusyRefusal, isSourceRetained, lookUntilIdle, ownLoginComesBack,
@@ -209,6 +211,46 @@ export async function collectRunAccountSwitch({
       sameAgentExecutionProfile(sourceProfile, selected)) {
     return { ...unchanged, ...(held ? { atRest: held } : {}) };
   }
+  // Surface an already-known target folder conflict in preview before
+  // suggesting Apply/restart or asking to stop work (#3530). Only profiles
+  // explicitly reported in `blockedProfiles` trigger this; unknown/older
+  // backends proceed normally. Any alternative account comes from the
+  // backend's single suggestion owner (`agent_recovery.read` with `suggest`).
+  if (!confirmRestart && profile?.blocked) {
+    const alternativeId = await readSuggestedAlternative({
+      agentId: run.agentId,
+      providerId: run.providerId,
+      excludeReferenceId: profile.referenceId,
+      backend,
+      requestBackend,
+    });
+    const alternativeProfile = alternativeId
+      ? profiles.find((candidate) => candidate.referenceId === alternativeId)
+      : undefined;
+    const alternativeLabel = alternativeProfile
+      ? registeredAccountLabel(profiles, alternativeProfile)
+      : alternativeId;
+    const conflictSentence = accountFolderConflictSentence(profile.blocked);
+    const login = `The login of ${accountLabel ?? account} ${TARGET_LOGIN.managed_provider_credential_unavailable}`;
+    return {
+      ...base,
+      account,
+      ...(accountLabel ? { accountLabel } : {}),
+      ok: false,
+      state: "refused",
+      execution: "not_requested",
+      blockedFolder: profile.blocked,
+      ...(alternativeId ? { alternative: alternativeId, alternativeLabel } : {}),
+      error: {
+        code: "provider_credential_profile_unavailable",
+        remoteCode: "provider_credential_profile_unavailable",
+        reasonCheck: profile.blocked.check,
+        ...(alternativeId ? { alternative: alternativeId } : {}),
+        message: `${login}. ${conflictSentence} Nothing was stopped or switched.`,
+      },
+      continuation: { status: statusCommand(run.agentId, backend) },
+    };
+  }
   const unsupported = sharingUnsupported({ providerId: run.providerId, profiles, backend });
   if (unsupported) return failure(unsupported.code, unsupported.message);
   // Read before the switch, which makes it a login an Agent ran on.
@@ -280,7 +322,8 @@ export async function collectRunAccountSwitch({
     return failure("backend_transport_profile_capability_missing", `Backend ${backend.profile?.id} is too old to keep a ` +
       `switch until the session is idle. ${backendUpdateAdvice(backend.profile)}. Nothing was stopped or switched.`);
   }
-  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.withoutWork, left: startedOver?.leftWork, requestBackend, command: (...options) =>
+  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.withoutWork, processes: whenIdle?.stopProcesses,
+    left: startedOver?.leftWork, agreed: startedOver?.agreedProcesses, requestBackend, command: (...options) =>
     ["runs", "switch-account", run.agentId, ...confirmedSwitchArgs(account, anyway, sharesConversations), "--when-idle",
       "--timeout", String(Math.ceil(whenIdle.timeoutMs / 1000)), ...options, "--backend", backend.profile.id] });
   const cannot = waits ? without.refuses(backend) : undefined;
@@ -357,14 +400,14 @@ export async function collectRunAccountSwitch({
   let unanswered;  // What a backend answers while an update replaces it.
   // Nothing is said once the command was told to end: a terminal that
   // closed takes no more output, and the switch is still to be taken back.
-  const tell = (error, withoutWork) => {
+  const tell = (error, offer) => {
     if (!signal?.aborted) whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
-      agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error, ...(withoutWork ? { withoutWork } : {}) });
+      agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error, ...offer });
   };
-  const say = (error, withoutWork) => {
-    if (!isNews(error) && !withoutWork) return;
+  const say = (error, offer) => {
+    if (!isNews(error) && !offer) return;
     reason = error.reasonCode;
-    tell(error, withoutWork);
+    tell(error, offer);
   };
   let stillRuns = false; // Asked for a session read as ended, the backend found it at work.
   const ask = async () => {
@@ -547,7 +590,7 @@ export async function collectRunAccountSwitch({
     requestBackend, native, shareConversations, anyway, environment, signal, whenIdle, startedOver: { startedAt, tries, ...change } });
   let report = watched.ended;
   if (report?.startOver) {
-    const again = await startOver(report.startOver, { mine, own, leftWork: without.left });
+    const again = await startOver(report.startOver, { mine, own, leftWork: without.left, agreedProcesses: without.agreed });
     if (again.waited) return again;
     report = unsent(again.error); // It asked for nothing, as when the account is gone.
   }
@@ -589,6 +632,7 @@ export async function collectRunAccountSwitch({
     ...(reason ? { reasonCode: reason } : {}), ...(unanswered ? { backendUnanswered: true } : {}) } : undefined;
   const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}), ...(stillWaits ? { atRest: stillWaits } : {}),
     ...(restMade ? { restMade } : {}), ...(without.left ? { leftWork: without.left } : {}),
+    ...(without.agreed ? { agreedProcesses: without.agreed } : {}),
     continuation: { ...prepared.continuation, ...request(requestId) } };
   // The backend is making the switch as the command gives up: it finishes it.
   if (report.underWay) {
@@ -670,18 +714,31 @@ export async function collectRunAccountSwitch({
     });
     const failure = ownLoginFailure(report.error.remoteCode);
     const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;
-    const refused = (message) => ({ ...applied, ok: false, state: "refused", execution: "refused",
-      error: { ...report.error, message } });
+    const folder = failure === "managed_provider_credential_unavailable" &&
+      accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
+    const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
+    const occupiedFolder = Boolean(folder) || OWN_ENTRY_CHECKS.includes(check);
+    const alternativeId = isDureDomainIdV1(report.error.alternative) ? report.error.alternative : undefined;
+    const alternativeProfile = alternativeId
+      ? profiles.find((candidate) => candidate.referenceId === alternativeId)
+      : undefined;
+    const alternativeLabel = alternativeProfile
+      ? registeredAccountLabel(profiles, alternativeProfile)
+      : alternativeId;
+    const refused = (message) => ({
+      ...applied,
+      ok: false,
+      state: "refused",
+      execution: "refused",
+      ...(occupiedFolder ? { occupiedFolder: true } : {}),
+      ...(alternativeId ? { alternative: alternativeId, alternativeLabel } : {}),
+      error: { ...report.error, message },
+    });
     if (report.error.remoteCode === "antigravity_first_setup_open") return refused(report.error.message);
     // The account folder's own entries the backend names, said as a start
     // says them, with what to do. The backend names them only when it refuses
     // the login before admitting the switch, so this switch changed nothing,
-    // whatever the read after it shows (#2733).
-    const folder = failure === "managed_provider_credential_unavailable" &&
-      accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
-    // Any other check of that folder the refusal names beside its code, with
-    // what fixes it, which comes before admission as those entries do (#2662).
-    const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
+    // whatever the read after it shows (#2733, #3530).
     const folderRefusal = folder ? `${login}. ${folder} Nothing was stopped or switched.`
       : check ? `${targetCheckWords(`The login of ${accountLabel ?? account}`, check)} Nothing was stopped or switched.`
       : undefined;
@@ -759,6 +816,33 @@ export async function collectRunAccountSwitch({
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
       continuation: { ...completed.continuation, ...(restart.writer ? {} : { resume: resumeCommand(run.agentId, backend) }) } }) };
+}
+
+const ACCOUNT_RECOVERY_SUGGESTION_CAPABILITY = "account_recovery.suggestion.v1";
+
+/** Ask the backend's single suggestion owner (`agent_recovery.read` with
+ * `suggest: true`) for the next account with room when previewing a blocked
+ * folder (#3530). Missing capability or read failure returns undefined so
+ * unknown status never blocks or fails the preview. */
+async function readSuggestedAlternative({ agentId, providerId, excludeReferenceId, backend, requestBackend }) {
+  if (!backend.profile?.expected?.capabilities?.includes(ACCOUNT_RECOVERY_SUGGESTION_CAPABILITY)) {
+    return undefined;
+  }
+  try {
+    const { result } = await requestBackend(backend.profile, {
+      operation: "agent_recovery.read",
+      requiredCapabilities: [ACCOUNT_RECOVERY_SUGGESTION_CAPABILITY],
+      body: { schemaVersion: 1, agentId, suggest: true },
+    }, backend.transportOptions);
+    const suggestion = result?.suggestion;
+    if (suggestion?.providerId === providerId && isDureDomainIdV1(suggestion.referenceId) &&
+        suggestion.referenceId !== excludeReferenceId) {
+      return suggestion.referenceId;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /** The one Agent that runs here, on this computer, the conversation another

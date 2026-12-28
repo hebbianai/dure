@@ -2,6 +2,7 @@ import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { currentLang, setLang } from "@/lib/i18n";
 import { loadSenderRows, loadSenders } from "@/lib/agents/agentLoad";
 import { assert, expect, it, vi } from "vitest";
+import { reduceAgentContext } from "./dureAgentContext";
 import { readAgentLoad } from "./dureAgentLoad";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 
@@ -63,7 +64,14 @@ it.each([undefined, "future"])(
 				"backend-1",
 				"remote-a",
 			),
-			result: { schemaVersion: 1, load: { ...fact, line } },
+			result: {
+				schemaVersion: 1,
+				load: {
+					...fact,
+					line,
+					handover: { state: "waiting", episode: "handover" },
+				},
+			},
 		});
 		expect(
 			await readAgentLoad("remote-a", "remote-child", "one", invoke),
@@ -136,4 +144,98 @@ it("keeps load facts without an episode and groups unknown sender kinds under ot
 	).toBe(
 		"In that time it got 15 messages: 4 from you, 3 from editor and 8 from others.",
 	);
+});
+
+it("only accepts the local handover receipt for the selected agent", async () => {
+	const result = {
+		schemaVersion: 1,
+		action: "handover",
+		agentId: "a",
+		state: "waiting",
+		episode: "handover",
+	};
+	const invoke = vi
+		.fn()
+		.mockResolvedValue({ ...agentRuntimeBackendEnvelope(), result });
+	expect(await reduceAgentContext("a", invoke)).toEqual({
+		state: "waiting",
+		episode: "handover",
+	});
+	expect(invoke.mock.lastCall?.[1]).toMatchObject({
+		operation: "agent_runtime.reduce_context.v1",
+		body: { schemaVersion: 1, action: "handover", agentId: "a" },
+	});
+	await expect(reduceAgentContext("b", invoke)).rejects.toThrow(
+		"agent_load_response_invalid",
+	);
+});
+
+it("keeps the resend decision local and tied to the retained answer", async () => {
+	const invoke = vi.fn().mockResolvedValue({
+		...agentRuntimeBackendEnvelope(),
+		result: {
+			schemaVersion: 1,
+			agentId: "a",
+			action: "resend",
+			state: "queued",
+		},
+	});
+	expect(await reduceAgentContext("a", invoke, "attempt")).toEqual({
+		state: "queued",
+	});
+	expect(invoke.mock.calls[0][1].body).toEqual({
+		schemaVersion: 1,
+		agentId: "a",
+		action: "resend",
+		episode: "attempt",
+	});
+});
+
+it("reads the messages behind a handover from any backend and drops what it can't", async () => {
+	const load = {
+		heldUpSeconds: 0,
+		todayCompactionCount: 0,
+		todayHeldUpSeconds: 0,
+		untilMs: 0,
+	};
+	const read = async (messages: unknown) =>
+		readAgentLoad(
+			"remote-a",
+			"agent",
+			undefined,
+			vi.fn().mockResolvedValue({
+				...agentRuntimeBackendEnvelope(),
+				routeAuthority: testDureBackendRouteAuthority(
+					"dure-local",
+					"backend-1",
+					"remote-a",
+				),
+				result: { schemaVersion: 1, load: { ...load, messages } },
+			}),
+		);
+	const unconfirmed = {
+		count: 2,
+		episode: "message-1",
+		state: "other_conversation",
+		text: "Run the tests.",
+	};
+	expect(await read({ waiting: 2, unconfirmed })).toEqual({
+		...load,
+		messages: { waiting: 2, unconfirmed },
+	});
+	// A newer backend's reason still says that nobody knows.
+	expect(
+		await read({ unconfirmed: { ...unconfirmed, state: "future" } }),
+	).toEqual({
+		...load,
+		messages: { unconfirmed: { ...unconfirmed, state: "uncertain" } },
+	});
+	for (const nothing of [
+		undefined,
+		"future",
+		{},
+		{ waiting: 0 },
+		{ waiting: -1, unconfirmed: { ...unconfirmed, text: 1 } },
+	])
+		expect(await read(nothing)).toEqual(load);
 });

@@ -3,11 +3,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import { PROVIDERS } from "@/types";
 
@@ -136,6 +137,25 @@ describe("the menu of a Work row (#2965)", () => {
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
 
+	it("puts the pending pull request choice next to Keep awake only while the menu is open", () => {
+		const language = currentLang();
+		setLang("en");
+		const agent = managedAgentFixture({ id: "maple" });
+		useStore.setState({ agents: [agent] });
+		try {
+			mocks.rows = [row("maple", true, agent)];
+			render(<WorkConversationList />);
+			expect(entries()).toEqual([]);
+			fireEvent.contextMenu(named("maple"));
+			const awake = screen.getByRole("menuitem", { name: t("agents.keepAwake.on") });
+			expect(awake.nextElementSibling?.textContent?.trim()).toBe("Follow its pull request");
+		} finally {
+			cleanup();
+			setLang(language);
+			useStore.setState({ agents: [] });
+		}
+	});
+
 	it("pins from the row and unpins from the title through the same action", () => {
 		const current = row("mine", true);
 		mocks.rows = [current];
@@ -229,6 +249,20 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversations.openBeside") }));
 		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["far"], selected: "far" });
 		expect(named("far").textContent).not.toContain(t("work.conversations.unread", { count: 1 }));
+	});
+
+	it("keeps the unread reminder when there is no room to open the row beside another", () => {
+		mocks.rows = [row("mine", true), row("other", true)];
+		render(<WorkConversationList />);
+		fireEvent.click(named("mine"));
+		act(() => useWorkConversationStore.getState().fits(1));
+		fireEvent.contextMenu(named("other"));
+		fireEvent.click(screen.getByText(t("work.row.markUnread")));
+		const unread = t("work.conversations.unread", { count: 1 });
+		expect(named("other").textContent).toContain(unread);
+		fireEvent.click(named("other"), { ctrlKey: true });
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["mine"], selected: "mine" });
+		expect(named("other").textContent).toContain(unread);
 	});
 
 	it("offers nothing beside where there is no room: the entry says so, and the platform's key opens nothing", () => {

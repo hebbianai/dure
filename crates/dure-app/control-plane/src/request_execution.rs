@@ -1,8 +1,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use tokio::io::Interest;
-use tokio::net::UnixStream;
+use dure_backend_client::local_stream::{LocalStream, other_end_left};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
@@ -26,12 +25,8 @@ const CLIENT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Waits until the client at the other end of `stream` has closed it. One that
 /// only finished sending, as the gateway does after its request, is still there.
-pub(super) async fn client_gone(stream: &UnixStream) {
-    while !stream
-        .ready(Interest::WRITABLE)
-        .await
-        .is_ok_and(|ready| ready.is_write_closed())
-    {
+pub(super) async fn client_gone(stream: &LocalStream) {
+    while !other_end_left(stream).await {
         sleep(CLIENT_CHECK_INTERVAL).await;
     }
 }
@@ -101,7 +96,7 @@ pub(super) fn policy_for(
         },
         // Where a start may run is asked of Git, GitHub and the provider, and
         // is answered as unknown after that long.
-        agent_start::CHOOSE_PLACE => RequestExecutionPolicy {
+        agent_start::CHOOSE_PLACE | agent_start::CLOUD_OFFER => RequestExecutionPolicy {
             response_deadline: request_deadline.saturating_add(agent_start::CHOOSE_PLACE_CHECKS),
             action: ResponseDeadlineAction::CancelOperation,
         },
@@ -236,9 +231,11 @@ mod tests {
     fn choosing_a_place_answers_before_its_request_ends() {
         let request = Duration::from_secs(20);
         let workflow = Duration::from_secs(180);
-        let choose = policy_for(agent_start::CHOOSE_PLACE, request, workflow);
-        assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
-        assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
+        for operation in [agent_start::CHOOSE_PLACE, agent_start::CLOUD_OFFER] {
+            let choose = policy_for(operation, request, workflow);
+            assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
+            assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
+        }
     }
 
     #[test]
@@ -383,7 +380,7 @@ mod tests {
     /// still relays the answer. Only a full close means nobody is left.
     #[tokio::test]
     async fn an_operation_that_ends_with_its_client_outlives_a_half_close() {
-        let (mut client, server) = UnixStream::pair().unwrap();
+        let (mut client, server) = LocalStream::pair().unwrap();
         let slots = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
         let (operation_tx, operation_rx) = oneshot::channel::<()>();
@@ -417,7 +414,7 @@ mod tests {
     /// Other requests finish even for a client that sends one and leaves.
     #[tokio::test]
     async fn an_ordinary_operation_finishes_without_its_client() {
-        let (client, server) = UnixStream::pair().unwrap();
+        let (client, server) = LocalStream::pair().unwrap();
         drop(client);
         let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
         let policy = policy_for(

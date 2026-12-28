@@ -176,7 +176,10 @@ async fn pull_request_following_is_off_after_migration_and_survives_a_restart() 
     }
     original.close().await;
     let migrated = SqliteDomainStore::open(&path).await.unwrap();
-    assert_eq!(migrated.schema_info().schema_version, 108);
+    assert_eq!(
+        migrated.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
     let a = agent("agent-a");
     assert!(!migrated.follows_checks(&a).await.unwrap());
     migrated.follow_checks(&a, true).await.unwrap();
@@ -184,4 +187,114 @@ async fn pull_request_following_is_off_after_migration_and_survives_a_restart() 
     let reopened = SqliteDomainStore::open(&path).await.unwrap();
     assert!(reopened.follows_checks(&a).await.unwrap());
     assert!(!reopened.follows_checks(&agent("agent-b")).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_v112_check_follower_keeps_its_switch_and_receipts_and_old_sql_still_works() {
+    let root = TempDir::new().unwrap();
+    let original = store(&root).await;
+    let a = agent("agent-a");
+    original
+        .record_check_delivery(&a, "pr", "head", "told")
+        .await
+        .unwrap();
+    for sql in [
+        "DROP TABLE IF EXISTS pull_request_review_starts",
+        "INSERT INTO agents_following_checks VALUES ('agent-a')",
+        "UPDATE store_metadata SET schema_version=112",
+    ] {
+        sqlx::query(sql).execute(&original.pool).await.unwrap();
+    }
+    original.close().await;
+    let upgraded = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    assert_eq!(
+        upgraded.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(upgraded.schema_info().min_writer_version, 53);
+    assert!(upgraded.follows_checks(&a).await.unwrap());
+    assert_eq!(
+        upgraded
+            .check_delivery("pr", "head")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("told")
+    );
+    sqlx::query("INSERT OR IGNORE INTO agents_following_checks VALUES ('agent-b')")
+        .execute(&upgraded.pool)
+        .await
+        .unwrap();
+    assert!(upgraded.follows_checks(&agent("agent-b")).await.unwrap());
+    upgraded.follow_checks(&a, true).await.unwrap();
+    upgraded.follow_checks(&a, false).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pull_request_review_starts WHERE agent_id='agent-a'"
+        )
+        .fetch_one(&upgraded.pool)
+        .await
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn removal_forgets_the_handover_at_every_step() {
+    use crate::ContextStep::*;
+    for step in [
+        Waiting,
+        Writing {
+            turns: 1,
+            offset: 20,
+        },
+        Ready("answer".into()),
+        Starting("answer".into()),
+        Uncertain("answer".into()),
+        Failed("changed".into()),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = store(&root).await;
+        let id = agent("agent-a");
+        let job = crate::ContextAction {
+            asked_at_ms: 100,
+            progress_at_ms: 100,
+            attempts: 0,
+            waiting: false,
+            agent: id.clone(),
+            revision: 1,
+            conversation: "conversation".into(),
+            chat: None,
+            terminal: Some("terminal".into()),
+            key: "handover-a".into(),
+            compact: false,
+            earlier: Default::default(),
+            messages: Default::default(),
+            step,
+        };
+        store.keep_context_action(&job, None).await.unwrap();
+        // The stopped close a removal leaves before its cleanup finishes; this
+        // test reads no more of its record than whether it finished.
+        sqlx::query(
+            "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+        journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+        VALUES ('remove-a', 'remove-a', 'agent-a', 'stopped', 2, '{}', '{}', 1, 1)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store
+            .finish_agent_runtime_removal(&OperationIdV1::new("remove-a").unwrap(), 30)
+            .await
+            .unwrap();
+
+        assert!(
+            store.context_action(&id).await.unwrap().is_none(),
+            "{:?}",
+            job.step
+        );
+        assert!(store.context_actions().await.unwrap().is_empty());
+    }
 }

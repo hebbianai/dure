@@ -134,6 +134,11 @@ pub struct AgentRuntimeAtRestChangeV1 {
     /// It is checked when asked and again when the change applies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shares_conversations: bool,
+    /// The stop at a limit its Agent is told to go on from once the change
+    /// applied, as its person asked with it (#4621). It names that one stop,
+    /// so an Agent that worked again since is told nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes_on_from: Option<String>,
     pub asked_at_ms: i64,
     pub deadline_ms: i64,
     /// Why the change ended without applying. It stays, and is shown, until
@@ -186,6 +191,13 @@ impl AgentRuntimeAtRestChangeV1 {
                 "choice.interactionProfile",
                 "must be the move into Chat",
             ));
+        }
+        if self
+            .goes_on_from
+            .as_deref()
+            .is_some_and(|stop| stop.is_empty() || stop.len() > 1024)
+        {
+            return Err(invalid("goesOnFrom", "must name a stop"));
         }
         if self.asked_at_ms < 0 {
             return Err(invalid("askedAtMs", "must not be negative"));
@@ -449,6 +461,7 @@ mod tests {
                 ..AgentRuntimeAtRestChoiceV1::default()
             },
             shares_conversations: false,
+            goes_on_from: None,
             asked_at_ms: 1_000,
             deadline_ms: 1_000 + AGENT_RUNTIME_AT_REST_MAX_WAIT_MS,
             cause: None,

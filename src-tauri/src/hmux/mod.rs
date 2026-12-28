@@ -3,7 +3,7 @@ mod bounded_process;
 mod census;
 mod claude_adoption;
 pub(crate) mod command_input;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod command_input_smoke;
 mod conversion;
 mod conversation;
@@ -1238,7 +1238,15 @@ impl SessionPlatform for LocalRuntime {
     }
 
     fn host_socket_owner_absent(&self, session: &SessionDescriptor) -> bool {
-        hmux_client::local_host_socket_owner_absent(session)
+        #[cfg(unix)]
+        return hmux_client::local_host_socket_owner_absent(session);
+        // Nothing tells there who owns a pipe that no longer answers, so the
+        // session stays.
+        #[cfg(windows)]
+        {
+            let _ = session;
+            false
+        }
     }
 }
 
@@ -1375,7 +1383,7 @@ fn resolve_managed_provider_state_environment(
     credential_id: Option<&str>,
     credential_directory: Option<&str>,
 ) -> Result<ProviderStateEnvironment, String> {
-    let home = std::env::var("HOME").map_err(|error| error.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     crate::accounts::prepare_managed_provider_profile(
         provider_id,
         &home,

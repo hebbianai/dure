@@ -783,7 +783,8 @@ describe("Resume of a runtime change parked for repair", () => {
 			expectedSourceRevision: intent.sourceSelectionRevision,
 			expectedOperationId: parked.operationId,
 			targetExecutionProfile: intent.sourceExecutionProfile,
-			targetLaunchSelection: intent.sourceLaunchSelection,
+			// Not named: the backend starts it on the model it last ran on.
+			targetLaunchSelection: undefined,
 			routeAuthority,
 		});
 	});
@@ -1313,6 +1314,37 @@ describe("a change that may wait for the agent's rest (#3902)", () => {
 		]);
 		expect(mocks.transitionAtRest).not.toHaveBeenCalled();
 		expect(shownLast()).toBeUndefined();
+	});
+
+	it("asks its backend to tell the agent to go on, and keeps the change alone where that backend can't (#4621)", async () => {
+		const kept = { ...waiting({ effort: { id: "low" } }), goesOnFrom: "epoch-1:stop-1" };
+		mocks.transitionAtRest.mockResolvedValueOnce({ kind: "waits", atRest: kept, reasonCode: "agent_background_work" });
+		const edit = { ...lowEffort, goesOn: true as const };
+		await expect(transitionAgentRuntimeAtRest({ agentId: "agent-1", edit })).resolves.toEqual({
+			kind: "waits",
+			atRest: kept,
+		});
+		const alone = waiting({ effort: { id: "low" } });
+		mocks.transitionAtRest
+			.mockRejectedValueOnce(
+				new DureBackendRequestError("backend_transport_capability_missing", "older", { kind: "contract" }, {
+					capability: "agent_runtime.transition.at_rest.goes_on.v1",
+				}),
+			)
+			.mockResolvedValueOnce({ kind: "waits", atRest: alone, reasonCode: "agent_background_work" });
+		await expect(transitionAgentRuntimeAtRest({ agentId: "agent-1", edit })).resolves.toMatchObject({ atRest: alone });
+		expect(sentToWait().map(({ atRest }) => atRest)).toEqual([{ goesOn: true }, { goesOn: true }, {}]);
+	});
+
+	it("sends no second press to go on while its backend already keeps one (#4621)", async () => {
+		mocks.inspect.mockResolvedValue({
+			...resting,
+			atRest: { ...waiting({ model: { id: "neon" } }), goesOnFrom: "epoch-1:stop-1" },
+		});
+		await expect(
+			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: { ...lowEffort, goesOn: true } }),
+		).rejects.toThrow("client_agent_runtime_transition_conflict");
+		expect(mocks.transitionAtRest).not.toHaveBeenCalled();
 	});
 
 	it("is not applied at once when nothing waits", async () => {

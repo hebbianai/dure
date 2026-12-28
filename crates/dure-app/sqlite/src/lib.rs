@@ -43,6 +43,7 @@ mod agent_names;
 mod agent_person_inputs;
 pub use agent_person_inputs::DeliveredInput;
 mod agent_queue;
+pub use agent_queue::context::{ContextAction, ContextAside, ContextStep, UnconfirmedMessage};
 mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
@@ -111,7 +112,7 @@ mod write_receipts;
 
 pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
-pub use agent_runtime_close::RestingTurn;
+pub use agent_runtime_close::{RestingTurn, StopRequester};
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
 pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
@@ -665,7 +666,7 @@ impl AgentDispatchStopStore for SqliteDomainStore {
             dure_app::AgentRuntimeCloseRecordV1,
         ),
     > {
-        Box::pin(agent_dispatch_stop::authorize(&self.pool, request))
+        Box::pin(agent_dispatch_stop::authorize(&self.pool, request, None))
     }
 
     fn terminalize_agent_dispatch_stop<'a>(

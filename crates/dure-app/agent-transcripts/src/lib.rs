@@ -19,7 +19,7 @@
 //! the process's one registry, which the reader crate owns so that a server's
 //! gateway follows with the same code.
 
-pub use dure_provider_transcript::follow;
+pub use dure_provider_transcript::{follow, person_home};
 
 use dure_provider_profile::background_work::{BackgroundWorkList, read_claude_background_work};
 use dure_provider_profile::transcript::{
@@ -43,13 +43,11 @@ pub struct TranscriptLocations {
 impl TranscriptLocations {
     /// Where this process's user keeps the transcripts, with each provider's
     /// root resolved as the provider resolves it
-    /// ([`TranscriptRoots::resolve`]). Without `HOME`, no account profile is
+    /// ([`TranscriptRoots::resolve`]). Without a home folder, no account profile is
     /// searched.
     #[must_use]
     pub fn from_environment() -> Self {
-        let home = std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from);
+        let home = person_home::folder();
         Self {
             roots: TranscriptRoots::resolve(home.as_deref().unwrap_or(Path::new("")), |name| {
                 std::env::var_os(name)

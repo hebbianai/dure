@@ -141,6 +141,28 @@ describe("personalKept", () => {
 		});
 	});
 
+	it("keeps a reply target alongside text and unconfirmed answers, and drops invalid ones", () => {
+		const draft: Draft = {
+			text: "Yes, ship that.",
+			replyTo: 4,
+			answer: { text: "Yes, ship that.", clientId: "answer-7", replyTo: 4 },
+		};
+		keepDraft(localStorage, "hub-1", "cnv-1", draft);
+		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toEqual(draft);
+
+		// A reply target alone stays until cleared.
+		keepDraft(localStorage, "hub-1", "cnv-2", { text: "", replyTo: 2 });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "", replyTo: 2 });
+		keepDraft(localStorage, "hub-1", "cnv-2", { text: "" });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toBeUndefined();
+
+		localStorage.setItem(
+			"dure.phone.personal.drafts.v1",
+			JSON.stringify([{ hubId: "hub-1", conversation: "cnv-3", text: "Hi", replyTo: 0 }]),
+		);
+		expect(keptDraft(localStorage, "hub-1", "cnv-3")).toBeUndefined();
+	});
+
 	it("reads a store it can't use as an empty one", () => {
 		for (const broken of ["{", "7", "[7]", JSON.stringify({ "hub-1": { readAtMs: "soon" } })]) {
 			localStorage.setItem("dure.phone.personal.v1", broken);

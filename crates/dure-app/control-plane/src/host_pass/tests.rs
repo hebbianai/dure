@@ -47,7 +47,7 @@ impl FakeHosts {
             &hmux,
             format!(
                 "#!/bin/sh\nif [ \"$5\" = show ]; then printf '%s\\n' \"$6\" >> '{inspected}'; \
-                 if [ -f '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
+                 if [ -e '{root}/show-'\"$6\" ]; then exec cat '{root}/show-'\"$6\"; fi; fi\n\
                  printf '%s\\n' \"$7\" >> '{calls}'\ncat '{receipt}'\n",
                 inspected = inspected.display(),
                 root = root.path().display(),
@@ -99,6 +99,12 @@ impl FakeHosts {
         };
         hosts.write();
         hosts
+    }
+
+    /// The backend as its watches share it, and the folder it lives in. What
+    /// the Hosts show stays as it is.
+    pub(crate) fn share(self) -> (Arc<ServiceState>, TempDir) {
+        (Arc::new(self.state), self._root)
     }
 
     /// An open native terminal Agent of `provider` on account A, whose Host
@@ -226,6 +232,15 @@ impl FakeHosts {
             inspection.to_string(),
         )
         .unwrap();
+    }
+
+    /// `hmux session show` reads the Host of `name` as `health`: `unprobed`
+    /// when it answers too late, `stale_transport` when nobody is there.
+    pub(crate) fn inspect_unanswered(&self, name: &str, health: &str) {
+        let shown = self._root.path().join(format!("show-{name}-session"));
+        let mut inspection: Value = serde_json::from_slice(&fs::read(&shown).unwrap()).unwrap();
+        inspection["health"] = health.into();
+        fs::write(shown, inspection.to_string()).unwrap();
     }
 
     /// How many times `hmux session show` was asked since the last call.
@@ -483,6 +498,13 @@ pub(crate) fn usage_limit(attention: &str) -> Value {
         "turn_completed_count": "1",
         "turn_failure": "usage_limit",
     })
+}
+
+pub(crate) fn between_reader() -> impl HostReader {
+    Recorder {
+        between: true,
+        ..Recorder::widening()
+    }
 }
 
 /// Reads every Agent it is offered and keeps what each pass read.
@@ -1052,6 +1074,7 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
             .await
             .unwrap();
     };
+    let mut told = hosts.state.phone_hub.personal_progress.changes();
     read(&mut pass, &mut recorder).await;
     assert_eq!(
         probed_in_order(&hosts),
@@ -1059,8 +1082,13 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
     );
     assert_eq!(recorder.last(), (true, names(&["a"])));
     assert_eq!(hosts.archived(), names(&["b", "c"]));
+    // What the Work list says of a first message such a Host held turns
+    // with the archive: open lists read again, once.
+    assert!(told.has_changed().unwrap());
+    let _ = *told.borrow_and_update();
     recorder.offered.clear();
     read(&mut pass, &mut recorder).await;
+    assert!(!told.has_changed().unwrap());
     assert_eq!(probed_in_order(&hosts), vec![names(&["a", "d", "e", "f"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
     // Its readers are still offered an archived Agent, which reads as a Host
@@ -1229,11 +1257,15 @@ async fn a_healthy_reading_drops_an_absence() {
     };
     let mut pass = HostPass::default();
     let nudges = Nudges::default();
+    let mut told = hosts.state.phone_hub.personal_progress.changes();
     pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
         .await
         .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(hosts.archived(), names(&["a"]));
+    // Work's open lists read again as the archive turns, either way.
+    assert!(told.has_changed().unwrap());
+    let _ = *told.borrow_and_update();
 
     hosts.show("a", resting(1));
     nudges.nudge("a-session");
@@ -1246,9 +1278,12 @@ async fn a_healthy_reading_drops_an_absence() {
     .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(hosts.archived(), Vec::<String>::new());
+    assert!(told.has_changed().unwrap());
+    let _ = *told.borrow_and_update();
     pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
         .await
         .unwrap();
+    assert!(!told.has_changed().unwrap());
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
 }
@@ -1546,4 +1581,306 @@ async fn host_pass_hands_converged_conversation_to_readers_in_the_same_pass() {
         .await
         .unwrap();
     assert_eq!(capture.0, vec![Some("conv-fresh".into())]);
+}
+
+#[tokio::test]
+async fn a_subscription_nudges_once_for_the_seed_and_coalesces_changes_without_quick_probes() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    hosts.show("a", working());
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let mut reader = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    pass.read(&hosts.state, &mut readers).await.unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    change();
+    pass.read_nudged(&hosts.state, &mut readers, &nudges)
+        .await
+        .unwrap();
+    pass.read_working(&hosts.state, &mut readers).await.unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])], "only the seed");
+
+    hosts.show("a", resting(12));
+    for _ in 0..10 {
+        change();
+    }
+    tokio::time::timeout(QUICK_INTERVAL, async {
+        nudges.nudged().await;
+        pass.read_nudged(&hosts.state, &mut readers, &nudges)
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(reader.last(), (false, names(&["a"])));
+    assert!(pass.working.is_empty());
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+}
+
+#[tokio::test]
+async fn ten_minutes_of_rest_replay_every_pass_and_probe_three_times() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut runtime = resting(1);
+    runtime["terminal_epoch"] = "a-terminal".into();
+    hosts.show("a", runtime);
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    change();
+    let mut reader = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    for tick in 0..=40 {
+        if tick != 0 {
+            tokio::time::pause();
+            tokio::time::advance(PASS_INTERVAL).await;
+            tokio::time::resume();
+        }
+        pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+        assert_eq!(reader.last(), (true, names(&["a"])));
+        assert_eq!(
+            hosts.probes().len(),
+            usize::from(matches!(tick, 0 | 19 | 38)),
+            "tick {tick}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_change_without_a_taker_waits_for_a_reader_without_starting_a_probe() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut runtime = resting(1);
+    runtime["terminal_epoch"] = "a-terminal".into();
+    hosts.show("a", runtime);
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    change();
+    pass.read_nudged(&hosts.state, &mut [&mut ProviderConversations], &nudges)
+        .await
+        .unwrap();
+    assert!(hosts.probes().is_empty());
+    assert!(pass.subscriptions.changes().contains("a-session"));
+
+    let mut reader = Recorder::widening();
+    pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+    assert_eq!(reader.last(), (true, names(&["a"])));
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert!(pass.subscriptions.changes().is_empty());
+}
+
+#[tokio::test]
+async fn a_burst_during_the_gap_reads_the_last_state_once() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    let mut reader = between_reader();
+    hosts.show("a", working());
+    change();
+    pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    tokio::time::pause();
+    pass.next_change = Some(Instant::now() + CHANGE_GAP);
+    change();
+    {
+        let mut read = std::pin::pin!(pass.read_nudged(&hosts.state, &mut readers, &nudges));
+        assert!(futures_util::poll!(&mut read).is_pending());
+        assert!(nudges.waits(), "the queue is still open during the gap");
+        for _ in 0..9 {
+            change();
+        }
+        hosts.print(Some(
+            &json!({ "results": [healthy("a", resting(12))] }).to_string(),
+        ));
+        tokio::time::advance(CHANGE_GAP).await;
+        tokio::time::resume();
+        read.await.unwrap();
+    }
+    pass.read_nudged(&hosts.state, &mut readers, &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert!(pass.working.is_empty(), "the last state was resting");
+}
+
+#[tokio::test]
+async fn a_missed_nudged_read_retries_at_the_quick_pace_until_it_answers() {
+    for initial in [working(), resting(1)] {
+        let mut hosts = FakeHosts::new().await;
+        let agent = hosts.add("a", OTHER).await;
+        let mut pass = HostPass::default();
+        let nudges = Nudges::default();
+        let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+        let mut reader = Recorder {
+            between: true,
+            ..Recorder::widening()
+        };
+        hosts.show("a", initial);
+        pass.read(&hosts.state, &mut [&mut reader]).await.unwrap();
+        hosts.silence("a");
+        change();
+        pass.read_nudged(&hosts.state, &mut [&mut reader], &nudges)
+            .await
+            .unwrap();
+        assert!(pass.needs_quick());
+        assert!(pass.subscriptions.changes().contains("a-session"));
+        assert!(!nudges.waits());
+        hosts.show("a", working());
+        pass.read_working(&hosts.state, &mut [&mut reader])
+            .await
+            .unwrap();
+        assert_eq!(reader.last(), (false, names(&["a"])));
+        assert_eq!(hosts.probes(), [["a"], ["a"], ["a"]]);
+        assert!(!pass.needs_quick());
+    }
+}
+
+#[tokio::test]
+async fn a_change_during_the_phone_lookup_also_reaches_the_child_reader() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    hosts.show("a", resting(1));
+    let state = &hosts.state;
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let change = pass.subscribed_host(state, &agent, &nudges).await;
+    let mut phone = Recorder {
+        between: true,
+        ..Recorder::widening()
+    };
+    let mut child = state.child_hosts.reader();
+    state.child_hosts.watch_uninspected([agent.clone()].into());
+    child.finish(true);
+    state.child_hosts.take_due();
+    nudges.nudge("a-session");
+    let mut readers = [&mut phone as &mut dyn HostReader, &mut child];
+    let mut read = std::pin::pin!(pass.read_nudged(state, &mut readers, &nudges));
+    assert!(futures_util::poll!(&mut read).is_pending());
+    assert!(!nudges.waits(), "the phone nudge was taken");
+    change();
+    read.await.unwrap();
+    assert_eq!(state.child_hosts.take_due(), Due::These([agent].into()));
+    assert_eq!(hosts.probes(), [["a"]]);
+}
+
+#[tokio::test]
+async fn a_change_only_reader_gets_the_retry_even_if_it_skips_ordinary_quick_reads() {
+    let mut hosts = FakeHosts::new().await;
+    let agent = hosts.add("a", OTHER).await;
+    let mut pass = HostPass::default();
+    let nudges = Nudges::default();
+    let change = pass.subscribed_host(&hosts.state, &agent, &nudges).await;
+    hosts
+        .state
+        .child_hosts
+        .watch_uninspected([agent.clone()].into());
+    let mut child = hosts.state.child_hosts.reader();
+    child.finish(true);
+    hosts.state.child_hosts.take_due();
+    change();
+    pass.read_nudged(&hosts.state, &mut [&mut child], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert!(pass.needs_quick());
+    hosts.show("a", resting(2));
+    pass.read_working(&hosts.state, &mut [&mut child])
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert_eq!(
+        hosts.state.child_hosts.take_due(),
+        Due::These([agent].into())
+    );
+    assert!(!pass.needs_quick());
+}
+
+#[tokio::test]
+async fn one_session_change_reaches_a_child_on_the_second_binding() {
+    let mut hosts = FakeHosts::new().await;
+    let first = hosts.add("a", OTHER).await;
+    let second = hosts.add("b", OTHER).await;
+    hosts.share_session("b", "a").await;
+    // Legacy bindings may even name the very same Host generation.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(hosts.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_checkpoint_binding_authorities SET
+        runner_principal = 'a-runner', runner_instance = 'a-instance',
+        host_instance_id = 'a-host', terminal_epoch = 'a-terminal' WHERE agent_id = 'b'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    hosts.show("a", resting(1));
+    let state = &hosts.state;
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let change = pass.subscribed_host(state, &first, &nudges).await;
+    state.child_hosts.watch_uninspected([second.clone()].into());
+    let mut child = state.child_hosts.reader();
+    child.finish(true);
+    state.child_hosts.take_due();
+    change();
+    pass.read_nudged(state, &mut [&mut child], &nudges)
+        .await
+        .unwrap();
+    assert_eq!(hosts.probes(), [["a"]]);
+    assert_eq!(state.child_hosts.take_due(), Due::These([second].into()));
+}
+
+#[tokio::test]
+async fn a_listed_pass_frees_ended_nudges_and_keeps_live_sessions_and_waiters() {
+    let hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    pass.subscriptions.nudges = Some(nudges.clone());
+    nudges.wait_long();
+    let mut here = std::pin::pin!(nudges.here("waiting"));
+    assert!(futures_util::poll!(&mut here).is_pending());
+    {
+        let mut cancelled = std::pin::pin!(nudges.here("cancelled"));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+    }
+    nudges.nudge("a-session");
+    for i in 3..MAX_NUDGED {
+        nudges.nudge(&format!("ended-{i}"));
+    }
+    assert_eq!(nudges.waiting().sessions.len(), MAX_NUDGED);
+    nudges.nudged().await;
+    pass.read(&hosts.state, &mut [&mut ProviderConversations])
+        .await
+        .unwrap();
+    nudges.nudge("new");
+    let waiting = nudges.take();
+    assert_eq!(
+        waiting.keys().cloned().collect::<Vec<_>>(),
+        names(&["a-session", "new", "waiting"])
+    );
+    assert!(futures_util::poll!(std::pin::pin!(nudges.nudged())).is_ready());
+    waiting["waiting"]
+        .as_ref()
+        .unwrap()
+        .send(Some(true))
+        .unwrap();
+    assert_eq!(here.await, Some(true));
 }

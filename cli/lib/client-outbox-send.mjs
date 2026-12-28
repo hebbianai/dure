@@ -51,6 +51,7 @@ const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const AGENT_ID_BEGINNING = /^(?:agent-)?[0-9a-f]{6,32}$/;
 // An Agent ID that backend finds by its beginning: `agent-` and a random part.
 const GENERATED_AGENT_ID = /^agent-[0-9a-f]{16,}$/;
+export const PARENT_PLACEMENT = "--parent goes right after --to-client, in place of the agent";
 // `--wait-for-room DURATION`: positive whole seconds, minutes or hours, up to 2h.
 const WAIT_UNIT_MS = Object.freeze({ s: 1_000, m: 60_000, h: 3_600_000 });
 const MAX_WAIT_FOR_ROOM_MS = 2 * 60 * 60 * 1_000;
@@ -107,7 +108,7 @@ export function extractToClient(args) {
     }
     // `--parent` names the recipient, so it goes nowhere but first: elsewhere
     // the shared parser would take the next word of the message as its value.
-    if (argument === "--parent") throw new Error("--parent goes right after --to-client, in place of the agent");
+    if (argument === "--parent") throw new Error(PARENT_PLACEMENT);
     // So does `--via`: elsewhere it would be read as the message's words.
     if (argument === "--via") throw new Error("--via goes right after --to-client, in place of the agent");
     if (argument === "--client") {

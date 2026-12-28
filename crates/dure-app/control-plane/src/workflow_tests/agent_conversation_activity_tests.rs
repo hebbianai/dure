@@ -1289,7 +1289,7 @@ async fn subscribe_activity(
         "connection": { "mode": "persistent_v1" }
     });
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
-    let served = tokio::spawn(handle_connection(Arc::clone(state), server));
+    let served = tokio::spawn(handle_connection(Arc::clone(state), server.into()));
     let mut client = tokio::io::BufReader::new(client);
     client
         .get_mut()
@@ -1418,6 +1418,48 @@ async fn a_subscriber_that_asks_for_the_failure_form_hears_why_a_turn_failed() {
         assert_eq!(opened["attention"], "error", "{opened}");
         assert_eq!(opened["turnFailure"], failure, "{opened}");
         assert!(!opened.to_string().contains("private"), "{opened}");
+        drop(client);
+        served.await.unwrap().unwrap();
+    }
+}
+
+/// A turn Dure closed because nobody knows whether the agent has its prompt
+/// says so itself, with the code its row has: a reader needs no other fact to
+/// tell it from one that failed (#4817).
+#[tokio::test]
+async fn a_failure_no_one_confirmed_names_that_as_its_cause() {
+    let code = dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE;
+    for (row, failure) in [
+        (code, json!({ "reason": "provider_error", "error": code })),
+        (
+            "codex_app_server_error",
+            json!({ "reason": "provider_error" }),
+        ),
+    ] {
+        let chat = chat_agent().await;
+        let mut conversation = ChatConversation {
+            binding: chat.binding.clone(),
+            sequence: 0,
+        };
+        let words = AgentTimelineItemBodyV1::Error {
+            code: row.into(),
+            message: "words".into(),
+        };
+        conversation
+            .commit(
+                &chat.state,
+                vec![
+                    conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+                    conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+                    conversation.row("words-1", words),
+                    conversation.lifecycle("failed-1", AgentTimelineLifecycleStateV1::TurnFailed),
+                ],
+            )
+            .await;
+        let state = Arc::new(chat.state);
+        let (client, served, opened) =
+            subscribe_activity(&state, &chat.binding.agent_id, Some(FAILURE_CAPABILITY)).await;
+        assert_eq!(opened["turnFailure"], failure, "{opened}");
         drop(client);
         served.await.unwrap().unwrap();
     }

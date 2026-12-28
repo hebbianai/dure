@@ -189,7 +189,10 @@ receipts on stdout with exit code 2; successful evaluations exit 0.
 Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 [Apache License, Version 2.0 (Apache-2.0)](LICENSE).
 
-Message tracking: `dure send NAME --track --json "message"` returns a private
+For a held first message, follow the printed `dure wait` command or use
+`--track` to wait for the answer (`firstPrompt` in JSON).
+
+For an inbox, `dure send NAME --track --json "message"` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
 Every send starts terminal and chat input with a header the CLI builds:
 `[dure send · from AGENT]` when it runs for an Agent (in its managed Session or a

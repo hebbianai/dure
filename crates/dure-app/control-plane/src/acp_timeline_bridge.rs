@@ -10,7 +10,8 @@
 //! message tells a failure ends failed, with those words. A reattach
 //! learns how a turn it did not see end ended from the driver's prompt
 //! receipt, and reads what the agent did meanwhile from the newest turn of
-//! the load's replay; older turns are the timeline's already.
+//! the load's replay. With no turn running, it adds the turns the replay has
+//! after those the timeline holds, which ran in a terminal ([`history`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,9 +46,12 @@ use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
 };
 
+mod dure_tools;
+mod history;
 mod projection;
 #[cfg(test)]
 mod tests;
+use dure_tools::DureTools;
 use projection::*;
 
 /// What a `session/load` replays before its answer, at most.
@@ -126,7 +130,14 @@ pub(crate) async fn attach<S>(
 where
     S: AgentTimelineStore + 'static,
 {
-    attach_inner(binding, endpoint, cwd, login, settings, service)
+    // An attach that only stops the agent gives it nothing.
+    let tools = async {
+        match login {
+            AttachLogin::Serves { .. } => DureTools::installed(binding.provider_id.as_str()).await,
+            AttachLogin::StopsOnly { .. } => None,
+        }
+    };
+    attach_inner(binding, endpoint, cwd, login, settings, service, tools)
         .await
         .map_err(|error| {
             StructuredProviderRuntimeErrorV1::new(
@@ -144,6 +155,7 @@ async fn attach_inner<S>(
     login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
+    tools: impl Future<Output = Option<DureTools>> + Send,
 ) -> Result<AttachedProviderConnection, Error>
 where
     S: AgentTimelineStore + 'static,
@@ -152,21 +164,24 @@ where
         .await
         .map_err(agent_error)?;
     let early = incoming.collect_early(&client, MAX_REPLAY_BYTES);
-    client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {"readTextFile": false, "writeTextFile": false},
-                    "terminal": false,
-                },
-                "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        )
-        .await
-        .map_err(agent_error)?;
-    let opening = json!({"cwd": cwd, "mcpServers": []});
+    let initialize = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+            },
+            "clientInfo": {"name": "dure", "version": env!("CARGO_PKG_VERSION")},
+        }),
+    );
+    let (_, tools) = tokio::try_join!(async { initialize.await.map_err(agent_error) }, async {
+        Ok(tools.await)
+    },)?;
+    let mut opening = json!({"cwd": cwd, "mcpServers": []});
+    if let Some(tools) = tools {
+        tools.give_to(&mut opening, &binding.agent_id, service.backend_home());
+    }
     let (session, opened, replayed_through) = match &binding.provider_conversation_ref {
         Some(session) => {
             let mut load = opening;
@@ -192,7 +207,9 @@ where
     let reported = apply_settings(&client, &session, &opened, settings).await?;
     let journal = ProviderTimelineJournal::new(Arc::clone(&service), binding).await?;
     let existing = journal.existing_rows().await?;
-    let active = existing.active_turn.as_ref().map(|turn| TurnContext {
+    let active = existing.active_turn.as_ref();
+    let active = active.filter(|turn| !history::is_replayed(&turn.turn_id));
+    let active = active.map(|turn| TurnContext {
         turn_id: turn.turn_id.clone(),
         client_message_id: turn.client_message_id.clone(),
     });
@@ -237,6 +254,20 @@ where
     let mut projected = 0;
     {
         let mut state = bridge.state.lock().await;
+        if active.is_none() {
+            let replay = handed.early.iter().filter(|event| {
+                event.sequence <= replayed_through && event.method == "session/update"
+            });
+            let replay = replay.map(|event| &event.params);
+            let rows = history::missing_rows(
+                &session,
+                &binding.timeline_epoch,
+                replay,
+                &existing,
+                now_ms()?,
+            )?;
+            bridge.journal.append_once(rows).await?;
+        }
         // Only a turn that reached the agent ran while nobody listened.
         let newest = if matches!(receipt, Some(Receipt::Pending | Receipt::Answered(_))) {
             newest_turn(&handed.early, &session, replayed_through)

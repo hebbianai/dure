@@ -26,11 +26,12 @@ use tokio::time::{Instant, timeout_at};
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::Attempt;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from, read_unwaited};
+use crate::agent_spawn_apply::Ask;
 use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::interaction_wake::work;
-use crate::run_links::{ChildRuntime, child_runtime};
+use crate::run_links::{ChildRuntime, child_runtime, observed_child};
 use crate::team::{Opened, PersonalError, UNCONFIRMED};
 use crate::{BackendDispatchError, ServiceState};
 use crate::{agent_spawn_apply, agent_start};
@@ -160,9 +161,10 @@ pub(crate) async fn read_chat_input(
 
 /// Keep the preview and its author intact. Only what the records prove ends
 /// the wait for a message that the person wrote last: it was withdrawn, its
-/// agent has it, or nobody knows whether its agent has something they wrote
-/// since it last wrote (#4301). That last one hides the other two: Dure
-/// gives no such message again by itself, so its row waits for the person.
+/// agent has it, they deleted it and it is no longer on its way, or nobody
+/// knows whether its agent has something they wrote since it last wrote
+/// (#4301). That last one hides the others: Dure gives no such message again
+/// by itself, so its row waits for the person.
 ///
 /// A record that can't be read marks nothing on its row: that message then
 /// reads as waiting, and never costs the person the list.
@@ -211,13 +213,18 @@ async fn all_settled(
         return Ok(unknown);
     };
     let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
-    let check = |seqs, posted| settled(state, opened, &row.conversation, &id, seqs, posted);
-    let mut since = check(vec![newest.seq], 0).await?;
+    let check = |seqs, posted, deleted| {
+        settled(state, opened, &row.conversation, &id, seqs, posted, deleted)
+    };
+    let stands = opened.input_stands(row.conversation.clone(), newest.seq);
+    let deleted = !stands.await.map_err(personal_error)?;
+    let mut since = check(vec![newest.seq], 0, deleted).await?;
     if since.unconfirmed {
         return Ok(since);
     }
     // An earlier input may still wait, need an answer, or have ended with
-    // nobody knowing whether it arrived. Walk back to the last reply.
+    // nobody knowing whether it arrived. Walk back to the last reply. One
+    // they deleted on the way there may still be on its way to the agent.
     let Some(reply) = opened
         .reply_status(row.conversation.clone())
         .await
@@ -229,8 +236,8 @@ async fn all_settled(
     let start = reply.answered.saturating_add(1);
     while end > start && !since.unconfirmed {
         let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
-        let earlier = opened
-            .reply_inputs(
+        let (standing, deleted) = opened
+            .inputs_and_deleted(
                 row.conversation.clone(),
                 first - 1,
                 Range::Before(end),
@@ -238,11 +245,13 @@ async fn all_settled(
             )
             .await
             .map_err(personal_error)?;
-        let seqs = earlier.iter().map(|message| message.seq).collect();
-        let more = check(seqs, reply.posted).await?;
+        let more = check(standing, reply.posted, false).await?;
         since.waits |= more.waits;
         since.received |= more.received;
         since.unconfirmed |= more.unconfirmed;
+        if !deleted.is_empty() {
+            since.waits |= check(deleted, reply.posted, true).await?.waits;
+        }
         end = first;
     }
     Ok(since)
@@ -251,6 +260,13 @@ async fn all_settled(
 /// What the records say of the messages `seqs`. One whose delivery nothing
 /// tells of waits, and one the person took back waits for nothing. None is
 /// unconfirmed that the agent has written after: `posted` is its newest post.
+///
+/// Of ones the person `deleted` the row says one thing only, as the
+/// conversation says nothing under them: that they wait, while the records
+/// show them still on their way to the agent. That is one the route handed
+/// on before it was deleted, which the agent has not taken and nobody took
+/// back. Text that a terminal's Host still holds reads as given: once its
+/// message is gone, no record tells it from text that was typed.
 async fn settled(
     state: &ServiceState,
     opened: &Opened,
@@ -258,6 +274,7 @@ async fn settled(
     agent: &AgentIdV1,
     seqs: Vec<u64>,
     posted: u64,
+    deleted: bool,
 ) -> Result<Since, BackendDispatchError> {
     let count = seqs.len();
     let deliveries = opened
@@ -265,7 +282,7 @@ async fn settled(
         .await
         .map_err(personal_error)?;
     let mut since = Since {
-        waits: deliveries.len() != count,
+        waits: !deleted && deliveries.len() != count,
         ..Since::default()
     };
     for delivery in deliveries {
@@ -274,8 +291,11 @@ async fn settled(
             continue;
         }
         match has(state, opened, agent, &delivery).await? {
-            Has::Yes => since.received = true,
-            Has::Unconfirmed => since.unconfirmed |= delivery.seq > posted,
+            Has::Yes => since.received |= !deleted,
+            Has::Unconfirmed => since.unconfirmed |= !deleted && delivery.seq > posted,
+            // The route gives nobody a deleted message that it had not
+            // handed on.
+            Has::No if deleted && delivery.state != DeliveryState::Taken => {}
             Has::No => {
                 let ids = mention_ids(&opened.organization, &delivery.id);
                 let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
@@ -363,13 +383,20 @@ async fn has(
                 .await
                 .map_err(unreadable)?
                 .is_some_and(|start| agent_spawn_apply::terminal_prompt_taken(&start, None));
-        // A terminal's Host says that of its own start, and the list asks none.
-        let unconfirmed = !taken
-            && matches!(
-                start_prompt(state, agent, delivery).await,
-                Some((_, Some(AgentTurnEffectStateV1::Uncertain)))
-            );
-        return Ok(Has::or_unconfirmed(taken, unconfirmed));
+        if taken {
+            return Ok(Has::Yes);
+        }
+        return Ok(match start_prompt(state, agent, delivery).await {
+            Some((_, Some(AgentTurnEffectStateV1::Uncertain))) => Has::Unconfirmed,
+            Some((start, None)) if held_by_host(delivery, &start) => {
+                match first_prompt_heard(state, &start).await {
+                    FirstPrompt::Written => Has::Yes,
+                    known if never_got(known) == Some(UNCONFIRMED) => Has::Unconfirmed,
+                    _ => Has::No,
+                }
+            }
+            _ => Has::No,
+        });
     }
     // What the route hasn't handed on yet waits there.
     if delivery.state != DeliveryState::Taken {
@@ -586,6 +613,56 @@ async fn chat_wait(
     }))
 }
 
+/// Whether `delivery` is the first prompt of a terminal start whose journal
+/// can't say that its agent took it. Its Host says what became of it.
+fn held_by_host(delivery: &Delivery, start: &AgentSpawnJournalReceiptV1) -> bool {
+    delivery.state == DeliveryState::Held
+        && agent_spawn_apply::structured_binding(start).is_err()
+        && !agent_spawn_apply::terminal_prompt_taken(start, None)
+}
+
+/// What became of such a prompt for a reader that asks no Host and reads no
+/// conversation: the list always, and a page whose Host can't be asked. What
+/// this backend heard the start's Host say for good stands. Nobody will know
+/// more once that Host is gone: its agent was stopped or runs in another
+/// terminal, or a Host pass read it gone. While it may run, only it can tell
+/// the rest, and a watch of it that was lost proves nothing. The reply route
+/// settles a prompt that the agent's conversation shows.
+async fn first_prompt_heard(
+    state: &ServiceState,
+    start: &AgentSpawnJournalReceiptV1,
+) -> FirstPrompt {
+    let Some(session) = agent_spawn_apply::session_holding_prompt(start) else {
+        return FirstPrompt::NotSaid;
+    };
+    let heard = state.first_prompts.standing(&session.terminal_epoch, None);
+    if heard == FirstPrompt::Written {
+        return heard;
+    }
+    // Another reader can hold the agent's lock: its records are read without.
+    let Ok(observed) = read_from(&state.store, &start.plan.agent_id).await else {
+        return FirstPrompt::NotSaid;
+    };
+    match observed_child(observed, false) {
+        ChildRuntime::Stopped { .. } => {
+            agent_spawn_apply::first_prompt_of_stopped(state, start, Ask::Nobody).await
+        }
+        ChildRuntime::Terminal(_, authority)
+            if authority.terminal_epoch == session.terminal_epoch
+                && !state.host_absences.archives(&authority) =>
+        {
+            match heard {
+                FirstPrompt::LetGo(_) => heard,
+                _ => FirstPrompt::NotSaid,
+            }
+        }
+        ChildRuntime::Terminal(_, authority) => {
+            agent_spawn_apply::first_prompt_left(state, start, &authority)
+        }
+        _ => FirstPrompt::NotSaid,
+    }
+}
+
 /// The journal of the start whose first prompt `delivery` is, with what a
 /// Chat start says of that prompt's hand-over. None where the journal owns
 /// no such delivery.
@@ -697,10 +774,7 @@ pub(crate) async fn waiting<'a>(
                 }
                 Some(AgentTurnEffectStateV1::Uncertain) => waits.push((delivery, UNCONFIRMED)),
                 None => {
-                    if delivery.state == DeliveryState::Held
-                        && agent_spawn_apply::structured_binding(&receipt).is_err()
-                        && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
-                    {
+                    if held_by_host(delivery, &receipt) {
                         note = Some((delivery, receipt));
                     }
                 }
@@ -730,7 +804,8 @@ pub(crate) async fn waiting<'a>(
             if matches!(status, ChildRuntime::Stopped { .. })
                 && let Some((delivery, receipt)) = &note
             {
-                let known = agent_spawn_apply::first_prompt_of_stopped(state, receipt).await;
+                let known =
+                    agent_spawn_apply::first_prompt_of_stopped(state, receipt, Ask::Host).await;
                 if let Some(reason) = never_got(known) {
                     waits.push((*delivery, reason));
                 }
@@ -806,10 +881,10 @@ pub(crate) async fn waiting<'a>(
             }
         }
     }
-    let Some(host) = host else {
-        return;
-    };
-    if let Some(runtime) = host.agent_runtime_state.as_ref() {
+    if let Some(runtime) = host
+        .as_ref()
+        .and_then(|host| host.agent_runtime_state.as_ref())
+    {
         let reason = terminal_wait_reason(runtime);
         for (_, why) in &mut waits[terminal_from..] {
             if *why != UNCONFIRMED {
@@ -821,10 +896,15 @@ pub(crate) async fn waiting<'a>(
         return;
     };
     // The prompt can be visible while its first turn is still running.
-    // Only the reply route settles the delivery.
-    let known =
-        agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, Some(&host))
-            .await;
+    // Only the reply route settles the delivery. Where the Host can't be
+    // asked, the page says what the list says.
+    let known = match host.as_ref() {
+        Some(host) => {
+            agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, Some(host))
+                .await
+        }
+        None => first_prompt_heard(state, &receipt).await,
+    };
     if known == FirstPrompt::Written {
         waits.retain(|(item, _)| item.id != delivery.id);
     } else if let Some(reason) = never_got(known) {

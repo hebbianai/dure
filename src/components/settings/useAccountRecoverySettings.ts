@@ -35,23 +35,22 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 	const agentActivity = useStore((state) => state.agentActivity) ?? {};
 	const sshHosts = useStore((state) => state.sshHosts) ?? [];
 	const displayStates = useAgentAttention((state) => state.displayStates);
-	const supportedProviders = useMemo(() => recoveryProviders(), []);
+	const recovery = useMemo(() => recoveryProviders(), []);
 	const provider = initial?.provider ?? "codex";
 
 	const [profiles, setProfiles] = useState<DureBackendProfileSummary[]>([]);
 	const [backendId, setBackendId] = useState<string | undefined>(initial?.backendId);
-	const list = !backendId
-		? []
-		: !initial?.providers
-			? [provider]
-			: backendId === "local"
-				? initial.providers
-				: supportedProviders;
+	const list = backendId ? initial?.providers ?? [provider] : [];
 	const {
 		registries,
 		failed,
 		loading: pending,
 	} = useBackendLoginRegistries(backendId ?? "local", list, { open: true, observe: true });
+	// A server may have Antigravity logins even though it cannot move
+	// agents between them for recovery.
+	const supportedProviders = backendId !== "local" && initial?.providers
+		? initial.providers.filter((id) => recovery.includes(id) || registries.get(id)?.profiles.length)
+		: recovery;
 	const entry = registries.get(provider);
 	const loading = pending.has(provider);
 	const key = JSON.stringify([backendId, provider]);
