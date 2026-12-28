@@ -64,12 +64,15 @@ pub(super) fn policy_for(
             response_deadline: request_deadline,
             action: ResponseDeadlineAction::CancelWithClient,
         },
-        // Measuring every checkout's build output outlasts an ordinary request
-        // on a busy host, and only one client at a time may ask for it.
-        storage_api::INSPECT_OPERATION => RequestExecutionPolicy {
-            response_deadline: workflow_deadline,
-            action: ResponseDeadlineAction::CancelWithClient,
-        },
+        // Measuring every checkout's build output or provider conversation
+        // folders outlasts an ordinary request on a busy host, and only one
+        // client at a time may ask for it.
+        storage_api::INSPECT_OPERATION | storage_api::CONVERSATIONS_INSPECT_OPERATION => {
+            RequestExecutionPolicy {
+                response_deadline: workflow_deadline,
+                action: ResponseDeadlineAction::CancelWithClient,
+            }
+        }
         // So may removing a batch of worktrees.
         "dispatch.stop.preview"
         | agent_conversation_api::INTERRUPT_TURN_OPERATION

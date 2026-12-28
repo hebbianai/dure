@@ -930,22 +930,22 @@ async fn hand_on(
         return Ok(Handed::Nothing);
     }
     let _decision = opened.begin_work()?;
-    for mention in &planned.inbox {
-        let given = give(state, opened, mention, &mut planned.at_home).await;
-        // Deleted while it was on its way to the inbox: the delete found
-        // nothing to take back yet, so it is taken back here, also where
-        // the try failed once the queue had it.
-        let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
-        let stands = opened.message_stands(conversation.clone(), seq).await;
-        if !stands.unwrap_or(true) {
-            super::personal_delivery::deleted(state, opened, conversation, seq).await;
+    {
+        let _handoff = opened.handoff.lock().await;
+        if !current(state, opened, &planned).await? {
+            return Ok(Handed::Not);
         }
+    }
+    for index in 0..planned.inbox.len() {
+        let given = give(state, opened, &planned.inbox[index], &mut planned.at_home).await;
         if let Err(error) = given {
             if Away::of(&error).is_none() {
-                let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
+                let agent = AgentIdV1::new(planned.inbox[index].item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
-            let confirmed = planned.confirmed_releases();
+            let _handoff = opened.handoff.lock().await;
+            let mut confirmed = planned.confirmed_releases();
+            withdraw_revised(state, opened, &mut confirmed, index + 1).await?;
             if !confirmed.keeps() {
                 return Ok(Handed::Not);
             }
@@ -953,14 +953,223 @@ async fn hand_on(
             return Ok(Handed::Part);
         }
     }
+    let _handoff = opened.handoff.lock().await;
+    let count = planned.inbox.len();
+    withdraw_revised(state, opened, &mut planned, count).await?;
+    if !planned.keeps() {
+        return Ok(Handed::Not);
+    }
     opened.keep(home, planned).await?;
     Ok(Handed::Kept)
+}
+
+/// If a message was edited or deleted while its delivery was being handed on,
+/// withdraw any non-retraction input that landed in the queue and drop that
+/// delivery from the settlement plan. Never withdraw a retraction notice.
+async fn withdraw_revised(
+    state: &ServiceState,
+    opened: &Opened,
+    planned: &mut Planned,
+    count: usize,
+) -> Result<(), PersonalError> {
+    let mut dropped = Vec::new();
+    for mention in &planned.inbox[..count] {
+        if mention.delivery.retracted() {
+            continue;
+        }
+        let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
+        let stands = opened.message_stands(conversation.clone(), seq).await;
+        let revised = if !stands.unwrap_or(true) {
+            super::personal_delivery::deleted(state, opened, conversation, seq).await;
+            true
+        } else {
+            !opened.current_delivery(&mention.delivery).await?
+        };
+        if revised && let Ok(agent) = AgentIdV1::new(mention.delivery.agent.as_str()) {
+            let ids = mention_ids(&opened.organization, &mention.delivery.id);
+            let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
+            if matches!(
+                crate::agent_inbox::queued_input(state, &agent, &ids, false).await,
+                Ok(Some(crate::agent_inbox::Handed::Withdrawn))
+            ) {
+                dropped.push(mention.delivery.id.clone());
+            }
+        }
+    }
+    for id in &dropped {
+        planned.drop_delivery(id);
+    }
+    Ok(())
+}
+
+/// A crash after the inbox accepted input but before settlement leaves
+/// the host pointing at a used idempotency key. Finish that handoff before
+/// the author changes the message, without submitting the old input again.
+pub(super) async fn recover_handoff(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    conversation: &ResourceId,
+    seq: u64,
+) -> Result<Option<dure_team::conversation::Delivery>, PersonalError> {
+    use super::personal_delivery::{HandedTo, handed_to};
+    let mut launched = None;
+    use dure_team::conversation::DeliveryState;
+    for delivery in opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await?
+    {
+        if delivery.sender.author != opened.person {
+            continue;
+        }
+        if delivery.state == DeliveryState::Held
+            && crate::agent_start::is_note_delivery(&delivery.id)
+        {
+            // A launched Run owns its immutable initial prompt outside the
+            // home queue. A change must follow it on the ordinary route.
+            let agent = AgentIdV1::new(delivery.agent.as_str())
+                .map_err(|e| PersonalError::Unavailable(e.to_string()))?;
+            if crate::agent_start::start_note(state, &agent, &delivery.id)
+                .await
+                .is_some()
+            {
+                launched = Some(delivery);
+            }
+            continue;
+        }
+        if delivery.state != DeliveryState::Pending {
+            continue;
+        }
+        // A terminal without an inbox can have received the words before
+        // the backend stopped. Its durable typing attempt is the evidence.
+        let interrupted = !opened
+            .still_unconfirmed(vec![delivery.clone()])
+            .await?
+            .0
+            .is_empty();
+        let agent = AgentIdV1::new(delivery.agent.as_str())
+            .map_err(|error| PersonalError::Unavailable(error.to_string()))?;
+        if interrupted
+            || !matches!(
+                handed_to(state, opened, &agent, &delivery)
+                    .await
+                    .map_err(|e| PersonalError::Unavailable(e.message))?,
+                HandedTo::Terminal
+            )
+        {
+            let plan = opened
+                .plan_delivery(home, delivery.id, [delivery.agent].into())
+                .await?;
+            opened.keep(home, plan).await?;
+        }
+    }
+    Ok(launched)
+}
+
+/// Plans are snapshots. If the author won the race, leave settlement to
+/// the next plan. Check a whole release before handing on any part of it.
+async fn current(
+    state: &ServiceState,
+    opened: &Opened,
+    planned: &Planned,
+) -> Result<bool, PersonalError> {
+    for mention in &planned.inbox {
+        let delivery = &mention.delivery;
+        if !opened.current_delivery(delivery).await? {
+            return Ok(false);
+        }
+        if delivery.retracted() {
+            // The home can have taken the input while Chat still queues it.
+            // Leave that queue to its owner and wait for the handoff.
+            use crate::agent_inbox::Handed;
+            match super::personal_delivery::retracted_chat_input(state, opened, delivery)
+                .await
+                .map_err(|error| PersonalError::Unavailable(error.message))?
+            {
+                Some(Handed::Waits) => return Ok(false),
+                Some(Handed::Withdrawn) => {
+                    // Skip just this input. An earlier version may have reached
+                    // the agent. The next plan checks its own queue receipt.
+                    opened.unqueue(delivery.clone()).await?;
+                    return Ok(false);
+                }
+                Some(Handed::Taken) | None => {}
+            }
+        } else if withdraw_previous(state, opened, delivery).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A home may have accepted a delivery whose input still waits at its
+/// destination. Cancel that copy by its exact ID before dispatching another.
+/// Run at edit time and again during recovery before giving the new words.
+pub(super) async fn withdraw_previous(
+    state: &ServiceState,
+    opened: &Opened,
+    delivery: &dure_team::conversation::Delivery,
+) -> Result<bool, PersonalError> {
+    let Some(previous) = delivery
+        .update
+        .as_ref()
+        .and_then(|update| update.previous.as_ref())
+    else {
+        return Ok(false);
+    };
+    if delivery.retracted()
+        || delivery.state != dure_team::conversation::DeliveryState::Pending
+        || delivery.sender.author != opened.person
+    {
+        return Ok(false);
+    }
+    let ids = mention_ids(&opened.organization, previous);
+    let agent = AgentIdV1::new(delivery.agent.as_str())
+        .map_err(|e| PersonalError::Unavailable(e.to_string()))?;
+    if withdraw_waiting(state, &agent, &ids).await? {
+        opened.unqueue(delivery.clone()).await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn withdraw_waiting(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    ids: &InboxMessageIds,
+) -> Result<bool, PersonalError> {
+    use crate::agent_inbox::{self, Handed};
+    let result = match agent_inbox::queued_input(state, agent, ids, false).await {
+        Ok(Some(Handed::Withdrawn)) => Ok(true),
+        Ok(Some(Handed::Waits)) => match agent_inbox::withdraw(state, agent, ids).await {
+            Ok(outcome) => Ok(outcome != Some(Handed::Taken)),
+            Err(error) => {
+                // A simultaneous queue drain can win the claim.
+                match agent_inbox::queued_input(state, agent, ids, false).await {
+                    Ok(Some(Handed::Taken)) => Ok(false),
+                    Ok(Some(Handed::Withdrawn)) => Ok(true),
+                    Err(error) => Err(error),
+                    _ => Err(error),
+                }
+            }
+        },
+        Ok(_) => Ok(false),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => Ok(false),
+        other => other.map_err(|e| PersonalError::Unavailable(e.message)),
+    }
 }
 
 /// Hands on what one decision gives and keeps none of it: a backend that
 /// stops right after it handed on.
 #[cfg(test)]
 pub(crate) async fn hand_only(state: &ServiceState, opened: &Opened, planned: &Planned) {
+    let _handoff = opened.handoff.lock().await;
+    if !current(state, opened, planned).await.unwrap() {
+        return;
+    }
     for mention in &planned.inbox {
         give(state, opened, mention, &mut Vec::new())
             .await

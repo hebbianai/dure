@@ -14,7 +14,8 @@
       "binaries/hmux"
     ],
     "resources": {
-      "resources/dure-cli/": "resources/dure-cli/"
+      "resources/dure-cli/": "resources/dure-cli/",
+      "icons/128x128.png": "resources/icon.png"
     },
     "icon": [
       "icons/icon.ico"

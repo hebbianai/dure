@@ -149,6 +149,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
                 ..LoginUsageV1::default()
             },
             account: Some("account-work".into()),
+            group_identity: None,
             organization: None,
             signed_in: None,
             signed_out: None,
@@ -829,6 +830,7 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
                 ..LoginUsageV1::default()
             },
             account: Some("chatgpt-work".into()),
+            group_identity: None,
             // A token that is not a JWT names no plan.
             organization: Some(ProviderOrganizationV1 {
                 id: "chatgpt-work".into(),
@@ -1918,4 +1920,105 @@ fn a_usage_check_stamp_tracks_the_arrival_and_removal_of_a_reading() {
     assert!(!present.changed());
     fs::remove_file(file).unwrap();
     assert!(present.changed());
+}
+
+#[test]
+fn group_identity_requires_both_account_and_organization_for_claude_and_codex() {
+    use base64::Engine as _;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+
+    let observe_claude = |name: &str, oauth: serde_json::Value| {
+        let dir = application_home.join(format!("accounts/claude-{name}"));
+        write(&dir.join(".claude.json"), &json!({ "oauthAccount": oauth }));
+        observe(
+            "claude",
+            &ProviderLoginLocationV1 {
+                platform_home: home,
+                application_home: &application_home,
+                profile_directory: Some(&dir),
+                reference_ids: &[],
+            },
+            NOW_MS,
+        )
+    };
+    let claude_company = observe_claude(
+        "company",
+        json!({ "accountUuid": "person-1", "organizationUuid": "org-company", "organizationType": "claude_enterprise" }),
+    );
+    let claude_company_copy = observe_claude(
+        "company-copy",
+        json!({ "accountUuid": "person-1", "organizationUuid": "org-company", "organizationType": "claude_enterprise" }),
+    );
+    let claude_personal = observe_claude(
+        "personal",
+        json!({ "accountUuid": "person-1", "organizationUuid": "org-personal", "organizationType": "claude_max" }),
+    );
+    let claude_missing_org = observe_claude("missing-org", json!({ "accountUuid": "person-1" }));
+    let claude_missing_account = observe_claude(
+        "missing-account",
+        json!({ "organizationUuid": "org-company" }),
+    );
+
+    assert_eq!(claude_company.account.as_deref(), Some("person-1"));
+    assert_eq!(claude_personal.account.as_deref(), Some("person-1"));
+    assert!(claude_company.group_identity.is_some());
+    assert_eq!(
+        claude_company.group_identity,
+        claude_company_copy.group_identity
+    );
+    assert_ne!(
+        claude_company.group_identity,
+        claude_personal.group_identity
+    );
+    assert_eq!(claude_missing_org.group_identity, None);
+    assert_eq!(claude_missing_account.group_identity, None);
+
+    let observe_codex = |name: &str, workspace: Option<&str>, user_id: Option<&str>| {
+        let dir = application_home.join(format!("accounts/codex-{name}"));
+        let mut auth_claims = serde_json::Map::new();
+        auth_claims.insert("chatgpt_plan_type".into(), json!("team"));
+        if let Some(user_id) = user_id {
+            auth_claims.insert("chatgpt_user_id".into(), json!(user_id));
+        }
+        let token = format!(
+            "header.{}.signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(json!({ "https://api.openai.com/auth": auth_claims }).to_string())
+        );
+        let mut tokens = serde_json::Map::new();
+        if let Some(workspace) = workspace {
+            tokens.insert("account_id".into(), json!(workspace));
+        }
+        tokens.insert("id_token".into(), json!(token));
+        write(&dir.join("auth.json"), &json!({ "tokens": tokens }));
+        observe(
+            "codex",
+            &ProviderLoginLocationV1 {
+                platform_home: home,
+                application_home: &application_home,
+                profile_directory: Some(&dir),
+                reference_ids: &[],
+            },
+            NOW_MS,
+        )
+    };
+    let codex_user_1 = observe_codex("u1", Some("ws-shared"), Some("user-1"));
+    let codex_user_1_copy = observe_codex("u1-copy", Some("ws-shared"), Some("user-1"));
+    let codex_user_2 = observe_codex("u2", Some("ws-shared"), Some("user-2"));
+    let codex_missing_user = observe_codex("no-user", Some("ws-shared"), None);
+    let codex_missing_ws = observe_codex("no-ws", None, Some("user-1"));
+
+    // `account` stays the workspace ID (`own` is unchanged).
+    assert_eq!(codex_user_1.account.as_deref(), Some("ws-shared"));
+    assert_eq!(codex_user_2.account.as_deref(), Some("ws-shared"));
+    assert!(codex_user_1.group_identity.is_some());
+    assert_eq!(
+        codex_user_1.group_identity,
+        codex_user_1_copy.group_identity
+    );
+    assert_ne!(codex_user_1.group_identity, codex_user_2.group_identity);
+    assert_eq!(codex_missing_user.group_identity, None);
+    assert_eq!(codex_missing_ws.group_identity, None);
 }
