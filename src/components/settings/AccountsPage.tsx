@@ -54,6 +54,8 @@ import { t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+import { WholeWords } from "@/components/ui/whole-words";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 function AccountRecoveryNotice({ recovery }: { recovery: CredentialProfileRecovery }) {
@@ -510,17 +512,12 @@ export function AccountsPage({
 					{notHere && <span>{notHere}</span>}
 					{local && !manageable && !notHere && (
 						<span>
-							<span>{system}</span> ·{" "}
-							{PROVIDERS[provider].accountsThroughDure
-								? t("settings.accounts.separationNeedsPosix", { label: PROVIDERS[provider].label })
-								: t("settings.accounts.separationUnsupported")}
+							<span>{system}</span>
+							{!keepsToSystemLogin(provider) && <> · {t("settings.accounts.separationUnsupported")}</>}
 						</span>
 					)}
 					{embedded && selected && (
 						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
-					)}
-					{manageable && systemLoginOnly && (
-						<span>{t("settings.accounts.separationNeedsPosix", { label: PROVIDERS[provider].label })}</span>
 					)}
 					{local && manageable && !systemLoginOnly && (
 						<>
@@ -630,6 +627,11 @@ export function AccountsPage({
 							</p>
 						)}
 					</>
+				)}
+				{local && detectDesktopPlatform() === "windows" && (
+					<p className="text-sm text-muted-foreground">
+						<WholeWords text={t("settings.accounts.oneSignInOnWindows")} />
+					</p>
 				)}
 				<div data-section="providers" key={rule.backendId}>
 					{offline ? (

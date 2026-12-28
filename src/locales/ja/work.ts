@@ -244,6 +244,7 @@ export const work: Record<string, string> = {
 	"work.new.accountReplay": "最初に送信したときと同じく {chosen} を使います。",
 	"work.new.offline": "{host}はオフラインです",
 	"work.new.limit": "このアカウントは上限に達しています",
+	"work.new.notOnThisComputer": "このコンピューターでは不可",
 	"work.new.reviewOptions": "選択肢を確認",
 	"work.new.reconnect": "再接続",
 	"work.new.useServer": "サーバーを使う",

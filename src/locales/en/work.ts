@@ -243,6 +243,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.accountReplay": "Using {chosen}, as when you first sent this.",
 	"work.new.offline": "{host} is offline",
 	"work.new.limit": "This account is at its limit",
+	"work.new.notOnThisComputer": "Not on this computer",
 	"work.new.reviewOptions": "Review options",
 	"work.new.reconnect": "Reconnect",
 	"work.new.useServer": "Use a server",

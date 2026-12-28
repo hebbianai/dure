@@ -244,6 +244,7 @@ export const work: Record<string, string> = {
 	"work.new.accountReplay": "与首次发送时一样，使用 {chosen}。",
 	"work.new.offline": "{host}处于离线状态",
 	"work.new.limit": "此账户已达到使用上限",
+	"work.new.notOnThisComputer": "不能在此电脑上运行",
 	"work.new.reviewOptions": "查看选项",
 	"work.new.reconnect": "重新连接",
 	"work.new.useServer": "使用服务器",
