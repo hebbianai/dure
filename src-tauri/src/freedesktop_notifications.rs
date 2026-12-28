@@ -31,6 +31,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// A notification as the server that shows it names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Delivered {
+    // Even unique names can be reused by a restarted bus.
+    #[cfg(target_os = "linux")]
+    bus: String,
     server: OwnedUniqueName,
     id: u32,
 }
@@ -47,10 +50,16 @@ fn kept() -> MutexGuard<'static, Option<Connection>> {
 /// the lock, so two notifications never open two connections.
 fn connection() -> Result<Connection, String> {
     let mut kept = kept();
-    if let Some(connection) = kept.as_ref() {
-        return Ok(connection.clone());
-    }
-    let connection = open()?;
+    let context = match kept.as_ref() {
+        None => "session bus",
+        #[cfg(target_os = "linux")]
+        Some(connection) if stopped(connection) => "notification server",
+        Some(connection) => return Ok(connection.clone()),
+    };
+    *kept = None;
+    let connection = zbus::blocking::connection::Builder::session()
+        .and_then(|builder| builder.method_timeout(ANSWER_TIMEOUT).build())
+        .map_err(|error| format!("{context}: {error}"))?;
     *kept = Some(connection.clone());
     Ok(connection)
 }
@@ -59,19 +68,24 @@ fn connection() -> Result<Connection, String> {
 /// another; one opened meanwhile stays.
 fn forget(broken: &Connection) {
     let mut kept = kept();
-    if kept
-        .as_ref()
-        .is_some_and(|connection| connection.unique_name() == broken.unique_name())
-    {
+    if kept.as_ref().is_some_and(|connection| {
+        #[cfg(target_os = "linux")]
+        if connection.server_guid() != broken.server_guid() {
+            return false;
+        }
+        connection.unique_name() == broken.unique_name()
+    }) {
         *kept = None;
     }
 }
 
-/// A connection to the session bus whose calls wait so long for an answer.
-fn open() -> Result<Connection, String> {
-    zbus::blocking::connection::Builder::session()
-        .and_then(|builder| builder.method_timeout(ANSWER_TIMEOUT).build())
-        .map_err(|error| format!("session bus: {error}"))
+/// zbus closes its message streams when its socket reader exits, even
+/// if the socket is still writable. Check locally before sending: retrying
+/// a Notify already written to the server could show it twice.
+#[cfg(target_os = "linux")]
+fn stopped(connection: &Connection) -> bool {
+    use zbus::export::futures_core::stream::FusedStream;
+    zbus::MessageStream::from(connection.inner()).is_terminated()
 }
 
 /// Whether the connection itself broke, rather than a server not answering
@@ -79,6 +93,15 @@ fn open() -> Result<Connection, String> {
 /// would close what was shown on it.
 fn broke(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::InputOutput(io) if io.kind() != std::io::ErrorKind::TimedOut)
+}
+
+fn notification_failed(connection: &Connection, error: &zbus::Error) {
+    let lost = broke(error);
+    #[cfg(target_os = "linux")]
+    let lost = lost || stopped(connection);
+    if lost {
+        forget(connection);
+    }
 }
 
 /// The name this app goes by on the server, and its icon: the executable's,
@@ -126,11 +149,7 @@ fn notify(title: &str, body: &str, sound: Option<&str>) -> Result<Delivered, Str
                 SERVER_TIMEOUT,
             ),
         )
-        .inspect_err(|error| {
-            if broke(error) {
-                forget(&connection);
-            }
-        })
+        .inspect_err(|error| notification_failed(&connection, error))
         .map_err(|error| format!("notification server: {error}"))?;
     let id = reply
         .body()
@@ -141,7 +160,12 @@ fn notify(title: &str, body: &str, sound: Option<&str>) -> Result<Delivered, Str
         .sender()
         .map(|sender| OwnedUniqueName::from(sender.to_owned()))
         .ok_or("notification server answered without its name")?;
-    Ok(Delivered { server, id })
+    Ok(Delivered {
+        #[cfg(target_os = "linux")]
+        bus: connection.server_guid().to_owned(),
+        server,
+        id,
+    })
 }
 
 /// Shows one notification, noted by its event id so a withdrawal finds it.
@@ -174,6 +198,10 @@ pub(crate) fn withdraw(delivered: &[Delivered]) {
         return;
     };
     for each in delivered {
+        #[cfg(target_os = "linux")]
+        if each.bus != connection.server_guid() {
+            continue;
+        }
         let _ = connection.call_method(
             Some(&each.server),
             PATH,
@@ -216,6 +244,8 @@ mod tests {
     #[test]
     fn an_id_names_a_notification_only_on_the_server_that_gave_it() {
         let named = |server: &str, id| Delivered {
+            #[cfg(target_os = "linux")]
+            bus: "one bus".to_owned(),
             server: OwnedUniqueName::try_from(server).expect("unique name"),
             id,
         };
@@ -223,3 +253,6 @@ mod tests {
         assert_ne!(named(":1.7", 3), named(":1.9", 3));
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod session_bus_tests;
