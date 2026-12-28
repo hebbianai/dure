@@ -54,7 +54,6 @@ describe("Work's first message to a terminal agent", () => {
 		["this computer", managedAgentFixture(), "local", "waiting"],
 		["a server's backend", remote("server"), "server", "waiting"],
 		["a server's unreachable backend", remote("server"), "server", "unknown"],
-		["an ended SSH session", agent, "local", "exited"],
 	] as const)("keeps the existing conversation path for %s", async (_, app, profile, state) => {
 		showAgents(app);
 		useAgentAttention.setState({ displayStates: { [app.id]: state } });
@@ -75,12 +74,26 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "For the terminal", true, 0);
 	});
 
-	it.each(["working", "unknown"] as const)("sends and arms completion when the agent state is %s", async (state) => {
+	it.each(["working", "unknown", "error"] as const)("sends and arms completion when the agent state is %s", async (state) => {
 		useAgentAttention.setState({ displayStates: { [agent.id]: state } });
 		change(place, () => ({ body: "Hello" }));
 		expect(await send()).toEqual({ taken: true, kept: false });
 		expect(useAgentAttention.getState().armedCompletions).toEqual({ [agent.sessionId]: true });
 		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "Hello", true, 0);
+	});
+
+	it.each([
+		["exited", "work.conversation.terminalEnded"],
+		["limit", "agents.nativeChat.error.refused"],
+		["signedOut", "agents.nativeChat.error.refused"],
+	] as const)("writes nothing and says why when the agent state is %s", async (state, reason) => {
+		useAgentAttention.setState({ displayStates: { [agent.id]: state } });
+		change(place, () => ({ body: "Hello" }));
+		expect(await send()).toEqual({ taken: false, kept: false });
+		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
+		expect(list.openWith).not.toHaveBeenCalled();
+		expect(draft()).toMatchObject({ body: "Hello", sending: false });
+		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
 	});
 
 	it.each(["before", "during"] as const)("keeps the whole draft if a question appears %s upload", async (when) => {
@@ -171,7 +184,10 @@ describe("Work's first message to a terminal agent", () => {
 		expect(draft()).toMatchObject({ body: "Compare", files, sending: false, notice: { reason: "unknown_attachment" } });
 	});
 
-	it.each(["ended", "replaced"] as const)("does not write if the agent's session %s during upload", async (changeDuringUpload) => {
+	it.each([
+		["ended", "work.conversation.terminalEnded"],
+		["replaced", "agents.nativeChat.error.changed"],
+	] as const)("does not write if the agent's session %s during upload", async (changeDuringUpload, reason) => {
 		vi.spyOn(transfer, "saveSessionFiles").mockImplementation(async () => {
 			if (changeDuringUpload === "ended") {
 				useAgentAttention.setState({ displayStates: { [agent.id]: "exited" } });
@@ -185,7 +201,7 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
 		expect(list.openWith).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ body: "Review", files: [file], sending: false });
-		expect(noticeText(draft().notice!, undefined)).toBe(t("agents.nativeChat.error.changed"));
+		expect(noticeText(draft().notice!, undefined)).toBe(t(reason));
 	});
 
 	it.each(["unknown", "body_written_submit_unknown"] as const)(

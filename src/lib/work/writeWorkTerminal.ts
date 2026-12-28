@@ -19,23 +19,25 @@ type TerminalAgent = Agent & { runtimeBinding: RemoteHmuxManagedPaneBindingV1 };
 
 /** A backend's binding still names it while its connection is down. Only
  * the app's own SSH sessions take Work messages through their terminal. */
-export function writesToWorkTerminal(agent: Agent | undefined, ended: boolean): agent is TerminalAgent {
-	return !!agent && !ended && isRemoteHmuxPaneBinding(agent.runtimeBinding) &&
+export function writesToWorkTerminal(agent: Agent | undefined): agent is TerminalAgent {
+	return !!agent && isRemoteHmuxPaneBinding(agent.runtimeBinding) &&
 		agentManagerBackendProfileId(agent) === undefined;
 }
 
 /** The Work row as it stands when either window asks to send its draft. */
 export function currentWorkTerminal({ profile, agentId }: { profile: string; agentId: string }) {
-	const { agents, agentActivity } = useStore.getState();
-	const agent = agents.find((item) => item.id === agentId && agentBackendProfileId(item) === profile);
-	const state = useAgentAttention.getState().displayStates[agentId] ?? agentActivity[agentId];
-	return writesToWorkTerminal(agent, state === "exited") ? agent : undefined;
+	const agent = useStore.getState().agents.find((item) => item.id === agentId && agentBackendProfileId(item) === profile);
+	return writesToWorkTerminal(agent) ? agent : undefined;
 }
 
 function terminalRefusal(agent: TerminalAgent, text: string): WriteFirstOutcome | undefined {
-	// Enter could answer a question or approve a request in the terminal.
-	if (waitsForPerson(useAgentAttention.getState().displayStates[agent.id]))
-		return { taken: false, notice: { reason: "terminal.attention_pending" } };
+	const state = useAgentAttention.getState().displayStates[agent.id] ?? useStore.getState().agentActivity[agent.id];
+	if (state === "exited") return { taken: false, notice: { reason: "terminal.ended" } };
+	// Enter could answer a question or approve a request in the terminal, or
+	// choose in the menu shown at a usage limit or a sign-in. A failed turn
+	// leaves the prompt free for the next message.
+	if (waitsForPerson(state) && state !== "error")
+		return { taken: false, notice: { reason: state === "blocked" || state === "input" ? "terminal.attention_pending" : "terminal.refused" } };
 	// Submitting the message adds one byte for Enter.
 	if (quickDispatchPromptByteLength(text) + 1 > MAX_MANAGED_AGENT_INPUT_BYTES)
 		return { taken: false, notice: { reason: "terminal.too_long" } };

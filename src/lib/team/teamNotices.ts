@@ -158,6 +158,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["terminal.draft", "agents.nativeChat.error.terminalDraft"],
 	["terminal.attention_pending", "agents.nativeChat.error.attentionPending"],
 	["terminal.changed", "agents.nativeChat.error.changed"],
+	["terminal.ended", "work.conversation.terminalEnded"],
 	["terminal.refused", "agents.nativeChat.error.refused"],
 	["terminal.unconfirmed", "work.conversation.terminalUnconfirmed"],
 	["terminal.too_long", "work.conversation.terminalTooLong"],

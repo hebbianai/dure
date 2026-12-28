@@ -459,12 +459,16 @@ describe("writing to an agent over the app's SSH connection (#5113)", () => {
 		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 	});
 
-	it("keeps an ended session's existing first-message view", () => {
+	it("keeps an ended session's existing first-message view and says that no message reaches it", async () => {
 		useAgentAttention.setState({ displayStates: { solo: "exited" } });
 		render(<WorkDirectConversation row={row} />);
 		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("work.conversation.openTerminal") })).toBeNull();
-		expect(box().value).toBe("");
+		fireEvent.change(box(), { target: { value: "One more thing" } });
+		await act(async () => { send(); });
+		expect(screen.getByText(t("work.conversation.terminalEnded"))).toBeTruthy();
+		expect(box().value).toBe("One more thing");
+		expect(directConversations().openWith).not.toHaveBeenCalled();
 	});
 });
 

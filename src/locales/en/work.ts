@@ -102,6 +102,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.inTerminal": "This agent's conversation is in its terminal.",
 	"work.conversation.terminalUnconfirmed": "The message may have reached the terminal, so check there before sending again.",
 	"work.conversation.terminalTooLong": "This message is too long for the terminal. Shorten it or send it in parts.",
+	"work.conversation.terminalEnded": "This agent's session has ended, so the message can't reach it.",
 	"work.conversation.resting": "Resting since {time}. A message wakes it.",
 	"work.conversation.reading": "Reading…",
 	"work.conversation.unreachable": "Can't reach {server}.",
