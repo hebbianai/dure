@@ -933,3 +933,58 @@ fn a_turnless_enter_at_a_top_ruled_prompt_settles_once_the_prompt_is_back() {
     ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
     assert!(!replay.has_pending_controller_input());
 }
+
+/// Codex 0.180.0 draws shaded blank padding rows above and below its prompt
+/// with no horizontal rules, so `PromptFrame::around` is `None`. An empty
+/// Enter or local command panel there still settles once the visible empty
+/// prompt returns, while a prompt the program took up still waits (#5131).
+#[test]
+fn a_turnless_enter_at_a_shaded_codex_prompt_settles_once_the_prompt_is_back() {
+    let shaded_codex = |marker: &str, line: &str| {
+        let pad = " ".repeat(100);
+        let hint = if line.is_empty() {
+            "Ask Codex to do anything"
+        } else {
+            ""
+        };
+        format!(
+            "\x1b[?25h\x1b[H\x1b[2J\x1b[26;1H\x1b[39;48;5;234m{pad}\x1b[0m\r\n\x1b[1m{marker}\x1b[22m {line}\x1b[2m{hint}\x1b[22m\r\n\x1b[39;48;5;234m{pad}\x1b[0m\r\n  a-model · ~/project\x1b[27;{}H",
+            3 + line.chars().count()
+        )
+        .into_bytes()
+    };
+    for marker in ["›", "»"] {
+        let replay =
+            TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+        let (mut replay, _) = provider_ready(replay);
+        draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+        draws(&mut replay, &shaded_codex(marker, ""));
+
+        // Empty Enter waits briefly as Pending, then settles after TURNLESS_SUBMIT_SETTLE.
+        presses_enter(&mut replay);
+        assert_sender_waits(&replay, marker);
+        ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+        assert_released(&replay, marker);
+
+        // Local command opens a picker, then closes back to the shaded prompt.
+        types(&mut replay, "/model");
+        draws(&mut replay, &shaded_codex(marker, "/model"));
+        presses_enter(&mut replay);
+        draws(&mut replay, MODEL_PICKER);
+        ticks_for(&mut replay, LONG);
+        assert_waits(&replay, marker);
+        draws(&mut replay, &shaded_codex(marker, ""));
+        ticks_for(&mut replay, TURNLESS_SUBMIT_SETTLE);
+        assert_released(&replay, marker);
+
+        // A prompt Codex reports `working` for still waits for a provider report.
+        types(&mut replay, "Say hi.");
+        draws(&mut replay, &shaded_codex(marker, "Say hi."));
+        presses_enter(&mut replay);
+        draws(&mut replay, b"\x1b]7501;state=working:app=codex\x07");
+        draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+        draws(&mut replay, &shaded_codex(marker, ""));
+        ticks_for(&mut replay, LONG);
+        assert_waits(&replay, marker);
+    }
+}

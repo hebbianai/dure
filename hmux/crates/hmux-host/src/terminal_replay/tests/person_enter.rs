@@ -49,6 +49,45 @@ fn codex(line: &str) -> Vec<u8> {
     between_rules("› ", line, "Ask Codex to do anything")
 }
 
+/// Codex with a `»` prompt marker between full-width rules.
+fn codex_guillemet_wide(columns: usize, line: &str) -> Vec<u8> {
+    let rule = "─".repeat(columns);
+    let hint = if line.is_empty() {
+        "Ask Codex to do anything"
+    } else {
+        ""
+    };
+    format!(
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n» {line}\x1b[2m{hint}\x1b[0m\r\n{rule}\r\n  a-model\x1b[28;{}H",
+        3 + line.chars().count()
+    )
+    .into_bytes()
+}
+
+fn codex_guillemet(line: &str) -> Vec<u8> {
+    codex_guillemet_wide(100, line)
+}
+
+/// Codex 0.180.0 shaded prompt: blank shaded padding rows above and below,
+/// with no horizontal rules.
+fn codex_shaded_wide(columns: usize, line: &str) -> Vec<u8> {
+    let pad = " ".repeat(columns);
+    let hint = if line.is_empty() {
+        "Ask Codex to do anything"
+    } else {
+        ""
+    };
+    format!(
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[26;1H\x1b[39;48;5;234m{pad}\x1b[0m\r\n\x1b[1m›\x1b[22m {line}\x1b[2m{hint}\x1b[22m\r\n\x1b[39;48;5;234m{pad}\x1b[0m\r\n  a-model · ~/project\x1b[27;{}H",
+        3 + line.chars().count()
+    )
+    .into_bytes()
+}
+
+fn codex_shaded(line: &str) -> Vec<u8> {
+    codex_shaded_wide(100, line)
+}
+
 /// Codex with a full-width rule above its prompt and a blank row below it.
 fn codex_top_rule(line: &str) -> Vec<u8> {
     codex_top_rule_wide(100, line)
@@ -1264,4 +1303,227 @@ fn text_typed_after_a_panel_closed_has_the_whole_grace() {
         published(&replay),
         (Some((1, false)), Some(AgentInputReason::HeldPrompts))
     );
+}
+
+/// A Codex prompt that uses `»` instead of `›` recovers after an Enter in a
+/// panel — both after a running turn (#3757) and while resting at idle when no
+/// prompt frame was learned yet or when the prompt marker/frame changed (#5131).
+#[test]
+fn a_codex_prompt_with_guillemet_clears_a_panel_enter_after_a_turn_or_at_rest() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    // 1. Enter in a startup/running-turn panel with hidden cursor at the right
+    // margin, then returning to `» Ask Codex to do anything`.
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut replay, _) = provider_ready(replay);
+    let list = b"\x1b[H\x1b[2JHooks\r\n  Review hooks\r\n  Enter to review, Esc to close\x1b[3;100H\x1b[?25l";
+    draws(&mut replay, list);
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    presses_enter(&mut replay);
+    draws(
+        &mut replay,
+        b"\x1b[H\x1b[2JDetails\r\n  Esc to go back\x1b[?25l",
+    );
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        ))
+        .unwrap();
+    let start = Instant::now();
+    message_arrives(&mut replay, b"follow-up", start);
+    let due = start + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog))
+    );
+
+    // Must keep holding on non-empty prompt, hidden cursor, or open sync update.
+    draws(&mut replay, &codex_guillemet("typed text"));
+    ticks_from(&mut replay, due, LONG);
+    assert!(holds(&replay), "non-empty prompt still holds");
+    draws(&mut replay, &codex_guillemet(""));
+    draws(&mut replay, b"\x1b[?25l");
+    ticks_from(&mut replay, due + LONG, LONG);
+    assert!(holds(&replay), "hidden cursor still holds");
+    draws(&mut replay, b"\x1b[?2026h");
+    draws(&mut replay, &codex_guillemet(""));
+    ticks_from(&mut replay, due + LONG * 2, LONG);
+    assert!(holds(&replay), "open synchronized update still holds");
+    draws(&mut replay, b"\x1b[?2026l");
+
+    let back = due + LONG * 3;
+    ticks_from(&mut replay, back, TURNLESS_SUBMIT_SETTLE / 2);
+    assert!(holds(&replay), "transient prompt is not enough");
+    ticks_from(&mut replay, back + TURNLESS_SUBMIT_SETTLE, LONG);
+    assert!(!holds(&replay), "panel closed back to guillemet prompt");
+    assert_eq!(published(&replay), NOTHING_HELD);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    // 2. Resting Codex with no learned KnownPrompt: panel opened without Enter,
+    // Enter pressed at col 0 (pressed_at = None) or on a panel item (non-margin
+    // LineAnchor), messages held as terminal_dialog, then closed back to a
+    // resized `» Ask Codex to do anything` prompt.
+    let panel_with_item_cursor: &[u8] = b"\x1b[H\x1b[2JSelect model\r\n\r\n> 1. Default\x1b[3;13H";
+    for (case, panel, arrow_before_close) in [
+        ("col-0 hidden panel", PANEL, false),
+        ("item-cursor panel", panel_with_item_cursor, false),
+        ("arrow in panel before Escape", PANEL, true),
+    ] {
+        let replay =
+            TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+        let (mut replay, _) = provider_ready(replay);
+        draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+        draws(&mut replay, panel);
+        presses_enter(&mut replay);
+        draws(&mut replay, PANEL);
+        if arrow_before_close {
+            presses_uncounted_key(&mut replay);
+        }
+        let arrived = Instant::now();
+        message_arrives(&mut replay, b"waiting msg", arrived);
+        let due = arrived + HELD_PROMPTS_GRACE;
+        ticks_from(&mut replay, due, Duration::ZERO);
+        assert_eq!(
+            published(&replay),
+            (Some((1, true)), Some(AgentInputReason::TerminalDialog)),
+            "{case}: open panel raises terminal_dialog"
+        );
+
+        if arrow_before_close {
+            replay.record_controller_non_inserting_key().unwrap();
+        }
+        replay.resize(30, 62).unwrap();
+        draws(&mut replay, &codex_guillemet_wide(62, ""));
+        ticks_from(&mut replay, due, LONG);
+        assert!(!holds(&replay), "{case}: person_enter clears");
+        assert!(
+            !replay.has_unsubmitted_controller_draft(),
+            "{case}: panel navigation leaves no draft"
+        );
+        assert!(
+            !replay.has_pending_controller_input(),
+            "{case}: turnless submit clears"
+        );
+        assert_eq!(published(&replay), NOTHING_HELD, "{case}");
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+    }
+
+    // 3. Earlier typed turn taught KnownPrompt with `› ` top-rule, then Codex
+    // switched to `» ` between two rules.
+    let codex_top = &PROGRAMS[3];
+    let mut replay = codex_top.rests();
+    codex_top.runs(&mut replay, "Say hi.");
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    );
+    draws(&mut replay, &codex_guillemet(""));
+    types(&mut replay, "/model");
+    draws(&mut replay, &codex_guillemet("/model"));
+    presses_enter(&mut replay);
+    draws(&mut replay, PANEL);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay), "panel stays held");
+    draws(&mut replay, &codex_guillemet(""));
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay), "marker/frame change still settles");
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// Codex 0.180.0 draws shaded blank rows above and below its prompt with no
+/// horizontal rules (`PromptFrame::around` is `None`). Panel Enters and
+/// turnless submits still settle once the shaded empty prompt returns, while
+/// real prompts, undrawn submits, and agents without program status keep their
+/// guards (#5131).
+#[test]
+fn a_shaded_ruleless_codex_prompt_clears_a_panel_enter_and_guards_real_turns() {
+    let resting_shaded = || {
+        let replay =
+            TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+        let (mut replay, _) = provider_ready(replay);
+        draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+        draws(&mut replay, &codex_shaded(""));
+        replay
+    };
+
+    // 1. `/model` -> panel -> resize -> shaded empty prompt settles both holds.
+    let mut replay = resting_shaded();
+    types(&mut replay, "/model");
+    draws(&mut replay, &codex_shaded("/model"));
+    presses_enter(&mut replay);
+    draws(&mut replay, PANEL);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay));
+    assert!(replay.has_pending_controller_input());
+    replay.resize(30, 80).unwrap();
+    draws(&mut replay, &codex_shaded_wide(80, ""));
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay));
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    // 2. Panel opened without Enter + arrow + Escape back to shaded prompt.
+    let mut replay = resting_shaded();
+    draws(&mut replay, PANEL);
+    presses_enter(&mut replay);
+    presses_uncounted_key(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay));
+    replay.record_controller_non_inserting_key().unwrap();
+    draws(&mut replay, &codex_shaded(""));
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay));
+    assert!(!replay.has_unsubmitted_controller_draft());
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    // 3. Stalled program that has not drawn `/model` yet still holds.
+    let mut replay = resting_shaded();
+    types(&mut replay, "/model");
+    presses_enter(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay), "undrawn text cannot settle on stale prompt");
+    assert!(replay.has_pending_controller_input());
+
+    // 4. A real prompt the program took up still waits for its provider report,
+    // even if Codex returns to idle and draws an empty prompt first.
+    let mut replay = resting_shaded();
+    types(&mut replay, "Say hi.");
+    draws(&mut replay, &codex_shaded("Say hi."));
+    presses_enter(&mut replay);
+    draws(&mut replay, b"\x1b]7501;state=working:app=codex\x07");
+    draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+    draws(&mut replay, &codex_shaded(""));
+    ticks_for(&mut replay, LONG);
+    assert!(
+        replay.has_pending_controller_input(),
+        "busy report means a turn may have started; wait for provider report"
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+
+    // 5. Without program status, a submitted prompt waits for a provider report.
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut replay, _) = provider_ready(replay);
+    draws(&mut replay, &codex_shaded(""));
+    types(&mut replay, "Say hi.");
+    draws(&mut replay, &codex_shaded("Say hi."));
+    presses_enter(&mut replay);
+    draws(&mut replay, &codex_shaded(""));
+    ticks_for(&mut replay, LONG);
+    assert!(
+        replay.has_pending_controller_input(),
+        "without program status, submit waits for provider report"
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
 }

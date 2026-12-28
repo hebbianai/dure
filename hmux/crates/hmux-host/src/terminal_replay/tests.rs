@@ -2123,6 +2123,7 @@ fn a_managed_launch_needs_its_own_visible_empty_editor_even_on_resume() {
         (Opencode, "┃  Ask anything", 4),
         (Claude, "❯ ", 3),
         (Codex, "› \x1b[2mAsk anything\x1b[0m", 3),
+        (Codex, "» \x1b[2mAsk anything\x1b[0m", 3),
     ] {
         for resumed in [false, true] {
             let mut replay = replay_with_limits(TerminalReplayLimits::default());
