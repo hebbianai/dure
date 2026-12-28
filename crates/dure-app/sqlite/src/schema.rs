@@ -4324,13 +4324,19 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             114 => {
+                let statements: &[&str] =
+                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
+                        &[]
+                    } else {
+                        &[crate::agent_spawn::ADD_STARTED_BY_AGENT]
+                    };
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     114,
                     115,
-                    &[crate::agent_spawn::ADD_STARTED_BY_AGENT],
+                    statements,
                     "migrate_v114_to_v115",
                 )
                 .await?;
