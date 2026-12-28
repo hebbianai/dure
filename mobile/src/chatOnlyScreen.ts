@@ -16,11 +16,11 @@ import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatPage } from "./agentChatScreen";
 import { createAgentChatView } from "./agentChatView";
 import { cloudAnswers } from "./cloudChanges";
-import type { hubSessionOrigin } from "./allSessions";
-import { recoveryText } from "./agentRowText";
+import { currentRowKey, type hubSessionOrigin } from "./allSessions";
+import { failureRowText, listedTurnFailure, recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { goesOn } from "./goesOn";
-import { faultWait } from "./homeProjection";
+import { faultWait, homeRows } from "./homeProjection";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
@@ -158,14 +158,12 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   };
 }
 
-/** The header's line for an agent on `place`, led by the usage limit that
- * stopped it until that resets (#2170). */
+/** A confirmed stop leads the place. A future reset already names the limit. */
 export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
-  const limit =
-    presentation && isFailedDisplayState(presentedDisplayState(presentation))
-      ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
-      : undefined;
-  return limit ? `${limit} · ${place}` : place;
+  if (!presentation || !isFailedDisplayState(presentedDisplayState(presentation)) || presentation.continuesAtMs) return place;
+  const stop = recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
+    ?? failureRowText(listedTurnFailure(presentation.turnFailure), presentation.atLimit === true);
+  return `${stop} · ${place}`;
 }
 
 /** What home lists of a screen's computer. */
@@ -232,6 +230,19 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      switchAccount: () => {
+        const asks = deps.asks;
+        if (!asks?.switchAccount) return undefined;
+        const listing = asks.listing();
+        const key = currentRowKey(listing, source, session.session_id);
+        const view = homeRows(listing).rows.find(({ row }) => row.key === key);
+        return view?.row.source.reachable ? asks.switchAccount({ view, status: { kind: "error" } }) : undefined;
+      },
+      turnFailure: () => {
+        const now = presentationNow(screen, deps);
+        return now?.displayState === "error" && hubNow(screen, deps)?.reachable !== false
+          ? listedTurnFailure(now.turnFailure) : undefined;
+      },
       limitResetsAtMs: () => {
         const now = presentationNow(screen, deps);
         return now && isFailedDisplayState(presentedDisplayState(now)) ? now.limitResetsAtMs : undefined;

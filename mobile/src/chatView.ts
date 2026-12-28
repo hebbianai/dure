@@ -529,7 +529,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     question.show(pending, answering);
     const notice = attentionNotice(runtime);
     attention.hidden = notice === undefined || !approval.hidden || !question.node.hidden || answered;
-    attentionText.textContent = notice ? attentionNoticeText(notice) : "";
+    attentionText.textContent = notice ? attentionNoticeText(notice, runtime?.turnFailure) : "";
     load.blocked(!approval.hidden || !question.node.hidden || notice?.kind === "asking");
   };
 

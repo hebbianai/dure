@@ -903,6 +903,21 @@ describe("the chat view", () => {
     expect(attention?.textContent).toContain(t("chat.attention.startHeld"));
   });
 
+  it("says why a terminal turn failed beside the composer", async () => {
+    const { container } = open();
+    controller?.setVisible(true);
+    for (const [turnFailure, key] of [
+      ["rate_limit", "agents.chat.turnFailure.rateLimit"],
+      ["usage_limit", "agents.chat.turnFailure.usageLimit"],
+      ["provider_error", "agents.chat.turnFailure.providerError"],
+      [undefined, "agents.chat.lifecycle.turn_failed"],
+    ] as const) {
+      controller?.observe(runtime({ attention: "error", turnFailure }));
+      await flush();
+      expect(container.querySelector(".chat__attention")?.textContent).toContain(t(key));
+    }
+  });
+
   it("sends after a turn that ended on a provider error, and still says the agent reported it", async () => {
     const { options, container } = open();
     controller?.observe(runtime({ attention: "error", attentionId: "attention-7" }));
@@ -910,7 +925,7 @@ describe("the chat view", () => {
     await flush();
     const attention = container.querySelector<HTMLElement>(".chat__attention");
     expect(attention?.hidden).toBe(false);
-    expect(attention?.textContent).toContain(t("chat.attention.error"));
+    expect(attention?.textContent).toContain(t("agents.chat.lifecycle.turn_failed"));
 
     type(container, "retry");
     await flush();

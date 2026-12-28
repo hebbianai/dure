@@ -5,7 +5,6 @@ import { formatLastTurnFailure } from "./last-turn-failure.mjs";
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { conversationHolderSteps, runRecoverySteps } from "./run-recovery.mjs";
-import { serversStayingLine } from "./servers-staying.mjs";
 import { SHARE_CONVERSATIONS_FLAG, sharingLines, staysBehindLines } from "./account-conversation-sharing.mjs";
 import { accountFolderEntries, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
@@ -158,7 +157,6 @@ export function formatRunAccountSwitch(report, reference) {
       `Take it back: ${dureCommandLine(report.continuation.cancel)}`,
       ...(report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
       ...(report.recoveryListed === false ? [unlistedLine(reference, account)] : []),
-      ...(report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
     ], reference).join("\n");
   }
   return withAgentId([
@@ -174,7 +172,6 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
-    ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork, report.agreedProcesses),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +

@@ -1,4 +1,5 @@
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { presentTurnFailure, TURN_FAILURE_REASONS } from "@/lib/agents/chat/turnFailureReason";
 import { resendIds } from "@/lib/agents/chat/unconfirmedResend";
 import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
 import { readFileSync } from "node:fs";
@@ -2028,6 +2029,37 @@ describe("the chat of a chat-owned agent", () => {
       ...overrides,
     });
 
+  it.each(["en", "ko"] as const)("hides an unknown reason on the agent's screen in %s", async (language) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    try {
+      const page = timeline({
+        items: [{ kind: "status", sequence: 3, state: "turn_failed", reason: "future_internal_token" }],
+        latest_failure: { sequence: 3 },
+      });
+      const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+      await flush();
+      expect(container.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(language === "en" ? "Turn failed" : "응답 실패");
+      expect(container.textContent).not.toContain("future_internal_token");
+    } finally {
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    }
+  });
+
+  it.each([
+    [undefined, "agents.chat.lifecycle.turn_failed"],
+    [presentTurnFailure("context_window_exceeded"), "agents.chat.turnFailure.contextWindowExceeded"],
+  ] as const)("shows a current failure outside the loaded page without inventing a retry (%j)", async (listed, key) => {
+    const page = timeline({
+      items: [{ kind: "tool", sequence: 5, name: "Bash", state: "completed" }],
+      latest_failure: { sequence: 4, user_input: "Fix the build" },
+      history_complete: false, older: 5, latest: 5,
+    });
+    const { container } = open({ fetch: vi.fn(async () => answer(page)), turnFailure: () => listed });
+    await flush();
+    expect(container.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(t(key));
+    expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
+  });
+
   it("leads a failed turn with Dure's sentence, the provider's words beneath, and sends it again", async () => {
     const { container, options } = open({ fetch: vi.fn(async () => answer(overloaded())) });
     await flush();
@@ -2067,6 +2099,61 @@ describe("the chat of a chat-owned agent", () => {
       latest_failure: { sequence: 5, user_input: "Go on" },
       ...overrides,
     });
+
+  it.each(["usage_limit", "rate_limit", "authentication_failed"])("offers Switch account only on a standing %s with a route", async (reason) => {
+    let available = true;
+    const change = vi.fn();
+    const page = limited({
+      items: [1, 5].map((sequence) => ({ kind: "status" as const, sequence, state: "turn_failed", reason })),
+    });
+    const { container, options } = open({
+      fetch: vi.fn(async () => answer(page)),
+      switchAccount: () => available ? change : undefined,
+    });
+    await flush();
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure button")];
+    expect(buttons().map((button) => button.textContent)).toEqual([t("account.action")]);
+    expect(container.querySelector(".agent-chat__failure--quiet button")).toBeNull();
+    buttons()[0].click();
+    expect(change).toHaveBeenCalledOnce();
+    expect(options.act).not.toHaveBeenCalled();
+    available = false;
+    controller?.listed();
+    expect(buttons()).toHaveLength(0);
+  });
+
+  it("offers account switching and removal for an off-page limit, without a retry", async () => {
+    const change = vi.fn();
+    const remove = vi.fn();
+    const { container } = open({
+      fetch: vi.fn(async () => answer(limited({ items: [], older: 6, history_complete: false }))),
+      turnFailure: () => presentTurnFailure("usage_limit"),
+      switchAccount: () => change,
+      onRemove: remove,
+    });
+    await flush();
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure button")];
+    expect(buttons.map((button) => button.textContent)).toEqual([t("account.action"), t("agentRemove.action")]);
+    buttons[0].click();
+    buttons[1].click();
+    expect(change).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    undefined,
+    presentTurnFailure("provider_error", { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null }),
+  ])("shows an off-page failure's automatic repair with catalog cause %j", async (listed) => {
+    const { container } = open({
+      fetch: vi.fn(async () => answer(overloaded({ items: [], older: 5, history_complete: false }))),
+      turnFailure: () => listed,
+      repairs: () => ({ goesOn: { words: "Goes on soon" } }),
+      onRemove: vi.fn(),
+    });
+    await flush();
+    expect(container.querySelector(".agent-chat__failure [role=status]")?.textContent).toBe("Goes on soon");
+    expect(container.querySelector(".agent-chat__failure button")).toBeNull();
+  });
 
   it("says when the limit that stopped the last turn resets, only while that is ahead (#4588)", async () => {
     const resetsAtMs = Date.now() + 26 * 3_600_000;
@@ -2553,8 +2640,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     const alerts = readFileSync(join(import.meta.dirname, "../src-tauri/src/alert_content.rs"), "utf8");
     expect(/DELIVERY_UNCONFIRMED_CODE: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(CODE);
     expect(/DELIVERY_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(alerts)?.[1]).toBe(WRITTEN);
-    const reasonsSource = readFileSync(join(import.meta.dirname, "../../src/lib/agents/chat/turnFailureReason.ts"), "utf8");
-    const reasons = [...(/const REASONS:[^[]+\[([^\]]+)\]/.exec(reasonsSource)?.[1] ?? "").matchAll(/"([^"]+)"/gu)].map((m) => m[1]);
+    const reasons = TURN_FAILURE_REASONS;
     expect(reasons.length).toBeGreaterThan(0);
     for (const code of [...reasons, "provider_assistant_error", "codex_app_server_error"]) {
       expect(alerts).toContain(`"${code}"`);

@@ -883,17 +883,11 @@ mod tests {
                 "provider_credential_profile.clear_name",
                 "provider_credential_profile.forget",
                 "provider_credential_profile.rename",
-                "provider_credential_profile.servers.copy",
-                "provider_credential_profile.servers.list",
                 "storage.conversations.inspect",
             ]
         );
         for operation in &local {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
-        }
-        // A copied server takes its token along, so a phone sends neither.
-        for operation in listed.app.keys() {
-            assert!(!operation.contains(".servers."), "{operation}");
         }
         assert_eq!(
             super::window_operation_capability("agent_runtime.load.v1", false),
@@ -932,7 +926,6 @@ mod tests {
             "provider_credential_profile.clear_name.v1",
             "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
-            "provider_credential_profile.servers.v1",
             "storage.conversations.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
