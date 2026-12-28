@@ -1,3 +1,4 @@
+import { MAX_AGENT_NAME_CHARS } from "./agent-name.mjs";
 import { FOLLOW_PR_HELP } from "./run-pull-requests.mjs";
 import { REVIEW_HELP, REVIEW_USAGE } from "./run-review.mjs";
 
@@ -45,7 +46,7 @@ Runs of the same name. Text names the Agent and gives its ID once; --json keeps 
 IDs and commands.
 
 Rename gives the Agent a name in plain words, such as "Phone messages": any language,
-one line of up to 60 characters, cut there. Its backend keeps it, and list and show print it
+one line of up to ${MAX_AGENT_NAME_CHARS} characters, cut there. Its backend keeps it, and list and show print it
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
 (name) stay as they were and still select it. Only a person changes a name a person
 gave; from an agent's own shell, here or for a server's agent, the rename is that
@@ -160,6 +161,7 @@ was removed, or with --new-agent. If an Agent in the same folder ended without a
 recording its conversation, as in a reboot, it may be that one, so it is named and
 nothing starts without --new-agent; --agent says that it is that one. A backend that
 can't say which Agent has it starts a new one, and the preview and stderr say so.
+--name accepts plain words in any language, as rename does.
 --name, or a --project, --path or --worktree that isn't the Agent's own, needs
 --new-agent while an Agent has the conversation. The new Agent's receipt then names the
 dure stop AGENT --keep that ends the earlier one (continuation.stopEarlier in --json).

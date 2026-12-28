@@ -154,7 +154,7 @@ export async function collectRunsCommand({
   };
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
-      requestBackend, register, currentDirectory, loadRegistry, environment, native: { command, run, settle }, wait: { now, pause, signal } });
+      requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native: { command, run, settle }, wait: { now, pause, signal } });
   }
   if (action === "queue") {
     return withTypedRunsError(await collectRunsQueueCommand({ opts, resolveBackend, requestBackend, usage: RUNS_HELP }));
@@ -376,7 +376,7 @@ export async function collectRunsCommand({
 const NO_AGENT = "none";
 
 async function collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
-  requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
+  requestBackend, register, currentDirectory, loadRegistry, callerBackend, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
@@ -489,7 +489,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
         agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
       earlierAgents: opts.newAgent ? (except) => earlierHolders({ ...asked, backend, requestBackend, native, except }) : undefined,
       projectId: project.projectId, projectPath, worktreePath,
-      agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
+      agentName: opts.name, environment, loadRegistry, callerBackend, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
     }));
