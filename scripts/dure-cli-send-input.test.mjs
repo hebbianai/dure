@@ -262,6 +262,18 @@ describe("scriptable dure send input", () => {
     expect(requests).toEqual([]);
   });
 
+  it.each(["--project", "--parent"])("refuses %s before send can deliver a shortened message", async (flag) => {
+    const { run, requests } = await fixture();
+    const message = ["run tests", flag, "api"];
+    const result = await run(["worker", "--json", ...message]);
+    expect(requests.map(({ payload }) => payload.text)).toEqual([]);
+    expect(result.code).toBe(2);
+    expect(failedReport(result, "not_sent").message).toContain(`Unknown flag ${flag}.`);
+
+    expect((await run(["worker", "--", flag, "api"])).code).toBe(0);
+    expect(requests[0].payload.text).toBe(`${HEADER}${flag} api`);
+  });
+
   it("refuses unknown flags anywhere in the message unless they follow --", async () => {
     const { run, requests } = await fixture();
     const refused = await run(["worker", "--json", "--version"]);
