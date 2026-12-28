@@ -435,7 +435,7 @@ const chat = createAgentChatView({
     timeline: before === undefined ? newest : { ...timeline, items: items.slice(0, split) },
   }),
   act: async () => ({ state: "done", delivery: "started" }),
-  cloudAnswers: { has: () => query.has("not-now"), notNow: () => {}, press: (_, newId) => newId(), settle: () => {} },
+  cloudAnswers: { has: () => query.has("not-now"), notNow: () => {}, press: (_, newId) => ({ id: newId(), text: "" }), settle: () => {} },
   copyText: async () => true,
   openLink: () => {},
   limitResetsAtMs: () => limited?.limitResetsAtMs,
