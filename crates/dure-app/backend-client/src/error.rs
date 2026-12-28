@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::local_stream::PeerRefused;
+use crate::{ProfileTransport, SelectedProfile};
 
 /// An isolated request for which the transport could not open a connection.
 pub const BACKEND_NOT_CONNECTED: &str = "backend_transport_not_connected";
@@ -83,6 +84,32 @@ impl DureBackendTransportError {
         self.details
             .as_ref()
             .is_some_and(|details| details.get("routeCode").is_some())
+    }
+
+    /// A question's SSH exchange failed without a receipt. The Host may
+    /// already have handed over the answers or typed the key. Only a clear
+    /// refusal before delivery leaves the original connection error.
+    pub fn unconfirmed_ssh_answer(
+        &self,
+        selected: &SelectedProfile,
+        operation: &str,
+    ) -> Option<Self> {
+        if matches!(selected.profile.transport, ProfileTransport::Ssh { .. })
+            && matches!(
+                operation,
+                "agent_runtime.native.answer_questions" | "agent_runtime.native.answer_question"
+            )
+            && !self.of_route()
+            && !self.login_denied()
+            && self.code != BACKEND_REPLACED_CODE
+        {
+            Some(Self::new(
+                "agent_runtime_native_answer_unconfirmed",
+                &self.message,
+            ))
+        } else {
+            None
+        }
     }
 
     /// The message for a log, a phone or another computer: of a route, only

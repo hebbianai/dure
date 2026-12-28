@@ -664,6 +664,12 @@ impl DureBackendTransportState {
                             .is_some_and(|cached| cached.only_key.is_some());
                     not_proved |= missed;
                     retire_connection(&mut cached).await;
+                    // Never replay an answer whose receipt was lost.
+                    if let Some(unconfirmed) =
+                        error.unconfirmed_ssh_answer(selected, operation.name)
+                    {
+                        return Err(unconfirmed);
+                    }
                     // A replaced backend answers a new connection the same way,
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
@@ -2039,6 +2045,56 @@ mod tests {
         assert_eq!(request_ids.len(), 2);
         assert_eq!(request_ids[0], request_ids[1]);
         state.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_lost_ssh_question_receipt_is_unconfirmed_and_never_replayed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_ssh_reference_fixture(root);
+        // The remote reads the request and disconnects before its reply.
+        let ssh = root.join("ssh");
+        let sent = root.join("sent");
+        write_owner_file(
+            &ssh,
+            format!(
+                "#!/bin/sh\nIFS= read -r line && echo sent >> '{}'\nexit 255\n",
+                sent.display()
+            )
+            .as_bytes(),
+            true,
+        );
+        for operation in [
+            "agent_runtime.native.answer_questions",
+            "agent_runtime.native.answer_question",
+        ] {
+            let mut profile = remote_profile("remote-a", true);
+            profile["expected"]["capabilities"][1] =
+                json!(operation_capability(operation).unwrap());
+            replace_catalog(root, profile);
+            let state = DureBackendTransportState {
+                config: RuntimeConfig {
+                    ssh_command: ssh.clone(),
+                    ..RuntimeConfig::default()
+                },
+                ..DureBackendTransportState::default()
+            };
+            let error = state
+                .request(
+                    root,
+                    &selected_route("remote-a"),
+                    operation,
+                    json!({ "schemaVersion": 1 }),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(std::fs::read_to_string(&sent).unwrap(), "sent\n");
+            assert_eq!(error.code, "agent_runtime_native_answer_unconfirmed");
+            std::fs::write(&sent, "").unwrap();
+            state.close().await;
+        }
     }
 
     /// The second try would take the same route, log in to its jump hosts

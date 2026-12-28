@@ -1,6 +1,7 @@
 import { create } from "zustand";
-import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
+import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import {
 	type AgentQuestionRequest,
 	answerableQuestion,
@@ -47,9 +48,8 @@ export interface NativeAgentQuestionAnswering {
 	readonly olderBackend?: true;
 }
 
-/** The backend predates answers to a whole ask: a question is answered as
- * before, with a key or in the terminal. */
-export const OLDER_BACKEND = "older_backend";
+/** A direct SSH attachment has no backend to take even a single key. */
+export type QuestionBackend = "none" | "older" | "current";
 
 /** What a backend lists when it passes on the answers to all questions of an
  * ask at once. */
@@ -83,15 +83,24 @@ const hasDraft = (draft: NativeAgentQuestionDraft) =>
 	Object.values(draft.selections).some((picked) => picked.size > 0) ||
 	hasOwnWords(draft);
 
+/** A receipt may be missing even though the Host took the answers. */
+export function answerUnconfirmed(failure: NativeAgentInputFailure | undefined) {
+	return (
+		failure?.code === "agent_runtime_native_answer_unconfirmed" ||
+		failure?.code === "backend_request_deadline_exceeded"
+	);
+}
+
 /** The question shown and where its answers stand. `pending` is the one the
  * agent waits on now; without one, the question whose answers are on their
  * way, or that someone else answered, still says how that ended. */
 export function nativeAgentQuestionStage(
 	runtime: HmuxAgentRuntimeState | undefined,
 	pending: PendingQuestion | undefined,
-	answering: NativeAgentQuestionAnswering | typeof OLDER_BACKEND | undefined,
+	backend: QuestionBackend,
+	answering: NativeAgentQuestionAnswering | undefined,
+	requestAnswer: NativeAgentRequestAnswer | undefined,
 ): { question?: PendingQuestion; stage?: NativeAgentQuestionStage } {
-	if (answering === OLDER_BACKEND) return pending ? { question: pending } : {};
 	const held =
 		answering &&
 		answering.terminalEpoch === runtime?.terminalEpoch &&
@@ -107,6 +116,14 @@ export function nativeAgentQuestionStage(
 	if (outcome?.state === "answered" && !outcome.said) {
 		return { question: held?.question, stage: "answered" };
 	}
+	// A lost receipt can arrive before or after the Host moves on.
+	if (
+		outcome?.state === "failed" &&
+		answerUnconfirmed(outcome.failure) &&
+		(pending || !runtime?.attentionId)
+	) {
+		return { question: pending ?? held?.question, stage: "failed" };
+	}
 	if (!pending) return {};
 	const as = (stage?: NativeAgentQuestionStage) => ({
 		question: pending,
@@ -115,7 +132,18 @@ export function nativeAgentQuestionStage(
 	if (outcome?.state === "sent") {
 		return as(outcome.late ? "not_taken" : "sent");
 	}
-	if (pending.request.takesAnswers && !answering?.olderBackend) {
+	if (
+		requestAnswer?.attentionId === pending.attentionId &&
+		answerUnconfirmed(requestAnswer.failure)
+	) {
+		return as("failed");
+	}
+	if (backend === "none") return as("terminal");
+	if (
+		pending.request.takesAnswers &&
+		backend === "current" &&
+		!held?.olderBackend
+	) {
 		return as("open");
 	}
 	// No answers are taken here, or not any more: the hook that waited for them
@@ -188,18 +216,18 @@ interface NativeAgentQuestionAnswerings {
 	close(agentId: string, attentionId: string): void;
 }
 
-/** Whether the backend `agent` answers through is known here to predate
- * answers to a whole ask. One found too old only on sending is noted for that
- * question (`olderBackend`). */
-export function olderBackendOf(
+/** A backend of unknown age is tried once. A missing capability discovered
+ * on sending is kept with that question (`olderBackend`). */
+export function questionBackendOf(
 	agent: Agent,
 	{ profiles } = useBackendCompatibilityStore.getState(),
-): typeof OLDER_BACKEND | undefined {
-	const profileId = nativeAgentPromptBackendProfileId(agent);
+): QuestionBackend {
+	const profileId = managedBackendProfileId(agent);
+	if (!profileId) return "none";
 	return profiles.some(({ id }) => id === profileId) &&
 		!backendProfileDeclares(profileId, profiles, ANSWER_QUESTIONS_CAPABILITY)
-		? OLDER_BACKEND
-		: undefined;
+		? "older"
+		: "current";
 }
 
 export const useNativeAgentQuestionAnswering =

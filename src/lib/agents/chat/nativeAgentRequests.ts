@@ -9,7 +9,7 @@ import {
 	type NativeAgentQuestionAnswering,
 	type NativeAgentQuestionStage,
 	nativeAgentQuestionStage,
-	type OLDER_BACKEND,
+	type QuestionBackend,
 } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import {
@@ -57,7 +57,8 @@ const STAGES_IN_TERMINAL: ReadonlySet<NativeAgentQuestionStage> = new Set([
 export function nativeAgentRequests(
 	runtime: HmuxAgentRuntimeState | undefined,
 	requestAnswer: NativeAgentRequestAnswer | undefined,
-	answering?: NativeAgentQuestionAnswering | typeof OLDER_BACKEND,
+	backend: QuestionBackend = "current",
+	answering?: NativeAgentQuestionAnswering,
 ): NativeAgentRequests {
 	const shown = <T extends { readonly attentionId: string }>(
 		pending: T | undefined,
@@ -68,7 +69,9 @@ export function nativeAgentRequests(
 		: nativeAgentQuestionStage(
 				runtime,
 				shown(pendingQuestion(runtime)),
+				backend,
 				answering,
+				requestAnswer,
 			);
 	const asked = approval ?? question;
 	const answerable =

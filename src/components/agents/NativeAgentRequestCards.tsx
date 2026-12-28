@@ -4,6 +4,7 @@ import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRe
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { useNativeAgentQuestionAnswering } from "@/components/agents/useNativeAgentQuestionAnswering";
 import { Button } from "@/components/ui/button";
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
 	nativeAgentApprovalCardRequest,
 	nativeAgentApprovalChoice,
@@ -77,10 +78,16 @@ export function useNativeAgentRequests(
 	runtime: HmuxAgentRuntimeState | undefined,
 	{ requestAnswer, setRequestAnswer }: NativeAgentRequestAnswerState,
 ): NativeAgentRequestsView {
-	const answering = useNativeAgentQuestionAnswering(agent, runtime);
-	const requests = nativeAgentRequests(runtime, requestAnswer, answering);
+	const { backend, answering } = useNativeAgentQuestionAnswering(agent, runtime);
+	const requests = nativeAgentRequests(
+		runtime,
+		requestAnswer,
+		backend,
+		answering,
+	);
 	const { approval, question, answerable, answer, stage } = requests;
 	const terminalEpoch = runtime?.terminalEpoch;
+	const questionProfile = managedBackendProfileId(agent);
 	// The attention the agent waits on when a refusal comes back.
 	const waitsOn = useRef<string>(undefined);
 	useEffect(() => {
@@ -88,13 +95,14 @@ export function useNativeAgentRequests(
 	}, [runtime?.attentionId]);
 	// What was given for the question shown, and never for one before it.
 	const given =
-		typeof answering === "object" &&
+		answering &&
 		answering.terminalEpoch === terminalEpoch &&
 		answering.question.attentionId === question?.attentionId
 			? answering
 			: undefined;
 	const sendAnswer = async (
 		attentionId: string,
+		backendProfileId: string,
 		send: (target: {
 			agentId: string;
 			backendProfileId: string;
@@ -106,7 +114,7 @@ export function useNativeAgentRequests(
 		try {
 			await send({
 				agentId: agent.id,
-				backendProfileId: nativeAgentPromptBackendProfileId(agent),
+				backendProfileId,
 				expectedTerminalEpoch: terminalEpoch,
 			});
 			setRequestAnswer({ attentionId, state: "sent" });
@@ -123,7 +131,8 @@ export function useNativeAgentRequests(
 		asked: AgentQuestion,
 		option: string,
 	) =>
-		sendAnswer(attentionId, (target) =>
+		questionProfile &&
+		sendAnswer(attentionId, questionProfile, (target) =>
 			answerNativeAgentQuestion(target, attentionId, asked.question, option),
 		);
 	/** The whole ask's answers, once for this window. */
@@ -131,6 +140,7 @@ export function useNativeAgentRequests(
 		const { byAgent, change } = useAnswerings.getState();
 		const held = byAgent.get(agent.id);
 		if (
+			!questionProfile ||
 			held?.question.attentionId !== attentionId ||
 			held.outcome?.state === "sending"
 		)
@@ -144,7 +154,7 @@ export function useNativeAgentRequests(
 			await answerNativeAgentQuestions(
 				{
 					agentId: agent.id,
-					backendProfileId: nativeAgentPromptBackendProfileId(agent),
+					backendProfileId: questionProfile,
 					expectedTerminalEpoch: held.terminalEpoch,
 				},
 				attentionId,
@@ -196,7 +206,8 @@ export function useNativeAgentRequests(
 			const choice =
 				approval && nativeAgentApprovalChoice(approval.request, value);
 			if (!approval || !choice) return;
-			void sendAnswer(approval.attentionId, (target) =>
+			const profile = nativeAgentPromptBackendProfileId(agent);
+			void sendAnswer(approval.attentionId, profile, (target) =>
 				answerNativeAgentApproval(
 					target,
 					approval.attentionId,
@@ -298,10 +309,12 @@ export function NativeAgentRequestCards({
 						)}
 						busy={busy}
 						onAnswer={requests.answerQuestion}
-						answersElsewhere={!answerable && !stage}
+						answersElsewhere={
+							!answerable && (!stage || (stage === "terminal" && !draft))
+						}
 						questionDeclinable={false}
 						questionDraft={
-							(stage || draft) && {
+							(stage === "open" || draft) && {
 								selections: draft?.selections ?? {},
 								otherAnswers: draft?.ownWords ?? {},
 								pick: requests.pick,

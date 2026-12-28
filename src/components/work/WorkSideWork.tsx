@@ -255,8 +255,8 @@ export function WorkSideWork({
 		onTerminalShown?.(terminalShown);
 		return () => onTerminalShown?.(undefined);
 	}, [onTerminalShown, terminalShown]);
-	const answering = useNativeAgentQuestionAnswering(agent, runtime);
-	const request = nativeAgentRequests(runtime, undefined, answering);
+	const { backend, answering } = useNativeAgentQuestionAnswering(agent, runtime);
+	const request = nativeAgentRequests(runtime, undefined, backend, answering);
 	const showNativeTopCard =
 		surface.kind === "terminal" &&
 		!surface.showsTerminal &&
