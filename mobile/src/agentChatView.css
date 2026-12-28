@@ -54,12 +54,12 @@
 }
 
 /* A turn whose message nobody confirmed: the person decides, nothing failed. */
-.agent-chat__failure--unconfirmed > .agent-chat__failure-sentence {
+.agent-chat__failure--unconfirmed .agent-chat__failure-sentence {
   color: var(--foreground);
 }
 
 /* One the conversation went on after, or one that Dure goes on after by itself. */
-.agent-chat__failure--quiet > .agent-chat__failure-sentence {
+.agent-chat__failure--quiet .agent-chat__failure-sentence {
   color: var(--muted-foreground);
 }
 

@@ -1,4 +1,5 @@
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { remoteQuote } from "@/lib/interactions/framedMessage";
 import { firstId } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 
 /** What the join reads of a projected row (`AgentChatProjectedRow`). */
@@ -252,9 +253,14 @@ export function settleConfirmedDeliveries(
 	return changed ? settled : rows;
 }
 
-/** Whether `row` is a message a person's bubble shows. */
-export function isPersonMessageRow({ item }: AgentTimelineRowV1): boolean {
-	return item.body.type === "message" && item.body.role === "user";
+/** A message, including a link's framed message from a remote agent.
+ * An inbox reminder without a quoted message is only a notice. */
+export function isDeliveryMessageRow({ item }: {
+	readonly item: Pick<AgentTimelineRowV1["item"], "body">;
+}): boolean {
+	const { body } = item;
+	return (body.type === "message" && body.role === "user") ||
+		(body.type === "notice" && body.notice.kind === "remote_message" && remoteQuote(body.markdown)?.ends === true);
 }
 
 const NOWHERE: ReadonlySet<string> = new Set();
@@ -263,7 +269,7 @@ const NOWHERE: ReadonlySet<string> = new Set();
  * that message: the row leaves its place, wherever in the page the missing
  * answer became known, and `under` holds the key of the message's row. Where
  * the page does not hold the message, or holds it as something other than a
- * person's bubble, the row stays and `under` holds its own key: it says so
+ * sendable message, the row stays and `under` holds its own key: it says so
  * alone.
  *
  * A conversation in a cloud (`place`) keeps the row as its backend wrote
@@ -281,7 +287,7 @@ export function joinUnconfirmedDeliveries<B extends Block>(
 			const id = timeline.item.clientMessageId;
 			if (id === null) continue;
 			if (isDeliveryUnconfirmedRow(timeline)) named.add(id);
-			else if (isPersonMessageRow(timeline)) shown.add(id);
+			else if (isDeliveryMessageRow(timeline)) shown.add(id);
 		}
 	}
 	if (named.size === 0) return { blocks, under: NOWHERE };
@@ -293,7 +299,7 @@ export function joinUnconfirmedDeliveries<B extends Block>(
 		if (isDeliveryUnconfirmedRow(timeline)) {
 			if (shown.has(id)) return false;
 			under.add(key);
-		} else if (isPersonMessageRow(timeline)) under.add(key);
+		} else if (isDeliveryMessageRow(timeline)) under.add(key);
 		return true;
 	};
 	const joined = blocks.flatMap((block): B[] => {
