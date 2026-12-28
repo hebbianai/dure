@@ -1,3 +1,4 @@
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { describe, expect, it } from "vitest";
 import {
   actionError,
@@ -380,8 +381,12 @@ describe("a failed turn in the chat", () => {
     // A message waits: what holds it stopped the agent, not that turn.
     expect(lastTurnFailure(failedTimeline(lost, { queued: [{ preview: "And now?" }] }))).toBeUndefined();
     // Its row is on a page the phone did not read.
-    expect(lastTurnFailure(failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } }))).toEqual({
-      sequence: 9, copy: "agents.chat.turnFailure.providerError", detail: null, recoveries: [],
+    const outside = failedTimeline([], { latest_failure: { sequence: 9, user_input: "Fix the build" } });
+    expect(lastTurnFailure(outside)).toEqual({
+      sequence: 9, copy: "agentChat.status.turnFailed", detail: null, recoveries: [],
+    });
+    expect(lastTurnFailure(outside, presentTurnFailure("authentication_failed"))).toEqual({
+      sequence: 9, copy: "agents.chat.turnFailure.authenticationFailed", detail: null, recoveries: [],
     });
   });
 

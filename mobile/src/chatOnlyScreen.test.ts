@@ -83,6 +83,37 @@ describe("the conversation on screen", () => {
 		screens.dispose();
 	});
 
+	it("uses the listing on the current failed turn when the timeline lacks the reason", async () => {
+		const [hub] = workFixture(false).hubs;
+		const session = {
+			...hub!.sessions[0]!, session_class: "chat_owned", agent_chat: true,
+			presentation: { displayState: "error" as const, turnFailure: { reason: "authentication_failed" } },
+		};
+		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({
+			outcome: "timeline", timeline: {
+				provider_id: "claude", history_complete: true, latest: 2, pending: [], queued: [],
+				items: [1, 2].map((sequence) => ({ kind: "status" as const, sequence, state: "turn_failed" })),
+				latest_failure: { sequence: 2 },
+			},
+		});
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(),
+		});
+		const page = screens.render({ source, session }, vi.fn());
+		try {
+			document.body.append(page);
+			screens.sync({ source, session });
+			await vi.waitFor(() => expect([...page.querySelectorAll(".agent-chat__failure-sentence")].map((line) => line.textContent))
+				.toEqual(["Turn failed", t("agents.chat.turnFailure.authenticationFailed")]));
+		} finally {
+			screens.dispose();
+			read.mockRestore();
+			page.remove();
+		}
+	});
+
 	it("follows the listing for the limit that stopped a Chat agent (#4588)", async () => {
 		const listing = workFixture(false, Date.now());
 		const [hub] = listing.hubs;

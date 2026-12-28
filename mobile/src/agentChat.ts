@@ -207,7 +207,7 @@ function errorsBefore(items: readonly AgentChatItem[], index: number) {
  * sentence, then the provider's words. One whose computer said why reads as
  * the desktop words that reason (`presentTurnFailure`), with what its
  * provider reported under the turn's prompt (`turnFailureCause`). One whose
- * computer did not say why, as an older computer, reads "The turn failed.",
+ * computer did not say why, as an older computer, reads "Turn failed",
  * with the error rows right before it as its words: it names no prompt.
  * `rows` are `items` as `timelineRow` reads them.
  */
@@ -328,7 +328,7 @@ export interface AgentChatTurnFailure {
 
 /** What a failed turn the conversation stands at says, as an i18n key. One whose
  * message nobody confirmed says what to do: the phone has no button for it. */
-export function standingFailureCopy({ copy, unconfirmed }: AgentChatTurnFailure): string {
+export function standingFailureCopy({ copy, unconfirmed }: Pick<AgentChatTurnFailure, "copy" | "unconfirmed">): string {
   return unconfirmed ? "ipc.agentConversation.deliveryUnconfirmed" : copy;
 }
 
@@ -346,12 +346,16 @@ const PHONE_RECOVERIES: {
  * the conversation's latest failure offers what to do, while no turn runs, and
  * never for a message that may have reached the agent (`unconfirmedMessages`).
  */
-export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, AgentChatTurnFailure> {
+export function turnFailures(timeline: AgentChatTimeline, listed?: TurnFailurePresentation): ReadonlyMap<number, AgentChatTurnFailure> {
   const latest = timeline.turn ? undefined : (timeline.latest_failure ?? undefined);
   const unconfirmed = unconfirmedMessages(timeline.items);
   return new Map(
     failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, prompt, presentation }) => {
-      const { copy, detail, atLimit, unconfirmed: unknown, passing, recoveries } = presentation;
+      // Only the current failure can borrow a missing reason. Retrying still
+      // requires the timeline's own cause and the original message.
+      const fallback = listed && latest?.sequence === sequence && presentation.copy === "agentChat.status.turnFailed";
+      const { copy, atLimit, unconfirmed: unknown, passing } = fallback ? listed : presentation;
+      const { detail, recoveries } = presentation;
       const offered = latest?.sequence === sequence && !unconfirmed.has(prompt ?? "")
         ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
         : [];
@@ -384,15 +388,16 @@ export interface AgentChatLastFailure extends AgentChatTurnFailure {
  * row for a turn that went well. One whose row the page lacks reads as a
  * failure nobody knows the reason of.
  */
-export function lastTurnFailure(timeline: AgentChatTimeline): AgentChatLastFailure | undefined {
+export function lastTurnFailure(timeline: AgentChatTimeline, listed?: TurnFailurePresentation): AgentChatLastFailure | undefined {
   if (timeline.turn || timeline.queued.length > 0) return undefined;
   const last = [...timeline.items].reverse().find((item) => item.kind === "status" || item.kind === "message");
   const sequence =
     timeline.latest_failure?.sequence ??
     (last?.kind === "status" && last.state === "turn_failed" ? last.sequence : undefined);
   if (sequence === undefined) return undefined;
-  const failure = turnFailures(timeline).get(sequence);
-  return { sequence, ...(failure ?? { ...presentTurnFailure("provider_error"), recoveries: [] }) };
+  const failure = turnFailures(timeline, listed).get(sequence);
+  if (failure) return { sequence, ...failure };
+  return { sequence, ...(listed ?? { copy: "agentChat.status.turnFailed", detail: null }), recoveries: [] };
 }
 
 /** An older page put in front of what the chat shows. */

@@ -11,12 +11,28 @@ import type {
 	AgentRecoveryNote,
 	AgentRowStatus,
 } from "@/lib/agents/agentRowModel";
-import { limitResets } from "@/lib/agents/chat/turnFailureReason";
+import { parseTurnFailureRecord } from "@/lib/agents/chat/turnFailureRecord";
+import { DELIVERY_UNCONFIRMED_CODE } from "@/lib/agents/chat/unconfirmedDelivery";
+import { limitResets, presentTurnFailure, turnFailureRowCopy } from "@/lib/agents/chat/turnFailureReason";
 import { restedFor } from "@/lib/agents/restedFor";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDurationIn } from "@/lib/ui/compactDuration";
 import { currentLanguage, t } from "./i18n";
 import { partsAround, type TextPart } from "./textParts";
+
+/** A catalog failure has the desktop's facts, but never a provider message
+ * or the prompt needed to retry it. Unknown reasons leave the generic label. */
+export function listedTurnFailure(value: unknown) {
+	const failure = parseTurnFailureRecord(value);
+	if (!failure) return undefined;
+	const { reason, cause } = failure;
+	const evidence = cause?.error === DELIVERY_UNCONFIRMED_CODE ? { ...cause, unconfirmed: true as const } : cause;
+	return { ...presentTurnFailure(reason, evidence), row: turnFailureRowCopy(reason, evidence) };
+}
+
+export function failureRowText(failure: ReturnType<typeof listedTurnFailure>, atLimit: boolean): string {
+	return t(failure?.row ?? (atLimit ? "agents.status.limitReached" : "home.needsYou.error"));
+}
 
 /** Why only a person can move the agent forward. "result" is not a wait. */
 export type NeedsPersonStatus = Exclude<

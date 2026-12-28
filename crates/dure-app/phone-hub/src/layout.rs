@@ -588,6 +588,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.held_reason = None;
     shown.held_account = None;
     shown.signed_out = None;
+    shown.turn_failure = None;
     shown.at_limit = None;
     shown.switching_account = None;
     shown.terminal_dialog = None;
@@ -629,6 +630,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         question: _,
         agent_settings: _,
         continues_at_ms: _,
+        turn_failure: _,
         recovery_fault: _,
         limit_resets_at_ms: _,
         go_on_with_model: _,

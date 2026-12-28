@@ -1,6 +1,8 @@
 // What the agent of a conversation is doing now, for the one line under its
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
+import { shallow } from "zustand/shallow";
+import type { ReportedTurnFailure } from "@/lib/agents/chat/turnFailureRecord";
 import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentDisplayState,
@@ -117,6 +119,24 @@ export function reportedError(
 	return {
 		...(source.attentionSinceUnixMs !== undefined ? { sinceMs: source.attentionSinceUnixMs } : {}),
 		...(chat?.wait ? { promptWaits: true } : why),
+	};
+}
+
+/** Only the facts a catalog row can show. Repeated backend snapshots
+ * must not rebuild the entire layout when those facts stayed the same. */
+export function createReportedFailures() {
+	let previous = new Map<string, ReportedTurnFailure>();
+	return (agents: readonly Agent[], state: Parameters<typeof reportedError>[1]) => {
+		const next = new Map<string, ReportedTurnFailure>();
+		for (const agent of agents) {
+			const failure = reportedError(agent, state);
+			if (!failure?.reason) continue;
+			const { reason, cause } = failure;
+			const was = previous.get(agent.id);
+			next.set(agent.id, was?.reason === reason && shallow(was.cause, cause) ? was : { reason, cause });
+		}
+		if (!shallow(previous, next)) previous = next;
+		return previous;
 	};
 }
 

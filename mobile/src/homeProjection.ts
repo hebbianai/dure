@@ -33,7 +33,7 @@ import {
 import type { AgentChatLastFailure } from "./agentChat";
 import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
 import type { AgentChatPending } from "./agentChatPendingWire";
-import type { NeedsPersonStatus } from "./agentRowText";
+import { failureRowText, listedTurnFailure, type NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { homeRelations } from "./homeRelations";
 import { type HeldAccounts, hostGroupId } from "./hostAccounts";
@@ -65,6 +65,7 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** That it goes on by itself after a fault that passes (#4529), as its
 	 * computer says, and why it was cut off (`goesOnAfterFault`). */
 	readonly recoveryFault?: SessionPresentation["recoveryFault"];
+	readonly turnFailure?: ReturnType<typeof listedTurnFailure>;
 	/** When the usage limit that stopped the agent resets: a terminal agent's
 	 * that nothing continues by itself (#2170), also at Claude's own limit
 	 * dialog (#4708), or a Chat agent's (#4588). */
@@ -461,7 +462,8 @@ export function silentComputers(rows: readonly HomeRow[]): HubComputer[] {
 
 /** A presentation as this phone reads it: the catalog's display state
  * resolved back to the one the desktop derived (`presentedDisplayState`). */
-type PresentedSession = Omit<SessionPresentation, "displayState"> & {
+type PresentedSession = Omit<SessionPresentation, "displayState" | "turnFailure"> & {
+	readonly turnFailure?: HomeRow["turnFailure"];
 	readonly displayState?: AgentDisplayState;
 };
 
@@ -530,6 +532,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 		const presentation: PresentedSession | undefined = shown && {
 			...shown,
 			displayState: presentedDisplayState(shown),
+			turnFailure: shown.displayState === "error" ? listedTurnFailure(shown.turnFailure) : undefined,
 		};
 		// A row on a Host's account is on that Host, whichever way it came:
 		// it keeps its machine, and its place, when the way changes.
@@ -641,18 +644,14 @@ export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" |
 	};
 }
 
-/** A reached usage limit reported by a reachable route for this row. */
-export function sessionLimitResetMs(routes: readonly RowRoute[]): number | undefined {
+/** The stop reported by a reachable route. A future reset takes precedence. */
+export function sessionStop(routes: readonly RowRoute[]): { limitResetsAtMs?: number; failureText?: string } {
+	let failureText: string | undefined;
 	for (const { hub, session } of routes) {
-		if (!hub.reachable) continue;
-		const { presentation } = session;
-		if (
-			presentation &&
-			isFailedDisplayState(presentedDisplayState(presentation)) &&
-			presentation.limitResetsAtMs !== undefined
-		) {
-			return presentation.limitResetsAtMs;
-		}
+		const shown = session.presentation;
+		if (!hub.reachable || !shown || !isFailedDisplayState(presentedDisplayState(shown)) || shown.continuesAtMs) continue;
+		failureText ??= failureRowText(listedTurnFailure(shown.turnFailure), shown.atLimit === true);
+		if (shown.limitResetsAtMs !== undefined) return { limitResetsAtMs: shown.limitResetsAtMs, failureText };
 	}
-	return undefined;
+	return { failureText };
 }

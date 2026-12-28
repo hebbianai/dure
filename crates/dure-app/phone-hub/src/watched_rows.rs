@@ -44,7 +44,7 @@ use crate::seats::SessionKey;
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
-    SessionRecoveryFault,
+    SessionRecoveryFault, SessionTurnFailure,
 };
 use dure_hub_protocol::push::PushId;
 use dure_hub_protocol::question::SessionQuestion;
@@ -168,6 +168,7 @@ impl Rest {
     pub(crate) fn present(self, shown: &mut SessionPresentation) {
         shown.resting_since_ms = Some(self.since_ms);
         shown.display_state = Some(self.display_state().to_owned());
+        shown.turn_failure = None;
         shown.at_limit = (self.after_failure && self.at_limit).then_some(true);
         if self.after_failure {
             shown.settled_at_ms = None;
@@ -301,6 +302,7 @@ struct Held {
 #[derive(Clone, Debug)]
 struct ChatRow {
     reading: Reading,
+    turn_failure: Option<SessionTurnFailure>,
     /// When its row was last active, by its timeline's committed rows
     /// (`row_state::chat_activity_at`).
     activity_at_ms: Option<u64>,
@@ -594,6 +596,7 @@ impl WatchedRows {
             agent_id.to_owned(),
             ChatRow {
                 reading,
+                turn_failure: activity.turn_failure.clone(),
                 activity_at_ms: activity_at_ms.max(before),
                 order,
             },
@@ -686,10 +689,8 @@ impl WatchedRows {
                 }
             }
             if screen.holds(&row.agent_id) {
-                // Until the desktop's activity feed carries typed turn failures
-                // (#4720), a screen-held local Chat row stopped at a limit
-                // publishes `display_state: "error"` without `at_limit`. Fill
-                // `at_limit` from this backend's own chat reading (#4724).
+                // An older screen can publish an error without the limit
+                // that stopped this local Chat. Fill it from the backend (#4724).
                 if row.runs_on.is_none()
                     && let Some(presentation) = &mut row.presentation
                     && presentation.display_state.as_deref() == Some("error")
@@ -711,6 +712,12 @@ impl WatchedRows {
                 // One that rests after a failure still says so (`Rest`).
                 if presentation.resting_since_ms.is_none() {
                     presentation.display_state = Some(shows.display_state.as_str().to_owned());
+                    presentation.turn_failure = if shows.display_state == row_state::RowState::Error
+                    {
+                        chat.turn_failure.clone()
+                    } else {
+                        None
+                    };
                     presentation.at_limit = shows.at_limit.then_some(true);
                 }
                 presentation.compacting_since_ms = chat.reading.compacting_since_unix_ms;
@@ -880,6 +887,17 @@ impl WatchedRows {
             );
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
+            presentation.turn_failure = watched
+                .reading
+                .turn_failure
+                .filter(|_| {
+                    shows.display_state == row_state::RowState::Error
+                        && watched.reading.attention == AgentRuntimeAttention::Error
+                })
+                .map(|reason| SessionTurnFailure {
+                    reason: reason.as_str().to_owned(),
+                    ..SessionTurnFailure::default()
+                });
             presentation.signed_out = shows.signed_out.then_some(true);
             presentation.at_limit = shows.at_limit.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);

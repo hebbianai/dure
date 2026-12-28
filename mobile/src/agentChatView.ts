@@ -50,7 +50,8 @@ import {
   turnFailures,
   unconfirmedMessages,
 } from "./agentChat";
-import { failureLook } from "./agentChatFailureRow";
+import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
+import { failedTurnRow, failureLook } from "./agentChatFailureRow";
 import { itemRow, personRow } from "./agentChatRow";
 import type { GoesOn } from "./goesOn";
 import { openedDiffs } from "./agentChatFiles";
@@ -100,6 +101,8 @@ export interface AgentChatViewOptions {
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
+  /** The current catalog observation, for a timeline missing the cause. */
+  readonly turnFailure?: () => TurnFailurePresentation | undefined;
   /** When the usage limit that stopped the agent resets, as its computer's
    * listing says it now (#4588). */
   readonly limitResetsAtMs?: () => number | undefined;
@@ -231,18 +234,19 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const goesOnPresses = createRequestPresses();
   // The rows the person opened (a summary, a run of tools), by key.
   const openedRows = new Set<string>();
-  /** Whether the agent stands on a turn a usage limit stopped. */
-  const stoppedAtLimit = () => !!timeline && lastTurnFailure(timeline)?.atLimit === true;
   const paintRows = (queuedHint: string, compacting?: string) => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
     // Only the failure the agent stands on: an earlier one's limit is not known.
-    const resets = stoppedAtLimit() ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
     const standing = timeline && standingFailure(timeline);
+    const listed = standing === undefined ? undefined : options.turnFailure?.();
+    const current = timeline && lastTurnFailure(timeline, listed);
+    const resets = current?.atLimit ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
     const repairs = standing === undefined || options.closed ? undefined : options.repairs?.();
     const waiting = timeline && !options.closed && sending === undefined ? waitingChanges(timeline) : undefined;
     const asks = waiting && !options.cloudAnswers.has(waiting) ? waiting : undefined;
     const drawn = JSON.stringify([
+      listed,
       timeline?.items,
       timeline?.live_text,
       timeline?.turn,
@@ -259,7 +263,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
-    const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
+    const failures = timeline ? turnFailures(timeline, listed) : new Map<number, AgentChatTurnFailure>();
     const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
     frame.keepPlace(() =>
       frame.showRows(
@@ -299,6 +303,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       ),
     );
     outgoing.replaceChildren();
+    // The current failure can precede this page. Once its own row arrives,
+    // that row alone carries the reason and any retry the timeline supports.
+    if (current && !failures.has(current.sequence) && !options.closed && sending === undefined) {
+      outgoing.append(failedTurnRow({ failure: current, past: false, resets }, goesOnPresses, (choice) => recover(current.sequence, choice)));
+    }
     const live = timeline?.turn ? timeline.live_text?.trim() : undefined;
     if (live) {
       const row = messageRow("agent", live, false, options.copyText);
@@ -351,7 +360,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
-    } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
+    } else if (!timeline.latest_failure && timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
       // Hooks that don't run are no conversation yet.
       parts.push(element("span", undefined, t("chat.empty")));
     }

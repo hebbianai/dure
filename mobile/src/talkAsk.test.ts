@@ -673,8 +673,8 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(says).toContain(t(detail.key, detail.vars));
 	});
 
-	it("waits until the timeline was read, and goes once the message went again", () => {
-		expect(draw(chatAgent()).card).toBeUndefined();
+	it("names the failure before the timeline arrives and clears it once the message went again", () => {
+		expect(draw(chatAgent()).says).toBe(t("agents.chat.lifecycle.turn_failed"));
 		const { card } = draw(chatAgent(), lost);
 		if (!card) throw new Error("no card");
 		const key = needsYouKey(card);
@@ -737,7 +737,7 @@ describe("a failed turn in the conversation (#4290)", () => {
 		for (const plain of [at(), at(Date.now() - 1)]) {
 			const failed = drawn(plain, () => run);
 			expect(failed.limit).toBe(false);
-			expect(failed.lines).toEqual([t("agents.chat.turnFailure.providerError")]);
+			expect(failed.lines).toEqual([t("agents.chat.lifecycle.turn_failed")]);
 			expect(words(failed)).toEqual([t("chat.openTerminal")]);
 		}
 	});
@@ -753,7 +753,7 @@ describe("a failed turn in the conversation (#4290)", () => {
 	it("leads to a terminal agent's terminal, whose computer sends no reason", () => {
 		const { node, says, button } = draw(agent("errs", "error"));
 		expect(node?.classList).toContain("talk-ask--failed");
-		expect(says).toBe(t("agents.chat.turnFailure.providerError"));
+		expect(says).toBe(t("agents.chat.lifecycle.turn_failed"));
 		expect(button?.textContent).toBe(t("chat.openTerminal"));
 	});
 

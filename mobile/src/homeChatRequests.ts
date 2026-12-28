@@ -159,7 +159,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 					// A turn runs there again, which the next listing says. One read
 					// already stays while its computer is slow to answer.
 					if (said?.turn) keepFailure(entry, undefined);
-					else keepFailure(entry, (said ? lastTurnFailure(said) : entry.failure) ?? null);
+					else keepFailure(entry, (said ? lastTurnFailure(said, entry.card.view.turnFailure) : entry.failure) ?? null);
 				}
 				if (failed) {
 					if (result.outcome === "refused" && !RETRYABLE_REFUSALS.has(result.code ?? "")) entry.settled = asked;

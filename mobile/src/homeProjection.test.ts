@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { routesForRow } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import type { CensusModel } from "./censusView";
-import { homeRowDisplayState, homeRows, sessionLimitResetMs } from "./homeProjection";
+import { homeRowDisplayState, homeRows, sessionStop } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
-import { renderSessionScreen } from "./sessionScreen";
+import { paintSessionState, renderSessionScreen } from "./sessionScreen";
 
 const now = 1_700_000_000_000;
 function session(
@@ -140,9 +140,9 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 		...session("two", now, "claude"),
 		presentation: { displayState: "waiting", limitResetsAtMs: future },
 	};
-	const reset = (key: string, reachable = true) => sessionLimitResetMs(routesForRow({
+	const reset = (key: string, reachable = true) => sessionStop(routesForRow({
 		census: [], hubs: [{ ...model.hubs[0], reachable, sessions: [limited, idle] }],
-	}, key));
+	}, key)).limitResetsAtMs;
 	expect(reset("one")).toBe(future);
 	expect(reset("two")).toBeUndefined();
 	expect(reset("one", false)).toBeUndefined();
@@ -192,6 +192,13 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 	const withPast = renderSessionScreen({ ...base, limitResetsAtMs: now - 1_000, now }, actions);
 	expect(withPast.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
 
+	const failed = renderSessionScreen({ ...base, failureText: "Turn failed", now }, actions);
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Turn failed · Work · Dure");
+	paintSessionState(failed, { session: limited, runtime: {
+		lifecycle: "running", activity: "working", attention: "none", revision: "2", turnCompletedCount: "1",
+	} });
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
+
 	const atLimitDot = renderSessionScreen(
 		{
 			...base,
@@ -207,6 +214,7 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 		},
 		actions,
 	);
+	expect(atLimitDot.querySelector(".session__detail")?.textContent).toBe("Usage limit reached · Work · Dure");
 	expect(atLimitDot.querySelector(".session__state")?.getAttribute("data-agent-tone")).toBe("attention");
 });
 

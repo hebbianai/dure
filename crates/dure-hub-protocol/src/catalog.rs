@@ -162,9 +162,9 @@ fn told_true<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>,
     Ok(progress_flag(input)?.filter(|told| *told))
 }
 
-fn readable_fault<'de, D: serde::Deserializer<'de>>(
+fn readable_note<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     input: D,
-) -> Result<Option<SessionRecoveryFault>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
 }
 
@@ -403,6 +403,13 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// Only for a phone that asks for failure reasons, beside an error.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_note"
+    )]
+    pub turn_failure: Option<SessionTurnFailure>,
     /// Beside a wait to go on by itself after a passing fault (#4529): the
     /// Agent then reads `waiting`, and without `continues_at_ms` it waits for
     /// the provider to answer. Absent otherwise and from older computers; an
@@ -411,7 +418,7 @@ pub struct SessionPresentation {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "readable_fault"
+        deserialize_with = "readable_note"
     )]
     pub recovery_fault: Option<SessionRecoveryFault>,
     /// When the usage limit that stopped the Agent resets, in Unix
@@ -618,6 +625,20 @@ pub struct SessionPresentation {
     /// Absent or false from older computers; an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removable: bool,
+}
+
+/// The desktop activity feed's failure facts. A newer reason is a token the
+/// phone can ignore. There is no field for the provider's message.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTurnFailure {
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_runtime_version: Option<String>,
 }
 
 /// The passing fault an Agent goes on after by itself

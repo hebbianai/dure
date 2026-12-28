@@ -5,6 +5,7 @@
  * or why a prompt came back).
  */
 
+import { parseTurnFailureReason, presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AttentionNotice, ChatFallback, ChatWait } from "./chat";
 import { compactDurationIn } from "@/lib/ui/compactDuration";
@@ -108,7 +109,9 @@ export function noteText(note: ComposerNote | undefined, nowMs = Date.now()): st
 }
 
 /** The line above the composer for what the agent raised in its terminal. */
-export function attentionNoticeText(notice: AttentionNotice): string {
+export function attentionNoticeText(notice: AttentionNotice, turnFailure?: string): string {
+  const reason = parseTurnFailureReason(turnFailure);
+  if (reason && (notice.kind === "error" || notice.kind === "limit")) return t(presentTurnFailure(reason).copy);
   switch (notice.kind) {
     case "error":
       return t("chat.attention.error");

@@ -179,3 +179,15 @@ it("carries the exact settled message time independently of activity and omits u
 		.toMatchObject({ settledAtMs: time, activityAt: time + 456 });
 	expect(sessionPresentation({ kind: "agent", activityAt: time })).not.toHaveProperty("settledAtMs");
 });
+
+it("publishes Work's structured cause without the provider's words", () => {
+	const stop = {
+		reason: "provider_error" as const,
+		cause: { error: "invalid_request", status: 400, requiredRuntimeVersion: null, words: "private text" },
+	};
+	const now = { kind: "waits", display: "error", stop } as const;
+	expect(sessionPresentation({ displayState: "error", now }).turnFailure).toEqual({
+		reason: "provider_error", error: "invalid_request", status: 400,
+	});
+	expect(sessionPresentation({ displayState: "waiting", now })).not.toHaveProperty("turnFailure");
+});

@@ -29,7 +29,7 @@ import iconCommand from "./assets/icon-command.svg";
 import iconHistory from "./assets/icon-history.svg";
 import iconKeyboard from "./assets/icon-keyboard.svg";
 import { agentDot, element, fadeWhileScrollable, glyph } from "./dom";
-import { recoveryText } from "./agentRowText";
+import { failureRowText, listedTurnFailure, recoveryText } from "./agentRowText";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { keyTapFeedback } from "./haptics";
 import { t } from "./i18n";
@@ -85,6 +85,7 @@ export interface SessionModel {
   readonly unavailable?: string;
   /** Latest Host observation for this attachment; lifecycle alone does not imply work. */
   readonly runtime?: AgentRuntimeState;
+  readonly failureText?: string;
   /** Reached model-group usage limit reset time while recovery is off (#2170). */
   readonly limitResetsAtMs?: number;
   /** Clock reading for time-bounded header notes; defaults to `Date.now()`. */
@@ -171,7 +172,7 @@ function viewSwitch(current: SessionView, switchView: (view: SessionView) => voi
  * The glass header: back, what this session is, and how it is doing.
  */
 function header(
-  model: Pick<SessionModel, "session" | "machineLabel" | "waiting" | "limitResetsAtMs" | "now" | "runtime" | "trail" | "branch" | "unavailable">,
+  model: Pick<SessionModel, "session" | "machineLabel" | "waiting" | "limitResetsAtMs" | "failureText" | "now" | "runtime" | "trail" | "branch" | "unavailable">,
   actions: Pick<SessionActions, "back"> & Partial<Pick<SessionActions, "openSourceControl">>,
 ): HTMLElement {
   const bar = element("header", "session__header");
@@ -192,19 +193,21 @@ function header(
     // Where this session lives. The frames drew a chevron trail, but nothing
     // else in the app or the desktop reads as a breadcrumb; the rows join
     // their clauses with a middle dot, and so does this line (2026-09-15 승연).
-    details.append(element("span", "session__detail", [...(limit ? [limit] : []), ...trail].join(" · ")));
+    details.append(element("span", "session__detail", trail.join(" · ")));
   } else {
     // No placement reached this phone. Rather than draw an empty trail, say
     // what is known: which agent, which machine, and — when the laptop said so
     // — the branch. A session that is not a repository has one fewer clause.
     const facts = [
-      ...(limit ? [limit] : []),
       model.session.launch_program ?? model.session.provider_id,
       model.machineLabel,
       ...(model.branch ? [model.branch] : []),
     ];
     details.append(element("span", "session__detail", facts.join(" · ")));
   }
+  const stop = element("span", "session__stop");
+  details.querySelector(".session__detail")?.prepend(stop);
+  paintStop(stop, model, limit);
   text.append(details);
   bar.append(text);
 
@@ -235,7 +238,7 @@ export function renderConnectingHeader(
   return bar;
 }
 
-type SessionStateModel = Pick<SessionModel, "session" | "runtime" | "unavailable">;
+type SessionStateModel = Pick<SessionModel, "session" | "runtime" | "unavailable" | "failureText">;
 
 /** The header's status mark: what the attached agent's runtime says, read
  * the way every desktop session surface reads it, or the session's lifecycle
@@ -251,8 +254,25 @@ function sessionStateMark(model: SessionStateModel): HTMLElement {
   return mark;
 }
 
-/** Runtime observations repaint only the mark, preserving the native keyboard and selection. */
+/** The live Host supersedes the listing as soon as the agent progresses. */
+function paintStop(stop: HTMLElement, { runtime, unavailable, failureText }: SessionStateModel, reset?: string): void {
+  if (reset) stop.dataset.reset = reset;
+  const failed = runtime?.lifecycle === "running" && runtime.attention === "error";
+  const dialog = runtime?.attention === "input_required" && runtime.inputReason === "terminal_dialog";
+  if (unavailable || (runtime && !failed && !dialog)) {
+    delete stop.dataset.reset;
+    stop.textContent = "";
+    return;
+  }
+  const reason = failed && runtime.turnFailure ? listedTurnFailure({ reason: runtime.turnFailure }) : undefined;
+  const words = stop.dataset.reset ?? (reason ? failureRowText(reason, false) : failureText ?? (failed ? t("home.needsYou.error") : undefined));
+  stop.textContent = words ? `${words} · ` : "";
+}
+
+/** Runtime observations repaint the mark and stop, preserving the keyboard and selection. */
 export function paintSessionState(scope: ParentNode, model: SessionStateModel): void {
+  const stop = scope.querySelector<HTMLElement>(".session__stop");
+  if (stop) paintStop(stop, model);
   scope.querySelector(".session__state")?.replaceWith(sessionStateMark(model));
 }
 
