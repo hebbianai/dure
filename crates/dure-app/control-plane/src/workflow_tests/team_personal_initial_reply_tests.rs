@@ -962,7 +962,12 @@ impl TerminalStart {
         });
         let shown = dispatch(&self.state, &wire).await.unwrap();
         assert_eq!(shown["receipt"], self.sent["receipt"], "the receipt stays");
-        shown.get("firstPrompt").cloned().unwrap_or_default()
+        assert!(shown.get("settlement").is_none());
+        let mut prompt = shown.get("firstPrompt").cloned().unwrap_or_default();
+        if let Some(fields) = prompt.as_object_mut() {
+            assert!(fields.remove("settlement").unwrap()["state"].is_string());
+        }
+        prompt
     }
 }
 

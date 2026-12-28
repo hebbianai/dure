@@ -43,6 +43,7 @@ pub mod identity_store;
 pub mod install_source;
 mod key_slot;
 pub mod layout_store;
+mod limit_alert;
 mod networks;
 mod offline_pairing;
 pub mod pairing;
