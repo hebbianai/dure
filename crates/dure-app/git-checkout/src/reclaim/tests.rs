@@ -147,6 +147,52 @@ fn reclaim_preserves_local_edits_autostashed_by_an_unfinished_merge() {
 }
 
 #[test]
+fn reclaim_preserves_autostashed_edits_at_a_rebase_break() {
+    let repository = Repository::new();
+    let checkout = repository.finished_checkout("rebasing");
+    let candidate = offered(&repository, "rebasing");
+    assert_eq!(candidate.hold, None);
+    let main_status = || checkout_cleanliness(&repository.root, "").unwrap();
+    let before = main_status();
+    assert!(matches!(before, CheckoutCleanliness::IgnoredFiles(_)));
+    let tracked = checkout.join("tracked.txt");
+    fs::write(&tracked, "local edits\n").unwrap();
+    git(
+        &checkout,
+        &[
+            "-c",
+            "sequence.editor=printf 'break\\n' >>",
+            "rebase",
+            "--interactive",
+            "--autostash",
+            "HEAD",
+        ],
+    );
+    assert_eq!(git(&checkout, &["status", "--porcelain"]), "");
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), "");
+    assert_eq!(
+        git(&checkout, &["rev-parse", "HEAD"]),
+        git(&repository.root, &["rev-parse", "main"])
+    );
+    assert_eq!(fs::read_to_string(&tracked).unwrap(), "base\n");
+
+    assert_eq!(
+        reclaim_checkout(&repository.root, &candidate.instance, &[], &[]),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::Dirty,
+            ignored_files: None,
+        }
+    );
+    assert_eq!(
+        main_status(),
+        before,
+        "the main checkout still has only .worktrees/"
+    );
+    git(&checkout, &["rebase", "--abort"]);
+    assert_eq!(fs::read_to_string(tracked).unwrap(), "local edits\n");
+}
+
+#[test]
 fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
     let repository = Repository::new();
     let clean = repository.finished_checkout("clean");

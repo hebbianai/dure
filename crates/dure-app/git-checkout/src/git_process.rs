@@ -205,7 +205,7 @@ pub(super) fn checkout_cleanliness_with_timeout(
         Err(cause) => Err(command_failure(&args, cause)),
         Ok(output) if output.status.success() => {
             let status = classify_status_output(path, instance_token, &output.stdout);
-            if status != CheckoutCleanliness::Dirty && has_merge_autostash(path, timeout)? {
+            if status != CheckoutCleanliness::Dirty && has_autostash(path, timeout)? {
                 return Ok(CheckoutCleanliness::Dirty);
             }
             Ok(status)
@@ -217,27 +217,51 @@ pub(super) fn checkout_cleanliness_with_timeout(
     }
 }
 
-// A merge can leave status clean while the worktree's private ref holds
-// local edits that Git will restore on commit or abort.
-fn has_merge_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInstanceError> {
+// Status can be clean while the only record of local edits is in this
+// worktree's private Git directory or one of its root refs.
+fn has_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInstanceError> {
+    // rev-parse treats a missing ref and everything after it as paths.
+    // Try the switch ref by default if the merge ref is missing, and
+    // explicitly if the merge name resolved to an ordinary branch or tag.
     let args = [
         "rev-parse",
+        "--absolute-git-dir",
         "--symbolic-full-name",
-        "--verify",
-        "--quiet",
+        "--revs-only",
+        "--default",
+        "CHECKOUT_AUTOSTASH_HEAD",
         "MERGE_AUTOSTASH",
+        "CHECKOUT_AUTOSTASH_HEAD",
     ];
     let output = capture_git_output(path, &args, None, timeout)?;
-    match output.status.code() {
-        // A branch or tag of the same name alone resolves under refs/.
-        // An ambiguous answer still keeps the checkout.
-        Some(0) => Ok(!output.stdout.starts_with(b"refs/")),
-        Some(1) => Ok(false),
-        _ => Err(GitCheckoutInstanceError::new(
+    let unavailable = || {
+        GitCheckoutInstanceError::new(
             "worktree_git_failed",
-            "git could not check for a merge autostash",
-        )),
+            "could not check for worktree autostashes",
+        )
+    };
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(unavailable());
     }
+    let mut lines = std::str::from_utf8(&output.stdout)
+        .map_err(|_| unavailable())?
+        .lines();
+    let git_dir = lines
+        .next()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(unavailable)?;
+    if lines.any(|name| !name.starts_with("refs/")) {
+        return Ok(true);
+    }
+    for marker in ["rebase-merge/autostash", "rebase-apply/autostash"] {
+        match std::fs::symlink_metadata(git_dir.join(marker)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(unavailable()),
+        }
+    }
+    Ok(false)
 }
 
 fn classify_status_output(
