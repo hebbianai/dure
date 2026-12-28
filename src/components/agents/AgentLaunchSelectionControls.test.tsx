@@ -723,6 +723,25 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(effortStatusSpans[0]?.className).toContain("@max-md/chat:hidden");
 		expect(effortStatusSpans[1]?.className).toContain("@max-md/chat:inline");
 
+		// Both model and effort waiting steps from wide -> effort folded -> both folded.
+		rerender(
+			renderClaude(true, {
+				model: "claude-sonnet-5-6",
+				effort: "low",
+				inSession: true,
+			}),
+		);
+		const bothStatusSpans = [...screen.getByRole("status").querySelectorAll("span")];
+		expect(bothStatusSpans.map((span) => span.textContent)).toEqual([
+			nextStep,
+			t("agents.runtime.namedFromNextStep", { pick: "Ultracode" }),
+			t("agents.runtime.namedFromNextStep", { pick: "Opus · Ultracode" }),
+		]);
+		expect(bothStatusSpans[0]?.className).toContain("@max-md/chat:hidden");
+		expect(bothStatusSpans[1]?.className).toContain("@max-md/chat:inline");
+		expect(bothStatusSpans[1]?.className).toContain("@max-sm/chat:hidden");
+		expect(bothStatusSpans[2]?.className).toContain("@max-sm/chat:inline");
+
 		// 3. Once the turn ends without confirming, it falls back to "From the next turn".
 		rerender(
 			renderClaude(false, {

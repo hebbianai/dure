@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { shallow } from "zustand/shallow";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
+	type KeptTurnSettings,
 	type ObservedTurnSettings,
 	reduceObservedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
@@ -16,12 +17,9 @@ export function useObservedTurnSettings(
 	runtime: string | null,
 ): ObservedTurnSettings | null {
 	return (
-		useKeptObservation<ObservedTurnSettings | null>(
-			runtime,
-			[rows],
-			(previous) =>
-				reduceObservedTurnSettings(previous, rows ? { rows } : undefined),
-		) ?? null
+		useKeptObservation<KeptTurnSettings>(runtime, [rows], (previous) =>
+			reduceObservedTurnSettings(previous, rows ? { rows } : undefined),
+		)?.observed ?? null
 	);
 }
 

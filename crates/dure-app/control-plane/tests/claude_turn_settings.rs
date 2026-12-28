@@ -384,8 +384,8 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         }))
     );
 
-    // 5. Between-turns adoption (including after a second `SessionReady` from
-    // `provider_session_initialized`) followed by an unchanged turn emits no spurious `started`.
+    // 5. Between-turns adoption (including after `provider_session_initialized`)
+    // followed by an unchanged turn emits no spurious `started`.
     bridge
         .ingest_pushed(&claude_event(
             12,

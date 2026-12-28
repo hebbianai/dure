@@ -181,11 +181,21 @@ const TURN_SETTINGS_EVIDENCE_KINDS = new Set([
 interface TurnSettingsScan {
 	readonly observed: ObservedTurnSettings | null | undefined;
 	readonly hasRan: boolean;
+	readonly ranId: string | null;
 	readonly ranAfterTurnEnd: boolean;
 	readonly ranCount: number;
 	readonly turnEndsSeen: number;
 	readonly bounded: boolean;
 	readonly clearsStarted: boolean;
+}
+
+/** Kept state for `reduceObservedTurnSettings` across timeline page updates:
+ * pairs the visible `ObservedTurnSettings` with the `itemId` of the newest
+ * `ran` row so a carried `ended: true` pick survives non-turn refreshes of the
+ * same turn and clears once a newer turn's `ran` row arrives (#2718). */
+export interface KeptTurnSettings {
+	readonly observed: ObservedTurnSettings | null | undefined;
+	readonly ranId: string | null;
 }
 
 function scanTurnSettings(
@@ -195,6 +205,7 @@ function scanTurnSettings(
 		return {
 			observed: undefined,
 			hasRan: false,
+			ranId: null,
 			ranAfterTurnEnd: false,
 			ranCount: 0,
 			turnEndsSeen: 0,
@@ -203,6 +214,7 @@ function scanTurnSettings(
 		};
 	}
 	let ran: TurnSettingsValues | undefined;
+	let ranId: string | null = null;
 	let started: ObservedTurnSettings["started"];
 	let inSession = false;
 	let sawTurnSettings = false;
@@ -211,7 +223,8 @@ function scanTurnSettings(
 	let turnEndsSeen = 0;
 	let bounded = false;
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
-		const body = page.rows[index]?.item.body;
+		const row = page.rows[index];
+		const body = row?.item.body;
 		if (body?.type === "lifecycle") {
 			if (body.state === "session_ready" || body.state === "session_exited") {
 				bounded = true;
@@ -247,6 +260,7 @@ function scanTurnSettings(
 			ranCount += 1;
 			if (ran === undefined) {
 				ran = values;
+				ranId = row?.item.itemId ?? null;
 				ranAfterTurnEnd = turnEndsSeen === 0;
 				// A turn ended after this `ran` with no newer `ran`: any
 				// earlier `started` belongs to that aborted/empty turn or an
@@ -279,6 +293,7 @@ function scanTurnSettings(
 		return {
 			observed,
 			hasRan: false,
+			ranId: null,
 			ranAfterTurnEnd: false,
 			ranCount,
 			turnEndsSeen,
@@ -294,6 +309,7 @@ function scanTurnSettings(
 			...(inSession ? { inSession: true as const } : {}),
 		},
 		hasRan: ran !== undefined,
+		ranId,
 		ranAfterTurnEnd,
 		ranCount,
 		turnEndsSeen,
@@ -321,51 +337,64 @@ export function observedTurnSettings(
 /** Merges the newest page's turn-settings scan with the previous observation
  * kept for the same runtime (#2718). Preserves the previously reported
  * `model`/`effort` while a long turn pushes `ran` off the 128-row page, keeps
- * an active turn's `started` when `turn_completed` + `ran` arrive after
- * `started` scrolled off (so a capped pick reports `not_taken`), and clears a
- * kept `started` when that turn ends without writing a `ran` row. */
+ * a turn's `started` as `ended: true` across `turn_completed` + `ran` and any
+ * subsequent refreshes of that same `ran` row (so a capped pick keeps
+ * reporting `not_taken` until a newer turn reports `ran`), and clears a kept
+ * `started` when that turn ends without writing a `ran` row. */
 export function reduceObservedTurnSettings(
-	previous: ObservedTurnSettings | null | undefined,
+	previous: KeptTurnSettings | undefined,
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
-): ObservedTurnSettings | null | undefined {
+): KeptTurnSettings {
 	const scan = scanTurnSettings(page);
-	if (scan.bounded) return scan.observed;
+	if (scan.bounded) return { observed: scan.observed, ranId: scan.ranId };
+	const previousObserved = previous?.observed;
 	if (scan.hasRan) {
+		const sameRanRow =
+			scan.ranId !== null && previous?.ranId === scan.ranId;
 		if (
 			scan.observed &&
 			!scan.observed.started &&
 			scan.ranAfterTurnEnd &&
 			scan.ranCount === 1 &&
 			scan.turnEndsSeen <= 1 &&
-			previous?.started &&
-			!previous.started.ended
+			previousObserved?.started &&
+			(!previousObserved.started.ended || sameRanRow)
 		) {
 			return {
-				...scan.observed,
-				started: { ...previous.started, ended: true },
+				observed: {
+					...scan.observed,
+					started: { ...previousObserved.started, ended: true },
+				},
+				ranId: scan.ranId,
 			};
 		}
-		return scan.observed;
+		return { observed: scan.observed, ranId: scan.ranId };
 	}
 	if (!scan.observed) {
-		if (scan.clearsStarted && previous?.started) {
+		if (scan.clearsStarted && previousObserved?.started) {
 			return {
-				model: previous.model,
-				effort: previous.effort,
-				...(previous.inSession ? { inSession: true as const } : {}),
+				observed: {
+					model: previousObserved.model,
+					effort: previousObserved.effort,
+					...(previousObserved.inSession ? { inSession: true as const } : {}),
+				},
+				ranId: previous?.ranId ?? null,
 			};
 		}
-		return previous;
+		return previous ?? { observed: undefined, ranId: null };
 	}
-	if (!previous) return scan.observed;
-	const inSession = scan.observed.inSession || previous.inSession;
+	if (!previousObserved) return { observed: scan.observed, ranId: null };
+	const inSession = scan.observed.inSession || previousObserved.inSession;
 	return {
-		model: previous.model,
-		effort: previous.effort,
-		...(scan.observed.started && !scan.clearsStarted
-			? { started: scan.observed.started }
-			: {}),
-		...(inSession ? { inSession: true as const } : {}),
+		observed: {
+			model: previousObserved.model,
+			effort: previousObserved.effort,
+			...(scan.observed.started && !scan.clearsStarted
+				? { started: scan.observed.started }
+				: {}),
+			...(inSession ? { inSession: true as const } : {}),
+		},
+		ranId: previous?.ranId ?? null,
 	};
 }
 

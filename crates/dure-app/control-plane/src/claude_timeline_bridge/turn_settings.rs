@@ -278,6 +278,23 @@ impl ClaudeTurnSettingsTracker {
         p: &Map<String, Value>,
         recorded: Option<ProviderSessionSettings>,
     ) -> TurnSettingsPlan {
+        if !matches!(
+            kind,
+            "initialized"
+                | "provider_session_initialized"
+                | "provider_catalog"
+                | "assistant_message_completed"
+                | "user_message_accepted"
+                | "turn_started"
+                | "turn_completed"
+                | "turn_failed"
+                | "provider_turn_failed"
+        ) {
+            return TurnSettingsPlan {
+                evidence: None,
+                next: None,
+            };
+        }
         let mut next = locked(&self.state).clone();
         let mut changed = true;
         let evidence = match kind {

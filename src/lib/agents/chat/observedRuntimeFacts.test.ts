@@ -533,7 +533,7 @@ describe("observedTurnSettings", () => {
 		// even if `started` also scrolled off the page.
 		const initial = reduceObservedTurnSettings(undefined, page([ran]));
 		const longRunning = reduceObservedTurnSettings(initial, page([started]));
-		expect(longRunning).toEqual({
+		expect(longRunning.observed).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
 			inSession: true,
@@ -543,14 +543,15 @@ describe("observedTurnSettings", () => {
 			reduceObservedTurnSettings(
 				longRunning,
 				page([started, lifecycle(3, "turn_failed")]),
-			),
+			).observed,
 		).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
 			inSession: true,
 		});
 		expect(
-			reduceObservedTurnSettings(longRunning, page([lifecycle(3, "turn_canceled")])),
+			reduceObservedTurnSettings(longRunning, page([lifecycle(3, "turn_canceled")]))
+				.observed,
 		).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
@@ -562,7 +563,7 @@ describe("observedTurnSettings", () => {
 			reduceObservedTurnSettings(
 				initial,
 				page([lifecycle(2, "turn_failed"), started]),
-			),
+			).observed,
 		).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
@@ -571,30 +572,37 @@ describe("observedTurnSettings", () => {
 		});
 		// Long turn pushes `started` itself off the 128-row page, then ends with
 		// `turn_completed` + `ran` (e.g. capped effort): preserve the active
-		// turn's `started` as `ended: true` so `not_taken` still fires, then
-		// drop it on the following unchanged turn.
+		// turn's `started` as `ended: true` across that `ran` row and any later
+		// non-turn refreshes of the same page, then drop it on the next turn's `ran`.
 		const scrolledOut = reduceObservedTurnSettings(longRunning, page([]));
 		expect(scrolledOut).toEqual(longRunning);
+		const ran151 = evidence("ran-151", 151, "session_turn_settings", {
+			phase: "ran",
+			model: "claude-sonnet-5-6",
+			effort: "low",
+		});
 		const cappedEnd = reduceObservedTurnSettings(
 			scrolledOut,
-			page([
-				lifecycle(150, "turn_completed"),
-				evidence("ran-151", 151, "session_turn_settings", {
-					phase: "ran",
-					model: "claude-sonnet-5-6",
-					effort: "low",
-				}),
-			]),
+			page([lifecycle(150, "turn_completed"), ran151]),
 		);
-		expect(cappedEnd).toEqual({
+		expect(cappedEnd.observed).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
 			inSession: true,
 			started: { model: "opus", effort: "high", ended: true },
 		});
+		const refreshedSameTurn = reduceObservedTurnSettings(
+			cappedEnd,
+			page([
+				lifecycle(150, "turn_completed"),
+				ran151,
+				evidence("usage-152", 152, "context_usage", { tokens: 100 }),
+			]),
+		);
+		expect(refreshedSameTurn.observed).toEqual(cappedEnd.observed);
 		expect(
 			reduceObservedTurnSettings(
-				cappedEnd,
+				refreshedSameTurn,
 				page([
 					lifecycle(160, "turn_completed"),
 					evidence("ran-161", 161, "session_turn_settings", {
@@ -603,7 +611,7 @@ describe("observedTurnSettings", () => {
 						effort: "low",
 					}),
 				]),
-			),
+			).observed,
 		).toEqual({
 			model: "claude-sonnet-5-6",
 			effort: "low",
