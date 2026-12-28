@@ -158,7 +158,9 @@ function localProfile(overrides = {}) {
       },
       capabilities: ["agent_runtime.inspect", "agent_runtime.stop"],
     },
-    deadlineMs: 1_000,
+    // On Windows a second program carries the request, and its start alone
+    // takes most of a second on a busy machine.
+    deadlineMs: windows ? 10_000 : 1_000,
     ...overrides,
   };
   return parseBackendProfiles(

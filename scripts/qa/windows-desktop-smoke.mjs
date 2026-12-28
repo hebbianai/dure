@@ -62,7 +62,7 @@ async function cancelUninstall() {
       $all = [Windows.Automation.Condition]::TrueCondition
       foreach ($window in $ui::RootElement.FindAll('Children', $all)) {
         $parts = @($window.FindAll('Descendants', $all))
-        $text = $parts | Where-Object { $_.Current.Name -like 'Terminals still open*' } | Select-Object -First 1
+        $text = $parts | Where-Object { $_.Current.Name -like 'Terminals and agents still open*' } | Select-Object -First 1
         if (-not $text) { continue }
         $box = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($text)
         $text.Current.Name

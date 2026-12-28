@@ -4338,6 +4338,7 @@ describe("Run account switching", () => {
   it("--when-idle from inside the Agent's own session schedules the switch and returns at once", async () => {
     const f = accountFixture("claude");
     const source = f.runtime.receipt.authority.authority;
+    const clock = fakeClock();
     const deadlineMs = Date.parse("2026-12-28T00:00:00.000Z");
     const request = f.requestBackend.getMockImplementation();
     const waitingChange = {
@@ -4355,7 +4356,7 @@ describe("Run account switching", () => {
       { DURE_AGENT_ID: f.entry.agentId },
     ]) {
       f.requestBackend.mockClear();
-      const report = await collectRunsCommand({ ...f, environment, errorOutput: () => {},
+      const report = await collectRunsCommand({ ...f, now: clock.now, environment, errorOutput: () => {},
         opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
       expect(report).toMatchObject({ ok: true, accountSwitch: {
         ok: true, state: "scheduled", execution: "scheduled", atRest: waitingChange,
@@ -4405,14 +4406,14 @@ describe("Run account switching", () => {
       }
       return request(backend, r);
     });
-    const lost = await collectRunsCommand({ ...f, errorOutput: () => {},
+    const lost = await collectRunsCommand({ ...f, now: clock.now, errorOutput: () => {},
       environment: { DURE_AGENT_ID: f.entry.agentId },
       opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
     expect(lost.accountSwitch).toMatchObject({ ok: false, state: "unconfirmed" });
     expect(formatRunsCommand(lost)).toContain("The switch may have happened, or may wait at the backend.");
     // Another Session's agent still waits as usual (blocking until completed).
     f.requestBackend.mockImplementation(request);
-    const other = await collectRunsCommand({ ...f, errorOutput: () => {},
+    const other = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: () => {},
       environment: { HMUX_SESSION_ID: "session-another", HMUX_WORKSPACE_ID: source.runtimeWorkspaceId },
       opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
     expect(other.accountSwitch.state).toBe("completed");
