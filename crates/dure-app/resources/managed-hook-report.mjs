@@ -99,7 +99,8 @@ function failureName(error) {
 }
 
 /** Reports the hook event on stdin through `normalize`, and hands it to
- * `observe` too when one is given; neither can change what the hook answers. */
+ * `observe` too when one is given. Return the event and request only after the
+ * broker accepted the report. The provider always gets the same empty answer. */
 export async function reportManagedHook(runtime, normalize, label, observe = undefined) {
   try {
     process.stdin.setEncoding("utf8");
@@ -117,7 +118,10 @@ export async function reportManagedHook(runtime, normalize, label, observe = und
     }
     try {
       const request = normalize(event, process.env);
-      if (request) await sendManagedReport(runtime, request);
+      if (request && isAbsolute(runtime)) {
+        await sendManagedReport(runtime, request);
+        return { event, request };
+      }
     } finally {
       if (observe) await observe(event, process.env);
     }

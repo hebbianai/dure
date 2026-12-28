@@ -1,15 +1,50 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { isAbsolute } from "node:path";
-import { pathToFileURL } from "node:url";
+import os from "node:os";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { managedFence, managedStateReport, reportManagedHook, stopFailureReason } from "./managed-hook-report.mjs";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+// The extension execs the hook, so its parent is Qwen itself. Qwen replaces
+// its session registration on restart, even when it keeps the same PID.
+function editor(input, environment) {
+  const home = environment.QWEN_HOME || join(environment.HOME || os.homedir(), ".qwen");
+  try {
+    const file = join(home, "sessions", process.ppid + ".json");
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    return record.pid === process.ppid && record.kind === "tui" && record.sessionId === input.session_id;
+  } catch (error) {
+    // Older versions may have no registration. Keep reporting without
+    // claiming a change of conversation.
+    return error.code === "ENOENT" ? undefined : false;
+  }
+}
+
+// The backend may be gone between these two hook invocations. Keep only
+// the accepted end beside the private reporter, scoped to the whole fence.
+// The broker still checks the process and supplies the exact predecessor.
+const endFile = (fence) => fileURLToPath(import.meta.url) + "." + digest(fence) + ".ended";
+
+function restartingEditor(input, fence) {
+  if (input.hook_event_name !== "SessionStart" || input.source !== "startup" || process.ppid <= 1) return;
+  try {
+    const end = JSON.parse(fs.readFileSync(endFile(fence), "utf8"));
+    if (Date.parse(input.timestamp) > end.at && input.session_id !== end.id) {
+      return process.ppid;
+    }
+  } catch {
+    // No clean end in this terminal.
+  }
+}
+
 export function normalizeQwenReport(input, environment) {
   const fence = managedFence(environment);
-  if (!fence) return;
+  // Qwen sets QWEN_CODE on programs it starts in its shell. A nested
+  // interactive CLI also has a TUI registration, but does not own the pane.
+  if (!fence || environment.QWEN_CODE === "1") return;
   // Qwen explicitly marks subagent hooks; they inherit the parent Host environment.
   if (!input || input.agent_id !== undefined || typeof input.session_id !== "string"
     || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(input.session_id)
@@ -47,15 +82,33 @@ export function normalizeQwenReport(input, environment) {
     default:
       return;
   }
+  const registered = editor(input, environment);
+  if (registered === false) return;
   return managedStateReport(fence, {
     request_id: digest([input.session_id, input.hook_event_name, input.timestamp, input.prompt_id, input.tool_use_id]),
     activity, attention, turn_completed: completed,
     ...(completed ? { turn_completion_id: digest([input.session_id, input.prompt_id]) } : {}),
     ...(turnFailure ? { turn_failure: turnFailure } : {}),
     conversation_identity: { provider_id: "qwen-code", conversation_id: input.session_id },
-  });
+  }, registered ? restartingEditor(input, fence) : undefined);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  await reportManagedHook(runtime, normalizeQwenReport, "Qwen");
+  const accepted = await reportManagedHook(runtime, normalizeQwenReport, "Qwen");
+  if (accepted) {
+    const { event, request } = accepted;
+    const file = endFile(request.expectedFence);
+    try {
+      if (request.announcedByProcess !== undefined) {
+        // A refused startup must leave the end for the actual editor.
+        fs.unlinkSync(file);
+      } else if (event.hook_event_name === "SessionEnd" && event.reason === "prompt_input_exit"
+        && editor(event, process.env)) {
+        fs.writeFileSync(file, JSON.stringify({ id: event.session_id, at: Date.parse(event.timestamp) }),
+          { mode: 0o600, flag: "wx" });
+      }
+    } catch {
+      // Replayed ends cannot replace an earlier one. Never interrupt Qwen.
+    }
+  }
 }

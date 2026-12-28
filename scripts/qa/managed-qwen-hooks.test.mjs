@@ -100,3 +100,87 @@ test("subagent, unknown and unfenced events cannot report main activity", () => 
     assert.equal(normalizeQwenReport(event("UserPromptSubmit"), incomplete), undefined);
   }
 });
+
+test("only a registered Qwen editor restarting after its own clean end announces a move", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-qwen-restart-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const env = { ...fence, QWEN_HOME: root, DURE_QWEN_HOOK_PATH: prepareQwenExtension(root, { QWEN_HOME: root }) };
+  const first = event("SessionStart", { source: "startup" });
+  const end = event("SessionEnd", { reason: "prompt_input_exit", timestamp: "2026-09-17T10:00:01Z" });
+  const next = event("SessionStart", { source: "startup", session_id: "4e0b5939-4b96-4b13-9d3b-35e2a2bf8cae",
+    timestamp: "2026-09-17T10:00:02Z" });
+  // Exercise the installed command and independent hook processes, as
+  // they run on either side of a backend restart.
+  const resources = new URL("../../crates/dure-app/resources/", import.meta.url);
+  const runtime = path.join(root, "runtime");
+  const receipt = path.join(root, "request");
+  fs.writeFileSync(runtime, [
+    "#!/usr/bin/env node",
+    "const fs = require('node:fs');",
+    "fs.writeFileSync(process.env.RECEIPT, fs.readFileSync(0).subarray(4));",
+    "process.stdout.write('XXXX' + JSON.stringify({ state: process.env.RESULT || 'completed' }));",
+  ].join("\n"), { mode: 0o700 });
+  fs.copyFileSync(new URL("managed-hook-report.mjs", resources), path.join(root, "managed-hook-report.mjs"));
+  fs.writeFileSync(env.DURE_QWEN_HOOK_PATH, fs.readFileSync(new URL("managed-qwen-hook.mjs", resources), "utf8")
+    .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)));
+  const { hooks } = JSON.parse(fs.readFileSync(path.join(root, "extensions/dure-lifecycle-v1/hooks/hooks.json")));
+  const sessions = path.join(root, "sessions");
+  fs.mkdirSync(sessions);
+  const register = (sessionId, kind = "tui") => fs.writeFileSync(path.join(sessions, process.pid + ".json"),
+    JSON.stringify({ schemaVersion: 1, pid: process.pid, sessionId, kind }));
+  const report = (input, environment = env) => {
+    fs.rmSync(receipt, { force: true });
+    assert.equal(execFileSync("/bin/sh", ["-c", hooks[input.hook_event_name][0].hooks[0].command], {
+      env: { ...environment, PATH: process.env.PATH, RECEIPT: receipt },
+      input: JSON.stringify(input), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"],
+    }), "{}");
+    return fs.existsSync(receipt) ? JSON.parse(fs.readFileSync(receipt)) : undefined;
+  };
+  register(first.session_id);
+  assert.equal(report(first).announcedByProcess, undefined);
+  register(next.session_id);
+  assert.equal(report(next).announcedByProcess, undefined, "no SessionEnd");
+  register(first.session_id);
+  assert.equal(report({ ...end, reason: "other" }).announcedByProcess, undefined);
+  register(next.session_id);
+  assert.equal(report(next).announcedByProcess, undefined, "unrelated shutdown");
+  register(first.session_id);
+  assert.equal(report(end, { ...env, RESULT: "refused" }).announcedByProcess, undefined);
+  register(next.session_id);
+  assert.equal(report(next).announcedByProcess, undefined, "a refused end cannot authorize a restart");
+  register(first.session_id);
+  assert.equal(report(end).announcedByProcess, undefined);
+  register(next.session_id);
+  assert.equal(report(next, { ...env, QWEN_CODE: "1" }), undefined, "a nested Qwen inherits the shell tool marker");
+  register(next.session_id, "headless");
+  assert.equal(report(next), undefined);
+  register(next.session_id);
+  assert.equal(report(next, { ...env, HMUX_TERMINAL_EPOCH: "other" }).announcedByProcess, undefined);
+  assert.equal(report({ ...next, source: "resume" }).announcedByProcess, undefined);
+  assert.equal(report({ ...next, timestamp: first.timestamp }).announcedByProcess, undefined);
+  assert.equal(report(next, { ...env, RESULT: "refused" }).announcedByProcess, process.pid);
+  const moved = report(next);
+  assert.equal(moved.announcedByProcess, process.pid);
+  assert.equal(moved.report.conversation_identity.conversation_id, next.session_id);
+  assert.equal(moved.report.conversation_identity.previous_conversation_id, undefined, "only the broker supplies a predecessor");
+  assert.equal(report(next).announcedByProcess, undefined, "an accepted start consumes the end");
+  assert.equal(report(first), undefined, "the old editor has lost its registration");
+  assert.equal(report(end), undefined);
+  const work = report({ ...next, hook_event_name: "UserPromptSubmit" });
+  assert.equal(work.announcedByProcess, undefined);
+  assert.equal(work.report.working_ttl_ms, "86400000");
+});
+
+test("a launch cleans up only stale Qwen ends in its own private hook directory", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-qwen-expired-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const stale = path.join(root, "managed-qwen-hook.mjs." + "a".repeat(64) + ".ended");
+  const recent = path.join(root, "managed-qwen-hook.mjs." + "b".repeat(64) + ".ended");
+  const other = path.join(root, "something.ended");
+  for (const file of [stale, recent, other]) fs.writeFileSync(file, "{}", { mode: 0o600 });
+  for (const file of [stale, other]) fs.utimesSync(file, 1, 1);
+  prepareQwenExtension(root, { QWEN_HOME: root });
+  assert(!fs.existsSync(stale));
+  assert(fs.existsSync(recent));
+  assert(fs.existsSync(other));
+});

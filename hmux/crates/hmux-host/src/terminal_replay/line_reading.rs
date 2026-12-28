@@ -364,11 +364,25 @@ impl CursorRow {
     /// A marked editor between two rules, with its cursor on the first
     /// blank before the placeholder. The placeholder itself is localized.
     pub(super) fn at_framed_prompt_start(&self) -> bool {
-        self.column == 2
-            && matches!(self.cells.as_slice(),
+        let marked = |cells: &[RowCell]| {
+            matches!(cells,
                 [RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..]
                     if matches!(text.as_str(), ">" | "*"))
-            && self.rule_above_line().is_some()
+        };
+        if self.column == 2 {
+            return marked(&self.cells) && self.rule_above_line().is_some();
+        }
+        // Qwen 0.33 insets the editor by two cells and writes the
+        // permission mode into the lower rule.
+        fn inset(row: &[RowCell]) -> Option<&[RowCell]> {
+            row.strip_prefix(&[RowCell::Blank, RowCell::Blank])
+        }
+        self.column == 4
+            && inset(&self.cells).is_some_and(marked)
+            && matches!(inset(drawn(self.above.as_ref())).and_then(drawn_rule),
+                Some(RowCell::Text { text, .. }) if text == "─")
+            && matches!(inset(drawn(self.below.as_ref())),
+                Some([RowCell::Text { text, .. }, ..]) if text == "─")
     }
 
     /// The first empty prompt after a startup panel, as Codex draws it.
