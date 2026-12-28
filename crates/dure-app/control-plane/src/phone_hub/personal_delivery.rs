@@ -160,11 +160,11 @@ pub(crate) async fn read_chat_input(
 }
 
 /// Keep the preview and its author intact. Only what the records prove ends
-/// the wait for a message that the person wrote last: it was withdrawn or
-/// deleted, its agent has it, or nobody knows whether its agent has something
-/// they wrote since it last wrote (#4301). That last one hides the other
-/// two: Dure gives no such message again by itself, so its row waits for the
-/// person.
+/// the wait for a message that the person wrote last: it was withdrawn, its
+/// agent has it, they deleted it and it is no longer on its way, or nobody
+/// knows whether its agent has something they wrote since it last wrote
+/// (#4301). That last one hides the others: Dure gives no such message again
+/// by itself, so its row waits for the person.
 ///
 /// A record that can't be read marks nothing on its row: that message then
 /// reads as waiting, and never costs the person the list.
@@ -259,9 +259,11 @@ async fn all_settled(
 /// unconfirmed that the agent has written after: `posted` is its newest post.
 ///
 /// Of ones the person `deleted` the row says one thing only, as the
-/// conversation says nothing under them: that they wait, while they are
-/// still on their way to the agent. That is one handed on before it was
-/// deleted, which the agent has not taken and nobody took back.
+/// conversation says nothing under them: that they wait, while the records
+/// show them still on their way to the agent. That is one the route handed
+/// on before it was deleted, which the agent has not taken and nobody took
+/// back. Text that a terminal's Host still holds reads as given: once its
+/// message is gone, no record tells it from text that was typed.
 async fn settled(
     state: &ServiceState,
     opened: &Opened,
@@ -285,14 +287,12 @@ async fn settled(
             since.waits = true;
             continue;
         }
-        // The route gives nobody a deleted message that it had not handed
-        // on. A start's first message is its Host's to type either way.
-        let handed =
-            delivery.state == DeliveryState::Taken || agent_start::is_note_delivery(&delivery.id);
         match has(state, opened, agent, &delivery).await? {
             Has::Yes => since.received |= !deleted,
             Has::Unconfirmed => since.unconfirmed |= !deleted && delivery.seq > posted,
-            Has::No if deleted && !handed => {}
+            // The route gives nobody a deleted message that it had not
+            // handed on.
+            Has::No if deleted && delivery.state != DeliveryState::Taken => {}
             Has::No => {
                 let ids = mention_ids(&opened.organization, &delivery.id);
                 let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
