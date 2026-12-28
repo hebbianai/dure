@@ -118,7 +118,15 @@ impl SqliteDomainStore {
                 .map_err(|error| map_sqlx("write_pull_request_event", error))?
                 .rows_affected();
                 if inserted != 0 {
-                    if matches!(event.kind, dure_app::PullRequestEventKindV1::Closed | dure_app::PullRequestEventKindV1::Merged) {
+                    // The observer reports a close and the reopening after it
+                    // together. A question asked since then still stands.
+                    let reopened = event.kind == dure_app::PullRequestEventKindV1::Closed
+                        && events.iter().any(|later| {
+                            later.kind == dure_app::PullRequestEventKindV1::Reopened
+                                && later.pull_request.url == event.pull_request.url
+                                && later.occurred_at_ms >= event.occurred_at_ms
+                        });
+                    if !reopened && matches!(event.kind, dure_app::PullRequestEventKindV1::Closed | dure_app::PullRequestEventKindV1::Merged) {
                         sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled'
                             WHERE state='waiting' AND delivery IN ('waiting','retry','uncertain')
                             AND slot IN (SELECT slot FROM pull_request_questions WHERE json_extract(review_json,'$.url')=?)")
@@ -1416,6 +1424,53 @@ mod pr_review_tests {
             );
             assert_eq!(store.pending_reviews(now + delay).await.unwrap().len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn pr_review_a_close_reported_with_its_reopening_keeps_the_question() {
+        use dure_app::PullRequestEventKindV1::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let opened = tests::event(Opened, 12, "run");
+        let at = |kind, at| {
+            dure_app::PullRequestEventV1::observed(
+                kind,
+                opened.pull_request.clone(),
+                opened.subject.clone(),
+                at,
+                at,
+            )
+        };
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        let q = Review::ask(
+            &opened,
+            AgentIdV1::new("finch").unwrap(),
+            "a".repeat(40),
+            "main".into(),
+            40,
+        );
+        let asked = save(&store, &q).await;
+        store
+            .record_pull_request_events(&[at(Closed, 20), at(Reopened, 30)])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.review(asked.id).await.unwrap().unwrap().delivery,
+            "waiting"
+        );
+        store
+            .record_pull_request_events(&[at(Closed, 50)])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.review(asked.id).await.unwrap().unwrap().delivery,
+            "cancelled"
+        );
     }
 
     #[tokio::test]
