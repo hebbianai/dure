@@ -45,9 +45,12 @@ describe("message options at the CLI boundary", () => {
         .toBe(`${named} To use it as text, put it after -- or quote it inside the prompt.`);
     }
     expect(unknownMessageFlag("--host", ["--backend", "--json"], null)).toBe(named);
-    // A command with no --backend has no profile to name, and a near miss is still a typo.
-    expect(unknownMessageFlag("--host", ["--json"], "message"))
-      .toBe("Unknown flag --host. To use it as text, put it after -- or quote it inside the message.");
+    // A command with no --backend has no profile to name, nor has one that also writes
+    // to another computer, as dure send does; and a near miss is still a typo.
+    for (const flags of [["--json"], ["--backend", "--to-client"]]) {
+      expect(unknownMessageFlag("--host", flags, "message"))
+        .toBe("Unknown flag --host. To use it as text, put it after -- or quote it inside the message.");
+    }
     expect(unknownMessageFlag("--bakend", ["--backend", "--json"], "message"))
       .toBe("Unknown flag --bakend. Did you mean --backend? To use it as text, put it after -- or quote it inside the message.");
   });

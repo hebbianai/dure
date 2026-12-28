@@ -412,6 +412,9 @@ describe("dure profiles add", () => {
     );
 
     expect(error.code).toBe("backend_profiles_add_profile_exists");
+    expect(error.message).toBe("that backend profile ID already points to a different destination. "
+      + "Add it under another ID, or first take the old profile out with `dure profiles remove` and that ID, "
+      + "which also drops the consents given for it");
     expect(remote.calls).toHaveLength(0);
     expect(snapshot(root)).toEqual(before);
   });

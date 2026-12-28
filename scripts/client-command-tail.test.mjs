@@ -16,8 +16,10 @@ describe("the options of a dure client command", () => {
         + "not its backend profile: --host HOST_ID. dure client host add prints it.");
     });
 
-  it("keeps its plain refusal for any other option, and for --backend where no server is named", () => {
+  it("keeps its plain refusal for any other option, and for --backend where no server is named or the host is given", () => {
     expect(() => readCommandTail(["--force"], forHost)).toThrow("Unsupported client pane create option: --force");
+    expect(() => readCommandTail(["--host", "host-1", "--backend", "db"], forHost))
+      .toThrow("Unsupported client pane create option: --backend");
     expect(() => readCommandTail(["--backend", "db"], { ...forHost, values: new Map() }))
       .toThrow("Unsupported client pane create option: --backend");
   });
