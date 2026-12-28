@@ -184,13 +184,14 @@ it.each(["local", "ssh-tail"])("shows a desktop-created %s agent on visible Home
 });
 
 it.each([".work-row__open", ".work-fold"])("guards %s against native selection while allowing scrolling", (selector) => {
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(workStyles);
-  const rules = [...sheet.cssRules].filter((rule): rule is CSSStyleRule =>
-    rule instanceof CSSStyleRule && rule.selectorText.split(",").some((part) => part.trim() === selector));
-  for (const property of ["user-select", "-webkit-user-select", "-webkit-touch-callout", "touch-action"]) {
-    expect(rules.map((rule) => rule.style.getPropertyValue(property)), property).toContain(property === "touch-action" ? "pan-y" : "none");
-  }
+  // Read the source because jsdom aliases user-select and drops the iOS callout property.
+  const rules = workStyles.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
+  const declarations = [...rules]
+    .filter(([, selectors]) => selectors.split(",").some((part) => part.trim() === selector))
+    .flatMap(([, body]) => body.split(";").map((part) => part.trim()));
+  expect(declarations).toEqual(expect.arrayContaining([
+    "touch-action: pan-y", "user-select: none", "-webkit-user-select: none", "-webkit-touch-callout: none",
+  ]));
 });
 
 it.each(["hold", "pointerup", "pointercancel"])("keeps a Work row through a refresh until %s", async (end) => {
@@ -203,11 +204,12 @@ it.each(["hold", "pointerup", "pointercancel"])("keeps a Work row through a refr
   await vi.advanceTimersByTimeAsync(300);
   release();
   await settle();
-  expect(row.isConnected).toBe(true);
-  expect(root.textContent).not.toContain("desktop-created");
+  expect.soft(row.isConnected).toBe(true);
+  expect.soft(root.textContent).not.toContain("desktop-created");
   if (end !== "hold") row.dispatchEvent(new PointerEvent(end, pointer));
   await vi.advanceTimersByTimeAsync(HOLD_DELAY_MS - 300);
   expect(root.querySelectorAll(".row-menu")).toHaveLength(end === "hold" ? 1 : 0);
+  if (end === "hold") expect(root.querySelector("#row-menu-title")?.textContent).toContain("existing");
   expect(root.textContent).toContain("desktop-created");
 });
 

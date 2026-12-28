@@ -23,7 +23,7 @@ import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from 
 import { stateWords, workingWords } from "./workingTurn";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
-import { bindPressHold } from "./pressHold";
+import { bindPressHold, type PressHoldHooks } from "./pressHold";
 import { providerGlyph } from "./providerGlyph";
 import { isServer } from "./personalPlaces";
 import { compactTime } from "./relativeTime";
@@ -81,13 +81,16 @@ export interface WorkRowsModel {
 /** The conversation open under the list (`lastConversation.ts`). */
 export type CurrentConversation = LastConversation;
 
-export interface WorkRowsActions extends WaitActions {
+export interface WorkRowMenuActions extends Pick<PressHoldHooks, "pressing"> {
+	/** Measure the row before opening its menu replaces the list. */
+	readonly hold: (row: UnifiedRow, anchor: MenuAnchor) => void;
+}
+
+export interface WorkRowsActions extends WaitActions, Partial<WorkRowMenuActions> {
 	readonly openFailedStart?: (key: string) => void;
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]>) => void;
 	/** The person folded a group, or opened it again. */
 	readonly fold?: (key: string, folded: boolean) => void;
-	/** A row was held: its menu stands over everything (`app.ts`). */
-	readonly hold?: (row: UnifiedRow, anchor: MenuAnchor) => void;
 }
 
 
@@ -384,7 +387,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	if (go) button.addEventListener("click", go);
 	else button.disabled = true;
 	const hold = actions.hold;
-	if (view?.row.source.reachable && hold) bindPressHold(button, { hold: (rect) => hold(view.row, rect) });
+	if (view?.row.source.reachable && hold) bindPressHold(button, { pressing: actions.pressing, hold: (rect) => hold(view.row, rect) });
 	item$.append(button);
 	return item$;
 }

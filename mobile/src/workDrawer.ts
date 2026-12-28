@@ -194,6 +194,27 @@ export function swipeDrawer<E extends HTMLElement>(
 	});
 }
 
+/** A swipe or a press needs its original row. The listing itself stays current,
+ * so a menu or navigation that redraws the list also consumes the update. */
+export function createListingRedraw(redraw: () => void) {
+	let pressing = false;
+	let deferred = false;
+	const restore = () => { if (deferred && !pressing) redraw(); };
+	return {
+		pressing(active: boolean) {
+			pressing = active;
+			// Let a tap's click or the hold's menu run before replacing the row.
+			if (!active && deferred) setTimeout(restore, 0);
+		},
+		defer(sliding: boolean) {
+			deferred = pressing || sliding;
+			return deferred;
+		},
+		drawn() { deferred = false; },
+		restore,
+	};
+}
+
 /** Token-fenced drawer slide tracker so stale async navigations cannot clear a newer swipe. */
 export function createDrawerSlide<S>() {
 	let current: { readonly screen: S; readonly id: number } | undefined;

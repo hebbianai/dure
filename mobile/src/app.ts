@@ -139,7 +139,7 @@ import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, conversationBehind, createDrawerSlide, mountComposer, mountWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { behindKey, conversationBehind, createDrawerSlide, createListingRedraw, mountComposer, mountWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -856,7 +856,8 @@ export function startApp(root: HTMLElement): () => void {
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
   let drawnBehind: string | undefined;
-  let deferredListing = false;
+  const listingRedraw = createListingRedraw(() => { if (!disposed) publishHome({}, true, homeVisible()); });
+  const deferListing = () => listingRedraw.defer(toList(state.screen) && !!view.querySelector(".workspace--sliding"));
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -869,7 +870,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk" || state.screen.kind === "agent-chat") { publishHome({}, true, true); chatOnly.listed(); } else if (!deferListing()) setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -1062,12 +1063,14 @@ export function startApp(root: HTMLElement): () => void {
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if ((!background || state.failedStartKey) && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
+    if (deferListing()) { writeState(patch); return; }
+    const home = toList(state.screen);
+    if ((!background || state.failedStartKey) && home) {
       setState(patch);
       return;
     }
     writeState(patch);
-    const backWaiting = toList(state.screen) && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
+    const backWaiting = home && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
     if (!visible) return;
@@ -1076,10 +1079,6 @@ export function startApp(root: HTMLElement): () => void {
     // Home whose conversation behind came or went with this listing (they arrive
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
-    const home = state.screen.kind === "home" || state.screen.kind === "sessions";
-    // A replaced row cannot deliver the rest of its touch sequence.
-    if (home && sidebar?.closest(".workspace--sliding")) { deferredListing = true; return; }
-    deferredListing = false;
     if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
       preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
@@ -1139,6 +1138,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   function render(): void {
+    listingRedraw.drawn();
     nativeBack.begin();
     // Disposed only when the screen being drawn no longer holds the attach the
     // surface belongs to. A re-render of the same session keeps it.
@@ -1234,9 +1234,8 @@ export function startApp(root: HTMLElement): () => void {
       const columns = mountWorkspace({
         list: renderCensus(), home, under, page, connecting, holdOpen: slide.from(state.screen) && !home,
         canClose: () => !state.opening, close: under ? afterSlide(under.open) : () => {}, cancel,
-        restore: () => { if (deferredListing) publishHome({}, true, true); },
+        restore: listingRedraw.restore,
       });
-      deferredListing = false;
       columns.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
       detail = columns.detail;
       view.append(columns.workspace);
@@ -2392,6 +2391,7 @@ export function startApp(root: HTMLElement): () => void {
         },
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
+        pressing: listingRedraw.pressing,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
