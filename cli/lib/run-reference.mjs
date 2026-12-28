@@ -1,3 +1,4 @@
+import { switchAccountArgs } from "./run-account-target.mjs";
 import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
 import { nameOrShortId, shortId } from "./short-id.mjs";
 
@@ -48,3 +49,15 @@ const carries = (line, agentId, show) => line.includes(agentId) ||
 export const withAgentId = (lines, { agentId, show = whole }) =>
   !agentId || lines.some((line) => carries(line, agentId, show)) ? lines
     : [...lines, `ID: ${show(agentId)}`];
+
+/** Retry the same action with one exact Agent ID. Execution flags are left
+ * out so the retry previews first and returns its own exact Apply command. */
+export function exactRunRetry({ action, agentId, opts, backendId }) {
+  return ["runs", action, agentId,
+    ...(["notify", "recovery", "keep-awake", "follow-pr", "follow-checks", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
+    ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
+    ...(action === "open" ? ["--space", opts.space] : []),
+    ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
+    ...(action === "move" ? ["--project", opts.project] : []),
+    "--backend", backendId];
+}

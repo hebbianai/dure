@@ -16,7 +16,7 @@ use super::recent::{RecentCursor, RecentPage};
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Event, Watched, watch};
 use super::{Among, Caller, Host, Refusal};
-use crate::conversation::{ConversationKind, Message, Range};
+use crate::conversation::{ConversationKind, DeliveryState, Message, Range};
 use crate::decision::{Decision, MAX_DECISIONS, check_project};
 use crate::file::Attachment;
 use crate::frame::Cursor;
@@ -218,6 +218,17 @@ impl<'de> Deserialize<'de> for Answer {
     }
 }
 
+/// Author-only delivery facts. A missing row makes no promise of routing.
+/// A retraction is present only after a version reached an agent.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDelivery {
+    pub seq: u64,
+    pub previously_taken: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retraction_taken: Option<bool>,
+}
+
 /// Messages in sequence order, oldest first.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,6 +237,8 @@ pub struct MessagePage {
     /// Personal message progress, projected from existing delivery records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<MessageReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_deliveries: Vec<AgentDelivery>,
     /// Quiet interim progress for an unanswered direct conversation, projected
     /// from explicit progress updates and verified active-turn activity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -525,7 +538,37 @@ fn messages(
     }
     let limit = page_limit(limit);
     let found = host.facts.messages(conversation, among, range, limit + 1);
-    page(found, range, limit)
+    let mut page = page(found, range, limit)?;
+    for message in &page.messages {
+        if message.author != actor.principal || caller.acting.is_some() {
+            continue;
+        }
+        let mut projection = None;
+        for delivery in host.facts.message_deliveries(conversation, message.seq) {
+            if !matches!(
+                delivery.state,
+                DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken
+            ) || delivery.retracted() != message.deleted_at_ms.is_some()
+            {
+                continue;
+            }
+            let row = projection.get_or_insert(AgentDelivery {
+                seq: message.seq,
+                previously_taken: false,
+                retraction_taken: None,
+            });
+            row.previously_taken |= delivery
+                .update
+                .as_ref()
+                .is_some_and(|u| u.previous.is_some());
+            if delivery.retracted() {
+                *row.retraction_taken.get_or_insert(true) &= delivery.state == DeliveryState::Taken
+                    && delivery.update.as_ref().is_some_and(|update| update.read);
+            }
+        }
+        page.agent_deliveries.extend(projection);
+    }
+    Ok(page)
 }
 
 /// One page out of `limit + 1` messages read in sequence order: the extra
@@ -548,6 +591,7 @@ fn page(messages: Vec<Message>, range: Range, limit: usize) -> Result<MessagePag
         more: messages.len() < found,
         messages,
         receipts: Vec::new(),
+        agent_deliveries: Vec::new(),
         progress: None,
         following: None,
     })

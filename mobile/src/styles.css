@@ -238,10 +238,6 @@ body {
     padding: 0;
   }
 
-  .workspace__detail .session__back {
-    display: none;
-  }
-
   html[data-keyboard="on"] .workspace__detail .tray__input,
   html[data-keyboard="on"] .workspace__detail .structured-terminal__input {
     top: env(safe-area-inset-top);
@@ -3582,6 +3578,38 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .session__header--center .session__heading > * {
   max-width: 100%;
   overflow-wrap: anywhere;
+}
+
+/* From 840px on, the Work list stands beside the detail, so a Back that opens
+   that list (`.list-back`) has nowhere to lead; a Back to another detail screen
+   (Git changes, a diff, or a terminal opened from a conversation) stays. */
+@media (min-width: 840px) {
+  .workspace__detail .list-back,
+  .workspace__detail .session__header .icon-tap.list-back {
+    display: none;
+  }
+
+  .workspace__detail .session__header:has(> .list-back) {
+    padding-left: 16px;
+  }
+
+  .workspace__detail .session__header--center:has(> .list-back) {
+    padding-inline: 16px;
+  }
+
+  .workspace__detail .session__header--center:has(> .list-back) .session__icons:empty {
+    display: none;
+  }
+
+  .workspace__detail .session__header--center:has(> .list-back):has(> .session__icons:not(:empty)) {
+    padding-inline: 12px;
+  }
+
+  .workspace__detail .session__header--center:has(> .list-back):has(> .session__icons:not(:empty))::before {
+    content: "";
+    flex: none;
+    width: 44px;
+  }
 }
 
 .diff__counts {
