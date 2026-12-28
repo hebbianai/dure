@@ -27,7 +27,7 @@ export const en: Record<string, string> = {
   "agents.startFailure.permissionUnsupported": "This agent doesn't have that permission mode. Choose another one.",
   "agents.startFailure.modelUnsupported": "This agent doesn't let you choose a model. Clear the choice and start it again.",
   "agents.startFailure.effortUnsupported": "This agent doesn't let you choose an effort level. Clear the choice and start it again.",
-  "agents.startFailure.terminalUseChatThere": "This agent can't start in a terminal on {host}. Start it in Chat instead.",
+  "agents.startFailure.terminalUseChatThere": "This agent can't start in a terminal on {host}. Start it in Chat, in Dure on your computer.",
   "agents.startFailure.terminalReportThere": "This agent can't start in a terminal on {host}. Copy the details and report it with Send feedback.",
   "agents.startFailure.terminalSetupThere": "Dure hasn't set up terminals for this agent yet. Restart Dure on {host}.",
   "agents.startFailure.resumeUnsupported": "This agent can't go on with that conversation. Start a new one.",
