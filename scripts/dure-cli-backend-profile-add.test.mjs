@@ -24,6 +24,7 @@ import {
   formatBackendProfileAddReport,
   lookupAppSshHost,
   pinAppSshHostKeys,
+  repinSshBackendProfile,
 } from "../cli/lib/backend-profile-add.mjs";
 import {
   BACKEND_PROFILES_KIND,
@@ -605,6 +606,39 @@ describe("dure profiles add", () => {
       }),
     );
     expect(JSON.parse(readFileSync(join(root, "backend-ssh-routes.json"), "utf8")).routes).toEqual([]);
+  });
+
+  it("refreshes a saved profile's login with the exact profiles add command from the refusal", async () => {
+    const root = seededHome();
+    const request = { profileId: "vm-1", hostId: HOST.id };
+    await addSshBackendProfile(request, dependencies(root, remoteHost()));
+    const rejected = remoteHost({ shell: { kind: "nonzero", code: 255, loginDenied: true } });
+    const error = await refusal(repinSshBackendProfile({ profileId: request.profileId }, dependencies(root, rejected)));
+    expect(error.code).toBe("backend_profiles_add_ssh_failed");
+    expect(error.message).toContain("dure profiles add vm-1 --host host-vm1");
+    const keyPath = join(root, "chosen");
+    writeFileSync(keyPath, "fixture", { mode: 0o600 });
+    const report = await addSshBackendProfile(request, dependencies(root, remoteHost(), {
+      lookupHost: async () => ({ ...REGISTERED, auth: "key", keyPath }),
+    }));
+    expect(report.replaced).toBe(true);
+    expect(report.profile.auth.kind).toBe("identity_file");
+    expect(JSON.parse(readFileSync(join(root, "backend-ssh-references.json"), "utf8")).references)
+      .toContainEqual({ reference: "credential-profile:vm-1", kind: "identity_file", path: keyPath });
+    const again = await refusal(repinSshBackendProfile({ profileId: request.profileId }, dependencies(root, rejected)));
+    expect(again.message).toContain("dure profiles add vm-1 --host host-vm1");
+    expect(again.message).not.toContain(keyPath);
+  });
+
+  it("gives key advice instead of network advice for a refused login", async () => {
+    const remote = remoteHost({ shell: { kind: "nonzero", code: 255, loginDenied: true } });
+    const error = await refusal(addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id }, dependencies(seededHome(), remote),
+    ));
+    expect(error.code).toBe("backend_profiles_add_ssh_failed");
+    expect(error.message).toContain("Key file");
+    expect(error.message).not.toContain("network");
+    expect(error.message).not.toContain("profiles add vm-1");
   });
 
   it("names where it dialled and how ssh ended when the host can't be reached", async () => {

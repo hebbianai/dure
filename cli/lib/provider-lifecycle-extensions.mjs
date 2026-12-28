@@ -7,12 +7,14 @@ import { appControlDirectory } from "./app-control-location.mjs";
  * only Dure's files, and does nothing in a session Dure did not start. Both
  * agy lifecycle versions may be there at once: a channel before the second
  * still installs the first, and each launch selects only its own. Beside the
- * second, the inbox's server plugin, and the one that lets agy read that inbox
- * without a question, run on Dure's own Node runtime. The installer the app
- * keeps in its channel folder takes out every plugin Dure wrote (`--remove`),
- * and Dure's next launch of that provider adds its own back. */
+ * second, the inbox's server plugin runs Dure's native relay directly
+ * (`dure-inbox-v2`; `dure-inbox-v1` is its superseded Node wrapper), and the
+ * read plugin lets agy read that inbox without a question. The installer the
+ * app keeps in its channel folder takes out every plugin Dure wrote
+ * (`--remove`), and Dure's next launch of that provider adds its own back. */
 const LIFECYCLE_EXTENSIONS = Object.freeze([
-  "dure-lifecycle-v2", "dure-inbox-v1", "dure-inbox-read-v1", "dure-orchestration-v1", "dure-lifecycle-v1",
+  "dure-lifecycle-v2", "dure-inbox-v2", "dure-inbox-read-v2",
+  "dure-inbox-v1", "dure-inbox-read-v1", "dure-orchestration-v1", "dure-lifecycle-v1",
 ].map((name) =>
   Object.freeze({
     provider: "antigravity",

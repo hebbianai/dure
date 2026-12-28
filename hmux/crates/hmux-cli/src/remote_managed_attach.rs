@@ -45,8 +45,7 @@ pub(crate) struct RemoteManagedAttachArgs {
     )]
     pub(crate) identity_file: Option<PathBuf>,
 
-    /// Authenticate with the SSH agent: the one SSH_AUTH_SOCK selects, or on
-    /// Windows Pageant or the OpenSSH agent.
+    /// Try the SSH agent first, then the usual key files in ~/.ssh on Unix.
     #[arg(
         long,
         conflicts_with = "identity_file",
@@ -75,16 +74,10 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
     refuse_nested_attach(true)?;
     let fence = parse_fence(&request)?;
     validate_request(&request, &fence)?;
-    let authentication = match request.identity_file.as_deref() {
-        Some(path) => SshAuthentication::PrivateKey {
-            openssh_pem: read_owner_only_utf8(path, 1024 * 1024)?,
-            passphrase: None,
-        },
-        None => SshAuthentication::Automatic {
-            agent: true,
-            keys: Vec::new(),
-        },
-    };
+    let authentication = authentication(
+        request.identity_file.as_deref(),
+        dirs::home_dir().as_deref(),
+    )?;
     let transport =
         |error: SshTransportError| ManagedAttachError::terminal(error.code(), error.to_string());
     let trust = HostKeyPolicy::from_known_hosts_file(
@@ -119,6 +112,33 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
     let controller = attach_controller_over_ssh(ssh, fence, None)
         .map_err(|error| ManagedAttachError::terminal(error.code(), error.to_string()))?;
     attach_remote_controller(controller, &display_name)
+}
+
+fn authentication(
+    identity_file: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<SshAuthentication, ManagedAttachError> {
+    Ok(match identity_file {
+        Some(path) => SshAuthentication::PrivateKey {
+            openssh_pem: read_owner_only_utf8(path, 1024 * 1024)?,
+            passphrase: None,
+        },
+        None => SshAuthentication::Automatic {
+            agent: true,
+            // The same files as a terminal's Auto login. The transport offers
+            // them after the agent and skips keys the agent already offered.
+            keys: home
+                .into_iter()
+                .flat_map(|home| {
+                    ["id_ed25519", "id_rsa", "id_ecdsa"].map(|name| home.join(".ssh").join(name))
+                })
+                // A dotfile manager may link a default name. Check the resolved
+                // target with the same owner-only reader as a regular key.
+                .filter_map(|path| path.canonicalize().ok())
+                .filter_map(|path| read_owner_only_utf8(&path, 1024 * 1024).ok())
+                .collect(),
+        },
+    })
 }
 
 fn parse_fence(request: &RemoteManagedAttachArgs) -> Result<SessionFence, ManagedAttachError> {
@@ -339,6 +359,30 @@ mod tests {
         assert_eq!(
             validate_request(&request, &fence).unwrap_err().code(),
             "hmux_remote_attach_request_invalid"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_auto_offers_default_keys_after_the_agent_but_key_file_stays_exclusive() {
+        let root = tempfile::tempdir().unwrap();
+        let ssh = root.path().join(".ssh");
+        std::fs::create_dir(&ssh).unwrap();
+        for name in ["id_ed25519", "other"] {
+            let path = ssh.join(name);
+            write(&path, name).unwrap();
+            std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        }
+        let home = Some(root.path());
+        let SshAuthentication::Automatic { agent, keys } = authentication(None, home).unwrap()
+        else {
+            panic!("expected Auto");
+        };
+        assert!(agent);
+        assert_eq!(keys, ["id_ed25519"]);
+        let chosen = authentication(Some(&ssh.join("other")), home).unwrap();
+        assert!(
+            matches!(chosen, SshAuthentication::PrivateKey { openssh_pem, .. } if openssh_pem == "other")
         );
     }
 

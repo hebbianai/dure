@@ -48,7 +48,7 @@ pub(super) fn agent_notice(
         facts.push(format!("and you ran {commands} {unit} yourself"));
     }
     format!(
-        "{ADVICE_OPENING}{}. If part of your work can go on without you, hand it to another agent: `dure skills get dure`, \"When you have too much to do\". Dure won't tell you again in this episode.",
+        "{ADVICE_OPENING}{}. If part of your work can go on independently, you can hand it off. For example, `dure run --hand-off \"Review the tests in crates/x for #4890 and tell me what fails\"`. Dure won't tell you again in this episode.",
         facts.join("; ")
     )
 }
@@ -63,6 +63,7 @@ pub(super) fn notice_prefix(id: &AgentIdV1, conversation: &str) -> String {
 
 pub(super) struct Prior {
     pub at: i64,
+    pub hand_off: bool,
     pub started: i64,
     pub agent: bool,
     pub number: u8,
@@ -92,10 +93,28 @@ pub(super) async fn previous(
         None
     };
     let mut latest = Vec::new();
+    if let Some((started, at)) = state
+        .store
+        .hand_off_episode(id, &prefix)
+        .await
+        .map_err(|_| ())?
+    {
+        // Restore the original crossing even without a notice receipt. This
+        // is not evidence that the agent was told.
+        latest.push(Prior {
+            started,
+            at,
+            hand_off: true,
+            agent: false,
+            number: 0,
+            outcome: Advice::Wait,
+        });
+    }
     let key = format!("message.{prefix}");
     if let Some((started, at, text)) = state.store.last_notice(&key).await.map_err(|_| ())? {
         latest.push(Prior {
             at,
+            hand_off: false,
             started,
             number: 1,
             outcome: Advice::Accepted,
@@ -135,6 +154,7 @@ pub(super) async fn previous(
             let at = receipt.updated_at_ms;
             latest.push(Prior {
                 at,
+                hand_off: false,
                 started,
                 number,
                 agent,
@@ -232,7 +252,7 @@ mod notice_tests {
         };
         assert_eq!(
             agent_notice(&r, &senders, 42, 210),
-            r#"Dure: you may have too much to do. In the last 3 hours you compacted 7 times, 1 h 30 min of it holding you up; you got 42 messages: 18 from roadmap-2662, 11 from the person and 13 from 6 other agents; and you ran 210 commands yourself. If part of your work can go on without you, hand it to another agent: `dure skills get dure`, "When you have too much to do". Dure won't tell you again in this episode."#
+            r#"Dure: you may have too much to do. In the last 3 hours you compacted 7 times, 1 h 30 min of it holding you up; you got 42 messages: 18 from roadmap-2662, 11 from the person and 13 from 6 other agents; and you ran 210 commands yourself. If part of your work can go on independently, you can hand it off. For example, `dure run --hand-off "Review the tests in crates/x for #4890 and tell me what fails"`. Dure won't tell you again in this episode."#
         );
         let fast = Reading { held_ms: 0, ..r };
         assert!(agent_notice(&fast, &[], 0, 0).contains("you compacted 7 times. If part"));

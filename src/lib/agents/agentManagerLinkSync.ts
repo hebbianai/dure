@@ -38,7 +38,9 @@ import {
 	readAgentManagerLinks,
 	subscribeDureAgentManagerChanges,
 } from "@/lib/ipc/dureAgentManager";
+import { backendProfileDeclares, sshHostOfProfile } from "@/lib/ipc/dureBackendProfiles";
 import { unlistedChildrenOf } from "@/lib/agents/relations/agentRelationFacts";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { agentKey } from "@/lib/work/conversationList";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
@@ -89,13 +91,48 @@ const storeDependencies: Omit<AgentManagerLinkSyncDependencies, "names"> = {
 			return agents === state.agents ? state : { agents: [...agents] };
 		}),
 	watch: (listener) => {
-		// As for notices, include a server before its first agent is listed.
+		// Include configured SSH backends that support manager links beside
+		// those Work already knows, so a child Run started on a server with no
+		// listed agent or conversation here yet is still discovered under its
+		// lead (#5008).
 		const work = directConversations();
 		// A first batch can arrive before subscribe resolves.
 		const received = new Set<string>();
 		return installBackendProfileFeedWatch({
-			profiles: (state) => noticeProfiles(state, work.getState().sources),
-			onProfilesChanged: work.subscribe,
+			profiles: (state) => {
+				const profiles = noticeProfiles(state, work.getState().sources);
+				const { profiles: catalog, backends } = useBackendCompatibilityStore.getState();
+				const gone = new Set(
+					backends.filter((backend) => backend.kind === "gone").map((backend) => backend.profileId),
+				);
+				for (const profile of catalog) {
+					if (
+						profile.kind === "ssh" &&
+						!gone.has(profile.id) &&
+						backendProfileDeclares(profile.id, catalog, "agent_manager.v1") &&
+						sshHostOfProfile(profile, catalog, state.sshHosts) !== undefined
+					) {
+						profiles.add(profile.id);
+					}
+				}
+				return profiles;
+			},
+			onProfilesChanged: (reconcile) => {
+				const stopWork = work.subscribe(reconcile);
+				const stopCatalog = useBackendCompatibilityStore.subscribe(
+					(state, previous) => {
+						if (state.profiles !== previous.profiles || state.backends !== previous.backends) reconcile();
+					},
+				);
+				const stopHosts = useStore.subscribe((state, previous) => {
+					if (state.sshHosts !== previous.sshHosts) reconcile();
+				});
+				return () => {
+					stopWork();
+					stopCatalog();
+					stopHosts();
+				};
+			},
 			subscribe: subscribeDureAgentManagerChanges,
 			apply: (profile, event) => {
 				if (!received.has(profile) || event.kind === "resync") listener(profile);
@@ -173,11 +210,15 @@ export function installAgentManagerLinkSync(
 	const overtaken = new Set<string>();
 	// The manager feed also names current Run children on opening. They
 	// have no app record yet, so ask for their links in the same batches.
-	const missing = new Map<string, Omit<NamedChild, "lead">>();
+	// Keyed by `(profile, id)` so two profiles reaching one server cannot
+	// overwrite each other's pending child (#5008).
+	const missing = new Map<string, { id: string; profile: string; change?: number }>();
+	/** The profile that currently owns each resolved unlisted child. */
+	let ownedChildren = new Map<string, string>();
 	let change = 0;
 	const targets = () => [
 		...deps.readAgents().map((agent) => ({ id: agent.id, profileId: agentManagerBackendProfileId(agent) })),
-		...[...missing].map(([id, { profile }]) => ({ id, profileId: profile })),
+		...[...missing.values()].map(({ id, profile }) => ({ id, profileId: profile })),
 	];
 
 	const fail = (key: string) => {
@@ -245,26 +286,45 @@ export function installAgentManagerLinkSync(
 			);
 		};
 		const children = new Map<string, NamedChild>();
-		const candidates = [];
-		for (const [id, { profile }] of missing) {
+		const candidatesByProfile = new Map<
+			string,
+			{ id: string; runParent?: AgentManagerLinkV1["runParent"]; managerChoice?: NonNullable<AgentManagerLinkV1["managerChoice"]> }[]
+		>();
+		for (const [key, { id, profile }] of missing) {
 			if (profiles.has(id)) {
-				missing.delete(id);
+				missing.delete(key);
 				// Names are taken only for agents the app listed when it asked.
 				answered.delete(answerKey({ profileId: profile }, id));
 				continue;
 			}
 			const { managerChoice, runParent } = linkOf({ id }, profile) ?? {};
-			if (managerChoice || runParent) candidates.push({ id, runParent, managerChoice: managerChoice ?? undefined });
+			if (!managerChoice && !runParent) continue;
+			const list = candidatesByProfile.get(profile) ?? [];
+			list.push({ id, runParent, managerChoice: managerChoice ?? undefined });
+			candidatesByProfile.set(profile, list);
 		}
-		if (candidates.length) {
+		// Prefer the profile that directly recorded a child's Run parent over a
+		// shared server-level manager choice, with alphabetical tie-breaking.
+		const directRunParent = new Set<string>();
+		const orderedProfiles = [...candidatesByProfile.entries()].sort(([left], [right]) => left.localeCompare(right));
+		for (const [profile, candidates] of orderedProfiles) {
+			const recorded = new Set(candidates.filter((candidate) => candidate.runParent !== undefined).map(({ id }) => id));
 			for (const [id, lead] of unlistedChildrenOf(agents, candidates)) {
-				const child = missing.get(id);
+				const hasRunParent = recorded.has(id);
+				if (children.has(id) && (directRunParent.has(id) || !hasRunParent)) continue;
+				const child = missing.get(agentKey(profile, id));
 				const manager = profiles.get(lead);
 				if (child && (manager === child.profile || manager === "local")) {
-					children.set(id, { ...child, lead: agentKey(manager, lead) });
+					children.set(id, {
+						profile: child.profile,
+						...(child.change === undefined ? {} : { change: child.change }),
+						lead: agentKey(manager, lead),
+					});
+					if (hasRunParent) directRunParent.add(id);
 				}
 			}
 		}
+		ownedChildren = new Map([...children].map(([id, child]) => [id, child.profile]));
 		deps.children?.(children);
 		for (const agent of agents) {
 			const profileId = profiles.get(agent.id);
@@ -316,7 +376,7 @@ export function installAgentManagerLinkSync(
 				answered.set(key, read.links.get(agentId));
 				// The backend may come to know the Agent later, as it registers one
 				// this app started, and names it only then.
-				if (!missing.has(agentId) && read.names && !read.names.has(agentId)) fail(key);
+				if (!missing.has(agentKey(source.profileId, agentId)) && read.names && !read.names.has(agentId)) fail(key);
 				else failed.delete(key);
 			}
 			record();
@@ -354,7 +414,7 @@ export function installAgentManagerLinkSync(
 		for (const { id, profileId } of targets()) {
 			if (!profileId || (named && !named.has(id))) continue;
 			for (const source of agentManagerSources(profileId)) {
-				if (by && source.profileId !== by && !(missing.has(id) && profileId === by)) continue;
+				if (by && source.profileId !== by && !(missing.has(agentKey(profileId, id)) && profileId === by)) continue;
 				const key = answerKey(source, id);
 				answered.delete(key);
 				failed.delete(key);
@@ -383,11 +443,12 @@ export function installAgentManagerLinkSync(
 			// mention on this feed is new evidence for this child alone.
 			for (const id of ids) {
 				if (listed.has(id)) continue;
-				missing.set(id, missing.get(id)?.profile === profile ? { profile, change: ++change } : { profile });
+				const key = agentKey(profile, id);
+				missing.set(key, missing.has(key) ? { id, profile, change: ++change } : { id, profile });
 			}
 		} else if (!ids) {
 			// The next snapshot only includes Runs that are still here.
-			for (const [id, child] of missing) if (child.profile === profile) missing.delete(id);
+			for (const [key, child] of missing) if (child.profile === profile) missing.delete(key);
 		}
 		askAgain(ids, profile);
 	});
@@ -395,8 +456,12 @@ export function installAgentManagerLinkSync(
 		// A successor may be the first mention since a snapshot omitted
 		// the closed runtime. Verify its manager before presenting it.
 		const listed = new Set(deps.readAgents().map(({ id }) => id));
-		const unlisted = ids.filter((id) => !listed.has(id) && (!missing.has(id) || missing.get(id)?.profile === profile));
-		for (const id of unlisted) missing.set(id, { profile, change: ++change });
+		const unlisted = ids.filter(
+			(id) =>
+				!listed.has(id) &&
+				(missing.has(agentKey(profile, id)) || !ownedChildren.has(id) || ownedChildren.get(id) === profile),
+		);
+		for (const id of unlisted) missing.set(agentKey(profile, id), { id, profile, change: ++change });
 		if (unlisted.length) askAgain(unlisted, profile);
 	});
 	const timer = deps.setInterval(() => void sync(true), RETRY_TICK_MS);

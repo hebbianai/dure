@@ -12,6 +12,11 @@
  * - `finished`: a quiet agent, with `&open` and `&light` for captures;
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
+ * - `messages`: same-named agents and a computer that could not be searched;
+ * - `match`: a conversation opened at a message from Search;
+ * - `mixed`: a matching agent and messages by both the person and an agent;
+ * - `missed`: no matches and two computers that could not be searched;
+ * - `long`: a message with long agent, project and computer names;
  * - `servers`: the list at what agents on two servers the laptop reaches
  *   said (#2824), one of them with a long name;
  * - `computers`: the computers sheet over the list, a server the laptop
@@ -28,7 +33,7 @@
  */
 import "../src/styles.css";
 import "./device.css";
-import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import { type RecentSource, recentKey, recentList } from "@/lib/team/recentConversations";
 import { noChoices } from "@/lib/work/workSections";
 import { keepWorkChoices, keptWorkChoices } from "../src/personalKept";
 import { renderRemoveAgentConfirm } from "../src/agentRemove";
@@ -38,12 +43,11 @@ import { endLine } from "../src/secretEnds";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
 import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
-import { t } from "../src/i18n";
 import { incomingWaits, renderIncoming } from "../src/incomingBanner";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { placeId } from "../src/personalPlaces";
-import { drawerParts, waitingElsewhere } from "../src/workDrawer";
+import { createWorkspace, waitingElsewhere } from "../src/workDrawer";
 import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { withChatDiff } from "./chatDiff";
@@ -58,7 +62,7 @@ const scene = query.get("scene") ?? "list";
 const declined = ["declined", "declined-open", "declined-remove", "declined-restart"].includes(scene);
 const failed = declined || scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
 /** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
-const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
+const alone = scene === "open" || scene === "match" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
@@ -134,6 +138,50 @@ let model: CensusModel = {
 	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
 
+if (["messages", "mixed", "missed", "long"].includes(scene)) {
+	const mixed = scene === "mixed";
+	const long = scene === "long";
+	const words = mixed ? "login" : scene === "missed" ? "rollback" : "timeout";
+	const replies = mixed ? [
+		"Can you check the login test on main?",
+		"The login test passes with the new token.",
+	] : [
+		"The timeout only affects invoices with more than a thousand rows.",
+		"The import timeout is now 30 seconds. I added a test for large files.",
+	];
+	const hits = recentList(fixture.said ?? []).filter(({ row }) =>
+		["cnv-billing-lead", "cnv-atlas-lead"].includes(row.conversation),
+	).slice(0, long ? 1 : 2).map((talk, index) => ({
+		talk: {
+			...talk,
+			source: long ? { ...talk.source, label: "release-build-runner-eu-west.example" } : talk.source,
+			row: { ...talk.row, with: talk.row.with.map((party) => ({
+				...party,
+				name: long ? "release-review-and-publishing-assistant" : "review",
+				project: long ? "international-invoice-export-and-reconciliation" : talk.row.conversation === "cnv-atlas-lead" ? "atlas" : "billing",
+			})) },
+		},
+		message: {
+			id: `reply-${index}`, conversation: talk.row.conversation, seq: 1,
+			author: mixed && !index ? "prn-me" : talk.row.newest.author,
+			shownAs: mixed && !index ? "local" as const : "agent" as const,
+			body: replies[index], createdAtMs: now - (index + 1) * 32 * MINUTE, replies: 0, mentions: [], clientId: `post-${index}`,
+		},
+	}));
+	const missed = [
+		{ computer: "Workshop", why: "unreachable" as const },
+		{ computer: "Studio", why: "old" as const },
+	];
+	model = { ...model, search: { query: words }, messages: {
+		look: ({ query }, show) => show({
+			hits: hits.filter(({ message }) => query && message.body.includes(query)),
+			missed: !query ? [] : scene === "missed" ? missed : scene === "messages" ? missed.slice(0, 1) : [],
+			more: false, pending: false,
+		}),
+		stop: () => {},
+	} };
+}
+
 if (scene === "declined-restart") {
 	// The same ended Run comes back from the computer. Read the phone's saved choice afresh.
 	const hidden = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart?.hideOnRemove;
@@ -187,6 +235,7 @@ function conversation(): HTMLElement {
 			];
 	const answer = { answer: "messages", with: { messages, more: false } };
 	const view = createTalkView({
+		match: scene === "match" ? 2 : undefined,
 		row: {
 			conversation: OPEN_TALK.conversation,
 			kind: "dm",
@@ -216,7 +265,7 @@ function conversation(): HTMLElement {
 		scene === "incoming-plain"
 			? workItems(projectWork(model).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
 			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
-	if (alone && scene !== "open" && came) {
+	if ((scene === "incoming" || scene === "incoming-plain") && came) {
 		// Drawn as it arrives: at the time of its message.
 		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
 	}
@@ -253,34 +302,24 @@ const actions: CensusActions = {
 function draw(): void {
 	const view = element("div", "view");
 	if (alone) {
-		const workspace = element("div", "workspace workspace--detail");
-		const detail = element("div", "workspace__detail");
-		detail.append(conversation());
-		workspace.append(detail);
-		view.append(workspace);
+		const workspace = createWorkspace();
+		workspace.showScreen([conversation()]);
+		view.append(workspace.node);
 		root.replaceChildren(view);
 		return;
 	}
 	const under = !failed && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "turn-failed" && scene !== "unconfirmed";
-	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
-	const sidebar = element("aside", "workspace__list");
+	const workspace = createWorkspace();
+	const { sidebar } = workspace;
 	sidebar.append(renderHomeScreen(model, actions));
 	if (scene === "stopped" || scene === "unnamed") {
 		const name = scene === "stopped" ? "release-review-and-publishing-assistant" : undefined;
 		const notice = endLine(model.hubs[0].hubLabel, name, () => notice.remove());
 		sidebar.querySelector(".home__pull")?.after(notice);
 	}
-	const detail = element("div", "workspace__detail");
-	const empty = element("section", "workspace__empty");
-	empty.append(element("h1", undefined, t("workspace.selectSession")));
-	detail.append(empty);
-	workspace.append(sidebar, detail);
-	if (under) {
-		const parts = drawerParts(conversation(), OPEN_TALK.agent, () => {});
-		detail.append(parts.behind);
-		workspace.append(parts.peek);
-	}
-	view.append(workspace);
+	if (under) workspace.showList({ title: OPEN_TALK.agent, machine: "MacBook Pro", open: () => {} }, conversation());
+	else workspace.showList();
+	view.append(workspace.node);
 	if (failed && scene !== "failed" && scene !== "declined" && scene !== "declined-restart") {
 		const start = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart;
 		if (!start) throw new Error("Missing failed start");

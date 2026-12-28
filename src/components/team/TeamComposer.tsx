@@ -104,6 +104,7 @@ export function MessageComposer({
 	const setNotice = (said: TeamNotice | undefined) => changeDraft({ notice: said });
 	useEffect(() => () => leave(here), [leave, here]);
 	const [caret, setCaret] = useState(0);
+	const speechBefore = useRef(0);
 	const [composing, setComposing] = useState(false);
 	// A field that came back starts at its first letter: the person goes on
 	// where the words end. A click says where itself, after this. Each field
@@ -114,11 +115,14 @@ export function MessageComposer({
 		entered.current = input;
 		const end = input.value.length;
 		input.setSelectionRange(end, end);
-		setCaret(end);
+		setCaret(end - speechBefore.current);
 	};
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
-	const pendingCaret = useRef<number | null>(null);
+	const pendingCaret = useRef<{ at: number; visible: number } | null>(null);
+	const placeCaret = (at: number) => {
+		pendingCaret.current = { at, visible: at + speechBefore.current };
+	};
 	useLayoutEffect(() => {
 		if (!focusRequested || !inputRef.current) return;
 		inputRef.current.focus();
@@ -126,10 +130,10 @@ export function MessageComposer({
 	}, [focusRequested, onFocusRequestHandled, place, controls]);
 
 	useLayoutEffect(() => {
-		const at = pendingCaret.current;
-		if (at === null || !inputRef.current) return;
+		if (!pendingCaret.current || !inputRef.current) return;
+		const { at, visible } = pendingCaret.current;
 		pendingCaret.current = null;
-		inputRef.current.setSelectionRange(at, at);
+		inputRef.current.setSelectionRange(visible, visible);
 		setCaret(at);
 	});
 
@@ -169,14 +173,14 @@ export function MessageComposer({
 		if (!query) return;
 		const next = insertMention(draft, query, principal.handle);
 		setDraft(next.text);
-		pendingCaret.current = next.caret;
+		placeCaret(next.caret);
 		change(here, ({ chosen }) => (chosen.includes(principal) ? {} : { chosen: [...chosen, principal] }));
 	};
 	const chooseFile = (file: WorkFileMentionCandidate) => {
 		if (!fileMentions.query) return;
 		const next = insertFileMention(draft, fileMentions.query, file.relativePath);
 		setDraft(next.text);
-		pendingCaret.current = next.caret;
+		placeCaret(next.caret);
 	};
 	const mentionPalette = useComposerPalette({
 		items: matches,
@@ -292,6 +296,8 @@ export function MessageComposer({
 
 	return (
 		<ChatComposerShell
+			key={here}
+			holdSubmit={attachments.holdSubmit}
 			to={to}
 			layout={layout}
 			onSubmit={() => void submit()}
@@ -441,22 +447,21 @@ export function MessageComposer({
 				"aria-busy": sending || undefined,
 				onValueChange: (value) => {
 					setDraft(value);
-					setCaret(inputRef.current?.selectionStart ?? value.length);
 					activePalette.restart();
 				},
 				onFocus: (event) => enter(event.currentTarget),
-				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
-				onCompositionStart: () => setComposing(true),
-				onCompositionEnd: (event) => {
-					setComposing(false);
-					setCaret(event.currentTarget.selectionStart);
+				onDraftCaret: (at, spoken) => {
+					speechBefore.current = spoken;
+					setCaret(at);
 				},
+				onCompositionStart: () => setComposing(true),
+				onCompositionEnd: () => setComposing(false),
 				onKeyDown: (event) => {
 					activePalette.onKeyDown(event);
 					if (event.defaultPrevented || event.nativeEvent.isComposing || !replies || !snapshot || !conversation) return;
 					// As chat apps do: Up in an empty box picks the newest message,
 					// and Esc lets the quote go.
-					if (event.key === "ArrowUp" && !draft && !answers) {
+					if (event.key === "ArrowUp" && !event.currentTarget.value && !answers) {
 						const newest = newestToAnswer(snapshot.messages.get(conversation));
 						if (newest === undefined) return;
 						event.preventDefault();
@@ -500,11 +505,11 @@ export function MessageComposer({
 							onClick={() => {
 								const input = inputRef.current;
 								input?.focus();
-								const at = input?.selectionStart ?? draft.length;
+								const at = input ? input.selectionStart - speechBefore.current : draft.length;
 								const before = draft.slice(0, at);
 								const insert = before && !/\s$/.test(before) ? " @" : "@";
 								setDraft(before + insert + draft.slice(at));
-								pendingCaret.current = at + insert.length;
+								placeCaret(at + insert.length);
 							}}
 						>
 							<AtSign aria-hidden="true" />
@@ -513,7 +518,7 @@ export function MessageComposer({
 				</>
 			}
 			action={
-				<ChatComposerSendButton disabled={sending || (!draft.trim() && files.length === 0)} />
+				<ChatComposerSendButton disabled={sending} empty={!draft.trim() && files.length === 0} />
 			}
 		/>
 	);

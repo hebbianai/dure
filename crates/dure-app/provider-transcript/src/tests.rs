@@ -1873,6 +1873,33 @@ fn pages_into_a_gap_stop_at_its_floor_and_join_both_sides() {
     );
 }
 
+#[test]
+fn an_oversized_first_record_in_a_gap_leaves_no_cursor_at_the_floor() {
+    let root = tempfile::tempdir().unwrap();
+    let large = "x".repeat(MAX_BACKEND_PAGE_OUTPUT_BYTES + 1);
+    let (_, starts) = claude_conversation_fixture(
+        root.path(),
+        &[
+            ("assistant", "above", "Earlier answer"),
+            ("user", "large", &large),
+            ("assistant", "reply", "Still readable"),
+            ("user", "below", "Next prompt"),
+        ],
+    );
+    let page = read_roots_activity_page(
+        &roots(root.path(), &root.path().join("no-codex-sessions")),
+        "claude",
+        "conversation",
+        starts[3],
+        starts[1],
+    )
+    .unwrap();
+    assert_eq!(page.transcript.entries.len(), 1);
+    assert_eq!(page.transcript.entries[0].text, "Still readable");
+    assert!(!page.transcript.history_complete);
+    assert_eq!(page.older_cursor, None);
+}
+
 /// A floor is where a record starts. One inside a record, or past the page's
 /// end, names a transcript that is not the one it was measured in.
 #[test]
@@ -2129,6 +2156,28 @@ fn a_read_counts_its_text_in_utf8_bytes() {
     let read = activity_from_file(file.path(), "claude", "test").unwrap();
     assert_eq!(read.size.unwrap().text_bytes, "한국어".len());
     assert_eq!("한국어".len(), 9);
+}
+
+/// An appended record no page can show isn't left out without a word: the
+/// reader learns that it has to read the conversation whole.
+#[test]
+fn a_read_after_the_newer_cursor_says_that_it_left_out_an_oversized_record() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    write!(file, "{}", record("prompt")).unwrap();
+    let earlier = activity_from_file(file.path(), "claude", "test").unwrap();
+    let after = earlier.newer_cursor.unwrap();
+    let large = "x".repeat(MAX_TRANSCRIPT_OUTPUT_BYTES + 1);
+    write!(file, "{}", record(&large)).unwrap();
+
+    let newer = activity_page_from_file(
+        file.path(),
+        "claude",
+        "test",
+        ActivityPage::After(after.clone()),
+    )
+    .unwrap();
+    assert!(newer.transcript.entries.is_empty() && !newer.transcript.history_complete);
+    assert_eq!(newer.older_cursor, Some(after.offset));
 }
 
 /// The records after an earlier read's newer cursor, and how the calls that
@@ -2444,4 +2493,80 @@ fn a_command_reads_as_typed_and_the_caveat_says_it_asks_for_nothing() {
             serde_json::json!({"type": "user", "isMeta": mark, "message": {"content": content}});
         assert!(!claude_command_caveat(&record), "{content}");
     }
+}
+
+#[test]
+fn read_claude_message_turn_settings_scopes_to_given_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let session = "claude-turn-settings-msg-scope";
+    let project = root.path().join("projects/demo");
+    fs::create_dir_all(&project).unwrap();
+    let transcript = project.join(format!("{session}.jsonl"));
+    let lines = [
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "requestedModel": "claude-opus-5-5[1m]",
+            "effort": "high",
+            "message": { "id": "pm-prev", "model": "claude-opus-5-5" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": true,
+            "requestedModel": "claude-haiku-5-5",
+            "effort": "low",
+            "message": { "id": "pm-side", "model": "claude-haiku-5-5" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "requestedModel": "claude-sonnet-5-6",
+            "effort": "xhigh",
+            "message": { "id": "pm-step-1", "model": "claude-sonnet-5-6" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "message": { "id": "pm-synth", "model": "<synthetic>" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": false,
+            "requestedModel": "claude-fable-5-2[1m]",
+            "effort": "medium",
+            "message": { "id": "pm-step-2", "model": "claude-fable-5-2" },
+        }),
+    ];
+    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(&transcript, body).unwrap();
+
+    // Picks newest matching real main-thread assistant message id.
+    assert_eq!(
+        read_claude_message_turn_settings(
+            root.path(),
+            session,
+            &["pm-step-1".into(), "pm-step-2".into()],
+        ),
+        Some(ProviderSessionSettings {
+            model: Some("claude-fable-5-2[1m]".into()),
+            effort: Some("medium".into()),
+        })
+    );
+    // Synthetic, sidechain, missing ids, and unsafe session ids never fall back to pm-prev.
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), session, &["pm-synth".into()]),
+        None
+    );
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), session, &["pm-side".into()]),
+        None
+    );
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), session, &["pm-missing".into()]),
+        None
+    );
+    assert_eq!(
+        read_claude_message_turn_settings(root.path(), "../escape", &["pm-step-2".into()]),
+        None
+    );
 }

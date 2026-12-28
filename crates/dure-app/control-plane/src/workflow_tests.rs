@@ -79,6 +79,7 @@ mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
+mod client_link_budget_tests;
 mod client_link_delivery_tests;
 mod client_link_tests;
 mod client_outbox_tests;
@@ -93,9 +94,12 @@ mod first_prompt_tests;
 mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
+mod heavy_turn_tests;
 pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
+mod lead_limit_notice_tests;
+mod mail_tests;
 mod managed_create_reconcile_tests;
 mod managed_rehost_sweep_tests;
 mod message_sender_tests;
@@ -1728,6 +1732,7 @@ async fn fixture_with_source_launch_authority(
             &descriptor.generation,
             root.path(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             root.path(),
             hmux_identity.clone(),
@@ -1811,7 +1816,9 @@ async fn fixture_with_source_launch_authority(
         request_slots: Arc::new(Semaphore::new(1)),
         stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
+        turn_slots: Arc::new(Semaphore::new(16)),
         connection_slots: Arc::new(Semaphore::new(1)),
+        heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::default()),
         storage_inspection: Default::default(),
         replacement: Default::default(),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
@@ -2050,6 +2057,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             &state.descriptor.generation,
             database_path.parent().unwrap(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             database_path.parent().unwrap(),
             state.hmux_identity.clone(),
@@ -2121,7 +2129,9 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         request_slots: Arc::new(Semaphore::new(1)),
         stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
+        turn_slots: Arc::new(Semaphore::new(16)),
         connection_slots: Arc::new(Semaphore::new(1)),
+        heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::default()),
         storage_inspection: Default::default(),
         replacement: Default::default(),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,

@@ -168,12 +168,11 @@ pub enum AgentChatAnswer {
 
 /// Dure's notice a message is, in the terms the phone words itself: what
 /// became of a Chat lead's child Runs, who a message from an agent on
-/// another backend is from, or the move to another account that continues
-/// a stopped turn. The move and every later kind carry a `summary`, one
-/// English sentence that stands alone, which a phone that doesn't know the
-/// kind draws ([`Self::Other`]); a phone older than the move shows the
-/// message as it would without a notice. Today's two kinds carry none, as
-/// such a phone reads them.
+/// another backend is from, or a move to another account or provider.
+/// Moves and every later kind carry a `summary`, one English sentence a
+/// phone that doesn't know the kind can draw ([`Self::Other`]). Phones
+/// predating account moves show the message alone and expect no summary
+/// on the first two kinds.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChatItemNotice {
@@ -187,6 +186,14 @@ pub enum AgentChatItemNotice {
     /// a stop ended (#2790): why, a `dure_app::AgentTurnFailureReasonV1`
     /// token. It names no account.
     AccountMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<String>,
+        summary: String,
+    },
+    /// A distinct kind so older phones show the summary naming the provider
+    /// instead of ignoring the provider and saying "another account".
+    ProviderMove {
+        provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stopped_by: Option<String>,
         summary: String,
@@ -418,7 +425,50 @@ pub enum AgentChatItem {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hooks: Vec<AgentChatSkippedHook>,
     },
+    /// Where a cloud agent's turn left its changes
+    /// (`dure_app::AgentCloudResultV1`, `AgentCloudChangesWaitingV1`). While
+    /// they wait in the cloud, the person may ask the agent to push them. Sent
+    /// only to a phone that says it draws them
+    /// ([`crate::hello::HubHello::shows_cloud_changes`]).
+    CloudChanges {
+        sequence: u64,
+        place: AgentChatChangesPlace,
+        branch: String,
+        /// Who would see that branch, while the changes wait.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen_by: Option<AgentChatBranchSeenBy>,
+    },
     /// A kind of row a later build sends.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where the changes of a cloud agent's turn are.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChatChangesPlace {
+    /// Only in the cloud: the agent did not push them.
+    Waiting,
+    /// In the project's branch.
+    Here,
+    /// The four below as `dure_app::AgentCloudResultStateV1` has them.
+    NotFetched,
+    Different,
+    CheckedOut,
+    OwnCommits,
+    /// A place a later build knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who sees a branch pushed to the project's repository.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChatBranchSeenBy {
+    Private,
+    Internal,
+    Public,
+    /// Dure could not tell, or a word a later build knows.
     #[serde(other)]
     Unknown,
 }
@@ -446,7 +496,8 @@ impl AgentChatItem {
             | Self::Error { sequence, .. }
             | Self::TurnFailureCause { sequence, .. }
             | Self::ConversationSummary { sequence, .. }
-            | Self::SkippedHooks { sequence, .. } => Some(*sequence),
+            | Self::SkippedHooks { sequence, .. }
+            | Self::CloudChanges { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
     }
@@ -1037,6 +1088,9 @@ fn bound_item(item: &mut AgentChatItem) {
                 }
             }
         }
+        AgentChatItem::CloudChanges { branch, .. } => {
+            truncate_on_char_boundary(branch, MAX_AGENT_CHAT_LABEL_BYTES);
+        }
         AgentChatItem::Status { .. }
         | AgentChatItem::TurnFailureCause { .. }
         | AgentChatItem::Unknown => {}
@@ -1373,6 +1427,36 @@ mod tests {
         assert_eq!(hooks[0].event.len(), MAX_AGENT_CHAT_LABEL_BYTES);
     }
 
+    /// A word that a later build sends reads as `Unknown`, never as an error.
+    #[test]
+    fn a_cloud_agents_changes_cross_with_their_branch() {
+        let waiting = AgentChatItem::CloudChanges {
+            sequence: 7,
+            place: AgentChatChangesPlace::Waiting,
+            branch: "codex/dure-1".into(),
+            seen_by: Some(AgentChatBranchSeenBy::Public),
+        };
+        let wire = serde_json::json!({"kind": "cloud_changes", "sequence": 7,
+            "place": "waiting", "branch": "codex/dure-1", "seen_by": "public"});
+        assert_eq!(serde_json::to_value(&waiting).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(wire).expect("reads"),
+            waiting
+        );
+        assert_eq!(waiting.sequence(), Some(7));
+        let later = serde_json::json!({"kind": "cloud_changes", "sequence": 8,
+            "place": "archived", "branch": "main", "seen_by": "partners"});
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(later).expect("reads"),
+            AgentChatItem::CloudChanges {
+                sequence: 8,
+                place: AgentChatChangesPlace::Unknown,
+                branch: "main".into(),
+                seen_by: Some(AgentChatBranchSeenBy::Unknown),
+            }
+        );
+    }
+
     /// A phone that predates it reads the kind as `Unknown`, as below.
     #[test]
     fn a_connector_to_reconnect_crosses_with_its_page() {
@@ -1626,6 +1710,60 @@ mod tests {
             panic!("a message")
         };
         assert_eq!(notice, None);
+    }
+
+    #[test]
+    fn a_provider_move_round_trips_with_or_without_a_stop() {
+        for (stopped_by, summary) in [
+            (
+                Some("usage_limit"),
+                "Moved to Codex after a usage limit. The agent continues.",
+            ),
+            (None, "Moved to Codex. The agent continues."),
+        ] {
+            let mut wire = serde_json::to_value(message(1, "Continue.")).unwrap();
+            wire["notice"] = serde_json::json!({
+                "kind": "provider_move", "provider": "codex", "summary": summary
+            });
+            if let Some(reason) = stopped_by {
+                wire["notice"]["stopped_by"] = reason.into();
+            }
+            let read: AgentChatItem = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn an_older_reader_or_a_malformed_provider_move_keeps_the_summary() {
+        let summary = "Moved to Codex. The agent continues.";
+        let mut unknown = serde_json::to_value(AgentChatItemNotice::ProviderMove {
+            provider: "codex".to_owned(),
+            stopped_by: None,
+            summary: summary.to_owned(),
+        })
+        .unwrap();
+        // Give this reader the same unfamiliar kind an older phone sees.
+        unknown["kind"] = "later_move".into();
+        for notice in [
+            unknown,
+            serde_json::json!({"kind": "provider_move", "summary": summary}),
+            serde_json::json!({"kind": "provider_move", "provider": 7, "summary": summary}),
+            serde_json::json!({"kind": "provider_move", "provider": "codex", "stopped_by": 7, "summary": summary}),
+        ] {
+            let mut wire = serde_json::to_value(message(1, "Continue.")).unwrap();
+            wire["notice"] = notice;
+            let read: AgentChatItem = serde_json::from_value(wire).unwrap();
+            let AgentChatItem::Message { notice, text, .. } = read else {
+                panic!("a message")
+            };
+            assert_eq!(text, "Continue.");
+            assert_eq!(
+                notice,
+                Some(AgentChatItemNotice::Other {
+                    summary: summary.to_owned()
+                })
+            );
+        }
     }
 
     #[test]

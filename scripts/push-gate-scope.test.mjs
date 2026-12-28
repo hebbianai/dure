@@ -780,7 +780,12 @@ describe("push-gate-scope", () => {
       (path) => path.endsWith(".rs") && count(path, /dure\.mjs/g) + count(path, CLI_PATH) > 0,
     );
     const WORDS = "hmux/crates/hmux-cli/src/first_prompt_words.rs";
-    expect(users.sort()).toEqual([OBSERVATION, SMOKE, WORDS, ...IGNORED].sort());
+    const PACKAGES = "hmux/crates/hmux-runtime-contract/src/windows_launch.rs";
+    expect(users.sort()).toEqual([OBSERVATION, SMOKE, WORDS, PACKAGES, ...IGNORED].sort());
+    // This source names an agent's npm package and never starts a program.
+    expect(count(PACKAGES, CLI_PATH)).toBe(1);
+    expect(code(PACKAGES)).toContain('("amp", "@ampcode/cli")');
+    expect(count(PACKAGES, /dure\.mjs|Command::new/g)).toBe(0);
     // This source compiles a CLI input but never starts the CLI.
     expect(count(WORDS, CLI_PATH)).toBe(1);
     expect(code(WORDS)).toContain('include_str!("../../../../cli/lib/first-prompt-words.json")');

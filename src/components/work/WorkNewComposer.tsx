@@ -311,6 +311,7 @@ function NewComposer({
 				files: typeof next === "function" ? next([...files]) : next,
 			})),
 		scope: NEW_AGENT_DRAFT,
+		submitTarget: state.attempt?.requestId ?? JSON.stringify(state.choices),
 		onError: (message) => {
 			setCause(undefined);
 			setError(message);
@@ -437,6 +438,7 @@ function NewComposer({
 		<>
 			{!shown.body.trim() && shown.files.length === 0 && !state.attempt && <WorkNewGreeting />}
 			<ChatComposerShell
+				holdSubmit={attachments.holdSubmit}
 				onSubmit={() => void submit()}
 				notices={
 					<>
@@ -830,11 +832,8 @@ function NewComposer({
 										? t("common.retry")
 										: undefined
 						}
-						disabled={
-							cannotStart ||
-							draft.sending ||
-							(!shown.body.trim() && !shown.files.length)
-						}
+						disabled={cannotStart || draft.sending}
+						empty={!shown.body.trim() && !shown.files.length}
 					/>
 				}
 			/>

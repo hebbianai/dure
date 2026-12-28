@@ -7,7 +7,7 @@
 //! uses too. Domain merge and retry policy stays in each web client, while the
 //! daemonless CLI keeps its independent one-shot transport.
 
-mod alone;
+pub(crate) mod alone;
 mod one_machine;
 mod operation_capability;
 mod profile_fit;
@@ -2458,11 +2458,8 @@ done
             .map(str::to_owned)
             .collect::<Vec<_>>();
         assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
-        assert!(arguments.contains(&"IdentityFile=none".into()));
         assert!(arguments.contains(&"IdentitiesOnly=no".into()));
-        assert!(!arguments.iter().any(|argument| {
-            argument.starts_with("IdentityFile=") && argument != "IdentityFile=none"
-        }));
+        assert!(!arguments.iter().any(|arg| arg.starts_with("IdentityFile=")));
         state
             .request(
                 root,

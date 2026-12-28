@@ -16,6 +16,7 @@ import { languageLabel } from "@/lib/editor/codeLang";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
 import { HtmlFileBody } from "@/components/files/HtmlFileBody";
+import { VideoViewerBody } from "@/components/files/VideoViewerBody";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { MarkdownFileImage } from "@/components/files/MarkdownFileImage";
 import { MarkdownFileCodeBlock } from "@/components/files/MarkdownFileCodeBlock";
@@ -51,8 +52,8 @@ export function FileViewerPanel(
 ) {
   const { source } = props.params;
   const readOnly = props.readOnly === true;
-  const { autoSaveDelayMs, autoSaveEnabled, minimap } = useFileViewerPanelState();
-  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs, readOnly);
+  const { autoSaveEnabled, minimap } = useFileViewerPanelState();
+  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, readOnly);
   const dirty = documentIsDirty({ file, draft });
   // Markdown and HTML open rendered; this toggles them to their source.
   const [sourceMode, setSourceMode] = useState(false);
@@ -313,8 +314,6 @@ function FileBody({
     return <ImageViewerBody src={mediaSource} name={file.name} />;
   }
   if (file.kind === "video" && mediaSource) {
-    // muted는 초기 상태일 뿐 컨트롤로 해제할 수 있다 — 캡션 트랙이 없는 임의
-    // 파일 뷰어에서 useMediaCaption 규칙과 양립하는 유일한 정직한 형태.
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-4">
         {file.truncated ? (
@@ -322,12 +321,7 @@ function FileBody({
             {t("panels.fileViewer.mediaPreviewCap")}
           </p>
         ) : null}
-        <video
-          controls
-          muted
-          src={mediaSource}
-          className="min-h-0 max-w-full flex-1 object-contain"
-        />
+        <VideoViewerBody src={mediaSource} name={file.name} />
         {local ? <OpenExternallyButton path={file.path} paneId={paneId} /> : null}
       </div>
     );

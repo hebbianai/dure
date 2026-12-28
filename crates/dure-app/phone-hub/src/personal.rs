@@ -43,6 +43,11 @@ pub trait PersonalBackend: Send + Sync {
     /// Whether the workspace exists. Looking must never create it.
     fn has_any(&self) -> bool;
 
+    /// Whether this computer offers the core's search read to its phones.
+    fn supports_search(&self) -> bool {
+        false
+    }
+
     /// One of the backend's own operations, as the person. One that writes asks
     /// right before it does whether the phone still may.
     fn request(
@@ -76,7 +81,7 @@ type Operation = (&'static str, Value);
 
 fn asked(query: &PersonalQuery) -> Operation {
     match query {
-        PersonalQuery::Recent { .. } => (
+        PersonalQuery::Recent { .. } | PersonalQuery::Search { .. } => (
             "team.personal_query",
             json!({ "schemaVersion": 1, "query": query }),
         ),
@@ -174,7 +179,9 @@ pub fn answer_query(
                     ask(piece)
                 })
             }
-            PersonalQuery::Recent { .. } | PersonalQuery::Timeline { .. } => ask(body),
+            PersonalQuery::Recent { .. }
+            | PersonalQuery::Search { .. }
+            | PersonalQuery::Timeline { .. } => ask(body),
         }
     })
 }
