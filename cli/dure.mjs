@@ -3406,6 +3406,7 @@ ${formatGroupRows(WORKFLOW_COMMANDS)}
                                    Refuses while a lock owner is active; after migration,
                                    the old path remains available through a compatibility symlink.
 ${formatGroupRows(SKILLS_COMMANDS)}
+  dure browser <sub> ...           Work with websites in the app's browser; see browser --help
   dure computer <sub> ...          Control the macOS desktop (osascript); see computer help
   dure github share <ssh-destination> --repo [HOST/]OWNER/REPO
                                       Share local gh issue reads with a Dure SSH terminal

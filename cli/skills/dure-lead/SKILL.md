@@ -14,10 +14,10 @@ people read the tracking issue, and the Run ends there (§6). A worker is an
 ordinary `dure run` Run; the brief you hand it is the only thing that makes it
 a worker.
 
-Read `dure skills get dure`, its pages `run`, `children` and `recover`
-(`dure skills get dure run`), and `dure skills get dure-cli` once this session
-if you have not: they own the identifiers, receipt shapes and failure modes
-this loop relies on. Run every command below with the Bash tool and parse
+Read `dure skills get dure` and `dure skills get dure-cli` once this session
+if you have not. The guide's pages `run`, `children`, `send`, `stop` and
+`recover` (`dure skills get dure children`) own the identifiers, receipt
+shapes and failure modes this loop relies on. Run every command below with the Bash tool and parse
 `--json` output; the text forms are for people.
 
 ## 1. Settle the ground

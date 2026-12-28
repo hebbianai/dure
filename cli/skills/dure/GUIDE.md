@@ -129,11 +129,11 @@ again. `dure remove NAME --yes` is for a temporary worker of yours that has
 finished. → stop
 
 An agent that stopped by itself or lost its pane is found with
-`dure runs show NAME`. `dure resume --all` brings every agent back after the
-computer restarted, and `dure runs move` takes a stopped conversation to
-another project. → recover
+`dure runs show NAME`. After the computer restarted, `dure resume --all`
+brings terminal agents back and lists those it leaves, and `dure runs move`
+takes a stopped conversation to another project. → recover
 
-An agent that is idle for a day rests and wakes when somebody writes to it;
+An agent that is idle for a day rests, and a message wakes it in most cases;
 `dure runs keep-awake NAME on` keeps one awake. → schedules
 
 ## Accounts, limits and models
@@ -144,7 +144,8 @@ An agent that is idle for a day rests and wakes when somebody writes to it;
 --account ID` previews moving an agent with its conversation, and
 `--confirm-restart --when-idle` does it once the agent is idle.
 `dure runtime switch AGENT_ID chat|terminal --model MODEL` changes an agent's
-model, or moves it between Chat and a terminal. → accounts
+model, or moves it between Chat and a terminal; it restarts the agent at once,
+so let what it runs in the background finish first. → accounts
 
 ## On a schedule
 
@@ -171,9 +172,10 @@ its ports here. → servers
 `dure client observe` lists the app's Spaces and panes. `dure runs open NAME
 --space ID` gives an agent a pane, and `dure client pane` opens, splits, moves
 and closes panes; closing one never stops its agent.
-`dure client pane open file PATH` shows a file beside your pane and, with
-`--window`, large in front of the person at this computer;
-`dure client pane open mobile` opens the phone simulator. → panes
+`dure client pane open file PATH` shows a file beside your pane,
+`dure client pane open file PATH --window` large in front of the person at
+this computer, and `dure client pane open mobile --space ID` opens the phone
+simulator. → panes
 
 For a website, read `dure skills get dure-browser` and use `dure browser`
 first, also when asked only to open a URL: it works in the person's own tabs.

@@ -125,11 +125,13 @@ function codeSpans(markdown) {
 	return spans;
 }
 
-/** Every top-level group a skill invokes, e.g. "run" from `dure run "..."`. */
+/** Every top-level group a skill invokes, e.g. "run" from `dure run "..."`.
+ *  What `skills get` is given names a guide and a page, not a command. */
 function invokedCommands(markdown) {
 	const invoked = new Set();
 	for (const span of codeSpans(markdown)) {
-		for (const match of span.matchAll(/(?:^|[\s(;&|])dure\s+([a-z][a-z0-9-]*)/g)) {
+		const commands = span.replace(/\bdure\s+skills\s+get(?:\s+[a-z][a-z0-9-]*){1,2}/g, "dure skills");
+		for (const match of commands.matchAll(/(?:^|[\s(;&|])dure\s+([a-z][a-z0-9-]*)/g)) {
 			invoked.add(match[1]);
 		}
 	}
@@ -396,6 +398,26 @@ describe("the dure guide", () => {
 			for (const topic of match[1].split(",")) named.add(topic.trim());
 		}
 		expect([...named].sort()).toEqual(topicNames("dure"));
+	});
+
+	it("is pointed to, from the skills and the CLI's own text, only by pages that are there", () => {
+		const libRoot = join(repoRoot, "cli", "lib");
+		const texts = [
+			...skills.map((name) => readGuidance(name)),
+			cliSource,
+			...readdirSync(libRoot).filter((file) => file.endsWith(".mjs")).map((file) => readFileSync(join(libRoot, file), "utf8")),
+		];
+		const pointers = new Set();
+		for (const text of texts) {
+			for (const match of text.matchAll(/dure skills get ([a-z][a-z0-9-]*) ([a-z][a-z0-9-]*)(?=['`"])/g)) {
+				pointers.add(`${match[1]} ${match[2]}`);
+			}
+		}
+		expect(pointers.size).toBeGreaterThan(0);
+		expect([...pointers].filter((pointer) => {
+			const [name, topic] = pointer.split(" ");
+			return !topicNames(name).includes(topic);
+		})).toEqual([]);
 	});
 });
 
