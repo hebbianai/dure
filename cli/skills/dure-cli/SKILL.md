@@ -247,8 +247,8 @@ output says how to start on another account or keep the Run.
 ## Accounts
 
 Which account a start uses, moving an agent to another one and what to do at a
-usage limit are on one page: `dure skills get dure accounts`. `dure runs
---help` and `dure accounts --help` have every option.
+usage limit are on one page: `dure skills get dure accounts`. It names the
+help text for each.
 
 ## Find and recover an existing Run
 

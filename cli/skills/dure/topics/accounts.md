@@ -10,7 +10,8 @@ automatic recovery, `dure ls --help` how a limit shows, and `dure runtime
 Without `--account`, a start uses the account selected in the app, or the one
 the app selected last while it is closed; the provider's default login where
 the app never selected one. When that account is at its limit and recovery is
-on, the start takes another account recovery allows, and says which.
+on, the start can take another account recovery allows that has room, and
+says which it uses.
 `dure run --account ID` names one, `--account default` the provider's default
 login, and either keeps the start there, as `--no-recovery` does.
 
@@ -47,8 +48,9 @@ retry with the command the refusal prints. Don't stop an agent to change its
 account.
 
 After an unclear result, run only what the switch printed after `Retry:`. If
-it printed nothing, preview again: a preview changes nothing, and says which
-account the agent runs on and what waits. The preview and the result also say
+it printed nothing, preview again: a preview changes nothing, and says whether
+the agent already runs on that account (`unchanged`) and what waits. The
+preview and the result also say
 whether the agent goes on by itself, and whether its new session may open on
 a one-time notice.
 
@@ -59,9 +61,9 @@ a one-time notice.
 `no` and when the limit resets (`-` where nothing says when). A message sent
 before the reset starts a turn that stops the same way, unless the agent moved
 to another account or model since. Where `CONTINUES` says `no`, the reset
-alone wakes nobody: send to it afterwards. A `--track` message sent earlier
-waits for the reset where that machine's usage readings record it, and wakes
-the agent then; elsewhere it starts a turn at once.
+alone wakes nobody: send to it afterwards. On a current Host, a `--track`
+message sent earlier waits for the reset where that machine's usage readings
+record it, and wakes the agent then; elsewhere it starts a turn at once.
 
 When the limit is for one group of models, the login's other models still
 run: `dure runtime switch AGENT_ID chat|terminal --model MODEL` with the mode
