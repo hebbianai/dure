@@ -902,13 +902,14 @@ pub(crate) async fn move_still_wanted(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     attempt_id: &str,
+    target: &dure_app::ProviderRecoveryAccountV1,
 ) -> Result<bool, &'static str> {
     let attempts = state
         .store
         .agent_recovery_attempts(agent_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let Some(record) = attempts
+    let Some(mut record) = attempts
         .into_iter()
         .last()
         .filter(|record| record.attempt_id() == attempt_id)
@@ -928,6 +929,9 @@ pub(crate) async fn move_still_wanted(
             .resume_at_ms()
             .is_some_and(|resume_at_ms| resume_at_ms <= now_ms),
     };
+    // The attempt set that account aside: its person's permission and the
+    // failure decide, not whether it waits for a reset instead.
+    *record.target_mut() = Some(target.clone());
     Ok(!over && may_start(state, &record, false).await? != MayStartV1::Superseded)
 }
 
@@ -1475,6 +1479,7 @@ pub(crate) async fn advance(
     }
     if !result.is_ok_and(AgentRecoveryHoldV1::owns) {
         state.native_recovery_watches.settle(agent_id);
+        Box::pin(crate::folder_questions::moves::look_again(state, agent_id)).await;
     }
     if !matches!(result, Ok(AgentRecoveryHoldV1::WaitsUntil(_))) {
         state.native_limits.release_text(agent_id);

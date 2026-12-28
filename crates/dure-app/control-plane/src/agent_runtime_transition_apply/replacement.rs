@@ -109,18 +109,11 @@ pub(super) async fn admit_replacement(
                 )
                 .await?;
             }
-            Box::pin(crate::folder_questions::moves::admit(
-                state,
-                source,
-                target_provider,
-                &idempotency_key,
-                body,
-            ))
-            .await?;
             Some(launch)
         }
         None => body.target_launch_selection.clone(),
     };
+    let key = idempotency_key.clone();
     let successor_intent = corrected_successor_intent(
         state,
         current,
@@ -145,6 +138,13 @@ pub(super) async fn admit_replacement(
         at_rest.shares_conversations(body),
     )
     .await?;
+    if let Some(provider) = body.provider_move_from(&current.intent.source.provider_id) {
+        let source = &current.intent.source;
+        Box::pin(crate::folder_questions::moves::admit(
+            state, source, provider, &key, body,
+        ))
+        .await?;
+    }
     let start_folder = Box::pin(async {
         match runtime_workspace(state, &successor_intent.source).await {
             Ok((_, root)) => {

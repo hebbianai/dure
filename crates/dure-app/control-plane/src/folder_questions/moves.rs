@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use dure_app::{
     AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
-    DomainStore as _, HeldAgentStartV1, OperationIdV1, ProviderIdV1,
+    DomainStore as _, HeldAgentStartV1, OperationIdV1, ProviderIdV1, ProviderRecoveryAccountV1,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,9 +37,20 @@ fn row_of(agent_id: &AgentIdV1) -> Result<OperationIdV1, String> {
 struct WaitingMove {
     key: String,
     body: AgentRuntimeTransitionApplyBodyV1,
-    /// The attempt of recovery that made it, which it doesn't outlive.
+    /// Whether the Agent was ended, keeping its conversation, when its person
+    /// asked. One ended since stays ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ended: bool,
+    /// Recovery made it, for a stop that it doesn't outlive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    attempt: Option<String>,
+    recovery: Option<Recovery>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Recovery {
+    attempt: String,
+    target: ProviderRecoveryAccountV1,
 }
 
 impl WaitingMove {
@@ -68,27 +79,41 @@ impl WaitingMove {
                     .expected_source_revision
                     .is_none_or(|revision| revision == selection.revision)
         });
-        Ok(same
-            && match &self.attempt {
-                Some(attempt) => {
-                    crate::agent_recovery::move_still_wanted(state, &self.body.agent_id, attempt)
-                        .await?
-                }
-                None => true,
-            })
+        if !same {
+            return Ok(false);
+        }
+        let agent_id = &self.body.agent_id;
+        Ok(match &self.recovery {
+            Some(Recovery { attempt, target }) => {
+                crate::agent_recovery::move_still_wanted(state, agent_id, attempt, target).await?
+            }
+            None => ended(state, agent_id).await? == self.ended,
+        })
     }
 }
 
-/// Lets a move go on where its target trusts the Agent's folder, and otherwise
-/// keeps it as a question and refuses it. The caller holds the Agent's lock and
-/// has stopped nothing.
-pub(crate) async fn admit(
+async fn ended(state: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
+    let observed = crate::agent_runtime_projection::read_locked(state, agent_id).await?;
+    Ok(observed.is_stopped())
+}
+
+/// The folder to ask about, when the target provider doesn't trust the Agent's.
+struct Place {
+    folder: String,
+    worktree: Option<MadeWorktree>,
+}
+
+/// None where the target trusts the Agent's folder.
+async fn untrusted(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     provider: &ProviderIdV1,
-    key: &str,
     body: &AgentRuntimeTransitionApplyBodyV1,
-) -> Result<(), BackendDispatchError> {
+) -> Result<Option<Place>, BackendDispatchError> {
+    let refused = |why: String| {
+        BackendDispatchError::from("agent_runtime_transition_request_invalid")
+            .with_message(&format!("{why} The agent stays as it is."))
+    };
     let Some(login) = &body.target_execution_profile else {
         return Err("agent_runtime_transition_request_invalid".into());
     };
@@ -96,16 +121,13 @@ pub(crate) async fn admit(
         .await
         .map_err(String::from)?;
     let name = dure_app::provider_display_name(provider.as_str());
-    let profiles = &state.credential_profiles;
     let unread = || {
-        BackendDispatchError::from("agent_runtime_transition_request_invalid").with_message(
-            &format!(
-                "Dure can't read whether {name} trusts this agent's folder. Nothing was stopped or \
-             changed."
-            ),
-        )
+        refused(format!(
+            "Dure can't read whether {name} trusts this agent's folder."
+        ))
     };
     let own = workspace.to_str().and_then(whole_path).ok_or_else(unread)?;
+    let profiles = &state.credential_profiles;
     let _ = profiles
         .carry_account_trust(provider, login, &workspace)
         .await;
@@ -114,67 +136,107 @@ pub(crate) async fn admit(
         .await
         .map_err(|_| unread())?
     {
-        settled(state, &source.agent_id).await?;
-        return Ok(());
+        return Ok(None);
     }
     if !profiles.takes_folder_trust(provider, login).await {
-        return Err(unread());
+        return Err(refused(format!(
+            "{name} doesn't trust this agent's folder, and Dure can't change {name}'s settings \
+             for this account."
+        )));
     }
     // As for a new start, trust in the repository covers its worktrees.
-    let project = dure_git_checkout::linked_worktree_repository(Path::new(&own));
-    let repository = project.and_then(|project| {
-        let own = Path::new(&own);
-        let repository = profiles.repository_to_trust(provider, &project, own, &SystemAccounts)?;
-        let worktree = MadeWorktree {
-            project,
-            path: own.into(),
-        };
-        Some((repository.to_str()?.to_owned(), worktree))
-    });
-    let (folder, worktree) = match repository {
-        Some((repository, worktree)) => (repository, Some(worktree)),
-        None => (own, None),
+    let repository =
+        dure_git_checkout::linked_worktree_repository(&workspace).and_then(|project| {
+            let path = PathBuf::from(&own);
+            let repository =
+                profiles.repository_to_trust(provider, &project, &path, &SystemAccounts)?;
+            Some(Place {
+                folder: repository.to_str()?.to_owned(),
+                worktree: Some(MadeWorktree { project, path }),
+            })
+        });
+    Ok(Some(repository.unwrap_or(Place {
+        folder: own,
+        worktree: None,
+    })))
+}
+
+/// Lets a move go on where its target trusts the Agent's folder, and otherwise
+/// keeps it as a question and refuses it. The caller holds the Agent's lock and
+/// has stopped nothing for it.
+pub(crate) async fn admit(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    provider: &ProviderIdV1,
+    key: &str,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+) -> Result<(), BackendDispatchError> {
+    let agent_id = &source.agent_id;
+    let Some(place) = untrusted(state, source, provider, body).await? else {
+        settled(state, agent_id).await?;
+        return Ok(());
     };
-    let attempt = state
+    let recovery = state
         .store
-        .agent_recovery_attempts(&source.agent_id)
+        .agent_recovery_attempts(agent_id)
         .await
         .map_err(store_error)?
         .into_iter()
         .find(|attempt| attempt.runtime_attempt_id() == key)
-        .map(|attempt| attempt.attempt_id().to_owned());
-    let waiting = WaitingMove {
-        key: key.to_owned(),
-        body: body.clone(),
-        attempt,
-    };
-    keep(state, &source.agent_id, &waiting, folder.clone(), worktree).await?;
-    Err(BackendDispatchError::retry_same(
+        .and_then(|attempt| {
+            Some(Recovery {
+                attempt: attempt.attempt_id().to_owned(),
+                target: attempt.target()?.clone(),
+            })
+        });
+    let name = dure_app::provider_display_name(provider.as_str());
+    let refusal = BackendDispatchError::retry_same(
         WAITING,
         &format!(
-            "{name} doesn't trust {folder} yet. Dure asks you about it; once you trust it there, \
-             the agent goes on with {name}. Nothing was stopped or changed."
+            "{name} doesn't trust {} yet. Dure asks you about it: once you trust it there, the \
+             agent goes on with {name}. Until then it stays as it is.",
+            place.folder
         ),
-    ))
+    );
+    // Recovery, which goes through the accounts it may use, asks about the
+    // first, and never in place of what the person asked for.
+    let asks = match (&recovery, waiting(state, agent_id).await?) {
+        (Some(recovery), Some(asked)) => {
+            asked
+                .recovery
+                .as_ref()
+                .is_some_and(|asked| asked.attempt != recovery.attempt)
+                || !asked.stands(state).await.unwrap_or(true)
+        }
+        _ => true,
+    };
+    if asks {
+        let waiting = WaitingMove {
+            key: key.to_owned(),
+            body: body.clone(),
+            ended: ended(state, agent_id).await?,
+            recovery,
+        };
+        keep(state, agent_id, &waiting, place).await?;
+    }
+    Err(refusal)
+}
+
+async fn waiting(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Option<WaitingMove>, String> {
+    let row = held(state, &row_of(agent_id)?).await?;
+    Ok(row.as_ref().and_then(WaitingMove::of))
 }
 
 async fn keep(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     waiting: &WaitingMove,
-    folder: String,
-    worktree: Option<MadeWorktree>,
+    Place { folder, worktree }: Place,
 ) -> Result<(), String> {
     let row = row_of(agent_id)?;
-    // Recovery, which goes through the accounts it may use, asks about the
-    // first, and never in place of what the person asked for.
-    if waiting.attempt.is_some()
-        && let Some(asked) = held(state, &row).await?.as_ref().and_then(WaitingMove::of)
-        && (asked.attempt.is_none() || asked.attempt == waiting.attempt)
-        && asked.stands(state).await?
-    {
-        return Ok(());
-    }
     if let Some(asked) = AskedFolder::read(Path::new(&folder), worktree, &SystemAccounts) {
         let folders = &state.folder_questions.folders;
         folders.keep(&state.home, &row, asked)?;
@@ -194,44 +256,46 @@ async fn keep(
 }
 
 /// Forgets the question of an Agent that has moved, or won't.
-pub(super) async fn settled(state: &ServiceState, agent_id: &AgentIdV1) -> Result<(), String> {
+async fn settled(state: &ServiceState, agent_id: &AgentIdV1) -> Result<(), String> {
     if forget(state, &row_of(agent_id)?).await? {
         state.folder_questions.changes().announce(agent_id);
     }
     Ok(())
 }
 
-/// The same for one that got there while no backend ran to forget it.
-pub(super) async fn forget_ended(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-    row: &HeldAgentStartV1,
-) -> Result<(), String> {
-    match WaitingMove::of(row) {
-        Some(waiting) if !waiting.stands(state).await? => settled(state, agent_id).await,
-        _ => Ok(()),
+/// Forgets a question that asks for nothing any more. One that can't be judged
+/// now, as when its Host doesn't answer, stays. The Agent's lock is the
+/// caller's.
+pub(crate) async fn look_again(state: &ServiceState, agent_id: &AgentIdV1) {
+    let Ok(Some(waiting)) = waiting(state, agent_id).await else {
+        return;
+    };
+    if !waiting.stands(state).await.unwrap_or(true) {
+        let _ = settled(state, agent_id).await;
     }
 }
 
-/// The question as the person needs it. None while the move goes on.
+/// The same for whoever holds no lock. What runs on the Agent now looks itself.
+pub(super) async fn forget_ended(state: &ServiceState, agent_id: &AgentIdV1) {
+    if let Some(_idle) = state.agent_operations.try_acquire(agent_id) {
+        look_again(state, agent_id).await;
+    }
+}
+
+/// The question as the person needs it. A move that goes on has none.
 pub(super) async fn question(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     row: &HeldAgentStartV1,
 ) -> Result<Option<Value>, String> {
-    let Some(_idle) = state.agent_operations.try_acquire(agent_id) else {
-        return Ok(None);
-    };
     let Some(waiting) = WaitingMove::of(row) else {
         return Ok(None);
     };
-    // A Host that can't answer now leaves the question as it was.
     if !waiting.stands(state).await.unwrap_or(true) {
-        settled(state, agent_id).await?;
+        forget_ended(state, agent_id).await;
         return Ok(None);
     }
     let Some(agent) = state.store.agent(agent_id).await.map_err(store_error)? else {
-        settled(state, agent_id).await?;
         return Ok(None);
     };
     // Without its account there is no move left to ask about.
@@ -315,6 +379,19 @@ pub(super) async fn settle(
         settled(state, agent_id).await?;
         return Err("agent_spawn_operation_not_found".into());
     }
+    // An answer that changed nothing leaves the question as it was asked, but
+    // for the folder, which may be another by now.
+    let selection = state
+        .store
+        .agent_runtime_selection(agent_id)
+        .await
+        .map_err(store_error)?;
+    if let (Some(source), Some(provider)) = (selection, waiting.provider())
+        && let Some(place) = untrusted(state, &source, provider, &waiting.body).await?
+    {
+        keep(state, agent_id, &waiting, place).await?;
+        return Ok(answer("starting"));
+    }
     // A key of its own: the one of recovery names its attempt's own move.
     let key = format!("trusted-{}", waiting.key);
     let moved = Box::pin(agent_runtime_transition_apply::apply(
@@ -326,7 +403,6 @@ pub(super) async fn settle(
     match moved {
         // In the words the app and the phones have for work that goes on.
         Ok(_) => Ok(answer("completed")),
-        // As the app reads it of any start that still waits.
         Err(error) if error.code == WAITING => Ok(answer("starting")),
         Err(error) => {
             // The person sees why on the agent, and can ask for the move again.

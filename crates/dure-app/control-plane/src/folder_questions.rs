@@ -332,7 +332,7 @@ pub(crate) async fn forget_ended(state: &ServiceState) -> Result<(), String> {
                 continue;
             }
             Waiting::Move(agent) => {
-                moves::forget_ended(state, &agent, &start).await?;
+                moves::forget_ended(state, &agent).await;
                 continue;
             }
             Waiting::Unknown => continue,
