@@ -1871,6 +1871,54 @@ fn hermes_cannot_submit_two_identical_clipped_pastes_after_a_writer_timeout() {
 }
 
 #[test]
+fn only_an_occupied_then_empty_hermes_line_accounts_for_a_timed_out_paste() {
+    let empty = format!("\x1b[?2004h\x1b[?25h\x1b[H\x1b[2J\x1b[14;1H{READY}\r\n ❯ ");
+    let occupied = format!("{empty}{SHORT}");
+    let text = tall_text(700);
+    let rows = wrapped(&text, 34);
+    let body = rows[rows.len() - 15..].join("\r\n   ");
+    let tail = format!("\x1b[H\x1b[2J   {body}\x1b[15;24H");
+    for (appeared, late) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut replay = ready_in_pane("hermes", 40, 15, false);
+        draws(&mut replay, empty.as_bytes());
+        // This submit can be acknowledged later. The deferred paste has no Enter.
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+            .unwrap();
+        let id = replay
+            .record_deferred_paste(replay.deferred_paste(SHORT).unwrap())
+            .unwrap();
+        let expired = id + Duration::from_secs(10);
+        assert_eq!(replay.deferred_enter(id, expired), None);
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        if late {
+            // The editor may stay empty past the lifetime of SentMessage.
+            draws(&mut replay, empty.as_bytes());
+            replay.settle_sent_message(expired);
+            replay.settle_sent_message(expired + Duration::from_secs(20));
+        }
+        if appeared {
+            draws(&mut replay, occupied.as_bytes());
+        }
+        draws(&mut replay, empty.as_bytes());
+        assert!(!replay.sent_message_untaken(expired));
+        replay.record_controller_key_input();
+        let next = replay
+            .record_deferred_paste(replay.deferred_paste(&text).unwrap())
+            .unwrap();
+        draws(&mut replay, tail.as_bytes());
+        assert_eq!(
+            replay.deferred_enter(next, Instant::now() + LATER),
+            Some(appeared)
+        );
+    }
+}
+
+#[test]
 fn scrolled_rows_measure_the_cursor_in_cells_even_when_the_hidden_text_is_wide() {
     let mut replay = ready_in_pane("hermes", 40, 10, false);
     draws(

@@ -330,8 +330,8 @@ fn a_full_gemini_editor_can_show_only_the_end_of_the_owned_paste() {
         let now = Instant::now();
         replay.ingest_output_at(&frame, now).unwrap();
         assert!(replay.editor_holds_input());
-        assert!(!replay.claim_resubmit(now + Duration::from_millis(149)));
-        assert!(replay.claim_resubmit(now + Duration::from_millis(150)));
+        assert!(!replay.claim_resubmit(now + Duration::from_millis(399)));
+        assert!(replay.claim_resubmit(now + Duration::from_millis(400)));
         assert!(replay.resubmit_admitted());
         replay
             .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
@@ -342,6 +342,80 @@ fn a_full_gemini_editor_can_show_only_the_end_of_the_owned_paste() {
         draws(&mut replay, &frame);
         replay.record_controller_key_input();
         assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    }
+}
+
+fn claim_next_tall_paste(replay: &mut TerminalReplay) -> bool {
+    let text = "x".repeat(500);
+    let mut rows = vec![&text[..34]; 8];
+    rows.extend([&text[..24], CURSOR]);
+    submit(replay, SubmitWrite::Admitted, &text);
+    draws(replay, &narrow_editor(&rows, 0, false));
+    replay.claim_resubmit(Instant::now() + LATER)
+}
+
+#[test]
+fn a_queued_prompt_does_not_block_the_next_scrolled_gemini_paste() {
+    let mut replay = ready_in_pane("gemini", 40, 15);
+    let source = AgentRuntimeStateSource::ProviderEvent;
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(source))
+        .unwrap();
+    draws(&mut replay, b"\x1b]7501;state=working\x07");
+    draws(&mut replay, &narrow_editor(&[HINT], 0, false));
+    submit(&mut replay, SubmitWrite::Queueable, ONE);
+    assert_eq!(
+        replay.pending_controller_input.unacknowledged_submit(),
+        Some(SubmittedInput::QueuedPrompt)
+    );
+    draws(&mut replay, b"\x1b]7501;state=idle\x07");
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(source))
+        .unwrap();
+    assert!(
+        replay
+            .pending_controller_input
+            .unacknowledged_submit()
+            .is_none()
+    );
+    assert!(claim_next_tall_paste(&mut replay));
+}
+
+#[test]
+fn only_an_acknowledged_submit_accounts_for_a_gemini_paste_that_never_drew() {
+    for late in [false, true] {
+        for acknowledged in [false, true] {
+            let mut replay = ready_in_pane("gemini", 40, 15);
+            let empty = narrow_editor(&[HINT], 0, false);
+            replay
+                .ingest_output_at(&empty, Instant::now() - LATER)
+                .unwrap();
+            replay.follow_startup_editor(Instant::now());
+            submit(&mut replay, SubmitWrite::Admitted, ONE);
+            if late {
+                replay.settle_sent_message(Instant::now() + LATER);
+            }
+            if acknowledged {
+                replay
+                    .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                        AgentRuntimeStateSource::ProviderEvent,
+                    ))
+                    .unwrap();
+            } else {
+                // Even a busy report followed by the same empty editor
+                // does not acknowledge this particular submit.
+                draws(&mut replay, b"\x1b]7501;state=working\x07");
+                draws(&mut replay, &empty);
+            }
+            assert_eq!(
+                replay
+                    .pending_controller_input
+                    .unacknowledged_submit()
+                    .is_none(),
+                acknowledged
+            );
+            assert_eq!(claim_next_tall_paste(&mut replay), acknowledged);
+        }
     }
 }
 
