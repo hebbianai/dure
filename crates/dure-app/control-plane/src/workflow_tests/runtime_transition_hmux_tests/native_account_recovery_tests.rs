@@ -216,6 +216,7 @@ async fn native_recovery_running(key: &str, adopted: Adopted, provider: &str) ->
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             // An hour ago, so a test can stage a failure seen before now.
             now_ms().unwrap() - 60 * 60 * 1000,
@@ -343,6 +344,7 @@ pub(super) async fn continue_after_reset_only(state: &ServiceState, key: &str) {
                 continue_after_reset: true,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -1579,6 +1581,7 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
         turn_completed_count: None,
         limit_resets_at_ms: None,
         source_credential_generation: None,
+        stopped_at_ms: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(prepared)) = state
         .store
@@ -1951,6 +1954,7 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
         turn_completed_count: shown.turn_completed_count(),
         limit_resets_at_ms: Some(now - 10 * 60 * 1000),
         source_credential_generation: None,
+        stopped_at_ms: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store
@@ -2150,6 +2154,7 @@ impl ClaudeAtALimit {
                     continue_after_reset: true,
                     groups: Vec::new(),
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -2248,6 +2253,7 @@ pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtA
                 continue_after_reset: true,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now - 60 * 60 * 1000,
         )
@@ -2271,6 +2277,7 @@ pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtA
         turn_completed_count: shown.turn_completed_count(),
         limit_resets_at_ms: Some(now + resets_in_ms),
         source_credential_generation: None,
+        stopped_at_ms: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store

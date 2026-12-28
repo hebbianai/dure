@@ -664,7 +664,7 @@ async fn observe_go_on_accounts(
     let source = record.source_login();
     for accounts in state
         .store
-        .go_on_accounts(policy)
+        .go_on_accounts(policy, record.source_interaction_profile())
         .await
         .map_err(|_| "agent_recovery_store_failed")?
     {
@@ -697,7 +697,7 @@ async fn observe_go_on_accounts(
             (policy, &source),
             None,
             observed_at_ms,
-            false,
+            record.source_interaction_profile() == AgentInteractionProfileV1::NativeCli,
         )
         .await?;
         set_aside.unusable.extend(pool.set_aside.unusable);
@@ -705,6 +705,36 @@ async fn observe_go_on_accounts(
         rooms.extend(pool.rooms);
     }
     Ok((set_aside, rooms))
+}
+
+/// Whether a terminal's move to another provider waits for text that its
+/// person has typed there and not sent (#2857): the move would end it. Once
+/// the limit has reset, the Agent's own provider goes on instead.
+async fn waits_for_unsent_text(
+    state: &ServiceState,
+    record: &AgentRecoveryAttemptV1,
+    now_ms: i64,
+) -> Result<bool, &'static str> {
+    let AgentRecoveryAttemptV1::Native(native) = record else {
+        return Ok(false);
+    };
+    if record.other_provider().is_none()
+        || native
+            .native_failure
+            .limit_resets_at_ms
+            .is_some_and(|resets| resets <= now_ms)
+    {
+        return Ok(false);
+    }
+    let waits = matches!(
+        stable_native(state, record.agent_id()).await?,
+        Some((_, _, Ok(inspection)))
+            if !inspection.is_exited_exact() && inspection.holds_unsent_text()
+    );
+    if waits {
+        state.native_limits.hold_for_text(record.agent_id());
+    }
+    Ok(waits)
 }
 
 /// Before a target's first apply, read what this host observes about the pool:
@@ -1201,6 +1231,9 @@ pub(crate) async fn advance(
     if !result.is_ok_and(AgentRecoveryHoldV1::owns) {
         state.native_recovery_watches.settle(agent_id);
     }
+    if !matches!(result, Ok(AgentRecoveryHoldV1::WaitsUntil(_))) {
+        state.native_limits.release_text(agent_id);
+    }
     let after = state
         .store
         .latest_agent_recovery(agent_id)
@@ -1461,6 +1494,11 @@ async fn advance_attempt(
                 // With every login set aside before any apply, the store may
                 // have turned the switch into a wait for the reported reset.
                 allowed @ (MayStartV1::Yes | MayStartV1::OnNextStart) => {
+                    if waits_for_unsent_text(state, &record, observed_at_ms).await? {
+                        return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                            observed_at_ms + HOST_RECHECK_MS,
+                        ));
+                    }
                     on_next_start = allowed == MayStartV1::OnNextStart;
                     record = check_target(state, record).await?;
                     if record.stopped().is_some() {
@@ -1567,6 +1605,12 @@ async fn advance_attempt(
             // reason, leaves it where it would have been without that
             // provider: the next one, or the wait for the reset.
             None if record.other_provider().is_some() => {
+                // Unsent text is no fault of the account's.
+                if waits_for_unsent_text(state, &record, observed_at_ms).await? {
+                    return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                        observed_at_ms + HOST_RECHECK_MS,
+                    ));
+                }
                 record = set_aside_target(state, &record, &[], &error.code).await?;
                 continue;
             }
@@ -1806,7 +1850,10 @@ async fn observe_native_failure(
         .provider_recovery_policy(&selection.provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?
-        .filter(|policy| policy.active_at(observed_at_ms));
+        .filter(|policy| {
+            policy.active_at(observed_at_ms)
+                || policy.goes_on_at(AgentInteractionProfileV1::NativeCli, observed_at_ms)
+        });
     let reads_quota_groups = reads_quota_groups(&selection.provider_id);
     // Claude shows its limit in a dialog no hook reports (#2662, #4592). Read
     // it with recovery off too so `agent_recovery.waits` reports the limit
@@ -1977,7 +2024,20 @@ async fn observe_native_failure(
     {
         return Ok(NativeObservationV1::Nothing);
     }
-    let Some(policy) = policy else {
+    // With both switches off, only a limit the Agent stopped at since its
+    // person let terminals go on with another provider is recovery's (#2857).
+    let stopped_at_ms = inspection
+        .attention_since_unix_ms()
+        .and_then(|since| i64::try_from(since).ok())
+        .filter(|since| {
+            reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
+                && policy.as_ref().is_some_and(|policy| {
+                    policy.goes_on_at(AgentInteractionProfileV1::NativeCli, *since)
+                })
+        });
+    let Some(policy) =
+        policy.filter(|policy| stopped_at_ms.is_some() || policy.active_at(observed_at_ms))
+    else {
         // Recovery is off: nothing continues the agent, so its limit is
         // shown until it resets, or a newer reading says otherwise.
         if let Some(reached) = reached {
@@ -1990,7 +2050,7 @@ async fn observe_native_failure(
                     resets_at_ms: reached.resets_at_ms,
                     refresh: ReachedRefreshV1::OnChange {
                         read_at_ms: reached.read_at_ms,
-                        policy_revision: None,
+                        policy_revision,
                     },
                 },
                 reached.stamp,
@@ -2009,21 +2069,25 @@ async fn observe_native_failure(
     let continues_after_reset = !at_dialog
         && policy.continue_after_reset
         && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit);
+    // A move to another provider asks for the reset too: none starts after it.
+    let reads_reset = continues_after_reset || (stopped_at_ms.is_some() && !at_dialog);
     let turn_completed_count = continues_after_reset
         .then(|| inspection.turn_completed_count())
         .flatten();
-    let conversation = continues_after_reset
+    let conversation = reads_reset
         .then(|| {
             agent_runtime_transition_apply::native_source_conversation(&authority, &inspection)
         })
         .flatten();
     let last_turn_finished_at_ms = match &conversation {
-        Some(conversation) => last_turn_finished_at(state, &source, conversation).await,
-        None => None,
+        Some(conversation) if continues_after_reset => {
+            last_turn_finished_at(state, &source, conversation).await
+        }
+        _ => None,
     };
     let limit_resets_at_ms = match (&reached, &reading) {
         (Some(used_up), _) if group => Some(used_up.resets_at_ms),
-        (_, Some(reading)) if continues_after_reset && !reading.usage.model_weekly.is_empty() => {
+        (_, Some(reading)) if reads_reset && !reading.usage.model_weekly.is_empty() => {
             agent_runtime_transition_apply::native::waiting_limit(
                 state,
                 reading,
@@ -2035,7 +2099,7 @@ async fn observe_native_failure(
             .map(|limit| limit.resets_at_ms)
             .or_else(|| reading.limit_resets_at_ms())
         }
-        _ if continues_after_reset => {
+        _ if reads_reset => {
             state
                 .credential_profiles
                 .observe_limit_reset(
@@ -2067,6 +2131,7 @@ async fn observe_native_failure(
             turn_completed_count,
             limit_resets_at_ms,
             source_credential_generation,
+            stopped_at_ms,
         }),
         last_turn_finished_at_ms,
         passes: false,
@@ -2148,7 +2213,12 @@ async fn observe_chat_quota(
     }
     let Some(failure) = page.latest_failure.filter(|failure| {
         failure.reason == AgentTurnFailureReasonV1::UsageLimit
-            && policy.permits(failure.created_at_ms, None, true)
+            && policy.permits(
+                AgentInteractionProfileV1::StructuredProtocol,
+                failure.created_at_ms,
+                None,
+                true,
+            )
             // A change that replaced the runtime since took the turn over.
             && (selection.selected_by_operation_id.is_none()
                 || failure.created_at_ms >= selection.updated_at_ms)
@@ -2795,6 +2865,7 @@ mod tests {
             turn_completed_count: Some(1),
             limit_resets_at_ms: Some(10_000),
             source_credential_generation: None,
+            stopped_at_ms: None,
         }
     }
 

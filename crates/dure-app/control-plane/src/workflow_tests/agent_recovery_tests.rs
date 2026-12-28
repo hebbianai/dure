@@ -393,6 +393,7 @@ async fn recovery_pool_fixture_on(
                     Vec::new()
                 },
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -3078,6 +3079,7 @@ async fn a_turn_claude_began_after_the_limit(
                 continue_after_reset: true,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -3886,6 +3888,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
                             accounts: vec!["default".into(), "other".into()],
                         }],
                         go_on_with: None,
+                        terminals_go_on_with: None,
                     },
                     policy.updated_at_ms,
                 )
@@ -4190,6 +4193,7 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
                                 continue_after_reset: false,
                                 groups,
                                 go_on_with: None,
+                                terminals_go_on_with: None,
                             },
                             policy.updated_at_ms,
                         )
@@ -4484,6 +4488,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             policy.updated_at_ms,
         )
@@ -4666,6 +4671,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             chat_policy.updated_at_ms,
         )
@@ -5013,6 +5019,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
                     continue_after_reset: false,
                     groups: vec![],
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -5197,6 +5204,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -5253,6 +5261,7 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
                 continue_after_reset: false,
                 groups: vec![],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -5638,6 +5647,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
                     accounts: vec!["default".into(), "home".into()],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             now_ms().unwrap(),
         )

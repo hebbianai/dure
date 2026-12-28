@@ -55,6 +55,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
         continue_after_reset: false,
         groups: Vec::new(),
         go_on_with: None,
+        terminals_go_on_with: None,
     }
 }
 
@@ -1614,6 +1615,7 @@ mod native {
             turn_completed_count: Some(3),
             limit_resets_at_ms: None,
             source_credential_generation: None,
+            stopped_at_ms: None,
         }
     }
 
@@ -4605,6 +4607,7 @@ async fn a_limit_without_a_reported_reset_or_the_switch_off_stops_as_exhausted()
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
                 enabled: true,
                 accounts: Vec::new(),
                 ..policy()
@@ -4853,6 +4856,7 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
                     ],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             250,
         )
@@ -4912,6 +4916,7 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
             ],
         }],
         go_on_with: None,
+        terminals_go_on_with: None,
     };
     native_store
         .put_provider_recovery_policy(&grouped_policy, 100)
@@ -4986,6 +4991,7 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
         turn_completed_count: None,
         limit_resets_at_ms: None,
         source_credential_generation: None,
+        stopped_at_ms: None,
     };
     let attempt = only_a
         .prepare_agent_recovery(
@@ -5405,6 +5411,7 @@ async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
                     ],
                 }],
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             100,
         )
@@ -5473,6 +5480,7 @@ async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
             turn_completed_count: None,
             limit_resets_at_ms: Some(1_000_000),
             source_credential_generation: None,
+            stopped_at_ms: None,
         };
         let attempt = store
             .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))

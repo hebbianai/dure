@@ -8,10 +8,11 @@
 //! together, for whoever tells a person or an agent about the stop.
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentNativeRecoveryContinuationV1,
-    AgentRecoveryAttemptV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionStore as _, AgentTimelinePageV1, AgentTimelineStore as _,
-    AgentTurnFailureReasonV1, DomainStoreErrorV1, ProviderIdV1, ProviderRecoveryStore as _,
+    AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentNativeRecoveryContinuationV1, AgentRecoveryAttemptV1, AgentRecoveryStore as _,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTimelinePageV1,
+    AgentTimelineStore as _, AgentTurnFailureReasonV1, DomainStoreErrorV1, ProviderIdV1,
+    ProviderRecoveryStore as _,
 };
 
 use crate::agent_conversation_outcome::read_tail;
@@ -205,7 +206,10 @@ pub(crate) async fn chat_reading(
                 state,
                 &binding.provider_id,
                 failure.created_at_ms,
-                |policy, at| policy.active_at(at) || policy.goes_on_at(at),
+                |policy, at| {
+                    policy.active_at(at)
+                        || policy.goes_on_at(AgentInteractionProfileV1::StructuredProtocol, at)
+                },
             )
             .await?
         }
@@ -307,12 +311,9 @@ pub(crate) async fn terminal_reading(
             attempt.resume_at_ms,
         ),
         None => {
-            unattempted(
-                state,
-                &selection.provider_id,
-                now_ms,
-                dure_app::ProviderRecoveryPolicyV1::active_at,
-            )
+            unattempted(state, &selection.provider_id, now_ms, |policy, at| {
+                policy.active_at(at) || policy.goes_on_at(AgentInteractionProfileV1::NativeCli, at)
+            })
             .await?
         }
     };

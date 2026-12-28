@@ -187,6 +187,7 @@ impl LimitedChild {
                     continue_after_reset: true,
                     groups: Vec::new(),
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 1,
             )
@@ -335,6 +336,7 @@ async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
         turn_completed_count: Some(0),
         limit_resets_at_ms: None,
         source_credential_generation: None,
+        stopped_at_ms: None,
     };
     let attempt = run
         .state

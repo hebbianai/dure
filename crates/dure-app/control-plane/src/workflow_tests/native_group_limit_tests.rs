@@ -161,6 +161,7 @@ impl Agy {
                     continue_after_reset,
                     groups: Vec::new(),
                     go_on_with: None,
+                    terminals_go_on_with: None,
                 },
                 100,
             )
@@ -669,6 +670,7 @@ async fn a_groups_passed_reset_continues_the_same_conversation_once() {
         turn_completed_count: Some(1),
         limit_resets_at_ms: Some(now - 10 * 60 * 1000),
         source_credential_generation: None,
+        stopped_at_ms: None,
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = agy
         .state()

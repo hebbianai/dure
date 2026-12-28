@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentExecutionProfileV1, DomainStoreErrorV1, DomainStoreFuture, ProviderCredentialProfileV1,
-    ProviderIdV1,
+    AgentExecutionProfileV1, AgentInteractionProfileV1, DomainStoreErrorV1, DomainStoreFuture,
+    ProviderCredentialProfileV1, ProviderIdV1,
 };
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -264,6 +264,14 @@ pub struct ProviderRecoveryPolicyV1 {
     /// it; the accounts its own policy switches between count too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub go_on_with: Vec<ProviderRecoveryAccountV1>,
+    /// The same for Agents in a terminal, which a person allows separately:
+    /// neither list ever stands for the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals_go_on_with: Vec<ProviderRecoveryAccountV1>,
+    /// Since when `terminals_go_on_with` names an account. A terminal Agent
+    /// that stopped earlier stays where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminals_go_on_since_ms: Option<i64>,
     /// Enabling recovery does not automatically replay older failed work.
     pub activated_at_ms: Option<i64>,
     pub updated_at_ms: i64,
@@ -488,14 +496,25 @@ impl ProviderRecoveryPolicyV1 {
                 .is_some_and(|activated| activated <= at_ms)
     }
 
-    /// Whether a Chat Agent that stopped at a limit at `at_ms` may go on with
-    /// another provider by itself.
+    /// The accounts of other providers that an Agent in this view may go on
+    /// with by itself: the one place that decides which list counts.
     #[must_use]
-    pub fn goes_on_at(&self, at_ms: i64) -> bool {
-        !self.go_on_with.is_empty()
-            && self
-                .activated_at_ms
-                .is_some_and(|activated| activated <= at_ms)
+    pub fn goes_on_with(&self, view: AgentInteractionProfileV1) -> &[ProviderRecoveryAccountV1] {
+        match view {
+            AgentInteractionProfileV1::StructuredProtocol => &self.go_on_with,
+            AgentInteractionProfileV1::NativeCli => &self.terminals_go_on_with,
+        }
+    }
+
+    /// Whether an Agent in this view that stopped at a limit at `at_ms` may
+    /// go on with another provider by itself.
+    #[must_use]
+    pub fn goes_on_at(&self, view: AgentInteractionProfileV1, at_ms: i64) -> bool {
+        let since = match view {
+            AgentInteractionProfileV1::StructuredProtocol => self.activated_at_ms,
+            AgentInteractionProfileV1::NativeCli => self.terminals_go_on_since_ms,
+        };
+        !self.goes_on_with(view).is_empty() && since.is_some_and(|since| since <= at_ms)
     }
 
     /// Whether a recovery plan for a failure at `failed_at_ms` is permitted:
@@ -505,15 +524,16 @@ impl ProviderRecoveryPolicyV1 {
     /// needs that provider allowed.
     pub fn permits(
         &self,
+        view: AgentInteractionProfileV1,
         failed_at_ms: i64,
         target: Option<&ProviderRecoveryAccountV1>,
         continues_after_reset: bool,
     ) -> bool {
         match target {
             Some(target) if target.profile.provider_id != self.provider_id => {
-                self.goes_on_at(failed_at_ms)
+                self.goes_on_at(view, failed_at_ms)
                     && self
-                        .go_on_with
+                        .goes_on_with(view)
                         .iter()
                         .any(|account| account.profile.provider_id == target.profile.provider_id)
             }
@@ -556,6 +576,12 @@ pub struct ProviderRecoveryPolicyPutV1 {
     /// `account_recovery.go_on_with.v1` capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go_on_with: Option<Vec<ProviderRecoveryAccountV1>>,
+    /// Absent keeps what the policy has, except the accounts this request
+    /// takes out of `go_on_with`, and all of them when it leaves none there: a
+    /// client that doesn't know this list must not leave on what it can't
+    /// show. Requires the `account_recovery.terminals_go_on_with.v1` capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminals_go_on_with: Option<Vec<ProviderRecoveryAccountV1>>,
 }
 
 impl ProviderRecoveryPolicyPutV1 {
@@ -579,14 +605,19 @@ impl ProviderRecoveryPolicyPutV1 {
                 return Err(invalid("accounts", "profile references must be unique"));
             }
         }
-        let mut others = BTreeSet::new();
-        for account in self.go_on_with.iter().flatten() {
-            account.profile.validate()?;
-            if account.profile.provider_id == self.provider_id {
-                return Err(invalid("goOnWith", "names accounts of other providers"));
-            }
-            if !others.insert((&account.profile.provider_id, &account.profile.reference_id)) {
-                return Err(invalid("goOnWith", "profile references must be unique"));
+        for (field, accounts) in [
+            ("goOnWith", &self.go_on_with),
+            ("terminalsGoOnWith", &self.terminals_go_on_with),
+        ] {
+            let mut others = BTreeSet::new();
+            for account in accounts.iter().flatten() {
+                account.profile.validate()?;
+                if account.profile.provider_id == self.provider_id {
+                    return Err(invalid(field, "names accounts of other providers"));
+                }
+                if !others.insert((&account.profile.provider_id, &account.profile.reference_id)) {
+                    return Err(invalid(field, "profile references must be unique"));
+                }
             }
         }
         let mut names = BTreeSet::new();
@@ -683,6 +714,8 @@ mod tests {
             continue_after_reset: false,
             groups,
             go_on_with: Vec::new(),
+            terminals_go_on_with: Vec::new(),
+            terminals_go_on_since_ms: None,
             activated_at_ms: Some(1),
             updated_at_ms: 1,
         }
@@ -1122,6 +1155,7 @@ mod tests {
                 })
                 .collect(),
             go_on_with: None,
+            terminals_go_on_with: None,
         };
         assert!(
             put(vec![("Both jobs", vec!["work", "default"])])

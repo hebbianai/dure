@@ -604,6 +604,7 @@ async fn recovery_attempt(state: &ServiceState) -> dure_app::AgentRecoveryAttemp
                 continue_after_reset: false,
                 groups: Vec::new(),
                 go_on_with: None,
+                terminals_go_on_with: None,
             },
             100,
         )
@@ -624,6 +625,7 @@ async fn recovery_attempt(state: &ServiceState) -> dure_app::AgentRecoveryAttemp
                     turn_completed_count: Some(1),
                     limit_resets_at_ms: None,
                     source_credential_generation: None,
+                    stopped_at_ms: None,
                 })
                     .into(),
             ),

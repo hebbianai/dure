@@ -31,6 +31,7 @@ fn policy() -> ProviderRecoveryPolicyPutV1 {
         continue_after_reset: false,
         groups: Vec::new(),
         go_on_with: None,
+        terminals_go_on_with: None,
     }
 }
 

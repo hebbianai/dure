@@ -189,6 +189,11 @@ pub struct AgentNativeTurnFailureV1 {
     /// it. Kept here because the process is gone once a target failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_credential_generation: Option<String>,
+    /// When the turn stopped, as its Host says, which is before it was
+    /// observed when no backend ran. Read only when the Agent may go on with
+    /// another provider, so other observations keep their stored shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at_ms: Option<i64>,
 }
 
 /// A native terminal's failure with what decides whether it starts a new wait.
@@ -504,11 +509,40 @@ impl AgentRecoveryAttemptV1 {
         }
     }
 
+    /// Whether `policy` lets the Agent go on with another provider by itself:
+    /// only from a limit it stopped at since its person allowed that, and in
+    /// a terminal only until the limit's reset, after which its own provider
+    /// goes on.
+    #[must_use]
+    pub fn goes_on_elsewhere(&self, policy: &ProviderRecoveryPolicyV1, now_ms: i64) -> bool {
+        let (stopped_at_ms, resets_at_ms) = match self {
+            Self::Conversation(record) => (Some(record.failure.created_at_ms), None),
+            Self::Native(record) => (
+                record.native_failure.stopped_at_ms,
+                record.native_failure.limit_resets_at_ms,
+            ),
+        };
+        self.cause() == Some(crate::AccountRecoveryCauseV1::Limit)
+            && stopped_at_ms
+                .is_some_and(|at| policy.goes_on_at(self.source_interaction_profile(), at))
+            && resets_at_ms.is_none_or(|resets| now_ms < resets)
+    }
+
     /// Whether `policy` still permits this attempt's plan.
     #[must_use]
     pub fn permitted_by(&self, policy: &ProviderRecoveryPolicyV1) -> bool {
+        let failed_at_ms = match self {
+            Self::Native(record) if self.other_provider().is_some() => {
+                match record.native_failure.stopped_at_ms {
+                    Some(at) => at,
+                    None => return false,
+                }
+            }
+            _ => self.failure_created_at_ms(),
+        };
         policy.permits(
-            self.failure_created_at_ms(),
+            self.source_interaction_profile(),
+            failed_at_ms,
             self.target(),
             self.resume_at_ms().is_some(),
         )
