@@ -41,7 +41,6 @@ mod forge;
 mod status;
 mod store;
 #[cfg(test)]
-#[path = "workflow_tests/pull_request_observer_tests.rs"]
 pub(crate) mod tests;
 mod watch;
 
