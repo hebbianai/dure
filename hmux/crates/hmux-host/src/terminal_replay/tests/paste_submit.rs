@@ -1167,6 +1167,164 @@ fn composer(marker: &str, body: &str, above: &str, below: &str, cursor: &str) ->
 
 const PARKED: &str = "\x1b[?25l\x1b[40;1H";
 
+const SESSION_TITLE: &[u8] = "\x1b]2;✓ gpt-4o · ~/room\x07".as_bytes();
+
+#[test]
+fn hermes_recording_and_transcription_own_the_composer() {
+    for capture in ["● REC", "◉ STT", "● تسجيل", "◉ 轉寫"] {
+        for bottom in [false, true] {
+            let mut replay = ready("hermes", 100, false);
+            let status = format!(" ─ ready │ gpt 4o │ {capture} │ 1 session");
+            let below = format!("\r\n{status}");
+            let (above, below) = if bottom {
+                ("", below.as_str())
+            } else {
+                (status.as_str(), "")
+            };
+            for body in [
+                "",
+                &ghost("a thought in progress"),
+                &ghost("Ask me anything…"),
+            ] {
+                draws(&mut replay, &composer("❯", body, above, below, PARKED));
+                assert!(!replay.at_empty_paste_editor(), "{capture}");
+                assert!(replay.input_reserved_within(DraftGuardScope::OverDraft));
+            }
+        }
+    }
+    let mut narrow = ready("hermes", 40, false);
+    draws(
+        &mut narrow,
+        &composer(
+            "❯",
+            &ghost("still speaking"),
+            " ─ ready │ gpt 4o",
+            "",
+            PARKED,
+        ),
+    );
+    assert!(!narrow.at_empty_paste_editor());
+
+    let mut replay = ready("hermes", 100, false);
+    draws(&mut replay, SESSION_TITLE);
+    let idle = " ─ ready │ gpt 4o │ ◉ focus │ ● live 1m │ voice off";
+    draws(
+        &mut replay,
+        &composer("❯", &ghost("new placeholder"), idle, "", PARKED),
+    );
+    assert!(replay.at_empty_paste_editor());
+    draws(
+        &mut replay,
+        &composer("❯", &ghost("중단하려면 Ctrl+C…"), "", "", PARKED),
+    );
+    assert!(replay.at_empty_paste_editor());
+    draws(
+        &mut replay,
+        &composer("❯", &ghost("a thought in progress"), "", "", PARKED),
+    );
+    assert!(!replay.at_empty_paste_editor());
+    draws(
+        &mut replay,
+        &composer("❯", &ghost("run checks  ⇥ Tab"), "", "", PARKED),
+    );
+    assert!(replay.at_empty_paste_editor());
+
+    draws(&mut replay, &hermes_frame(READY, "", false));
+    let id = replay
+        .record_deferred_paste(replay.deferred_paste(SHORT).unwrap())
+        .unwrap();
+    draws(
+        &mut replay,
+        &hermes_frame(" ─ ready │ gpt 4o │ ● REC", SHORT, false),
+    );
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + LATER),
+        Some(false)
+    );
+}
+
+#[test]
+fn hermes_without_a_status_bar_waits_for_session_info_or_a_settled_start() {
+    let mut replay = ready("hermes", 100, false);
+    let frame = composer("❯", &ghost("Ask me anything…"), "", "", PARKED);
+    let earlier = Instant::now() - Duration::from_secs(3);
+    replay
+        .ingest_output_at(b"\x1b]0;Hermes\x07", earlier)
+        .unwrap();
+    replay.ingest_output_at(&frame, earlier).unwrap();
+    assert!(replay.startup_editor_pending());
+    assert!(!replay.at_empty_paste_editor());
+    assert!(!replay.input_reserved_for_person());
+    draws(&mut replay, SESSION_TITLE);
+    assert!(!replay.startup_editor_pending());
+    assert!(replay.at_empty_paste_editor());
+
+    // Windows can set process.title without sending a terminal title.
+    let mut untitled = ready("hermes", 100, false);
+    draws(&mut untitled, &frame);
+    assert!(!untitled.at_empty_paste_editor());
+    let mut settled = ready("hermes", 100, false);
+    settled.ingest_output_at(&frame, earlier).unwrap();
+    assert!(settled.at_empty_paste_editor());
+    draws(&mut settled, DIALOG);
+    assert!(!settled.at_empty_paste_editor());
+    draws(&mut settled, &frame);
+    assert!(!settled.at_empty_paste_editor());
+}
+
+#[test]
+fn hermes_without_colour_accepts_only_known_hints_at_the_parked_cursor() {
+    for (width, hint) in [
+        (100, "Ask me anything…"),
+        (100, "何でも聞いてください…"),
+        (100, "Try \"explain this codebase\""),
+        (100, "Try \"write a test for…\""),
+        (100, "Try \"refactor the auth module\""),
+        (100, "Try \"/help\" for commands"),
+        (100, "Try \"fix the lint errors\""),
+        (100, "Try \"how does the config loader work?\""),
+        (40, "Try \"how does the config loader"),
+        (40, "Ctrl+C to interrupt…"),
+    ] {
+        let mut replay = ready("hermes", width, false);
+        let screen = |body: &str, cursor: &str| {
+            format!("\x1b[?2004h\x1b[H\x1b[2J\x1b[39;1H{READY}\r\n ❯ {body}{cursor}")
+        };
+        draws(&mut replay, screen(hint, PARKED).as_bytes());
+        assert!(replay.at_empty_paste_editor(), "{hint}");
+        draws(&mut replay, screen(hint, "\x1b[?25h\x1b[40;4H").as_bytes());
+        assert!(!replay.at_empty_paste_editor());
+        draws(&mut replay, screen("Try \"my draft\"", PARKED).as_bytes());
+        assert!(!replay.at_empty_paste_editor());
+    }
+}
+
+#[test]
+fn hermes_counts_the_cells_of_a_multi_symbol_prompt_without_consuming_a_draft() {
+    for marker in [">>", "⚔ ❯", "work >>"] {
+        let mut replay = ready("hermes", 100, false);
+        draws(&mut replay, &composer(marker, ">", READY, "", PARKED));
+        assert!(!replay.at_empty_paste_editor());
+        draws(
+            &mut replay,
+            &composer(marker, &ghost("Ask me anything…"), READY, "", PARKED),
+        );
+        assert!(replay.at_empty_paste_editor(), "{marker}");
+        let id = replay
+            .record_deferred_paste(replay.deferred_paste(SHORT).unwrap())
+            .unwrap();
+        // Leave the terminal cursor where printing the draft put it.
+        draws(
+            &mut replay,
+            &composer(marker, SHORT, READY, "", "\x1b[?25h"),
+        );
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + LATER),
+            Some(true)
+        );
+    }
+}
+
 #[test]
 fn hermes_reads_the_composer_across_profiles_skins_languages_and_status_positions() {
     for (marker, above, below, hint) in [
@@ -1177,11 +1335,17 @@ fn hermes_reads_the_composer_across_profiles_skins_languages_and_status_position
             "Add a regression test  ⇥ Tab",
         ),
         ("Ψ", "", "\r\n ─ ⠏ · 1s │ gpt 4o", "중단하려면 Ctrl+C…"),
-        ("✦", " ─ 更新があります │ gpt 4o", "", "次の手順を説明して"),
-        ("◉", "", "", "Probiere diese Eingabe"),
+        (
+            "✦",
+            " ─ 更新があります │ gpt 4o │ 音声 オフ",
+            "",
+            "次の手順を説明して",
+        ),
+        ("◉", "", "", "Probiere diese Eingabe  ⇥ Tab"),
         ("❯", " ─ ⠙ │ gpt 4o", "", "Ctrl+C para interrumpir…"),
     ] {
         let mut replay = ready("hermes", 100, false);
+        draws(&mut replay, SESSION_TITLE);
         let frame = composer(marker, &ghost(hint), above, below, PARKED);
         draws(&mut replay, &frame);
         assert!(
