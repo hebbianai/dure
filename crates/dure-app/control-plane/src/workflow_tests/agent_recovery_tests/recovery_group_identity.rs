@@ -8,15 +8,21 @@ fn write_claude_account(
     organization: &str,
     plan: &str,
 ) {
-    let dir = directory
-        .map(|directory| home.join("accounts").join(directory))
-        .unwrap_or_else(|| home.to_path_buf());
-    fs::create_dir_all(&dir).unwrap();
-    #[cfg(unix)]
-    if directory.is_some() {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let dir = match directory {
+        Some(directory) => {
+            let accounts_dir = home.join("accounts");
+            fs::create_dir_all(&accounts_dir).unwrap();
+            let dir = accounts_dir.join(directory);
+            if !dir.exists() {
+                dure_private_files::create_private_directory(&dir).unwrap();
+            }
+            dir
+        }
+        None => {
+            fs::create_dir_all(home).unwrap();
+            home.to_path_buf()
+        }
+    };
     let mut oauth = serde_json::Map::new();
     if let Some(account_uuid) = account_uuid {
         oauth.insert("accountUuid".into(), json!(account_uuid));

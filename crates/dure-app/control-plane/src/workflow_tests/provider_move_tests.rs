@@ -503,9 +503,7 @@ async fn a_move_to_another_provider_matches_group_by_provider_account_and_skips_
         let claude_provider = ProviderIdV1::new("claude").unwrap();
         // Register a grouped Claude profile folder signed in to `acct-shared-a`.
         let grouped_dir = fixture.root.path().join("accounts/claude-grouped");
-        fs::create_dir_all(&grouped_dir).unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(&grouped_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&grouped_dir).unwrap();
         fs::write(
             grouped_dir.join(".claude.json"),
             json!({ "oauthAccount": {
