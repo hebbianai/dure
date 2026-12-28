@@ -22,19 +22,28 @@ export function speechRanges({ parts, settled, provisional, corrected }: Dictati
 	return { ranges, settled, provisional, corrected, against: typedText(parts) };
 }
 
-export function typedDraft(text: string, speech?: ReturnType<typeof speechRanges>): DictationDraft {
+function project(text: string, speech?: ReturnType<typeof speechRanges>) {
 	const parts: Part[] = [];
 	let start = 0;
 	const edit = speech && speech.against !== text ? changedRange(speech.against, text) : undefined;
 	for (const range of speech?.ranges ?? []) {
-		const { part } = range;
 		const at = edit ? moved(range.at, edit) : range.at;
 		if (at > start) parts.push({ kind: "typed", text: text.slice(start, at) });
-		parts.push(part);
+		parts.push(range.part);
 		start = at;
 	}
 	if (start < text.length) parts.push({ kind: "typed", text: text.slice(start) });
-	return { parts, corrected: speech?.corrected, settled: speech?.settled ?? "", provisional: speech?.provisional ?? "" };
+	return parts;
+}
+
+export function typedDraft(text: string, speech?: ReturnType<typeof speechRanges>): DictationDraft {
+	const parts = project(text, speech);
+	let corrected = speech?.corrected;
+	if (speech && corrected && speech.against !== text) {
+		const before = draftText(project(speech.against, speech));
+		corrected = moveCorrection(corrected, changedRange(before, draftText(parts)));
+	}
+	return { parts, corrected, settled: speech?.settled ?? "", provisional: speech?.provisional ?? "" };
 }
 
 export function draftText(parts: Part[]): string {
@@ -76,6 +85,13 @@ function moved(at: number, { start, end, tail }: ReturnType<typeof changedRange>
 	return at <= start ? at : Math.max(tail, at + tail - end);
 }
 
+function moveCorrection(old: NonNullable<DictationDraft["corrected"]>, edit: ReturnType<typeof changedRange>) {
+	// Adjacent typing continues the correction, including after a selection
+	// was replaced by the first keystroke.
+	const end = edit.start === old.end ? edit.tail : moved(old.end, edit);
+	return { heard: old.heard, start: moved(old.start, edit), end };
+}
+
 export function editDictation(draft: DictationDraft, next: string, caret: number, replaced?: Selection): DictationDraft {
 	const edit = changedRange(draftText(draft.parts), next, caret, replaced);
 	const { start, end, tail } = edit;
@@ -106,8 +122,7 @@ export function editDictation(draft: DictationDraft, next: string, caret: number
 			return { ...draft, parts, corrected };
 		}
 	}
-	const old = draft.corrected;
-	const corrected = old && { heard: old.heard, start: moved(old.start, edit), end: moved(old.end, edit) };
+	const corrected = draft.corrected && moveCorrection(draft.corrected, edit);
 	return { ...draft, parts, corrected };
 }
 

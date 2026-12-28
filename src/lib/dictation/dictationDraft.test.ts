@@ -70,4 +70,17 @@ describe("speech in a draft", () => {
 		const change = typedDraft("src/index.ts ", speechRanges(first.draft));
 		expect(draftText(change.parts)).toBe("src/index.ts Check");
 	});
+
+	it("tracks a correction across keystrokes and a file pick before it", () => {
+		const first = followDictation(typedDraft("@idx "), { settled: "", provisional: "some thing" }, caret(5));
+		let edit = editDictation(first.draft, "@idx s", 6, { start: 5, end: 15 });
+		for (const letter of "omething") {
+			const next = draftText(edit.parts) + letter;
+			edit = editDictation(edit, next, next.length);
+		}
+		const picked = typedDraft("src/index.ts something", speechRanges(edit));
+		const last = followDictation(picked, { settled: "something else", provisional: "" }, caret(22));
+		expect(draftText(last.draft.parts)).toBe("src/index.ts something else");
+		expect(typedText(last.draft.parts)).toBe("src/index.ts something");
+	});
 });
