@@ -23,6 +23,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	attachments,
 	setAttachments,
 	scope,
+	submitTarget,
 	unavailable,
 	onError,
 	onAttach,
@@ -33,6 +34,8 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 	attachments: Kept[];
 	setAttachments: Dispatch<SetStateAction<Kept[]>>;
 	scope: string | null;
+	/** A new destination keeps the draft and files, but needs a fresh Send. */
+	submitTarget?: string;
 	unavailable?: string;
 	onError: (error: string) => void;
 	onAttach?: () => void;
@@ -60,30 +63,41 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		};
 	}, [scope, unavailable]);
 	useEffect(() => {
+		if (capture.current) capture.current.submitRequested = false;
+	}, [submitTarget]);
+	useEffect(() => {
 		const ticket = capture.current;
 		if (ticket?.submitRequested && ticket.pending === 0) {
 			ticket.submitRequested = false;
 			onReadyToSubmit?.();
 		}
 	});
+	// All the inputs to one Send share a ticket. A failed read cancels
+	// that Send even when another input (a picture, speech) finishes last.
+	function pendingRead(ticket: NonNullable<typeof capture.current>) {
+		ticket.pending++;
+		return (ok: boolean) => {
+			if (capture.current !== ticket) return;
+			if (!ok) ticket.submitRequested = false;
+			ticket.pending--;
+			settle((current) => current + 1);
+		};
+	}
 	function take(files: readonly File[]) {
 		if (unavailable) onError(unavailable);
 		const ticket = capture.current;
 		if (!ticket || unavailable) return;
-		ticket.pending++;
+		const done = pendingRead(ticket);
 		void prepareDroppedFilePayloads(files).then(
 			(payloads) => {
 				if (capture.current !== ticket) return;
 				add(payloads.map((payload, at) => keep(payload, files[at] as File)));
-				ticket.pending--;
-				settle((current) => current + 1);
+				done(true);
 			},
 			(error) => {
 				if (capture.current !== ticket) return;
-				ticket.submitRequested = false;
-				ticket.pending--;
+				done(false);
 				onError(describeExternalFileDropError(error, t));
-				settle((current) => current + 1);
 			},
 		);
 	}
@@ -102,7 +116,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		}
 		const ticket = capture.current;
 		if (!ticket) return;
-		ticket.pending++;
+		const done = pendingRead(ticket);
 		void readClipboardFiles().then(
 			(payloads) => {
 				if (capture.current !== ticket) return;
@@ -116,15 +130,12 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 						),
 					);
 				}
-				ticket.pending--;
-				settle((current) => current + 1);
+				done(true);
 			},
 			(error) => {
 				if (capture.current !== ticket) return;
-				ticket.submitRequested = false;
-				ticket.pending--;
+				done(false);
 				onError(describeExternalFileDropError(externalFileDropErrorFromNative(error), t));
-				settle((current) => current + 1);
 			},
 		);
 	}
@@ -151,7 +162,14 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 			ticket.submitRequested = true;
 			return true;
 		},
-		/** Whether a Send deferred so still waits for a file on its way. */
+		/** A Send that also waits for the last spoken words. */
+		holdSubmit() {
+			const ticket = capture.current;
+			if (!ticket) return;
+			ticket.submitRequested = true;
+			return pendingRead(ticket);
+		},
+		/** Whether a Send still waits for an input on its way. */
 		submitHeld: () => capture.current?.submitRequested === true,
 		clear() {
 			capture.current = scope === null ? null : { pending: 0, submitRequested: false };
@@ -172,13 +190,11 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 			if (unavailable) onError(unavailable);
 			const ticket = capture.current;
 			if (!ticket || unavailable) return Promise.resolve();
-			ticket.pending++;
+			const done = pendingRead(ticket);
 			const settled = (files: Kept[] | null) => {
 				if (capture.current !== ticket) return;
 				if (files) add(files);
-				else ticket.submitRequested = false;
-				ticket.pending--;
-				settle((current) => current + 1);
+				done(files !== null);
 			};
 			return reading.then(settled, () => settled(null));
 		},
