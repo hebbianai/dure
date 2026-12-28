@@ -3,10 +3,15 @@ import { antigravityUsageCheckAfterError } from "@/lib/ipc";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent, Project } from "@/types";
 
-/** Antigravity reports a usage limit as an error with no reason, which only
- * the account's usage tells apart (#1925). Asks for a check at the first look
- * at each such error, so its limit shows at once and not at the next
- * scheduled check. Another machine's backend checks its own accounts. */
+/** The usage check of each provider that reports a usage limit as an error with
+ * no reason, which only the account's usage tells apart (#1925). */
+const CHECKS: Readonly<Record<string, (() => Promise<void>) | undefined>> = {
+	antigravity: () => antigravityUsageCheckAfterError(),
+};
+
+/** Asks for a check at the first look at each such error, so its limit shows
+ * at once and not at the next scheduled check. Another machine's backend
+ * checks its own accounts. */
 export function createErrorUsageCheck() {
 	const seen = new Map<string, string>();
 	return (
@@ -14,9 +19,10 @@ export function createErrorUsageCheck() {
 		projects: readonly Project[],
 		runtimes: Readonly<Record<string, HmuxAgentRuntimeState | undefined>>,
 	): void => {
-		let found = false;
+		const asked = new Set<() => Promise<void>>();
 		for (const agent of agents) {
-			if (agent.provider !== "antigravity") continue;
+			const check = CHECKS[agent.provider];
+			if (!check) continue;
 			const runtime = runtimes[agent.sessionId];
 			if (
 				runtime?.lifecycle !== "running" ||
@@ -30,8 +36,8 @@ export function createErrorUsageCheck() {
 			const episode = `${runtime.terminalEpoch ?? ""}\n${runtime.attentionId}`;
 			if (seen.get(agent.id) === episode) continue;
 			seen.set(agent.id, episode);
-			found = true;
+			asked.add(check);
 		}
-		if (found) void antigravityUsageCheckAfterError().catch(() => {});
+		for (const check of asked) void check().catch(() => {});
 	};
 }
