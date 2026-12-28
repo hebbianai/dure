@@ -57,7 +57,7 @@ use hmux_host::local_protocol::{
     StandaloneTerminateReceipt, StandaloneTerminateReceiptState, VersionRange, WireFrame,
 };
 use hmux_host::local_protocol::{
-    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentRuntimeStateSource,
+    AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
     PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
     select_managed_agent_prompt_capability,
 };
@@ -67,11 +67,8 @@ use hmux_local_platform::peer_attestation::SessionScope;
 use hmux_host::provider_epoch::{ProviderExitKind, ProviderExitStatus};
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{
-    ExecutionLocationObservation, ProviderConversationIdentityObservation, ReplayResult,
-    TerminalReplayLimits, WorkingDirectoryObservation,
-};
-use hmux_host::terminal_replay::{
-    AgentIdentityObservation, AgentRuntimeObservation, FreshPromptHold,
+    ExecutionLocationObservation, FreshPromptHold, ProviderConversationIdentityObservation,
+    ReplayResult, TerminalReplayLimits, WorkingDirectoryObservation,
 };
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
@@ -353,6 +350,7 @@ fn run() -> Result<()> {
             managed_stop_reconcile_broker()
         }
         [command] if command == hmux_client::CATALOG_CENSUS_WORKER_SUBCOMMAND => {
+            let _ = hmux_local_platform::parent_process::exit_with();
             serve_catalog_census(io::stdin().lock(), io::stdout().lock())?;
             Ok(())
         }
@@ -360,6 +358,7 @@ fn run() -> Result<()> {
             if discovery_flag == "--discovery-root"
                 && command == EXACT_DISCOVERY_WORKER_SUBCOMMAND =>
         {
+            let _ = hmux_local_platform::parent_process::exit_with();
             let catalog = LocalSessionCatalog::new(PathBuf::from(discovery_root));
             serve_exact_discovery_lookup(&catalog, io::stdin().lock(), io::stdout().lock())?;
             Ok(())
@@ -461,8 +460,10 @@ fn launch_managed_with_lineage(
 ) -> Result<ManagedCreateReceipt> {
     request.validate()?;
     let process_observed_agent_prompt = {
-        let (provider_program, _) = resolve_command(request.command());
-        direct_launch::direct_launch_agent(request.provider_id(), &provider_program).is_some()
+        let (program, arguments) = resolve_command(request.command());
+        direct_launch::windows_program(request.provider_id(), &program, &arguments)
+            .agent
+            .is_some()
     };
     managed_create_failure::ensure_required_capabilities(
         &request,
@@ -1372,9 +1373,12 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         host_instance_id: host_instance_id.clone(),
         terminal_epoch: terminal_epoch.clone(),
     };
-    let launched_agent =
-        direct_launch::direct_launch_agent(&packet.provider_id, &packet.provider_program);
-    let process_observed_agent_prompt = launched_agent.is_some();
+    let launch = direct_launch::windows_program(
+        &packet.provider_id,
+        &packet.provider_program,
+        &packet.provider_args,
+    );
+    let process_observed_agent_prompt = launch.agent.is_some();
     let mut capabilities = advertised_capabilities();
     match packet.session_class {
         SessionClass::Standalone => {
@@ -1416,7 +1420,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         session_class: packet.session_class,
         session_name: packet.session_name.clone(),
         retirement_policy: packet.retirement_policy,
-        launch_program: launch_program_label(&packet.provider_program),
+        launch_program: launch_program_label(launch.program),
     };
     let root = DiscoveryRoot::create(&packet.discovery_root)?;
     let discovery = root.session(DiscoveryKey::new(
@@ -1450,7 +1454,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         packet.unattended || packet.conversation_identity.is_some(),
         &packet.provider_state_environment,
     );
-    let mut environment = provider_environment(&packet, &fence);
+    let mut environment = provider_environment(&packet, &fence, &launch);
     environment.extend(
         declined_prompts
             .iter()
@@ -1515,11 +1519,10 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         1,
         packet.terminal_default_colors,
     )?;
-    if launched_agent.is_some() {
+    if launch.agent.is_some() {
         session_host.observe_direct_agent_launch(&fence)?;
     } else if packet.session_class == SessionClass::Managed
-        && let Some(provider) =
-            direct_launch::managed_shell_agent(&packet.provider_id, &packet.provider_program)
+        && let Some(provider) = direct_launch::managed_shell_agent(&packet.provider_id, launch.program)
     {
         session_host.observe_managed_shell_launch(&fence, provider)?;
     }
@@ -1537,8 +1540,8 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     if let Some(start) = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,
-            program: &packet.provider_program,
-            arguments: &packet.provider_args,
+            program: launch.program,
+            arguments: launch.arguments,
             provider_state: &packet.provider_state_environment,
             first_run_prompts: if declined_prompts.is_empty() {
                 &packet.first_run_prompts
@@ -1550,16 +1553,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     ) {
         session_host.expect_start(&fence, start)?;
     }
-    if let Some(agent) = launched_agent {
-        session_host.observe_agent_identity(
-            &fence,
-            AgentIdentityObservation::process_inspection(Some(agent)),
-        )?;
-        session_host.observe_agent_runtime_state(
-            &fence,
-            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProcessLifecycle),
-        )?;
-    }
+    launch.observe_agent(&mut session_host, &fence)?;
     session_host.observe_working_directory(
         &fence,
         WorkingDirectoryObservation::new(

@@ -24,7 +24,6 @@ enum Command {
     AcpConnectionDriver(Vec<String>),
     CodexConnectionDriver(Vec<String>),
     CodexNativeDriver(Vec<String>),
-    OpenCodeConnectionDriver(Vec<String>),
     PiConnectionDriver(Vec<String>),
     Gateway(GatewayOptions),
     Identity,
@@ -45,7 +44,7 @@ enum Command {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--conversation <ID>] [--hmux-discovery-root <PATH>]\n       dure-control-plane release-use < <REQUEST_JSON>\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane previous-backend --home <DURE_HOME>\n       dure-control-plane end-previous-backend --home <DURE_HOME> --process <PROCESS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc\n       dure-control-plane acp-connection-driver [--account <PROVIDER>] --endpoint <PATH> -- <AGENT> [ARGS...]"
+        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--conversation <ID>] [--hmux-discovery-root <PATH>]\n       dure-control-plane release-use < <REQUEST_JSON>\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane previous-backend --home <DURE_HOME>\n       dure-control-plane end-previous-backend --home <DURE_HOME> --process <PROCESS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc\n       dure-control-plane acp-connection-driver [--allow edits|everything] [--account <PROVIDER>] [--secret <VARIABLE>] --endpoint <PATH> -- <AGENT> [ARGS...]"
     );
     eprintln!(
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
@@ -150,9 +149,6 @@ fn parse_args() -> Command {
     }
     if command == "pi-connection-driver" {
         return Command::PiConnectionDriver(arguments.collect());
-    }
-    if command == "opencode-connection-driver" {
-        return Command::OpenCodeConnectionDriver(arguments.collect());
     }
     if command == "activate-staged" {
         let mut home = None;
@@ -398,13 +394,6 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
         }
         Command::PiConnectionDriver(arguments) => {
             dure_control_plane::pi_connection_driver::run_from_arguments(
-                arguments.into_iter().map(Into::into),
-            )
-            .await
-            .map_err(|error| dure_control_plane::ControlPlaneError::Message(error.to_string()))
-        }
-        Command::OpenCodeConnectionDriver(arguments) => {
-            dure_control_plane::opencode_connection_driver::run_from_arguments(
                 arguments.into_iter().map(Into::into),
             )
             .await

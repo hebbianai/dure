@@ -54,8 +54,7 @@ pub(super) fn reserve_internal<G>(
     // A submitted execution payload owns initial namespace creation. Reopen
     // and observation paths cannot create a missing writer on their own.
     if canonical_payload.is_some() {
-        DiscoveryRoot::create(discovery_root)
-            .map_err(|error| format!("hmux_recovery_journal_invalid: {error}"))?;
+        create_discovery_root(discovery_root)?;
     }
     let maintenance = {
         let _scope = observe(RecoveryReservationPhase::MaintenanceAcquire);

@@ -155,6 +155,13 @@ pub struct HubPersonal {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub messages_replace_v1: bool,
+    /// The phone may search the person's direct conversations.
+    #[serde(
+        default,
+        rename = "searchV1",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub search_v1: bool,
 }
 
 impl HubPersonal {
@@ -165,6 +172,7 @@ impl HubPersonal {
         secret_v1: false,
         secret_until_v1: false,
         messages_replace_v1: true,
+        search_v1: true,
     };
 
     /// Whether a phone of this build reads what it serves.
@@ -191,6 +199,12 @@ pub enum PersonalQuery {
         /// The `next` of the page before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<RecentAfter>,
+    },
+    /// An empty list of kinds would search every kind on the backend.
+    Search {
+        text: String,
+        kinds: [PersonalKind; 1],
+        limit: u32,
     },
     /// The messages of one conversation.
     Timeline {
@@ -717,6 +731,12 @@ mod tests {
         let mut catalog: HubCatalog = serde_json::from_value(vector["catalog"].clone()).unwrap();
         assert_eq!(catalog.personal, Some(HubPersonal::SERVED));
         assert_eq!(serde_json::to_value(&catalog).unwrap(), vector["catalog"]);
+        assert!(catalog.personal.unwrap().search_v1);
+        let mut earlier = vector["catalog"]["personal"].clone();
+        earlier.as_object_mut().unwrap().remove("searchV1");
+        let older: HubPersonal = serde_json::from_value(earlier.clone()).unwrap();
+        assert!(older.readable() && !older.search_v1);
+        assert_eq!(serde_json::to_value(older).unwrap(), earlier);
         // A computer from before answers says only its version.
         let before: HubCatalog =
             serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();

@@ -1884,17 +1884,23 @@ impl TerminalReplay {
         held_before && !self.held_agent_prompts.holds_any()
     }
 
+    /// A launcher starts before its child can take input. Check the editor
+    /// both while waiting and immediately before writing the first byte.
+    pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
+        !self.synchronized_update.is_open()
+            && self.terminal.cursor_visible()
+            && self
+                .cursor_row()
+                .is_ok_and(|row| row.at_launch_prompt(agent))
+    }
+
     /// The hook may run before folder trust is answered or after the editor
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
         self.provider_conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-            && (self.synchronized_update.is_open()
-                || !self.terminal.cursor_visible()
-                || !self
-                    .cursor_row()
-                    .is_ok_and(|row| row.at_framed_prompt_start()))
+            && !self.shows_startup_editor(AgentProvider::QwenCode)
     }
 
     pub(super) fn follow_startup_editor(&mut self) {

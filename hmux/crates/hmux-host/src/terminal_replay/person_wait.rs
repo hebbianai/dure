@@ -25,7 +25,8 @@ use super::start_hold::StartObstacle;
 use super::{TerminalReplay, unix_ms_now};
 use crate::local_protocol::{
     AgentApprovalAlways, AgentApprovalRequest, AgentInputReason, AgentRuntimeActivity,
-    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentStartupGate,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    AgentRuntimeStateSource, AgentStartupGate,
 };
 use std::time::Instant;
 
@@ -210,6 +211,9 @@ impl TerminalReplay {
         now: Instant,
     ) -> Option<AgentRuntimeStateProjection> {
         let observed = self.agent_runtime_state.as_ref()?;
+        if self.withholds_launch_state(observed) {
+            return None;
+        }
         let previous = self.published_agent_runtime_state.as_ref();
         let published = present(
             observed,
@@ -248,6 +252,20 @@ impl TerminalReplay {
         published.limit_menu_since_unix_ms = self.published_limit_menu_since(&published);
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
+    }
+
+    /// The state a Windows launch starts with only admits Dure's own message.
+    /// Until the provider reports, nobody may take it for an agent at rest:
+    /// that one could be stopped or replaced in the middle of its work.
+    fn withholds_launch_state(&self, observed: &AgentRuntimeStateProjection) -> bool {
+        self.launch_requires_editor
+            && self.published_agent_runtime_state.is_none()
+            && observed.lifecycle == AgentRuntimeLifecycle::Running
+            && !matches!(
+                observed.source,
+                AgentRuntimeStateSource::ProviderEvent
+                    | AgentRuntimeStateSource::OrchestrationEvent
+            )
     }
 
     /// When the attention about to be `published` began: as published with
@@ -357,6 +375,9 @@ impl TerminalReplay {
         let Some(observed) = self.agent_runtime_state.as_ref() else {
             return false;
         };
+        if self.withholds_launch_state(observed) {
+            return false;
+        }
         let published = self.published_agent_runtime_state.as_ref();
         match raised_wait(observed, self.wait_facts(now)) {
             Some(raised) => !published.is_some_and(|published| raised.names(published)),
@@ -370,7 +391,6 @@ impl TerminalReplay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_protocol::AgentRuntimeStateSource;
 
     const DIALOG: WaitFacts = WaitFacts {
         dialog_due: true,
