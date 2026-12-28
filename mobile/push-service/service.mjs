@@ -56,13 +56,17 @@ const ATTACHMENTS = {
   approval: { kind: "approval", valid: identifiers("attentionId", "terminalEpoch") },
   reply: { kind: "done", valid: identifiers("terminalEpoch") },
   notice: { kind: "message", valid: opaque, agentless: true },
+  chatApproval: { kind: "approval", valid: identifiers("interactionSessionId", "requestId"), feature: true },
 };
 /**
  * What `/health` lists of the shapes this service takes beyond its kinds,
- * read from the rule itself: a computer that sends one is released only once
- * the deployed service lists it.
+ * read from the rule itself. Older deployments ignore chatApproval and
+ * still deliver the approval without its Chat buttons.
  */
-const FEATURES = Object.freeze(Object.entries(ATTACHMENTS).filter(([, { agentless }]) => agentless).map(([field, { kind }]) => `${kind}.${field}_without_agent`));
+const FEATURES = Object.freeze(Object.entries(ATTACHMENTS).flatMap(([field, { kind, agentless, feature }]) => {
+  if (agentless) return [`${kind}.${field}_without_agent`];
+  return feature ? [`${kind}.${field}`] : [];
+}));
 
 class Refused extends Error {}
 const refuse = () => { throw new Refused("Refused push request"); };
@@ -138,6 +142,7 @@ function readEvent(event, version) {
   }
   // What travels to APNs beside the text is opaque identifiers only: never a path or a title.
   if (event.sessionId !== undefined && !opaque(event.sessionId)) refuse();
+  if (event.approval !== undefined && event.chatApproval !== undefined) refuse();
   for (const [field, { kind, valid, agentless }] of Object.entries(ATTACHMENTS)) {
     if (event[field] !== undefined && (event.kind !== kind || (!agentless && event.sessionId === undefined) || !valid(event[field]))) refuse();
   }

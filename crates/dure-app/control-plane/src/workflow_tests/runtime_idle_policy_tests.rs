@@ -3,7 +3,6 @@ use agent_runtime_transition_apply::deferred::idle::IdleRuntime;
 
 #[test]
 fn a_larger_record_limit_does_not_expand_descriptor_or_policy_reads() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("observation.json");
     private_record::write(&path, &"a".repeat(17 * 1024)).unwrap();
@@ -14,11 +13,14 @@ fn a_larger_record_limit_does_not_expand_descriptor_or_policy_reads() {
             .is_some()
     );
     assert!(private_record::read_bounded(&path, 10).is_err());
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    dure_backend_client::test_support::for_everyone(&path);
     assert!(private_record::read_bounded(&path, 32 * 1024).is_err());
-    let link = root.path().join("link.json");
-    symlink(&path, &link).unwrap();
-    assert!(private_record::read_bounded(&link, 32 * 1024).is_err());
+    #[cfg(unix)]
+    {
+        let link = root.path().join("link.json");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(private_record::read_bounded(&link, 32 * 1024).is_err());
+    }
 }
 
 async fn configure(
@@ -109,7 +111,6 @@ async fn runtime_idle_policy_cas_and_generation_authority_protect_writes() {
 
 #[tokio::test]
 async fn runtime_idle_policy_invalid_records_disable_without_breaking_backend() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     state.runtime_idle = IdleRuntime::from_value(Some("1000"));
@@ -135,17 +136,20 @@ async fn runtime_idle_policy_invalid_records_disable_without_breaking_backend() 
             "bad admission policy is not backend boot failure"
         );
     }
-    fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).unwrap();
+    dure_backend_client::test_support::for_everyone(&policy);
     assert_eq!(observe(&state).await["configuration"], "invalid");
-    fs::remove_file(&policy).unwrap();
-    symlink(root.path().join("absent-policy"), &policy).unwrap();
-    assert_eq!(observe(&state).await["configuration"], "invalid");
-    assert!(
-        fs::symlink_metadata(&policy)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    #[cfg(unix)]
+    {
+        fs::remove_file(&policy).unwrap();
+        std::os::unix::fs::symlink(root.path().join("absent-policy"), &policy).unwrap();
+        assert_eq!(observe(&state).await["configuration"], "invalid");
+        assert!(
+            fs::symlink_metadata(&policy)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
 }
 
 #[tokio::test]

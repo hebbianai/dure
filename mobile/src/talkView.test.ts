@@ -542,7 +542,7 @@ describe("talkView", () => {
 		open();
 		await settle();
 		const row = host.querySelector(".chat__messages .chat__row")!;
-		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file):not(.talk__reply)")].map((each) => each.textContent)).toEqual([
+		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file):not(.talk__action)")].map((each) => each.textContent)).toEqual([
 			"It is ready.", expect.stringContaining("a.md"), "Which one?", "The chart", "A table",
 		]);
 	});
@@ -2238,6 +2238,69 @@ describe("talkView", () => {
 			finish(DONE);
 			await settle();
 			expect(left).toBeUndefined();
+		});
+	});
+
+	describe("copying a whole message (#4837)", () => {
+		const copyButtons = () => [...host.querySelectorAll<HTMLButtonElement>(".talk__copy")];
+
+		it("copies the whole text of agent and user messages and places Copy before Reply", async () => {
+			const copyText = vi.fn(async () => true);
+			query.mockResolvedValue(
+				page([
+					message(1, "First paragraph.\n\nSecond paragraph."),
+					mine(2, "Looks good, ship it."),
+				]),
+			);
+			open({ copyText });
+			await settle();
+
+			const rows = [...host.querySelectorAll<HTMLElement>(".chat__messages .chat__row")];
+			expect(rows).toHaveLength(2);
+			for (const rowEl of rows) {
+				const buttons = [...rowEl.querySelectorAll<HTMLButtonElement>(".talk__actions button")];
+				expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual([
+					t("common.copy"),
+					t("team.message.answer"),
+				]);
+			}
+
+			copyButtons()[0].click();
+			await vi.waitFor(() =>
+				expect(copyText).toHaveBeenCalledWith("First paragraph.\n\nSecond paragraph."),
+			);
+			expect(copyButtons()[0].dataset.copied).toBe("true");
+
+			copyButtons()[1].click();
+			await vi.waitFor(() => expect(copyText).toHaveBeenCalledWith("Looks good, ship it."));
+			expect(copyButtons()[1].dataset.copied).toBe("true");
+		});
+
+		it("omits Copy on deleted, removed, file-only, sent-secret, and secret-card messages, while keeping Copy when closed", async () => {
+			const file = [{ id: "f-1", name: "log.txt", mediaType: "text/plain", bytes: 4, sha256: "00" }];
+			query.mockResolvedValue(
+				page([
+					message(1, "Live message."),
+					message(2, "Deleted.", { deletedAtMs: AT }),
+					message(3, "Removed.", { deletedAtMs: AT, shownAs: "removed" }),
+					message(4, "", { attachments: file }),
+					mine(5, "Top secret value.", { clientId: `offer-${"a".repeat(32)}` }),
+					message(6, "Needs token.", { ask: { state: "open", response: { kind: "secret" } } }),
+					message(7, "Needs key.", {
+						ask: {
+							state: "open",
+							response: { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" },
+						},
+					}),
+				]),
+			);
+			open({ row: { ...row, with: [{ ...row.with[0], here: false }] } });
+			await settle();
+
+			// Only message 1 offers Copy (even though the conversation is closed and Reply is hidden).
+			expect(copyButtons()).toHaveLength(1);
+			expect(copyButtons()[0].closest<HTMLElement>(".chat__row")?.dataset.seq).toBe("1");
+			expect(host.querySelector(".talk__reply")).toBeNull();
 		});
 	});
 });
