@@ -4,7 +4,7 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { flattenRows, type HubSessions } from "./allSessions";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
-import { behindKey, conversationBehind, drawerParts, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { behindKey, conversationBehind, createWorkspace, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import type { WorkItem, WorkList } from "./workList";
 
 const now = 1_700_000_000_000;
@@ -138,30 +138,54 @@ describe("behindKey", () => {
 	});
 });
 
-describe("drawerParts", () => {
+describe("createWorkspace", () => {
+	const conversation = (open = vi.fn()) => ({ title: "login-fix", machine: "Alpha Mac", open });
+
 	it("keeps the conversation inert under the list, and its edge closes the list onto it", () => {
+		const workspace = createWorkspace();
 		const page = document.createElement("section");
 		const open = vi.fn();
-		const { behind, peek } = drawerParts(page, "login-fix", open);
-		expect(behind.inert).toBe(true);
-		expect(behind.getAttribute("aria-hidden")).toBe("true");
-		expect(behind.contains(page)).toBe(true);
+		workspace.showList(conversation(open), page);
+		expect(page.inert).toBe(true);
+		expect(page.getAttribute("aria-hidden")).toBe("true");
+		const peek = workspace.node.querySelector<HTMLButtonElement>(".workspace__peek")!;
 		expect(peek.getAttribute("aria-label")).toBe(t("work.peek", { name: "login-fix" }));
-		(peek as HTMLButtonElement).click();
+		peek.click();
 		expect(open).toHaveBeenCalledTimes(1);
+	});
+
+	it("moves no page that stands on both screens, and lifts its cover as it opens", () => {
+		const workspace = createWorkspace();
+		const page = document.createElement("section");
+		workspace.showScreen([page]);
+		const moved = vi.fn();
+		const watch = new MutationObserver(moved);
+		watch.observe(workspace.node, { childList: true, subtree: true });
+		workspace.showList(conversation(), page);
+		workspace.showScreen([page]);
+		const touched = watch.takeRecords().flatMap(({ addedNodes, removedNodes }) => [...addedNodes, ...removedNodes]);
+		expect(touched).not.toContain(page);
+		expect(page.inert).toBe(false);
+		expect(page.hasAttribute("aria-hidden")).toBe(false);
+		expect(workspace.node.querySelector(".workspace__peek")).toBeNull();
 	});
 });
 
 describe("sliding the Work drawer", () => {
+	/** The list, 350 px wide, over a conversation that `close` opens. */
+	function stand(close: () => void | Promise<void>) {
+		const { node, sidebar, showList, swipe } = createWorkspace();
+		sidebar.append(document.createElement("pre"));
+		Object.defineProperty(sidebar, "offsetWidth", { value: 350 });
+		showList({ title: "login-fix", machine: "Alpha Mac", open: close }, document.createElement("section"));
+		swipe({ close });
+		document.body.replaceChildren(node);
+		return { workspace: node, peek: node.querySelector<HTMLButtonElement>(".workspace__peek")! };
+	}
+
 	function drawer() {
-		const workspace = document.createElement("div");
-		workspace.className = "workspace workspace--drawer";
-		workspace.innerHTML = '<aside class="workspace__list"><pre></pre></aside><div class="workspace__detail"></div>';
 		const close = vi.fn();
-		const { peek } = drawerParts(document.createElement("section"), "login-fix", close);
-		workspace.append(peek);
-		document.body.replaceChildren(workspace);
-		swipeDrawer(workspace, close, { closing: true });
+		const { workspace, peek } = stand(close);
 		return { workspace, peek, close, code: workspace.querySelector("pre")! };
 	}
 
@@ -179,9 +203,10 @@ describe("sliding the Work drawer", () => {
 		const { workspace, code, peek, close } = drawer();
 		move(code, "touchstart", 300, 0);
 		expect(move(code, "touchmove", 170, 200)).toBe(true);
-		expect(workspace.style.getPropertyValue("--work-offset")).toBe("-130px");
+		// 130 px, less the 10 that only said which way it goes, of the list's 350.
+		expect(Number(workspace.style.getPropertyValue("--work-progress"))).toBeCloseTo(1 - 120 / 350);
 		move(code, "touchmove", 270, 300);
-		expect(workspace.style.getPropertyValue("--work-offset")).toBe("-30px");
+		expect(Number(workspace.style.getPropertyValue("--work-progress"))).toBeCloseTo(1 - 20 / 350);
 		move(code, "touchcancel", 270, 350);
 		expect(workspace.className).toBe("workspace workspace--drawer");
 		expect(workspace.style.cssText).toBe("");
@@ -251,19 +276,13 @@ describe("sliding the Work drawer", () => {
 	});
 
 	it("removes the settling touch shield before awaiting an async commit", async () => {
-		const workspace = document.createElement("div");
-		workspace.className = "workspace workspace--drawer";
-		workspace.innerHTML = '<aside class="workspace__list"><pre></pre></aside><div class="workspace__detail"></div>';
 		let release!: () => void;
 		let settlingDuringCommit: boolean | undefined;
 		const close = vi.fn(() => new Promise<void>((resolve) => {
-			settlingDuringCommit = workspace.classList.contains("workspace--settling");
+			settlingDuringCommit = document.querySelector(".workspace")!.classList.contains("workspace--settling");
 			release = resolve;
 		}));
-		const { peek } = drawerParts(document.createElement("section"), "login-fix", close);
-		workspace.append(peek);
-		document.body.replaceChildren(workspace);
-		swipeDrawer(workspace, close, { closing: true });
+		const { workspace, peek } = stand(close);
 		move(peek, "touchstart", 370, 0);
 		move(peek, "touchmove", 330, 40);
 		move(peek, "touchend", 330, 50);
@@ -273,6 +292,28 @@ describe("sliding the Work drawer", () => {
 		release();
 		await Promise.resolve();
 		expect(workspace.classList.contains("workspace--sliding")).toBe(false);
+	});
+
+	it("leaves a newer slide alone when an older one's navigation ends late", async () => {
+		let release!: () => void;
+		const { node, showList, showScreen, swipe } = createWorkspace();
+		const under = { title: "login-fix", machine: "Alpha Mac", open: () => {} };
+		const page = document.createElement("section");
+		showList(under, page);
+		swipe({ close: () => new Promise<void>((resolve) => { release = resolve; }) });
+		document.body.replaceChildren(node);
+		move(node, "touchstart", 300, 0);
+		move(node, "touchmove", 100, 200);
+		move(node, "touchend", 100, 210);
+		// The page landed, connecting, and is being swiped away again.
+		showScreen([page]);
+		swipe({ open: () => {} });
+		move(page, "touchstart", 20, 300);
+		move(page, "touchmove", 120, 500);
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(node.classList.contains("workspace--sliding")).toBe(true);
+		expect(Number(node.style.getPropertyValue("--work-progress"))).toBeGreaterThan(0);
 	});
 
 	it("uses the 840px layout breakpoint even when the narrow sidebar has a box", () => {

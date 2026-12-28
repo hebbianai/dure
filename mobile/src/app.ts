@@ -109,6 +109,7 @@ import {
   lowerKeyboard,
   paintArmedKey,
   paintSessionState,
+  renderConnectingHeader,
   renderFailedTerminal,
   renderSessionScreen,
   showTrackpadDirection,
@@ -139,7 +140,8 @@ import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, conversationBehind, createDrawerSlide, mountComposer, mountWorkspace, swipeDrawer, waitingElsewhere, wideWorkspace } from "./workDrawer";
+import { createTerminalPicture } from "./terminalPicture";
+import { behindKey, conversationBehind, createDrawerSlide, createWorkspace, mountComposer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -662,6 +664,8 @@ const KEYBOARD_MIN_HEIGHT = 120;
 const REPORT_MS = 2500;
 /** The least time between two reconnects a lost connection starts on its own (`reconnectLostTerminal`). */
 const AUTOMATIC_RECONNECT_SPACING_MS = 10_000;
+/** What leaving a conversation or opening one writes, and the list doesn't show. */
+const OFF_THE_LIST: ReadonlySet<string> = new Set<keyof State>(["screen", "panel", "armed", "terminalRuntime", "terminalUnavailable", "banner", "report"]);
 /** The state home's list is read from (`homeListing`). */
 const HOME_LISTING_KEYS = ["reports", "serverListings", "hubSessions", "hubLayouts"] as const satisfies readonly (keyof State)[];
 
@@ -856,7 +860,10 @@ export function startApp(root: HTMLElement): () => void {
   const view = element("div", "view");
   /** Which conversation home was last drawn over (`behindKey`). */
   let drawnBehind: string | undefined;
-  let deferredListing = false;
+  const workspace = createWorkspace();
+  const terminalPicture = createTerminalPicture();
+  /** A slide is on and the list was drawn for it, with nothing new to show since. */
+  let listStands = false;
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -886,6 +893,7 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     const prior = state.screen;
+    if (Object.keys(next).some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])) listStands = false;
     if (next.screen && next.screen !== prior && pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
     const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
     if (next.screen && (next.screen.kind !== prior.kind || nextStage)) {
@@ -1067,9 +1075,12 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     writeState(patch);
-    const backWaiting = toList(state.screen) && slide.from(state.screen) && state.opening !== undefined && behind()?.terminal?.session.session_id === state.opening
+    const backWaiting = toList(state.screen)
       ? waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) : listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen);
     for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, backWaiting);
+    // A replaced row cannot deliver the rest of its touch sequence, and a list
+    // in sight behind a sliding page would change under it: drawn as that ends.
+    if (workspace.sliding()) { listStands = false; return; }
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
@@ -1077,9 +1088,6 @@ export function startApp(root: HTMLElement): () => void {
     // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
     const home = state.screen.kind === "home" || state.screen.kind === "sessions";
-    // A replaced row cannot deliver the rest of its touch sequence.
-    if (home && sidebar?.closest(".workspace--sliding")) { deferredListing = true; return; }
-    deferredListing = false;
     if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
       preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
@@ -1154,7 +1162,9 @@ export function startApp(root: HTMLElement): () => void {
       chatKey = undefined;
     }
     if (!keeping) {
-      surface?.dispose();
+      const kept = home && slide.active();
+      if (surface) terminalPicture.left(kept);
+      surface?.dispose(kept);
       surface = undefined;
       approvalGate?.reset();
       approvalGate = undefined;
@@ -1171,7 +1181,11 @@ export function startApp(root: HTMLElement): () => void {
     // new tree, below.
     if (keeping && transcriptNode?.isConnected) transcriptScroll = { scrollTop: transcriptNode.scrollTop, scrollLeft: transcriptNode.scrollLeft };
     const keptScroll = transcriptScroll;
-    view.replaceChildren();
+    // Both columns exist at every width. Only CSS changes their visibility and
+    // geometry, so fold/rotation/resize never replaces the terminal or its IME.
+    const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
+      ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
+    for (const child of [...view.children]) if (!hasWorkspace || child !== workspace.node) child.remove();
 
     // The camera only shows through a webview with nothing painted on it, so
     // the attribute that strips every app surface is set here — the one place
@@ -1206,16 +1220,17 @@ export function startApp(root: HTMLElement): () => void {
     for (const [key, tone] of [["banner", "destructive"], ["report", "neutral"]] as const) {
       const notice = state[key];
       if (!notice) continue;
-      view.append(
+      view.insertBefore(
         renderToast({ tone, ...asNotice(notice) }, { dismiss: () => setState({ [key]: undefined }) }),
+        workspace.node.isConnected ? workspace.node : null,
       );
     }
 
-    // Both columns exist at every width. Only CSS changes their visibility and
-    // geometry, so fold/rotation/resize never replaces the terminal or its IME.
-    const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
-      ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
-    let detail = view;
+    // The screen a swipe leaves stays under it until its navigation is done.
+    const held = slide.from(state.screen) && !home;
+    const showScreen = (...screens: HTMLElement[]) => { if (hasWorkspace) workspace.showScreen(screens, held); else view.append(...screens); };
+    let opens: SwipeAction | undefined;
+    let swipe: Omit<Parameters<typeof workspace.swipe>[0], "open" | "close"> = {};
     // A conversation behind its terminal or the Work drawer keeps its place without reading.
     const covered = (state.screen.kind === "terminal-failed" ? state.screen : chatScreen)?.returnTo;
     let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = covered?.kind === "talk" ? covered : undefined;
@@ -1225,21 +1240,24 @@ export function startApp(root: HTMLElement): () => void {
       const cancel = () => { slide.clear(); if (pendingHubAttach === sessionOpenGeneration) void leaveTerminal(); else sessionOpenGeneration += 1; setState({ opening: undefined }); };
       let page: HTMLElement | undefined;
       if (under) {
+        const waiting = waitingElsewhere(projectWork(homeListing()).list, state.lastConversation);
+        const model = { title: under.title, machine: connecting ? t("연결 중…") : under.machine, waiting };
+        const back = connecting ? nativeBack.bind(cancel) : () => {};
+        const drawChat = (container: HTMLElement) => mountComposer(container, chat, connecting);
         chatBehind = !connecting && under.chat ? { ...under.chat, returnTo: { kind: "home" } } : undefined;
-        page = chatBehind ? chatOnly.render(chatBehind, () => {}) : renderAgentChatScreen(
-          connecting ? { title: under.title, machine: t("연결 중…"), waiting: waitingElsewhere(projectWork(homeListing()).list, state.lastConversation) } : under,
-          { back: connecting ? nativeBack.bind(cancel) : () => {}, chat: container => mountComposer(container, chat, connecting) },
-        );
+        page = chatBehind ? chatOnly.render(chatBehind, () => {}, waiting)
+          : under.terminal && terminalPicture.of(terminalKey(under.terminal), connecting ? renderConnectingHeader({ session: under.terminal.session, machineLabel: under.machine, waiting }, back) : undefined);
+        const pictured = page?.querySelector<HTMLElement>(".session__chat");
+        if (!chatBehind && pictured) drawChat(pictured);
+        page ??= renderAgentChatScreen(model, { back, chat: drawChat });
+        page.classList.toggle("session--connecting", connecting);
       }
-      const columns = mountWorkspace({
-        list: renderCensus(), home, under, page, connecting, holdOpen: slide.from(state.screen) && !home,
-        canClose: () => !state.opening, close: under ? afterSlide(under.open) : () => {}, cancel,
-        restore: () => { if (deferredListing) publishHome({}, true, true); },
-      });
-      deferredListing = false;
-      columns.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
-      detail = columns.detail;
-      view.append(columns.workspace);
+      if (!listStands) workspace.sidebar.replaceChildren(renderCensus());
+      if (!held) listStands = false;
+      if (connecting && page) { showScreen(page); opens = cancel; }
+      else if (home) workspace.showList(under, page);
+      workspace.sidebar.inert = state.screen.kind === "source-control" && (state.screen.sheet !== undefined || state.screen.busy === true);
+      if (!workspace.node.isConnected) view.append(workspace.node);
     }
 
     switch (state.screen.kind) {
@@ -1249,15 +1267,15 @@ export function startApp(root: HTMLElement): () => void {
         break;
       }
       case "source-control": {
-        detail.append(renderSourceControlScreen(state.screen));
+        const changes = renderSourceControlScreen(state.screen);
         // 시트는 화면 **위에** 그려진다. 아래 목록이 계속 보이는 것이 시안의
         // 요점이다 — 커밋 시트는 어떤 파일에 대한 것인지 말한다.
         const sheet = renderScmSheet(state.screen);
-        if (sheet) detail.append(sheet);
+        showScreen(changes, ...(sheet ? [sheet] : []));
         break;
       }
       case "file-diff":
-        detail.append(renderFileDiffScreen(state.screen));
+        showScreen(renderFileDiffScreen(state.screen));
         break;
       case "key-strip": {
         // The screen covers the session rather than replacing it: opened from
@@ -1470,21 +1488,44 @@ export function startApp(root: HTMLElement): () => void {
         const back = nativeBack.bind(() => setState({ screen: returnTo }));
         const retry = () => void openSession(source, session, returnTo, "reconnect");
         const model = { session, machineLabel: source.label, unavailable, opening: state.opening, waiting: listWaiting(state.screen) };
-        detail.append(swipeDrawer(renderFailedTerminal(model, back, retry), swipeToList(returnTo, back)));
+        showScreen(renderFailedTerminal(model, back, retry));
+        opens = swipeToList(returnTo, back);
         break;
       }
-      case "terminal":
-        detail.append(renderTerminal(state.screen));
+      case "terminal": {
+        const { returnTo } = state.screen, page = renderTerminal(state.screen);
+        showScreen(page);
+        terminalPicture.drawn(terminalKey(state.screen), page);
+        opens = swipeToList(returnTo, terminalBack(returnTo));
+        swipe = { available: () => state.panel === "none" };
         break;
+      }
       case "agent-chat":
       case "talk": {
         const screen = state.screen, back = nativeBack.bind(() => setState({ screen: screen.returnTo }));
-        detail.append(swipeDrawer(chatOnly.render(screen, back, listWaiting(screen)), swipeToList(screen.returnTo, back), {
-          lock: () => chatOnly.sync(screen, false), restore: () => chatOnly.sync(screen),
-        }));
+        showScreen(chatOnly.render(screen, back, listWaiting(screen)));
+        opens = swipeToList(screen.returnTo, back);
+        swipe = { lock: () => chatOnly.sync(screen, false), restore: () => chatOnly.sync(screen) };
         break;
       }
     }
+    workspace.swipe({
+      open: opens,
+      close: under && !opens ? afterSlide(under.open) : undefined,
+      available: home ? () => !state.opening || opens !== undefined : swipe.available,
+      lock: () => {
+        // Drawn while it is still out of sight, so nothing in it changes as the page lands.
+        if (opens) preserveHomeScroll(workspace.sidebar, () => workspace.sidebar.replaceChildren(renderCensus()));
+        listStands = true;
+        swipe.lock?.();
+      },
+      restore: () => {
+        const stands = listStands;
+        listStands = false;
+        swipe.restore?.();
+        if (!stands) publishHome({}, true, home || listBeside());
+      },
+    });
     // Asks for the conversation only while somebody can see it; a prompt it
     // holds is delivered whichever tab is up.
     chat?.setVisible(state.screen.kind === "terminal" && state.screen.view === "chat");
@@ -3908,6 +3949,9 @@ export function startApp(root: HTMLElement): () => void {
     setState({ screen: { ...state.screen, view: next }, panel: "none", armed: undefined });
   }
 
+  const terminalKey = ({ source, session }: Pick<Extract<Screen, { kind: "terminal" }>, "source" | "session">) => JSON.stringify([source.id, session.session_id]);
+  const terminalBack = (to: Screen) => () => leaveForHomeAction(() => setState({ screen: to, panel: "none", armed: undefined }));
+
   /** 그림은 `sessionScreen`이 그리고 여기는 배선만 한다. */
   function renderTerminal(screenState: Extract<Screen, { kind: "terminal" }>): HTMLElement {
     const { source, session, attached, returnTo } = screenState;
@@ -3916,8 +3960,8 @@ export function startApp(root: HTMLElement): () => void {
       attached.role === "controller" && liveAttachment(state.screen) === attachmentId &&
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
-    const back = () => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined }));
-    return swipeDrawer(renderSessionScreen(
+    const back = terminalBack(returnTo);
+    return renderSessionScreen(
       {
         machineLabel: source.label,
         waiting: listWaiting(screenState),
@@ -4007,7 +4051,7 @@ export function startApp(root: HTMLElement): () => void {
           void loadChanges(screen);
         },
       },
-    ), swipeToList(returnTo, back), { available: () => state.panel === "none" });
+    );
   }
 
   /** Put the reset question away, optionally alongside the answer to it. */
@@ -4113,6 +4157,7 @@ export function startApp(root: HTMLElement): () => void {
     const host = element("div", "terminal session__terminal");
     transcriptNode = host;
     transcriptAttachment = id;
+    if (state.screen.kind === "terminal") terminalPicture.cover(terminalKey(state.screen), stage, host);
     queueMicrotask(() => mountSession(attached, session, host));
     return host;
   }

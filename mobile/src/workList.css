@@ -638,9 +638,17 @@
 
 /* Below 840px the list stands over the conversation it was opened from, whose
    edge stays in sight: the peek. A dim, never a blur (SOUL §4). From 840px
-   the list is the sidebar beside it, as before. */
+   the list is the sidebar beside it, as before.
+   `--work-progress` says how far the page went, from 0, the conversation, to 1,
+   the list. A slide sets it on the way (`workDrawer.ts`), and everything the
+   slide moves is drawn from it, so both of its ends look as the screens at rest. */
 .workspace {
   --work-peek: 44px;
+  --work-progress: 0;
+}
+
+.workspace--drawer {
+  --work-progress: 1;
 }
 
 @media (max-width: 340px) {
@@ -679,23 +687,31 @@
 
   .workspace--sliding > .workspace__detail,
   .workspace--drawer > .workspace__detail {
-    --work-travel: calc(100% - var(--work-peek));
     display: block;
     position: fixed;
     inset: 0;
     z-index: 2;
     overflow: hidden;
-    border-left: 1px solid var(--border);
     box-shadow: -8px 0 28px rgb(0 0 0 / 50%);
-    transform: translateX(clamp(0px, var(--work-offset, 0px) + var(--work-start, 0px), var(--work-travel)));
+    transform: translateX(calc(var(--work-progress) * (100% - var(--work-peek))));
+    /* One layer from the first move to the page at rest. */
+    will-change: transform;
   }
 
-  .workspace--drawer > .workspace__detail {
-    --work-start: var(--work-travel);
+  /* The dim and the edge's hairline lie over the page: neither takes room in it. */
+  .workspace--sliding > .workspace__detail::after,
+  .workspace--drawer > .workspace__detail::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: rgb(0 0 0 / 64%);
+    box-shadow: inset 1px 0 var(--border);
+    opacity: var(--work-progress);
+    pointer-events: none;
   }
 
   .workspace--sliding > .workspace__peek {
-    opacity: 0;
     pointer-events: none;
   }
 
@@ -717,8 +733,9 @@
       transition: transform var(--motion-base) var(--ease-decelerate);
     }
 
-    .workspace--drawer > .workspace__peek {
-      transition: opacity var(--motion-base);
+    .workspace--settling > .workspace__detail::after,
+    .workspace--settling > .workspace__peek {
+      transition: opacity var(--motion-base) var(--ease-decelerate);
     }
   }
 
@@ -726,6 +743,7 @@
     display: none;
   }
 
+  .workspace--sliding > .workspace__peek,
   .workspace--drawer > .workspace__peek {
     position: fixed;
     inset: 0 0 0 auto;
@@ -736,7 +754,8 @@
     width: var(--work-peek);
     padding: 0;
     border: 0;
-    background: rgb(0 0 0 / 64%);
+    background: none;
+    opacity: var(--work-progress);
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -749,10 +768,12 @@
 }
 
 /* While a swiped-back terminal is still attaching, keep the header live
-   for Back and swipe-right while the chat composer stays visibly off. */
+   for Back and swipe-right while the chat composer stays visibly off. It
+   dims late: an attach that is soon done changes nothing in sight. */
 .session--connecting .chat__composer {
   opacity: 0.45;
   pointer-events: none;
+  transition: opacity var(--motion-base) 300ms;
 }
 
 @media (min-width: 840px) {
