@@ -1,6 +1,6 @@
 //! One press on an open chat's load line. The phone only sends this command
 //! after the computer offered it on that agent's watch.
-use crate::{CommandError, hub_conversation};
+use crate::{hub_conversation, CommandError};
 use dure_hub_protocol::agent_context::{self, ContextOutcome, ContextRequest, ContextResult};
 use dure_hub_protocol::hello::HubRequest;
 use serde::Deserialize;
