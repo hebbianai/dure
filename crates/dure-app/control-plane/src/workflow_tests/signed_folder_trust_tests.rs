@@ -8,10 +8,11 @@ use dure_phone_hub::signed_answers::{
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 use super::*;
+#[cfg(unix)]
 use crate::owner_write_access::AccountDirectory;
-use crate::signed_folder_trust::{
-    GIVE, GIVE_PROJECTS, GIVEN, TAKE_BACK, UNTRUSTED_PROJECTS, give_by,
-};
+#[cfg(unix)]
+use crate::signed_folder_trust::give_by;
+use crate::signed_folder_trust::{GIVE, GIVE_PROJECTS, GIVEN, TAKE_BACK, UNTRUSTED_PROJECTS};
 
 const MINUTE: u64 = 60_000;
 
@@ -327,6 +328,7 @@ async fn an_answer_counts_once_and_only_while_the_start_rests() {
 }
 
 /// The question stands, and the app hears that it can be asked again.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_answer_that_cannot_be_written_leaves_the_question() {
     let on = server().await;
@@ -355,6 +357,7 @@ async fn an_answer_that_cannot_be_written_leaves_the_question() {
 
 /// A start can wait for hours. Its folder has to be as private at the answer as
 /// when the person was asked.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_folder_others_can_write_to_since_the_question_is_asked_about_again() {
     let on = server().await;
@@ -389,12 +392,14 @@ async fn a_folder_others_can_write_to_since_the_question_is_asked_about_again() 
 }
 
 /// Who may write to a folder can change between the two checks of an answer.
+#[cfg(unix)]
 struct SharedAfter {
     looks: std::sync::atomic::AtomicUsize,
     private: Accounts,
     shared: Accounts,
 }
 
+#[cfg(unix)]
 impl SharedAfter {
     fn now(&self) -> &Accounts {
         if self.looks.load(Ordering::SeqCst) > 1 {
@@ -405,6 +410,7 @@ impl SharedAfter {
     }
 }
 
+#[cfg(unix)]
 impl AccountDirectory for SharedAfter {
     fn account(&self, uid: u32) -> Option<crate::owner_write_access::Account> {
         self.looks.fetch_add(1, Ordering::SeqCst);
@@ -421,6 +427,7 @@ impl AccountDirectory for SharedAfter {
 }
 
 /// The last check is the one under the locks of the provider's record.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_folder_others_can_write_to_since_the_first_check_is_not_trusted() {
     let on = server().await;
@@ -446,6 +453,7 @@ async fn a_folder_others_can_write_to_since_the_first_check_is_not_trusted() {
 
 /// A worktree start is asked about its repository. That has to be private, and
 /// the worktree's repository, at the answer too.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_worktrees_repository_is_trusted_only_while_it_still_is_that() {
     for change in ["none", "shared", "unlinked"] {
@@ -489,7 +497,11 @@ async fn a_worktrees_repository_is_trusted_only_while_it_still_is_that() {
 /// The path names another folder now, through a link or in its place.
 #[tokio::test]
 async fn a_folder_replaced_since_the_question_is_not_trusted() {
-    for link in [true, false] {
+    for link in [
+        #[cfg(unix)]
+        true,
+        false,
+    ] {
         let on = server().await;
         let state = &on.state;
         let _app = state.folder_questions.changes().feed();
@@ -502,6 +514,7 @@ async fn a_folder_replaced_since_the_question_is_not_trusted() {
         fs::create_dir(&other).unwrap();
         fs::rename(folder, &moved).unwrap();
         if link {
+            #[cfg(unix)]
             std::os::unix::fs::symlink(&other, folder).unwrap();
         } else {
             fs::rename(&other, folder).unwrap();
@@ -648,6 +661,7 @@ async fn projects_are_trusted_only_by_the_apps_signature_over_exactly_them() {
 
 /// The home folder and one others can write to are neither offered nor trusted,
 /// and keep no other project from it.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_folder_no_project_may_be_is_left_out() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -731,7 +745,7 @@ async fn a_sign_of_life_keeps_only_the_app_that_said_it_gives_them() {
         wire.connection = Some(BackendConnection {
             mode: PERSISTENT_CONNECTION_MODE.into(),
         });
-        let (client, served) = tokio::net::UnixStream::pair().unwrap();
+        let (client, served) = crate::fixture_stream::pair().await;
         let feed = crate::agent_change_feed::handle_subscription(
             Arc::clone(&state),
             BufReader::new(served),

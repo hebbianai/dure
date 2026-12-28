@@ -146,6 +146,7 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
     let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
     assert_eq!(devices["devices"][0]["answers_allowed"], false);
 
+    #[cfg(unix)]
     for channel in ["stable", "dev"] {
         let refused = attach(&service, channel).await.expect_err("no app's");
         assert!(matches!(refused, AttachError::Refused(Refusal::NotOwner)));
@@ -248,16 +249,19 @@ async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
     assert_eq!(repeated, "phone_answers_clock_behind");
 
     // A key file that others may write, or a link, is one the app can replace.
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o666)).unwrap();
-    let loose = refused(signed(1, &server, device, true, 9)).await;
-    assert_eq!(loose, "phone_answers_other_app");
-    let linked = dure_home.path().join("linked");
-    std::fs::rename(&key_file, &linked).unwrap();
-    std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::os::unix::fs::symlink(&linked, &key_file).unwrap();
-    let link = refused(signed(1, &server, device, true, 9)).await;
-    assert_eq!(link, "phone_answers_other_app");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let loose = refused(signed(1, &server, device, true, 9)).await;
+        assert_eq!(loose, "phone_answers_other_app");
+        let linked = dure_home.path().join("linked");
+        std::fs::rename(&key_file, &linked).unwrap();
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&linked, &key_file).unwrap();
+        let link = refused(signed(1, &server, device, true, 9)).await;
+        assert_eq!(link, "phone_answers_other_app");
+    }
     service.shutdown().await;
 }
 

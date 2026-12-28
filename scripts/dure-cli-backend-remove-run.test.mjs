@@ -8,7 +8,8 @@ import { BOOT_SERVICE_SCRIPT } from "../cli/lib/backend-boot-service.mjs";
 import { HOST_LEFTOVERS_SCRIPT, hostRemoveScript } from "../cli/lib/backend-remove-host.mjs";
 import { formatBackendRemoved, removalToken, removeBackend } from "../cli/lib/backend-remove-run.mjs";
 import { backendRemoveErrorReport, formatBackendRemovalPlan } from "../cli/lib/backend-remove.mjs";
-import { removeSshProfile } from "../cli/lib/backend-profile-files.mjs";
+import { persistProfile, pinKnownHosts, removeSshProfile } from "../cli/lib/backend-profile-files.mjs";
+import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { stopsDigest } from "../cli/lib/backend-stops.mjs";
 import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
 import { removalServer, removingComputer, tree } from "./lib/backend-removal-rig.mjs";
@@ -83,6 +84,7 @@ describe("carrying out the plan for removing a backend", () => {
     expect(asked.some((entry) => entry.startsWith("# dure-backend-remove run"))).toBe(false);
     expect(await codeOf(remove(token))).toBe("backend_remove_host_busy");
     expect(await codeOf(remove(token))).toBe("backend_remove_token_spent");
+    await expect(remove(token)).rejects.toThrow(/dure backend remove build$/);
     expect(profilesOf(root)).toEqual(["other", "build", "build-2"]);
     // The files of tokens that don't hold any more go with the next one.
     await codeOf(remove(token, minutes(5)));
@@ -176,6 +178,24 @@ describe("carrying out the plan for removing a backend", () => {
     } });
     expect(await remove(token)).toMatchObject({ removed: { profiles: ["build", "build-2"] }, profilesLeft: [] });
     expect(profilesOf(root)).toEqual(["other"]);
+  });
+
+  it("keeps a profile reused for another server while removal runs", async () => {
+    const knownHosts = "new.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAInew\n";
+    const { root, remove, token } = await looked({ run: async () => {
+      removeSshProfile("build-2", { environment: { DURE_HOME: root } });
+      const replacement = sshBackendProfile({ id: "build-2", host: "new.example.test" });
+      await persistProfile(root, join(root, "backend-profiles.json"), replacement, {
+        hostId: "host.new", knownHosts, pin: (path) => pinKnownHosts(path, knownHosts, () => {}),
+      });
+      return DONE;
+    } });
+
+    const report = await remove(token);
+    expect(profilesOf(root)).toEqual(["other", "build-2"]);
+    expect(readFileSync(join(root, "backend-ssh", "build-2.known_hosts"), "utf8")).toBe(knownHosts);
+    expect(report).toMatchObject({ removed: { profiles: ["build"] }, profilesLeft: ["build-2"] });
+    expect(formatBackendRemoved(report)).toContain("dure profiles show build-2 --json");
   });
 
   it("doesn't take a silent backend for a stopped one, whatever an old record says", async () => {
@@ -507,7 +527,9 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     } else {
       rmSync(there.installRoot, { recursive: true });
     }
-    expect(await computer.plan()).toMatchObject({ refusal: null, continues: "files" });
+    const plan = await computer.plan();
+    expect(plan).toMatchObject({ refusal: null, continues: "files" });
+    expect(formatBackendRemovalPlan(plan)).not.toContain("too old to tell");
     expect((await computer.again()).kind).toBe("dure.backend.remove.done");
     expect(computer.profiles()).toEqual(["other"]);
     expect(existsSync(record)).toBe(false);
@@ -520,7 +542,7 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     rmSync(join(there.installRoot, "versions", there.current), { recursive: true });
     const plan = await computer.plan();
     expect(plan.refusal.code).toBe("backend_remove_release_broken");
-    expect(plan.refusal.message).toContain("dure backend update <ID> puts one there");
+    expect(plan.refusal.message).toContain("dure backend update build puts one there");
     expect(plan.token).toBeNull();
   });
 

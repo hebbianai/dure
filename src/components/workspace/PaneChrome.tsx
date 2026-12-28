@@ -16,12 +16,14 @@ import {
   ShieldCheck,
   SquareSplitHorizontal,
   SquareSplitVertical,
+  Undo2,
   X,} from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
 import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
 import {
   useWorkspaceDurableLayoutCommit,
+  useWorkspacePopoutReturn,
   useWorkspaceRuntimeDesktopId,
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
@@ -116,6 +118,7 @@ import {
   type PaneParams,
   usePaneChromeState,
 } from "@/components/workspace/usePaneChromeState";
+import { usePopoutReturnCount } from "@/components/workspace/usePopoutReturnCount";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
 
 /** The agent's glyph slot — AgentActivityGlyph: the provider logo with its
@@ -147,6 +150,12 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
   const floating = useDockviewPaneFloating(props.api);
   const desktopId = useWorkspaceRuntimeDesktopId();
   const commitWorkspaceLayout = useWorkspaceDurableLayoutCommit();
+  const returnPopoutWindow = useWorkspacePopoutReturn();
+  const returnPopoutCount = usePopoutReturnCount(
+    returnPopoutWindow !== undefined,
+    props.api.id,
+    props.containerApi,
+  );
   const id = props.api.id;
   const component = props.api.component;
   const paneRuntimeId = hmuxPaneHealthId(desktopId, props.api.id);
@@ -187,6 +196,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     projects,
     sshHosts,
     desktopKind,
+    popoutReturnSpaceName,
     spaces,
     project,
     liveCwd,
@@ -215,7 +225,16 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     desktopId,
     paneRuntimeId,
     includeSwitchCandidates: paneMenuOpen || paneContextMenuOpen,
+    includePopoutReturnTarget: returnPopoutCount !== null && returnPopoutCount > 1,
   });
+  const returnPopoutSpace = popoutReturnSpaceName?.trim();
+  const returnPopoutHint =
+    returnPopoutCount !== null && returnPopoutCount > 1 && returnPopoutSpace
+      ? t("workspace.popout.returnPanesToSpace", {
+          count: returnPopoutCount,
+          space: returnPopoutSpace,
+        })
+      : t("workspace.popout.returnHint");
   const paneActionParams: PaneParams | undefined = component === "agent"
     ? {
         agentId: agent?.id,
@@ -694,6 +713,25 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
           had a hand's width of air (owner report 2026-09-13). The ⋯ menu
           carries whatever is folded, and close never folds. */}
       <div data-pane-actions="" className="flex shrink-0 items-center gap-1 pl-2">
+        {returnPopoutWindow && returnPopoutCount !== null && (
+          <Titled title={returnPopoutHint}>
+            <button
+              type="button"
+              aria-label={t("workspace.popout.returnAction")}
+              className="flex h-[22px] shrink-0 items-center gap-1 rounded-sm px-1 text-meta leading-4 whitespace-nowrap text-muted-foreground transition-colors duration-150 hover:bg-glass-tint-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring @min-[400px]/pane-chrome:px-1.5 [&_svg]:size-3.5"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                returnPopoutWindow();
+              }}
+            >
+              <Undo2 />
+              <span className="hidden @min-[400px]/pane-chrome:inline">
+                {t("workspace.popout.returnAction")}
+              </span>
+            </button>
+          </Titled>
+        )}
         {/* 분할·고정·세션 전환은 한 메뉴로 — 버튼 줄이 길수록 top bar hover의
             우선권(제목 대신 액션)이 흐려진다(사용자 요청 2026-08-01). 고정된
             pane은 트리거에 상태색을 남겨 접힌 뒤에도 읽힌다. */}

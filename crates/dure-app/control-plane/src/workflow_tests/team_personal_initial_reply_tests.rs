@@ -46,10 +46,7 @@ async fn start_with(
     let accounts = root.path().join("accounts");
     let directory = format!("{provider}-start");
     let profile = accounts.join(&directory);
-    fs::create_dir_all(&profile).unwrap();
-    for dir in [&accounts, &profile] {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&profile).unwrap();
     let registration = state
         .credential_profiles
         .register(
@@ -1404,6 +1401,26 @@ pub(in crate::workflow_tests) async fn assert_personal_start(state: &ServiceStat
     assert_eq!(kept[1]["body"], "The release notes are ready.");
 }
 
+/// The person finds `words`, sent to this start's agent, in the newest
+/// conversation of their Work list.
+pub(in crate::workflow_tests) async fn assert_words_kept(
+    state: &ServiceState,
+    sent: &Value,
+    words: &str,
+) {
+    let page = kept_notice_tests::recent(state).await;
+    let row = &page["items"][0];
+    let conversation = &sent["conversation"]["conversation"];
+    assert!(conversation.is_string(), "{sent}");
+    assert_eq!(row["conversation"], *conversation);
+    assert_eq!(
+        row["with"][0]["agentId"],
+        sent["receipt"]["plan"]["agentId"]
+    );
+    let kept = messages(state, conversation.clone()).await;
+    assert_eq!(kept[0]["body"], words);
+}
+
 #[tokio::test]
 async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to() {
     let folder = tempfile::tempdir().unwrap();
@@ -1606,6 +1623,7 @@ async fn check_first_message(during_first_turn: bool) {
         taken: true,
         client_message_id: None,
         origin: InputOrigin::InboxWake(wake),
+        by_person: false,
     });
     assert!(answer(&state, &opened, &home, agent, &turn).await.unwrap());
     let kept = messages(&state, dm).await;

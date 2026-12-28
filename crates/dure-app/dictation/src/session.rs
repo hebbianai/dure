@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::{
-    AudioSource, DictationError, Engine, Meter, ModelStore, Recording, Speech, Stop, Transcriber,
+    AudioSource, DictationError, Engine, LiveText, Meter, ModelStore, Recording, Stop, Transcriber,
     Transcript,
 };
 
@@ -13,26 +13,39 @@ pub struct Dictation {
     source: Box<dyn AudioSource>,
     store: ModelStore,
     recording: Option<Box<dyn Recording>>,
-    model: Option<Model>,
+    model: Option<Arc<Mutex<Model>>>,
+    // The last completed turn keeps the model warm until its idle timer fires.
+    used: Option<Instant>,
+    live: crate::live::Live,
     /// A quick retry can rejoin a load that is still in progress. A cancelled
     /// turn alone never keeps the result alive.
-    pending: Weak<Load>,
+    pending: Weak<Mutex<Model>>,
     // Each worker keeps a sender until even an unclaimed model is dropped.
     // The receiver disconnects once shutdown and all workers let go.
     workers: (mpsc::Sender<()>, mpsc::Receiver<()>),
 }
 
-// The worker holds the receiver alive for a retry, but never locks it.
-// Only the session consumes the result, once.
-type Load = Mutex<mpsc::Receiver<Result<Box<dyn Transcriber>, DictationError>>>;
+type Loaded = Result<Box<dyn Transcriber>, DictationError>;
 
 enum Model {
-    Loading(Arc<Load>),
-    Ready {
-        transcriber: Box<dyn Transcriber>,
-        // None when the last turn's idle timer expired during this turn.
-        used: Option<Instant>,
-    },
+    Loading(mpsc::Receiver<Loaded>),
+    Ready(Loaded),
+}
+
+impl Model {
+    // Only the reading worker or finish takes this lock, never a meter poll.
+    fn acquire(&mut self) -> Result<&mut (dyn Transcriber + 'static), DictationError> {
+        if let Model::Loading(load) = self {
+            *self = Model::Ready(
+                load.recv()
+                    .map_err(|_| DictationError::EngineFailed("model loader stopped".into()))?,
+            );
+        }
+        match self {
+            Model::Ready(result) => result.as_deref_mut().map_err(|error| error.clone()),
+            Model::Loading(_) => unreachable!(),
+        }
+    }
 }
 
 impl Dictation {
@@ -43,6 +56,8 @@ impl Dictation {
             store,
             recording: None,
             model: None,
+            used: None,
+            live: Default::default(),
             pending: Weak::new(),
             workers: mpsc::channel(),
         }
@@ -60,7 +75,7 @@ impl Dictation {
             return Err(DictationError::ModelMissing);
         }
         if self.model.is_none() {
-            self.model = Some(Model::Loading(self.load()?));
+            self.model = Some(self.load()?);
         }
         let recording = self
             .source
@@ -71,45 +86,81 @@ impl Dictation {
         Ok(meter)
     }
 
-    fn load(&mut self) -> Result<Arc<Load>, DictationError> {
+    fn load(&mut self) -> Result<Arc<Mutex<Model>>, DictationError> {
         if let Some(pending) = self.pending.upgrade() {
             return Ok(pending);
         }
         let engine = Arc::clone(&self.engine);
         let store = self.store.clone();
         let (send, receive) = mpsc::channel();
-        let load = Arc::new(Mutex::new(receive));
-        let pending = Arc::clone(&load);
+        let model = Arc::new(Mutex::new(Model::Loading(receive)));
+        self.run(model.clone(), move |_| {
+            let result = store
+                .read(engine.as_ref())
+                .and_then(|bytes| engine.load(&bytes));
+            let _ = send.send(result);
+        })?;
+        self.pending = Arc::downgrade(&model);
+        Ok(model)
+    }
+
+    fn run(
+        &self,
+        model: Arc<Mutex<Model>>,
+        work: impl FnOnce(&Mutex<Model>) + Send + 'static,
+    ) -> Result<(), DictationError> {
         let worker = self.workers.0.clone();
         std::thread::Builder::new()
-            .name("dictation-model-load".into())
+            .name("dictation-reader".into())
             .spawn(move || {
-                let result = store
-                    .read(engine.as_ref())
-                    .and_then(|bytes| engine.load(&bytes));
-                let _ = send.send(result);
-                drop(pending);
+                work(&model);
+                drop(model);
                 drop(worker);
             })
             .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
-        self.pending = Arc::downgrade(&load);
-        Ok(load)
+        Ok(())
+    }
+
+    /// Poll beside the level meter. Returns the current words immediately,
+    /// starting at most one new reading. Without a follower, finish reads
+    /// the whole recording as usual.
+    pub fn progress(&mut self) -> Result<LiveText, DictationError> {
+        let recording = self
+            .recording
+            .as_deref()
+            .ok_or(DictationError::NotRecording)?;
+        if let Some(read) = self.live.poll(|| recording.drain()) {
+            let model = self.model.as_ref().expect("start supplied the model");
+            self.pending = Arc::downgrade(model);
+            // A failed spawn disconnects this guess. The session still owns
+            // all the sound and the same model for the final reading.
+            let _ = self.run(model.clone(), move |model| {
+                let mut guard = model.lock().unwrap_or_else(|lost| lost.into_inner());
+                if let Ok(engine) = guard.acquire() {
+                    read.run(engine);
+                }
+            });
+        }
+        Ok(self.live.text())
     }
 
     /// Stops listening without waiting for model I/O.
     pub fn cancel(&mut self) {
+        self.live = Default::default();
         self.recording = None;
         self.discard_unused_model();
     }
 
     fn discard_unused_model(&mut self) {
-        self.model
-            .take_if(|model| !matches!(model, Model::Ready { used: Some(_), .. }));
+        if self.used.is_none() {
+            self.model = None;
+        }
     }
 
     /// Release graphics resources before process exit, within the caller's
     /// remaining shutdown budget. Only shutdown and transcription ever wait.
     pub fn shutdown(self, deadline: Instant) {
+        drop(self.live);
         drop(self.recording);
         drop(self.model);
         let (workers, done) = self.workers;
@@ -120,51 +171,40 @@ impl Dictation {
     /// Stops listening and reads what was heard. Silence needs no decoding.
     pub fn finish(&mut self, stop: &Stop) -> Result<Transcript, DictationError> {
         let recording = self.recording.take().ok_or(DictationError::NotRecording)?;
-        let speech = Speech::from_captured(
-            &recording
-                .finish()
-                .inspect_err(|_| self.discard_unused_model())?,
-        );
-        if !speech.has_voice() {
+        let mut live = std::mem::take(&mut self.live);
+        let tail = recording
+            .finish()
+            .inspect_err(|_| self.discard_unused_model())?;
+        let speech = live.end(tail, stop);
+        let has_voice = speech.has_voice();
+        if !has_voice && !live.has_settled() {
             self.discard_unused_model();
-            return Ok(Transcript {
-                text: String::new(),
-                language: None,
-            });
+            return Ok(live.finish(None));
         }
-        let mut transcriber = match self.model.take().expect("start supplied the model") {
-            Model::Loading(load) => {
-                self.pending = Weak::new();
-                load.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .recv()
-                    .map_err(|_| DictationError::EngineFailed("model loader stopped".into()))??
-            }
-            Model::Ready { transcriber, .. } => transcriber,
-        };
+        self.pending = Weak::new();
+        let model = self.model.take().expect("start supplied the model");
+        let mut guard = model.lock().unwrap_or_else(|lost| lost.into_inner());
+        let transcriber = guard.acquire()?;
         let result = if stop.stopped() {
             Err(DictationError::NotRecording)
+        } else if has_voice {
+            transcriber
+                .transcribe(&speech, live.phrase(), stop)
+                .map(Some)
         } else {
-            transcriber.transcribe(&speech, stop)
+            Ok(None)
         };
-        self.model = Some(Model::Ready {
-            transcriber,
-            used: Some(Instant::now()),
-        });
-        let transcript = result?;
-        Ok(Transcript {
-            text: transcript.text.trim().to_string(),
-            ..transcript
-        })
+        drop(guard);
+        self.model = Some(model);
+        self.used = Some(Instant::now());
+        Ok(live.finish(result?))
     }
 
     /// The previous turn's idle timer can fire while this one is recording.
     pub fn unload_idle(&mut self, idle: Duration) {
-        if let Some(Model::Ready { used, .. }) = &mut self.model {
-            used.take_if(|last| last.elapsed() >= idle);
-            if used.is_none() && self.recording.is_none() {
-                self.model = None;
-            }
+        self.used.take_if(|last| last.elapsed() >= idle);
+        if self.recording.is_none() {
+            self.discard_unused_model();
         }
     }
 }
@@ -174,7 +214,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::{Captured, ModelDescriptor};
+    use crate::{Captured, ModelDescriptor, Speech};
 
     const MODEL: ModelDescriptor = ModelDescriptor {
         file_name: "small.bin",
@@ -213,7 +253,12 @@ mod tests {
     }
 
     impl Transcriber for FakeTranscriber {
-        fn transcribe(&mut self, speech: &Speech, _: &Stop) -> Result<Transcript, DictationError> {
+        fn transcribe(
+            &mut self,
+            speech: &Speech,
+            _: crate::Reading,
+            _: &Stop,
+        ) -> Result<Transcript, DictationError> {
             self.1.fetch_add(1, Ordering::SeqCst);
             Ok(Transcript {
                 text: format!("  {} heard {} samples \n", self.0, speech.samples().len()),
@@ -231,7 +276,7 @@ mod tests {
     }
 
     struct FakeRecording {
-        captured: Captured,
+        captured: Mutex<Captured>,
         open: Arc<Mutex<usize>>,
     }
 
@@ -245,7 +290,7 @@ mod tests {
             }
             *self.open.lock().unwrap() += 1;
             Ok(Box::new(FakeRecording {
-                captured: self.captured.clone(),
+                captured: Mutex::new(self.captured.clone()),
                 open: self.open.clone(),
             }))
         }
@@ -266,8 +311,15 @@ mod tests {
         fn meter(&self) -> Arc<dyn Meter> {
             Arc::new(FakeMeter)
         }
+        fn drain(&self) -> Option<Captured> {
+            let mut captured = self.captured.lock().unwrap();
+            Some(Captured {
+                samples: std::mem::take(&mut captured.samples),
+                ..*captured
+            })
+        }
         fn finish(self: Box<Self>) -> Result<Captured, DictationError> {
-            Ok(self.captured.clone())
+            Ok(self.drain().unwrap())
         }
     }
 
@@ -352,6 +404,74 @@ mod tests {
         let bench = setup(captured, refuse, Some(Box::new(hold_load)), Some(started));
         put(&bench);
         (bench, resume)
+    }
+
+    #[test]
+    fn progress_never_waits_for_loading_and_a_retry_inherits_no_old_words() {
+        let (mut bench, resume) = loading_bench(voice(), false);
+        let dictation = &mut bench.dictation;
+        assert_eq!(dictation.progress(), Err(DictationError::NotRecording));
+        dictation.start(&Stop::default()).unwrap();
+        assert_eq!(dictation.progress().unwrap(), LiveText::default());
+        assert_eq!(dictation.progress().unwrap(), LiveText::default());
+        dictation.cancel();
+        dictation.start(&Stop::default()).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(
+            dictation.finish(&Stop::default()).unwrap().text,
+            "model heard 16000 samples"
+        );
+        assert_eq!(bench.loads.load(Ordering::SeqCst), 1);
+        assert_eq!(bench.readings.load(Ordering::SeqCst), 1);
+    }
+
+    fn wait_for_words(dictation: &mut Dictation) -> LiveText {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let text = dictation.progress().unwrap();
+            if text != LiveText::default() {
+                return text;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn cancelling_after_a_preview_keeps_only_a_still_warm_model() {
+        let mut bench = bench(voice());
+        put(&bench);
+        let dictation = &mut bench.dictation;
+        dictation.start(&Stop::default()).unwrap();
+        dictation.finish(&Stop::default()).unwrap();
+        for expired in [false, true] {
+            dictation.start(&Stop::default()).unwrap();
+            let text = wait_for_words(dictation);
+            assert!(text.settled.is_empty());
+            assert_eq!(text.provisional, "model heard 16000 samples");
+            if expired {
+                dictation.unload_idle(Duration::ZERO);
+            }
+            dictation.cancel();
+            assert_eq!(dictation.model.is_some(), !expired);
+            assert_eq!(bench.loads.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn the_reader_can_finish_a_phrase_during_capture_without_rereading_it_at_stop() {
+        let mut captured = voice();
+        captured.samples.extend(vec![0.0; 28_800]);
+        let mut bench = bench(captured);
+        put(&bench);
+        let dictation = &mut bench.dictation;
+        dictation.start(&Stop::default()).unwrap();
+        let settled = wait_for_words(dictation).settled;
+        assert_eq!(settled, "model heard 24000 samples");
+        assert_eq!(*bench.open.lock().unwrap(), 1);
+        assert_eq!(dictation.finish(&Stop::default()).unwrap().text, settled);
+        assert_eq!(bench.readings.load(Ordering::SeqCst), 1);
+        assert_eq!(*bench.open.lock().unwrap(), 0);
     }
 
     #[test]
@@ -559,5 +679,62 @@ mod tests {
         bench.dictation.start(&Stop::default()).unwrap();
         bench.dictation.finish(&Stop::default()).unwrap();
         assert_eq!(bench.loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(feature = "microphone")]
+    #[test]
+    fn what_was_heard_before_a_real_stop_is_still_transcribed() {
+        use crate::Listener;
+        use crate::heard::{Format, Heard};
+
+        struct StoppedSource(Arc<Heard>);
+        struct StoppedRecording(Arc<Heard>);
+
+        impl AudioSource for StoppedSource {
+            fn start(&mut self, _: &Stop) -> Result<Box<dyn Recording>, DictationError> {
+                Ok(Box::new(StoppedRecording(Arc::clone(&self.0))))
+            }
+        }
+        impl Recording for StoppedRecording {
+            fn meter(&self) -> Arc<dyn Meter> {
+                self.0.clone()
+            }
+            fn drain(&self) -> Option<Captured> {
+                self.0.pending()
+            }
+            fn finish(self: Box<Self>) -> Result<Captured, DictationError> {
+                self.0.take()
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let readings = Arc::new(AtomicUsize::new(0));
+        let engine = Arc::new(FakeEngine {
+            on_load: None,
+            loads: loads.clone(),
+            readings,
+        });
+        let heard = Arc::new(Heard::new(Format {
+            channels: 1,
+            sample_rate: 48_000,
+        }));
+        let mut dictation = Dictation::new(
+            engine,
+            Box::new(StoppedSource(Arc::clone(&heard))),
+            ModelStore::new(root.path()),
+        );
+        let path = dictation.store.path(dictation.engine.as_ref());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"model").unwrap();
+
+        let meter = dictation.start(&Stop::default()).unwrap();
+        heard.hear(&voice().samples);
+        assert_eq!(dictation.progress().unwrap(), LiveText::default());
+        heard.fail("device_not_available: unplugged".into());
+        assert_eq!(meter.ended(), Some(crate::Ended::Gone));
+
+        let transcript = dictation.finish(&Stop::default()).unwrap();
+        assert_eq!(transcript.text, "model heard 16000 samples");
     }
 }

@@ -764,12 +764,7 @@ async fn project_resolve_uses_the_run_catalog_without_registering_an_app_identit
     assert!(empty["project"].is_null());
     assert!(!state.projects_catalog_path.exists());
     // A corrupt catalog is unavailable, never an unregistered result.
-    fs::write(&state.projects_catalog_path, "invalid").unwrap();
-    fs::set_permissions(
-        &state.projects_catalog_path,
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
+    crate::fixture_files::write_private(&state.projects_catalog_path, "invalid");
     assert!(
         project_resolve::resolve(&state, &json!({ "schemaVersion": 1, "path": path }))
             .await

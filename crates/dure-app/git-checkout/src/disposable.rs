@@ -17,8 +17,7 @@ pub fn git_checkout_is_disposable(
 ) -> Result<bool, GitCheckoutInstanceError> {
     // Another branch or a detached HEAD means someone moved this checkout on.
     let expected = format!("refs/heads/{branch}");
-    if query(checkout, &["symbolic-ref", "--quiet", "HEAD"])?.as_deref() != Some(expected.as_str())
-    {
+    if head_branch(checkout)?.as_deref() != Some(expected.as_str()) {
         return Ok(false);
     }
     for tip in default_branch_tips(checkout)? {
@@ -28,6 +27,10 @@ pub fn git_checkout_is_disposable(
         }
     }
     Ok(false)
+}
+
+pub(super) fn head_branch(checkout: &Path) -> Result<Option<String>, GitCheckoutInstanceError> {
+    query(checkout, &["symbolic-ref", "--quiet", "HEAD"])
 }
 
 /// True when everything HEAD changed is already on the repository's default
@@ -193,6 +196,26 @@ mod tests {
         std::fs::remove_file(repository.checkout.join("new.txt")).unwrap();
         std::fs::write(repository.checkout.join("tracked.txt"), "edit\n").unwrap();
         assert!(!repository.disposable(), "a modified tracked file");
+    }
+
+    #[test]
+    fn non_regenerable_ignored_files_keep_the_checkout() {
+        let repository = Repository::new("main");
+        std::fs::write(repository.root.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+        git(&repository.root, &["add", ".gitignore"]);
+        git(&repository.root, &["commit", "-m", "ignore"]);
+        git(&repository.checkout, &["merge", "--ff-only", "main"]);
+        std::fs::create_dir_all(repository.checkout.join("node_modules/pkg")).unwrap();
+        std::fs::write(repository.checkout.join("node_modules/pkg/a.js"), "ok\n").unwrap();
+        assert!(
+            repository.disposable(),
+            "regenerable packages alone keep it disposable"
+        );
+        std::fs::write(repository.checkout.join(".env"), "KEY=val\n").unwrap();
+        assert!(
+            !repository.disposable(),
+            "an ignored .env file keeps the checkout"
+        );
     }
 
     #[test]

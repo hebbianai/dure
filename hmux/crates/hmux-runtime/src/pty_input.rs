@@ -41,11 +41,13 @@ pub(crate) struct InputTimingCorrelation {
 /// that waits for the person's own Enter waits in line behind those that came
 /// before it (`PlaceInLine`), and is not written once `sender_left` says the
 /// client that sent it left.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_pty_input(
     state: &ServerState,
     input: PtyInput<'_>,
     input_effect: ControllerInputEffect,
     admission: InputAdmission,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     requested_controller_generation: Option<u64>,
     timing_correlation: Option<InputTimingCorrelation>,
     sender_left: Option<&mut dyn FnMut() -> bool>,
@@ -86,6 +88,7 @@ pub(crate) fn apply_pty_input(
             input,
             input_effect,
             &admission,
+            input_actor,
             requested_controller_generation,
             timing_correlation,
             &mut output_reports,
@@ -241,6 +244,7 @@ impl crate::held_fresh_prompt::HostWriterRuntime for ServerState {
             None,
             None,
             None,
+            None,
         )
         .ok()
         .map(|application| application.outcome)
@@ -260,11 +264,13 @@ impl crate::held_fresh_prompt::HostWriterRuntime for ServerState {
 /// settled and before its first byte, that it still waits: the caller goes
 /// back to its bounded wait. What the settle leaves to report goes to
 /// `output_reports`, which the caller reports once this frame is released.
+#[allow(clippy::too_many_arguments)]
 fn apply_serialized_input(
     state: &ServerState,
     input: PtyInput<'_>,
     input_effect: ControllerInputEffect,
     admission: &InputAdmission,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     requested_controller_generation: Option<u64>,
     timing_correlation: Option<InputTimingCorrelation>,
     output_reports: &mut super::pty_output::OutputReports<
@@ -360,7 +366,7 @@ fn apply_serialized_input(
                     input_effect,
                     admission.clone(),
                 ) {
-                    Ok(prepared) => prepared,
+                    Ok(prepared) => prepared.with_input_actor(input_actor),
                     Err(failure) => {
                         return Ok(Some(failed_application(
                             controller_generation,

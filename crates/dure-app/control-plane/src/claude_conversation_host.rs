@@ -2211,16 +2211,16 @@ mod tests {
 
     /// A route of `binding`'s Query, the commands it would register and
     /// the host end of the connection. Drop the latter for a host gone.
-    fn route_with_peer(
+    async fn route_with_peer(
         service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
         binding: &AgentInteractionBindingV1,
         identity: &ClaudeDch1QueryIdentity,
     ) -> (
         Arc<ConversationRoute<crate::SqliteDomainStore>>,
         Arc<dyn AgentProviderCommands>,
-        tokio::net::UnixStream,
+        dure_backend_client::local_stream::LocalStream,
     ) {
-        let (stream, peer) = tokio::net::UnixStream::pair().unwrap();
+        let (stream, peer) = crate::fixture_stream::pair().await;
         let (client, _events, _terminal) = ClaudeDch1Client::from_stream(stream, "host-1");
         let bridge = Arc::new(
             ClaudeTimelineBridge::new(
@@ -2263,7 +2263,10 @@ mod tests {
     }
 
     /// Replay either an empty history or the Query's exit during attachment.
-    async fn answer_reattach(peer: &mut tokio::net::UnixStream, events: &[Value]) {
+    async fn answer_reattach(
+        peer: &mut dure_backend_client::local_stream::LocalStream,
+        events: &[Value],
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         for sequence in 1_u64.. {
@@ -2308,14 +2311,11 @@ mod tests {
         ClaudeConversationHost<crate::SqliteDomainStore>,
         ClaudeConversationAttachmentV1,
     ) {
-        use std::os::unix::fs::PermissionsExt;
-
         let identity = route.bridge.identity();
-        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let shell = dunce::canonicalize("/bin/sh").unwrap();
+        let executable = std::env::current_exe().unwrap();
         let configuration = ClaudeSdkHostSupervisorConfiguration::new(
-            &shell,
-            &shell,
+            &executable,
+            &executable,
             root,
             root,
             "host-1",
@@ -2358,7 +2358,7 @@ mod tests {
         let (home, service, binding) = conversation_with_reference("claude", None).await;
         abandon_inputs(&home.path().join("domain.sqlite"), &binding).await;
         let identity = query_of(&binding);
-        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity).await;
         let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
         let attaching = host.attach(attachment);
         tokio::pin!(attaching);
@@ -2388,7 +2388,7 @@ mod tests {
             .execute(&db).await.unwrap();
 
         let identity = query_of(&binding);
-        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity).await;
         let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
         let error = host
             .register_route(&binding, &identity, &route)
@@ -2422,7 +2422,7 @@ mod tests {
 
         let (home, service, binding) = conversation_with_reference("claude", None).await;
         let identity = query_of(&binding);
-        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity).await;
         let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
         let exit = [json!({
             "sequence": 1,
@@ -2451,7 +2451,7 @@ mod tests {
 
         let (home, service, binding) = conversation_with_reference("claude", None).await;
         let identity = query_of(&binding);
-        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity).await;
         let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
         let registry = &host.runtime_registry;
         let pause = Arc::new(tokio::sync::Barrier::new(2));
@@ -2479,7 +2479,7 @@ mod tests {
         );
 
         // A fresh connection can attach the same Query immediately.
-        let (current, commands, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (current, commands, mut peer) = route_with_peer(&service, &binding, &identity).await;
         host.routes
             .write()
             .await
@@ -2518,7 +2518,7 @@ mod tests {
 
         let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
         let identity = query_of(&binding);
-        let (route, commands, _) = route_with_peer(&service, &binding, &identity);
+        let (route, commands, _) = route_with_peer(&service, &binding, &identity).await;
         let routes = RwLock::new(RouteMap::new());
         let registry = AgentConversationRuntimeRegistry::default();
         registry.register(binding.clone(), commands).unwrap();
@@ -2546,8 +2546,8 @@ mod tests {
 
         let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
         let identity = query_of(&binding);
-        let (exited, _, _) = route_with_peer(&service, &binding, &identity);
-        let (current, commands, _) = route_with_peer(&service, &binding, &identity);
+        let (exited, _, _) = route_with_peer(&service, &binding, &identity).await;
+        let (current, commands, _) = route_with_peer(&service, &binding, &identity).await;
         let routes = RwLock::new(RouteMap::from([(identity.clone(), Arc::clone(&current))]));
         let registry = AgentConversationRuntimeRegistry::default();
         registry.register(binding.clone(), commands).unwrap();

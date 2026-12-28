@@ -40,6 +40,18 @@ describe("activatedRow", () => {
 		}
 	});
 
+	it("opens the listed Chat for an owner check even while its computer is offline", () => {
+		const chat = row("agent", { reachable: false });
+		(chat.source.session as { agent_chat: boolean }).agent_chat = true;
+		const activation = { hub: "hub-1", sessionId: "agent" };
+		const press = {
+			approval: { interactionSessionId: "chat-1", requestId: "p" },
+			category: "dure.chat.request", choice: "deny" as const, shown: "generic",
+		};
+		expect(activatedRow([chat], activation, listing)).toBeUndefined();
+		expect(activatedRow([chat], { ...activation, chatAnswer: press }, listing)).toBe(chat);
+	});
+
 	it("opens the agent on the computer the alert came from, not one with the same key elsewhere", () => {
 		const rows = [row("managed_a"), row("managed_a", { hubId: "hub-2", hubLabel: "Desktop" })];
 		expect(activatedRow(rows, { hub: "hub-2", sessionId: "managed_a" }, listing)).toBe(rows[1]);
