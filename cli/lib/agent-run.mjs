@@ -509,7 +509,12 @@ async function startAgentRun({
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
-    await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
+    const introduced = await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
+    if (!introduced) {
+      warn("This computer could not confirm the parent introduction. With the default message scope, " +
+        "dure send --to-client --parent may not reach you. Read the agent's answer with " +
+        dureCommandLine(["runs", "response", report.receipt.plan.agentId, "--backend", backend.profile.id]) + ".\n");
+    }
   }
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }

@@ -77,5 +77,17 @@ export type AgentChatItem =
       count: number;
       hooks?: readonly { event: string; source: string; reason: string }[];
     }
+  /**
+   * Where a cloud agent's turn left its changes, and in which branch
+   * (`cloudChanges.ts`). While they are `waiting` in the cloud, `seen_by`
+   * says who would see that branch.
+   */
+  | {
+      kind: "cloud_changes";
+      sequence: number;
+      place: "waiting" | "here" | "not_fetched" | "different" | "checked_out" | "own_commits" | "unknown";
+      branch: string;
+      seen_by?: "private" | "internal" | "public" | "unknown" | null;
+    }
   /** A kind of row a later computer sends. */
   | { kind: "unknown" };

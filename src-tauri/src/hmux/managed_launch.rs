@@ -165,7 +165,7 @@ fn prepare_for_runtime(
             columns,
         )
     };
-    let base_command = launch_command.clone().into_command_template(&shell);
+    let base_command = launch_command.into_command_template(&shell);
     let (request, initial_prompt_accepted) = match launch_prompt {
         Some(prompt) if private.is_some() => (
             create_request(base_command)
@@ -177,12 +177,22 @@ fn prepare_for_runtime(
             create_request(base_command).map_err(|error| error.to_string())?,
             true,
         ),
+        // The adapter words the whole command: each provider reads a first
+        // message in its own place, and bare text can be an option or a one-shot
+        // question. A message that doesn't fit is typed after the start.
         other => match other.map(|prompt| {
-            create_request(
-                launch_command
-                    .with_shell_argument(prompt)
-                    .into_command_template(&shell),
-            )
+            let (command, _) = crate::managed_provider_launch::negotiated_command(
+                &provider_id,
+                permission_mode,
+                conversation_id.as_deref(),
+                prompt,
+                None,
+            )?;
+            crate::managed_hooks::prepare_managed_exec(&provider_id, &command, &exec_context)
+                .and_then(|launch| {
+                    create_request(launch.into_command_template(&shell))
+                        .map_err(|error| error.to_string())
+                })
         }) {
             Some(Ok(request)) => (request, true),
             Some(Err(_)) | None => (
@@ -412,6 +422,62 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.starts_with("credential_generation_without_reference:"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_first_message_reaches_the_start_as_its_provider_reads_one() {
+        crate::disposable_launch_home::run("hmux::managed_launch::tests::first_message_child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child entry point for the isolated first message fixture"]
+    fn first_message_child() {
+        use super::prepare_managed_create_request;
+        use crate::hmux::ManagedCreateLaunch;
+        use hmux_client::{PermissionMode, TerminalDefaultColors, TerminalEnvironment};
+
+        let home = crate::disposable_launch_home::home();
+        for (prompt, last) in [
+            ("-v", vec!["--prompt-interactive=-v"]),
+            (
+                "fix 'this' now",
+                vec!["--prompt-interactive", "fix 'this' now"],
+            ),
+        ] {
+            let mode = PermissionMode::Default;
+            let prepared =
+                prepare_managed_create_request(ManagedCreateLaunch {
+                    replace_current: false,
+                    account_moved: false,
+                    launch_features: Default::default(),
+                    idempotency_key: "message-create".to_string(),
+                    session_id: "message-session".to_string(),
+                    workspace_id: "message-workspace".to_string(),
+                    provider_id: "antigravity".to_string(),
+                    conversation_id: None,
+                    permission_mode: mode,
+                    credential_id: None,
+                    credential_generation: None,
+                    provider_state_environment:
+                        crate::accounts::provider_default_state_environment("antigravity").unwrap(),
+                    cwd: home.to_string_lossy().into_owned(),
+                    command: crate::managed_provider_launch::fresh_command("antigravity", mode)
+                        .unwrap(),
+                    initial_prompt: Some(prompt.to_string()),
+                    rows: 24,
+                    columns: 80,
+                    terminal_environment: TerminalEnvironment::default(),
+                    terminal_default_colors: TerminalDefaultColors::default(),
+                })
+                .unwrap();
+            assert!(prepared.initial_prompt_accepted);
+            let line = prepared.request.command().last().unwrap();
+            // The start of the line sets the PATH, which only a shell can split.
+            let message = line.rfind("--prompt-interactive").unwrap();
+            assert_eq!(crate::shell_words::split(&line[message..]).unwrap(), last);
+        }
     }
 
     #[cfg(unix)]
