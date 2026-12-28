@@ -291,6 +291,7 @@ export const work: Record<string, string> = {
 	"work.side.team.unmanagedMany": "{servers} 上有 {n} 个智能体没有管理者。",
 	"work.side.team.moveUnder": "移到此智能体下",
 	"work.side.team.moveUnderNote": "只改变列表中的位置，不改变结果发给谁。",
+	"work.side.team.prChecksFailed": "PR #{number} 检查失败",
 	"work.side.about.agent": "智能体",
 	"work.side.about.account": "账户",
 	"work.side.about.runsOn": "运行于",

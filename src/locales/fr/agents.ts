@@ -1168,4 +1168,9 @@ export const agents: Record<string, string> = {
 	"agents.update.hideProgress": "Masquer la progression",
 	"agents.update.goesOn": "La mise à jour continue.",
 	"agents.remove.keptFolder": "Son dossier est conservé : {path}",
+	"agents.followChecks.on": "Suivre sa pull request",
+	"agents.followChecks.off": "Ne plus suivre sa pull request",
+	"agents.followChecks.enabled": "Dure préviendra {name} si une vérification échoue sur sa pull request.",
+	"agents.followChecks.failed": "Impossible de modifier le suivi de la pull request de {name}. Réessayez.",
+	"agents.followChecks.noBranch": "L’agent {name} n’a pas sa propre branche à suivre.",
 };
