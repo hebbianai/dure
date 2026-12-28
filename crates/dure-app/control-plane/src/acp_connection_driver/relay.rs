@@ -18,6 +18,9 @@ const MAX_OPEN_REQUESTS: usize = 256;
 const MAX_OPEN_BYTES: usize = MAX_BYTES;
 /// The longest message kept while the agent writes it.
 const MAX_WRITING: usize = 4 * 1024 * 1024;
+/// A shorter text that comes during a load counts as new, not as a repeated
+/// part of the message.
+const SHORTEST_PART: usize = 16;
 
 /// The driver's own methods. ACP leaves names that start with `_` to
 /// extensions, so none can collide with one of the protocol's.
@@ -54,24 +57,55 @@ struct OpenRequest {
     bytes: usize,
 }
 
-/// The message the agent is writing, as it has told it so far.
+/// A message the agent is writing, as it has told it so far.
 struct Writing {
-    /// Its session, kind and ID.
-    name: [String; 3],
+    /// Its ID, and whether it is a reply rather than a thought. OpenCode's IDs
+    /// grow with time, and it thinks before it replies, so these sort.
+    name: (String, bool),
     /// Its first chunk.
     chunk: Value,
     text: String,
-    /// Whether the agent still writes it. A tool call or plan ends a text,
-    /// and the agent's replay then holds it.
-    open: bool,
+    /// How much of `text` the replay under way has repeated.
+    replayed: usize,
+    /// Whether `text` is all of it. What follows a tool call inside a
+    /// message, or [`MAX_WRITING`], isn't kept.
+    whole: bool,
 }
 
-/// A `session/load` the agent has not answered.
-struct Loading {
-    route: String,
-    /// What came for the message the agent is writing, kept until the answer:
-    /// its replay's text, or new text.
-    text: String,
+impl Writing {
+    fn new(name: (String, bool), chunk: Value, text: &str) -> Self {
+        Self {
+            name,
+            chunk,
+            text: text.to_owned(),
+            replayed: 0,
+            whole: true,
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        self.whole &= self.text.len() + text.len() <= MAX_WRITING;
+        if self.whole {
+            self.text.push_str(text);
+        }
+    }
+
+    /// Takes `text`, which came while a load was under way. The replay tells
+    /// each part of a message that is finished in one chunk, and new text
+    /// comes in small ones.
+    fn read(&mut self, text: &str) {
+        let rest = &self.text[self.replayed..];
+        if text.len() >= SHORTEST_PART && rest.starts_with(text) {
+            self.replayed += text.len();
+        } else if !rest.is_empty() && text.len() > rest.len() && text.starts_with(rest) {
+            // The part was finished since.
+            self.text.truncate(self.replayed);
+            self.push(text);
+            self.replayed = self.text.len();
+        } else {
+            self.push(text);
+        }
+    }
 }
 
 /// The approvals the launch's permission mode already gave. The driver answers
@@ -124,8 +158,10 @@ pub(super) struct AcpRelay {
     initialized: Option<Value>,
     /// OpenCode's replay leaves out the message it is writing (measured on
     /// 1.19.6), so what it wrote while no client was connected is added here.
-    writing: Option<Writing>,
-    loading: Option<Loading>,
+    /// While a load is under way, the messages after it follow it here.
+    writing: Vec<Writing>,
+    /// The route of the newest `session/load` the agent has not answered.
+    loading: Option<String>,
 }
 
 impl Relay for AcpRelay {
@@ -236,18 +272,21 @@ impl AcpRelay {
     fn load(&mut self, id: Value, params: Value) -> Vec<Output> {
         let outputs = self.forward(id, "session/load", params, RouteKind::Load);
         if matches!(outputs.as_slice(), [Output::Agent(_)]) {
-            self.loading = Some(Loading {
-                route: format!("dure-{}", self.serial),
-                text: self
-                    .loading
-                    .take()
-                    .map_or_else(String::new, |load| load.text),
-            });
+            self.loading = Some(format!("dure-{}", self.serial));
+            self.writing.iter_mut().for_each(|text| text.replayed = 0);
         }
         outputs
     }
 
+    /// Whether the agent's replay leaves out the message it is writing.
+    fn replays_only_finished_text(&self) -> bool {
+        let answer = self.initialized.as_ref();
+        answer.is_some_and(|answer| answer["result"]["agentInfo"]["name"] == "OpenCode")
+    }
+
     /// Passes on what the agent tells, and keeps the message it is writing.
+    /// During a load that message and what follows it wait for the end of the
+    /// replay, which could otherwise hide them or tell them twice.
     fn agent_update(&mut self, message: Value) -> Option<Output> {
         let update = &message["params"]["update"];
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
@@ -258,51 +297,51 @@ impl AcpRelay {
         else {
             if self.loading.is_none()
                 && matches!(kind, "tool_call" | "tool_call_update" | "plan")
-                && let Some(writing) = &mut self.writing
+                && let Some(writing) = self.writing.last_mut()
             {
-                writing.open = false;
+                writing.whole = false;
             }
             return Some(Output::Client(message));
         };
-        let session = message["params"]["sessionId"].as_str().unwrap_or_default();
-        let name = [session, kind, id].map(str::to_owned);
-        match (&mut self.writing, &mut self.loading) {
-            (Some(writing), Some(loading)) if writing.open && writing.name == name => {
-                loading.text.push_str(text);
-                return None;
-            }
-            (_, Some(_)) => {}
-            (Some(writing), None) if writing.name == name => {
-                writing.open &= writing.text.len() + text.len() <= MAX_WRITING;
-                if writing.open {
-                    writing.text.push_str(text);
+        let name = (id.to_owned(), kind == "agent_message_chunk");
+        let known = self.writing.iter().position(|text| text.name == name);
+        if self.loading.is_some() {
+            match known {
+                Some(at) if self.writing[at].whole => {
+                    self.writing[at].read(text);
+                    return None;
                 }
+                None if self.writing.first().is_some_and(|text| text.name < name) => {
+                    let writing = Writing::new(name, message.clone(), text);
+                    self.writing.push(writing);
+                    return None;
+                }
+                _ => {}
             }
-            (writing, None) if self.prompts.pending() => {
-                *writing = Some(Writing {
-                    name,
-                    text: text.to_owned(),
-                    chunk: message.clone(),
-                    open: true,
-                });
-            }
-            (_, None) => {}
+        } else if let Some(at) = known {
+            self.writing[at].push(text);
+        } else if self.prompts.pending() && self.replays_only_finished_text() {
+            self.writing = vec![Writing::new(name, message.clone(), text)];
         }
         Some(Output::Client(message))
     }
 
-    /// The message the agent is writing, whole, for the end of a replay.
-    fn written(&mut self) -> Option<Output> {
-        let text = std::mem::take(&mut self.loading.as_mut()?.text);
-        let writing = self.writing.as_mut().filter(|writing| writing.open)?;
-        if text.starts_with(&writing.text) {
-            writing.text = text;
-        } else {
-            writing.text.push_str(&text);
+    /// The end of a replay: the messages it left out.
+    fn written(&mut self) -> Vec<Output> {
+        let whole = self.writing.iter().filter(|text| text.whole);
+        let outputs = whole.map(|writing| {
+            let mut chunk = writing.chunk.clone();
+            chunk["params"]["update"]["content"]["text"] = json!(writing.text);
+            Output::Client(chunk)
+        });
+        let outputs = outputs.collect();
+        // The agent writes only the newest one still, if its turn runs.
+        let ended = self.writing.len().saturating_sub(1);
+        self.writing.drain(..ended);
+        if !self.prompts.pending() {
+            self.writing.clear();
         }
-        let mut chunk = writing.chunk.clone();
-        chunk["params"]["update"]["content"]["text"] = json!(writing.text);
-        Some(Output::Client(chunk))
+        outputs
     }
 
     fn agent_answer(&mut self, id: &Value, message: &Value) -> Vec<Output> {
@@ -326,17 +365,15 @@ impl AcpRelay {
                 self.prompts.answer(key, answer.clone());
                 self.open.clear();
                 if self.loading.is_none() {
-                    self.writing = None;
+                    self.writing.clear();
                 }
             }
             RouteKind::Load => {
-                let written = self.written();
-                // An earlier connection's load leaves the newer one open.
-                if self.loading.take_if(|load| load.route == id).is_some() {
-                    outputs.extend(written);
-                    if !self.prompts.pending() {
-                        self.writing = None;
-                    }
+                if self.loading.take_if(|load| load == id).is_some() {
+                    outputs = self.written();
+                } else {
+                    // An earlier connection's load. The newer one's replay follows.
+                    self.writing.iter_mut().for_each(|text| text.replayed = 0);
                 }
             }
         }

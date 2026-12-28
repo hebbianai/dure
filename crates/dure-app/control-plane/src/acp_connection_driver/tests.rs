@@ -322,10 +322,10 @@ fn approvals_the_mode_gave_are_answered_without_the_person() {
     }
 }
 
-/// What the agent wrote while no client was connected is whole after a load,
-/// whether its replay leaves out the message it is writing or not.
+/// OpenCode's replay leaves out the message it is writing (measured on
+/// 1.19.6), so the driver adds what was written while no client was connected.
 #[test]
-fn a_load_ends_with_the_message_the_agent_is_writing() {
+fn a_load_ends_with_the_message_opencode_is_writing() {
     let chunk = |kind: &str, id: &str, text: &str| {
         json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
             "sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": text},
@@ -333,40 +333,88 @@ fn a_load_ends_with_the_message_the_agent_is_writing() {
     };
     let reply = |id: &str, text: &str| chunk("agent_message_chunk", id, text);
     let done = |id: u64| json!({"jsonrpc": "2.0", "id": format!("dure-{id}"), "result": {}});
-    for (replayed, after) in [
-        (vec![], "one two"),
-        (vec![" three"], "one two three"),
-        (vec!["one ", "two"], "one two"),
+    const PART: &str = "A part that is finished. ";
+    let finished = format!("{PART}Another that ended.");
+    for (during, ended) in [
+        // Nothing new, and new text.
+        (vec![], vec![("m2", format!("{PART}Another"))]),
+        (
+            vec![("m2", " one")],
+            vec![("m2", format!("{PART}Another one"))],
+        ),
+        // The replay tells the part that is finished, before or after new text.
+        (vec![("m2", PART)], vec![("m2", format!("{PART}Another"))]),
+        (
+            vec![("m2", " one"), ("m2", PART)],
+            vec![("m2", format!("{PART}Another one"))],
+        ),
+        // The message ends during the load, and the next one starts.
+        (
+            vec![("m2", " that ended."), ("m2", &finished), ("m3", "Next")],
+            vec![("m2", finished.clone()), ("m3", "Next".into())],
+        ),
+        (
+            vec![("m2", PART), ("m2", "Another that ended.")],
+            vec![("m2", finished.clone())],
+        ),
     ] {
         let mut relay = connected();
-        agent(relay.on_client(prompt(1, "m1", "Go")));
-        client(relay.on_agent(chunk("agent_thought_chunk", "a", "Hmm")));
-        client(relay.on_agent(reply("a", "one ")));
+        agent(relay.on_client(json!({"id": 1, "method": "initialize", "params": {}})));
+        client(relay.on_agent(json!({"jsonrpc": "2.0", "id": "dure-1", "result": {"agentInfo": {"name": "OpenCode"}}})));
+        agent(relay.on_client(prompt(2, "p1", "Go")));
+        client(relay.on_agent(chunk("agent_thought_chunk", "m2", "Hmm")));
+        client(relay.on_agent(reply("m2", PART)));
         // The client goes here.
-        client(relay.on_agent(reply("a", "two")));
+        client(relay.on_agent(reply("m2", "Another")));
         relay.connect();
-        let load = json!({"id": 2, "method": "session/load", "params": {"sessionId": "s"}});
-        agent(relay.on_client(load));
-        client(relay.on_agent(chunk("agent_thought_chunk", "a", "Hmm")));
-        for text in &replayed {
-            none(relay.on_agent(reply("a", text)));
+        let load =
+            |id: u64| json!({"id": id, "method": "session/load", "params": {"sessionId": "s"}});
+        agent(relay.on_client(load(3)));
+        client(relay.on_agent(reply("m1", "An earlier turn")));
+        client(relay.on_agent(chunk("agent_thought_chunk", "m2", "Hmm")));
+        for (id, text) in &during {
+            none(relay.on_agent(reply(id, text)));
         }
-        let ended = outputs(relay.on_agent(done(2)));
-        let answer = json!({"jsonrpc": "2.0", "id": 2, "result": {}});
-        assert_eq!(
-            ended,
-            [Output::Client(reply("a", after)), Output::Client(answer)]
-        );
-        // What it writes then goes on as before.
-        client(relay.on_agent(reply("a", " more")));
-        // The connection that sent the prompt is gone, and its answer with it.
-        none(relay.on_agent(done(1)));
+        let mut expected: Vec<_> = ended
+            .iter()
+            .map(|(id, text)| Output::Client(reply(id, text)))
+            .collect();
+        expected.push(Output::Client(
+            json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+        ));
+        assert_eq!(outputs(relay.on_agent(done(3))), expected, "{during:?}");
 
+        // What it writes then goes on as before, also for the next client.
+        let (id, text) = ended.last().unwrap();
+        client(relay.on_agent(reply(id, " more")));
+        relay.connect();
+        agent(relay.on_client(load(4)));
+        let sent = outputs(relay.on_agent(done(4)));
+        assert_eq!(sent[0], Output::Client(reply(id, &format!("{text} more"))));
+        assert_eq!(sent.len(), 2);
+
+        // The connection that sent the prompt is gone, and its answer with it.
+        none(relay.on_agent(done(2)));
         // A finished message is the replay's alone.
-        agent(relay.on_client(json!({"id": 3, "method": "session/load", "params": {}})));
-        client(relay.on_agent(reply("a", "one two more")));
-        client(relay.on_agent(done(3)));
+        agent(relay.on_client(load(5)));
+        client(relay.on_agent(reply(id, text)));
+        client(relay.on_agent(done(5)));
     }
+}
+
+/// agy replays the message it is writing, so its replay stays as it is.
+#[test]
+fn a_replay_that_holds_all_text_is_left_alone() {
+    let mut relay = connected();
+    agent(relay.on_client(prompt(1, "p1", "Go")));
+    let chunk = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+        "sessionUpdate": "agent_message_chunk", "messageId": "step-1", "content": {"type": "text", "text": "One"},
+    }}});
+    client(relay.on_agent(chunk.clone()));
+    relay.connect();
+    agent(relay.on_client(json!({"id": 2, "method": "session/load", "params": {}})));
+    client(relay.on_agent(chunk));
+    client(relay.on_agent(json!({"jsonrpc": "2.0", "id": "dure-2", "result": {}})));
 }
 
 #[test]

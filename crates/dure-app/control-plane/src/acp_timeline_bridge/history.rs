@@ -46,7 +46,8 @@ impl Turn<'_> {
 }
 
 /// Where the newest turn of `replay` starts. Two turns with the same prompt
-/// count as one, which at worst reads rows again that the timeline holds.
+/// count as one: the rows of the first keep their IDs, but for a plan, which
+/// then shows again.
 pub(super) fn newest_turn<'a>(
     session: &str,
     replay: impl Iterator<Item = &'a Value>,
@@ -105,10 +106,13 @@ pub(super) fn older_turn_goes_on(
         message.is_some_and(|id| older.contains_key(id))
     };
     let through = start + replay[start..].iter().rposition(is_held)?;
-    let answered = replay[through + 1..]
-        .iter()
-        .any(|params| params["update"]["sessionUpdate"] == "agent_message_chunk");
-    answered.then_some(through)
+    // One that ends with a tool was cut off, not answered.
+    let mut newest = replay[through + 1..].iter().rev();
+    let last = newest.find_map(|params| match params["update"]["sessionUpdate"].as_str() {
+        Some(kind @ ("agent_message_chunk" | "tool_call" | "tool_call_update")) => Some(kind),
+        _ => None,
+    });
+    (last == Some("agent_message_chunk")).then_some(through)
 }
 
 /// The rows of the turns that `replay` has after those `timeline` holds in
