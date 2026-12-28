@@ -1047,13 +1047,13 @@ async fn native_limit_move_names_the_server_the_stopped_session_left_uses_real_h
     let told = prompts.requests();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].session, target);
-    assert!(
-        told[0]
-            .handoff
-            .contains(&format!("stopped none of them: {} (", server.0.process_id)),
-        "{}",
-        told[0].handoff
-    );
+    let (_, left) = told[0]
+        .handoff
+        .split_once("stopped none of them: ")
+        .unwrap_or_else(|| panic!("{}", told[0].handoff));
+    let (named, _) = left.split_once(". ").unwrap();
+    let server_id = format!(" ({})", server.0.process_id);
+    assert!(named.ends_with(&server_id), "{named}");
     assert!(runs(&server.0));
     agent_runtime_close_apply::apply(
         &state,
