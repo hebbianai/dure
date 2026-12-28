@@ -106,6 +106,8 @@ mod endings;
 mod host_reads;
 mod requests;
 #[cfg(test)]
+pub(crate) use endings::{FAIL_BATCH_DELIVERY, STOP_AFTER_BATCH_OPEN};
+#[cfg(test)]
 pub(crate) use requests::{FAIL_REQUEST_READ, REQUEST_READS};
 mod stops;
 use endings::{EndingWindows, TerminalEnding, TerminalEndingBatch, TerminalParentKey};

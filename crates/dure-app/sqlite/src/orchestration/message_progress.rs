@@ -166,13 +166,13 @@ mod tests {
     use crate::SqliteDomainStore;
 
     #[tokio::test]
-    async fn terminal_child_deliveries_survive_reopen_and_v110_migration() {
+    async fn terminal_child_deliveries_survive_reopen_and_v111_migration() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let original = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP TABLE IF EXISTS child_result_terminal_deliveries",
-            "UPDATE store_metadata SET schema_version = 110, min_reader_version = 110, min_writer_version = 110",
+            "UPDATE store_metadata SET schema_version = 111, min_reader_version = 111, min_writer_version = 111",
         ] {
             sqlx::query(statement)
                 .execute(&original.pool)

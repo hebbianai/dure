@@ -24,6 +24,12 @@ use crate::{BackendDispatchError, ServiceState};
 /// together before flushing into one Message (#4626).
 pub(super) const ENDING_COALESCE: Duration = Duration::from_secs(3);
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FAIL_BATCH_DELIVERY: ();
+    pub(crate) static STOP_AFTER_BATCH_OPEN: ();
+}
+
 /// Outcomes that report a child ending (eligible to coalesce for a terminal
 /// parent). Open requests and finished turns are never delayed here.
 pub(super) fn is_ending(outcome: ChildOutcomeV1) -> bool {
@@ -365,47 +371,64 @@ pub(super) async fn deliver_batch(
     );
     let batch_message_id = format!("message.child-results.{digest}");
     let durable_inbox = matches!(inbox, AgentInbox::Session(_) | AgentInbox::Resting(_));
+    // Record per-outcome links before opening the batch Message so a crash
+    // right after open cannot leave the Message unlinked. A link to a Message
+    // that was never opened still counts as undelivered in
+    // `terminal_child_outcome_delivered`.
+    if durable_inbox {
+        let links: Vec<(String, String)> = ordered
+            .iter()
+            .map(|(operation_id, entry)| {
+                (
+                    interaction_id(operation_id, &entry.recorded_parent, &entry.observed.marker),
+                    batch_message_id.clone(),
+                )
+            })
+            .collect();
+        if state
+            .store
+            .record_terminal_child_deliveries(&links)
+            .await
+            .is_err()
+        {
+            for (operation_id, _) in ordered {
+                if let Some(child) = children.get_mut(&operation_id) {
+                    child.back_off(now);
+                }
+            }
+            return;
+        }
+    }
     let ids = InboxMessageIds {
-        interaction_id: batch_message_id.clone(),
+        interaction_id: batch_message_id,
         input_id: format!("child-results-{digest}"),
     };
-    let delivered = inbox
-        .deliver(
-            state,
-            InboxMessage {
-                ids,
-                title,
-                markdown,
-                from: None,
-                hearing: Hearing::NextStep,
-                chat_notice: None,
-            },
-        )
-        .await;
-    let recorded = match delivered {
-        Ok(()) if durable_inbox => {
-            let links: Vec<(String, String)> = ordered
-                .iter()
-                .map(|(operation_id, entry)| {
-                    (
-                        interaction_id(
-                            operation_id,
-                            &entry.recorded_parent,
-                            &entry.observed.marker,
-                        ),
-                        batch_message_id.clone(),
-                    )
-                })
-                .collect();
-            state
-                .store
-                .record_terminal_child_deliveries(&links)
-                .await
-                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))
-        }
-        other => other,
+    #[cfg(test)]
+    let fail_delivery = FAIL_BATCH_DELIVERY.try_with(|_| ()).is_ok();
+    #[cfg(not(test))]
+    let fail_delivery = false;
+    let delivered = if fail_delivery {
+        Err(BackendDispatchError::from("batch_delivery_failed_in_test"))
+    } else {
+        inbox
+            .deliver(
+                state,
+                InboxMessage {
+                    ids,
+                    title,
+                    markdown,
+                    from: None,
+                    hearing: Hearing::NextStep,
+                    chat_notice: None,
+                },
+            )
+            .await
     };
-    match recorded {
+    #[cfg(test)]
+    if delivered.is_ok() && STOP_AFTER_BATCH_OPEN.try_with(|_| ()).is_ok() {
+        return;
+    }
+    match delivered {
         Ok(()) => {
             for (operation_id, entry) in ordered {
                 if let Some(child) = children.get_mut(&operation_id) {

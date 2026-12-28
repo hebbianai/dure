@@ -649,3 +649,161 @@ async fn a_lead_that_read_a_coalesced_batch_in_terminal_is_not_retold_after_movi
         .inputs;
     assert!(queued.is_empty(), "{queued:?}");
 }
+
+/// Write-ahead links recorded before delivery: if the combined Message opens
+/// and the pass stops before finishing (before marking children sent), and a
+/// third child ends before the next pass, only the third child is told.
+#[tokio::test]
+async fn an_interrupted_pass_after_opening_a_batch_only_reports_a_new_third_child() {
+    let (_root, state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 3],
+        vec![DeliveryOutcome::Succeed; 4],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let _repository = register_child_project(&state).await;
+    let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
+
+    let (a, auth_a) = spawn_for_session(&state, "cut-a").await;
+    let (_b, auth_b) = spawn_for_session(&state, "cut-b").await;
+    let (c, auth_c) = spawn_for_session(&state, "cut-c").await;
+
+    report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
+    stop(&state, &a.plan.agent_id).await;
+    report_child(&state, &auth_b, "exited", "waiting", ("none", None), "0");
+    report_child(&state, &auth_c, "ready", "working", ("none", None), "0");
+
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    deliveries.set_ending_coalesce(std::time::Duration::from_secs(600));
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    deliveries.advance_ending_coalesce();
+
+    // Links are written and the batch Message opens, then the pass stops before
+    // marking cut-a and cut-b sent.
+    child_result_delivery::STOP_AFTER_BATCH_OPEN
+        .scope((), child_result_delivery::tick(&state, &mut deliveries))
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    let (ids, cursor) = opened_interaction_ids(&state, &context, "read-1", &cursor).await;
+    assert_eq!(ids.len(), 1);
+    assert!(ids[0].starts_with("message.child-results."), "{ids:?}");
+
+    // A third child now ends; the next pass sees the open batch via the
+    // write-ahead links and reports only cut-c.
+    report_child(&state, &auth_c, "exited", "waiting", ("none", None), "0");
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 2);
+    let (ids, _) = opened_interaction_ids(&state, &context, "read-2", &cursor).await;
+    let expected_c_id = child_result_delivery::interaction_id(
+        &c.operation_id,
+        &ChildParent::Session(AgentSpawnParentV1 {
+            session_id: PARENT_SESSION.into(),
+            workspace_id: PARENT_WORKSPACE.into(),
+        }),
+        &format!("exited:{}", auth_c.terminal_epoch),
+    );
+    assert_eq!(ids, vec![expected_c_id.clone()]);
+    let msg = parent_message(&state, &context, &expected_c_id).await;
+    assert_eq!(msg["common"]["title"], "cut-c exited");
+    let body = msg["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(!body.contains("cut-a") && !body.contains("cut-b"), "{body}");
+}
+
+/// Write-ahead links recorded before a failed delivery do not suppress retry:
+/// once delivery succeeds, every member is still told in one combined Message.
+#[tokio::test]
+async fn recorded_links_after_a_failed_batch_delivery_still_deliver_all_members_on_retry() {
+    let (_root, state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let _repository = register_child_project(&state).await;
+    let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
+
+    let (a, auth_a) = spawn_for_session(&state, "retry-a").await;
+    let (b, auth_b) = spawn_for_session(&state, "retry-b").await;
+    report_child(&state, &auth_a, "exited", "waiting", ("none", None), "0");
+    report_child(&state, &auth_b, "exited", "waiting", ("none", None), "0");
+
+    let parent = ChildParent::Session(AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    });
+    let id_a = child_result_delivery::interaction_id(
+        &a.operation_id,
+        &parent,
+        &format!("exited:{}", auth_a.terminal_epoch),
+    );
+    let id_b = child_result_delivery::interaction_id(
+        &b.operation_id,
+        &parent,
+        &format!("exited:{}", auth_b.terminal_epoch),
+    );
+
+    // First attempt writes the links, then delivery fails.
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::FAIL_BATCH_DELIVERY
+        .scope((), child_result_delivery::tick(&state, &mut deliveries))
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 0);
+    let (ids, cursor) = opened_interaction_ids(&state, &context, "read-1", &cursor).await;
+    assert!(ids.is_empty(), "{ids:?}");
+    // Links exist in the table, yet neither outcome counts as delivered because
+    // the batch Message never opened.
+    assert!(
+        !state
+            .store
+            .terminal_child_outcome_delivered(&id_a)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !state
+            .store
+            .terminal_child_outcome_delivered(&id_b)
+            .await
+            .unwrap()
+    );
+
+    // After backoff expires, the retry succeeds and tells both children in one
+    // combined Message and one wake.
+    deliveries.minutes_later(1);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    let (ids, _) = opened_interaction_ids(&state, &context, "read-2", &cursor).await;
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let msg = parent_message(&state, &context, &ids[0]).await;
+    assert_eq!(
+        msg["common"]["title"],
+        "2 runs need a look: retry-a, retry-b exited"
+    );
+    let body = msg["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.contains("**retry-a**") && body.contains("**retry-b**"),
+        "{body}"
+    );
+    assert!(
+        state
+            .store
+            .terminal_child_outcome_delivered(&id_a)
+            .await
+            .unwrap()
+    );
+    assert!(
+        state
+            .store
+            .terminal_child_outcome_delivered(&id_b)
+            .await
+            .unwrap()
+    );
+}

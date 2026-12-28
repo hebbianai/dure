@@ -2129,6 +2129,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_person_inputs::CREATE_PERSON_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
+    crate::agent_queue::context::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -4270,16 +4271,28 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             110 => {
-                // Durable per-outcome link for coalesced terminal child-ending
-                // Messages (#4626).
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     110,
                     111,
-                    &[crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES],
+                    &[crate::agent_queue::context::CREATE],
                     "migrate_v110_to_v111",
+                )
+                .await?;
+            }
+            111 => {
+                // Durable per-outcome link for coalesced terminal child-ending
+                // Messages (#4626).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    111,
+                    112,
+                    &[crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES],
+                    "migrate_v111_to_v112",
                 )
                 .await?;
             }
