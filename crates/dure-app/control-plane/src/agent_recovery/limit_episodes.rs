@@ -157,6 +157,17 @@ struct DialogTurn {
     attention_id: String,
 }
 
+/// What `agent_recovery` decided about an open Claude `terminal_dialog` (#4724).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DialogDecisionV1 {
+    Confirmed {
+        models: Option<String>,
+        resets_at_ms: Option<i64>,
+    },
+    NotALimit,
+    Pending,
+}
+
 /// The decisions of the episodes the Host pass sees open, one per Agent.
 /// Clones share them: the owner writes them, the pass forgets the ones that
 /// ended, and `agent_recovery.waits` reads them.
@@ -442,6 +453,38 @@ impl LimitEpisodes {
             .collect()
     }
 
+    pub(crate) fn dialog_decision(
+        &self,
+        agent: &AgentIdV1,
+        epoch: &str,
+        att: &str,
+        now: i64,
+    ) -> DialogDecisionV1 {
+        use DialogDecisionV1 as O;
+        use LimitDecisionV1 as I;
+        match self
+            .decided()
+            .get(agent)
+            .filter(|d| d.is(epoch, att))
+            .map(|d| &d.decision)
+        {
+            Some(I::Reached {
+                models,
+                resets_at_ms,
+                ..
+            }) => O::Confirmed {
+                models: models.clone(),
+                resets_at_ms: (*resets_at_ms > now).then_some(*resets_at_ms),
+            },
+            Some(I::Undecided { .. }) => O::Confirmed {
+                models: None,
+                resets_at_ms: None,
+            },
+            Some(I::NeverALimit) => O::NotALimit,
+            Some(I::Unread { .. }) | None => O::Pending,
+        }
+    }
+
     /// The limits reached whose group has not run again by `now_ms`, in
     /// Agent order.
     pub(crate) fn reached(&self, now_ms: i64) -> Vec<AgentLimitReachedV1> {
@@ -646,5 +689,55 @@ mod tests {
         limits.retain_open(&BTreeSet::from([episode("a", "attention-1")]));
         assert_eq!(listed(1_000), [("a".to_owned(), 5_000)]);
         assert!(!limits.unchanged(&agent("c"), None, None, None));
+    }
+
+    #[test]
+    fn dialog_decision_maps_each_limit_decision_state() {
+        use DialogDecisionV1 as O;
+        use LimitDecisionV1 as I;
+        let (limits, a, g) = (
+            LimitEpisodes::default(),
+            agent("a"),
+            Some("Gemini Models".into()),
+        );
+        assert_eq!(limits.dialog_decision(&a, "t1", "d1", 1_000), O::Pending);
+        for (input, at, want) in [
+            (
+                I::Unread {
+                    first_looked_at_ms: 1_000,
+                },
+                1_000,
+                O::Pending,
+            ),
+            (
+                I::Undecided { read_at_ms: None },
+                1_000,
+                O::Confirmed {
+                    models: None,
+                    resets_at_ms: None,
+                },
+            ),
+            (
+                reached(9_000),
+                1_000,
+                O::Confirmed {
+                    models: g.clone(),
+                    resets_at_ms: Some(9_000),
+                },
+            ),
+            (
+                reached(9_000),
+                9_000,
+                O::Confirmed {
+                    models: g,
+                    resets_at_ms: None,
+                },
+            ),
+            (I::NeverALimit, 1_000, O::NotALimit),
+        ] {
+            limits.decide(&a, "t1", "d1", input, None);
+            assert_eq!(limits.dialog_decision(&a, "t1", "d1", at), want);
+        }
+        assert_eq!(limits.dialog_decision(&a, "t1", "d2", 1_000), O::Pending);
     }
 }

@@ -2082,6 +2082,7 @@ fn a_timeline_page_after_a_number_with_no_more_covers_up_to_what_was_verified() 
         dure_team::host::MessagePage {
             messages: vec![three, five],
             receipts: Vec::new(),
+            agent_deliveries: Vec::new(),
             progress: None,
             more: false,
             following: None,
@@ -2357,6 +2358,7 @@ fn a_memory_that_does_not_hold_reads_nothing_back_and_one_begun_again_does() {
         let page = MessagePage {
             messages: vec![changed.clone()],
             receipts: Vec::new(),
+            agent_deliveries: Vec::new(),
             progress: None,
             more: false,
             following: None,
