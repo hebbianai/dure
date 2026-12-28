@@ -353,7 +353,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     // The current failure can precede this page. Once its own row arrives,
     // that row alone carries the reason and any retry the timeline supports.
     if (current && !failures.has(current.sequence) && !options.closed && sending === undefined) {
-      const quiet = current.sequence === retried;
+      const quiet = moving || current.sequence === retried;
       outgoing.append(failedTurnRow(
         look(current, current.sequence, quiet), goesOnPresses,
         (choice) => recover(current.sequence, choice), quiet ? undefined : options.onRemove,

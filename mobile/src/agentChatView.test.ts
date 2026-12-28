@@ -2122,6 +2122,29 @@ describe("the chat of a chat-owned agent", () => {
     expect(buttons()).toHaveLength(0);
   });
 
+  it("offers nothing for an off-page failure while the agent hands over", async () => {
+    let report: ((notice: AgentLoadNotice) => void) | undefined;
+    const { container } = open({
+      load: { hubId: "hub", target: { agentId: "a", boxId: "box" } },
+      fetch: vi.fn(async () => answer(limited({ items: [], older: 6, history_complete: false }))),
+      turnFailure: () => presentTurnFailure("usage_limit"),
+      switchAccount: () => vi.fn(),
+      onRemove: vi.fn(),
+      watch: async (_, onLoad) => {
+        report = onLoad;
+        return () => {};
+      },
+    });
+    await flush();
+    const buttons = () => container.querySelectorAll(".agent-chat__failure button").length;
+    const load = { can_handover: true, can_compact: true };
+    report?.({ agent_load_v1: true, agent_load: { ...load, handover: { episode: "job", state: "writing" } } });
+    expect(container.querySelector(".agent-chat__failure")).not.toBeNull();
+    expect(buttons()).toBe(0);
+    report?.({ agent_load_v1: true, agent_load: { ...load, handover: { episode: "job", state: "failed", reason: "empty" } } });
+    expect(buttons()).toBe(2);
+  });
+
   it("offers account switching and removal for an off-page limit, without a retry", async () => {
     const change = vi.fn();
     const remove = vi.fn();
