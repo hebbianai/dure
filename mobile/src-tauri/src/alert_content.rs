@@ -1839,7 +1839,11 @@ mod tests {
                 "Turn failed",
                 "Delivery not confirmed",
             ),
-            ("에이전트의 작업이 실패했습니다.", "응답 실패", "전달 확인 안 됨"),
+            (
+                "에이전트의 작업이 실패했습니다.",
+                "응답 실패",
+                "전달 확인 안 됨",
+            ),
         ] {
             check_chat_failure(
                 timeline(unconfirmed_page()),
@@ -1934,10 +1938,9 @@ mod tests {
         // Refusal (even carrying a timeline), silent close, and wrong provider.
         let mut refused =
             HubAgentChatTimelineResult::refused(AgentChatRefusal::Rejected, "Private");
-        refused.timeline =
-            agent_chat::read_timeline(&mut timeline(unconfirmed_page()).as_slice())
-                .unwrap()
-                .timeline;
+        refused.timeline = agent_chat::read_timeline(&mut timeline(unconfirmed_page()).as_slice())
+            .unwrap()
+            .timeline;
         let mut wrong_provider =
             agent_chat::read_timeline(&mut timeline(unconfirmed_page()).as_slice()).unwrap();
         wrong_provider.timeline.as_mut().unwrap().provider_id = "claude".into();
@@ -2039,11 +2042,8 @@ mod tests {
         assert_eq!(served.join().unwrap(), ["catalog"]);
 
         // Terminal agent with both strings in the mirror: timeline is never asked.
-        let (relay, hub, served) = computer_behind_a_relay(
-            catalog_asking(Value::Null),
-            HubNoticeAnswer::gone(),
-            1,
-        );
+        let (relay, hub, served) =
+            computer_behind_a_relay(catalog_asking(Value::Null), HubNoticeAnswer::gone(), 1);
         let payload = serde_json::to_vec(&json!({
             "aps": { "alert": { "title": "Dure", "body": "An agent's turn failed." }, "mutable-content": 1 },
             "dure": { "session": "managed_1", "kind": "failure", "hub": hub },
