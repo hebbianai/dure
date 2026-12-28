@@ -736,6 +736,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.signIn.local.failed.cliMissing": "Dure can't run {provider} on this computer. Check that it is installed.",
 	"agents.signIn.local.failed.refused": "{provider} couldn't be signed in.",
 	"agents.signIn.terminal.closesWhenFinished": "Closes automatically when finished.",
+	"agents.signIn.terminal.closeAfterSetup": "When you've answered its questions, choose {button}.",
 	"agents.signIn.terminal.exitedWithCode": "Exited with code {code}.",
 	"agents.signIn.terminal.exitedFailed": "The command exited unexpectedly.",
 	"agents.accountSharing.title": "Switch to {account} and keep the conversation?",

@@ -395,7 +395,13 @@ impl Failures {
                 }
                 let handed = if typed {
                     inbox
-                        .deliver_with(state, message, false, Some(agent_inbox::Typing::Checks(f)))
+                        .deliver_with(
+                            state,
+                            message,
+                            false,
+                            Some(agent_inbox::Typing::Checks(f)),
+                            None,
+                        )
                         .await
                         .map(|_| Handed::Taken)
                 } else {

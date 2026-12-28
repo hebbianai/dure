@@ -1722,6 +1722,96 @@ async fn accept_input_settles_prepared_before_rpc_completion_without_conflict() 
     }
 }
 
+/// An unanswered completion reads as accepted only for the input, runtime and
+/// acceptance of the provider's own event (#4797).
+#[tokio::test]
+async fn an_unanswered_completion_of_anything_else_still_conflicts() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unanswered-elsewhere.sqlite")).await;
+    let start = start_turn();
+    store.record_agent_turn_intent(&start, None).await.unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: start.turn_id.clone(),
+        ..queued_input(1)
+    };
+    store
+        .record_agent_steer_intent(&steer, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let completion =
+        |input: &AgentStartTurnIntentV1, state, provider_receipt| AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: input.interaction_session_id.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state,
+            provider_receipt: Some(provider_receipt),
+            updated_at_ms: 220,
+        };
+    store
+        .apply_agent_provider_event(&accept_event(
+            1,
+            steer.runtime.clone(),
+            &steer.client_message_id,
+            210,
+        ))
+        .await
+        .unwrap();
+    // The start was accepted by a reply that names no event of its provider.
+    let replied = store
+        .complete_agent_turn_effect(&completion(
+            &start,
+            AgentTurnEffectStateV1::Accepted,
+            json!({ "ok": true }),
+        ))
+        .await
+        .unwrap();
+
+    for code in [
+        dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+        "steer_unanswered",
+    ] {
+        let unanswered = |input: &AgentStartTurnIntentV1| {
+            completion(
+                input,
+                AgentTurnEffectStateV1::Failed,
+                json!({ "errorCode": code }),
+            )
+        };
+        let other_acceptance = store.complete_agent_turn_effect(&unanswered(&start)).await;
+        assert!(
+            matches!(
+                other_acceptance,
+                Err(DomainStoreErrorV1::IdempotencyConflict { .. })
+            ),
+            "{code}: {other_acceptance:?}"
+        );
+        let other_key = store
+            .complete_agent_turn_effect(&unanswered(&queued_input(2)))
+            .await;
+        assert!(
+            matches!(other_key, Err(DomainStoreErrorV1::NotFound { .. })),
+            "{code}: {other_key:?}"
+        );
+        let mut elsewhere = unanswered(&steer);
+        elsewhere.runtime.provider_epoch = "another-epoch".into();
+        let other_runtime = store.complete_agent_turn_effect(&elsewhere).await;
+        assert!(
+            matches!(
+                other_runtime,
+                Err(DomainStoreErrorV1::IdentityConflict { .. })
+            ),
+            "{code}: {other_runtime:?}"
+        );
+    }
+    let kept = store
+        .agent_input_effect(&start.interaction_session_id, &start.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.provider_receipt, replied.provider_receipt);
+}
+
 #[tokio::test]
 async fn accept_input_settles_uncertain_drain_left_by_recovery() {
     let root = TempDir::new().unwrap();
