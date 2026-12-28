@@ -988,6 +988,8 @@ export const agents: Record<string, string> = {
 	"agents.status.signedOut.noStoredLogin": "No hay sesión guardada.",
 	"agents.status.signedOut.providerFallback": "El proveedor",
 	"agents.status.signInEnds": "La sesión termina el {date}",
+	"agents.status.signInEndsToday": "La sesión termina hoy",
+	"agents.status.signInEndsTomorrow": "La sesión termina mañana",
 	"agents.status.signedOutGuidance": "Sesión cerrada. Vuelve a iniciar sesión o cambia de cuenta",
 	"agents.status.awaitingInput": "Esperando entrada",
 	"agents.status.unknown": "Estado no disponible",

@@ -35,7 +35,7 @@ const accounts: SessionAccountChoice[] = state === "expiring"
 				current: true,
 				pending: false,
 				usage: { used_percent: 40, window: "weekly", resets_in: "2d 4h" },
-				login_expires_at_ms: inDays(3),
+				login_expires_at_ms: inDays(1),
 				agent_ran: true,
 			},
 			{

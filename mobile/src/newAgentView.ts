@@ -784,13 +784,13 @@ export function createNewAgentView(ports: NewAgentPorts) {
 								: t("new.account.signed_out")
 							: undefined,
 						account.availability !== "signed_out" ? account.usage : undefined,
-						account.availability !== "signed_out"
-							? (loginExpiryText(account.loginExpiresAtMs) ?? undefined)
-							: undefined,
 						account.availability &&
 						account.availability !== "unknown" &&
 						account.availability !== "signed_out"
 							? t(`new.account.${account.availability}`)
+							: undefined,
+						account.availability !== "signed_out"
+							? (loginExpiryText(account.loginExpiresAtMs) ?? undefined)
 							: undefined,
 					]
 						.filter(Boolean)

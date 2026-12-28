@@ -223,11 +223,13 @@ describe("renderAccountSheet", () => {
   });
 
   it("shows when a sign-in ends within a week on working accounts, keeping switch targets clickable", () => {
+    const inOneDay = Date.now() + 24 * 60 * 60 * 1000;
     const inThreeDays = Date.now() + 3 * 24 * 60 * 60 * 1000;
     const inTenDays = Date.now() + 10 * 24 * 60 * 60 * 1000;
     const expectedDate = new Intl.DateTimeFormat("en", { month: "long", day: "numeric" }).format(
       new Date(inThreeDays),
     );
+    const expectedTomorrow = t("agents.status.signInEndsTomorrow");
     const expectedLine = `Sign-in ends ${expectedDate}`;
     const currentExpiring: SessionAccountChoice = {
       account_id: "acct-work",
@@ -235,7 +237,7 @@ describe("renderAccountSheet", () => {
       current: true,
       pending: false,
       usage: { used_percent: 40, window: "weekly", resets_in: "2d 4h" },
-      login_expires_at_ms: inThreeDays,
+      login_expires_at_ms: inOneDay,
     };
     const spareExpiring: SessionAccountChoice = {
       account_id: "acct-spare",
@@ -266,9 +268,9 @@ describe("renderAccountSheet", () => {
     document.body.append(host);
 
     const workLines = [...host.querySelectorAll('[data-account="acct-work"] .account-sheet__detail')];
-    expect(workLines.map((line) => line.textContent)).toContain(expectedLine);
+    expect(workLines.map((line) => line.textContent)).toContain(expectedTomorrow);
     expect(
-      workLines.find((line) => line.textContent === expectedLine)?.classList.contains("account-sheet__detail--blocked"),
+      workLines.find((line) => line.textContent === expectedTomorrow)?.classList.contains("account-sheet__detail--blocked"),
     ).toBe(true);
 
     const spareRow = host.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');

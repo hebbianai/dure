@@ -54,7 +54,7 @@ const accounts = (count: number, providerPrefix = "claude"): AccountChoice[] =>
 			index % 3 === 1
 				? signedOut(Math.floor(index / 3))
 				: index === 0
-					? expiringIn(3)
+					? expiringIn(1)
 					: index === 2
 						? expiringIn(6)
 						: index === 3

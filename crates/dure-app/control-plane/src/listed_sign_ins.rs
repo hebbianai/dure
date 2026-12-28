@@ -101,6 +101,12 @@ fn unchanged(sign_in: &ListedSignIn, stored: &StoredLoginV1) -> bool {
         && stored.written_at_ms == sign_in.written_at_ms
 }
 
+/// Whether `stored` is still present but has no complete write time to tell if
+/// it changed since confirmation.
+fn uncomparable(stored: &StoredLoginV1) -> bool {
+    stored.present == Some(true) && (!stored.covers_every_store || stored.written_at_ms.is_none())
+}
+
 impl ListedSignIns {
     /// The login's sign-in at `observed_at_ms`: what `ask` says of the
     /// `stored` credential, or the answer that was already under way. If
@@ -146,22 +152,32 @@ impl ListedSignIns {
         // gave it.
         let confirmed = confirmed
             .filter(|(_, asked_at_ms, _)| within(observed_at_ms, *asked_at_ms, UNCHANGED_FOR_MS));
-        if let Some((sign_in, _, looked_at_ms)) = confirmed
-            && sign_in
+        let expiring_soon = confirmed.is_some_and(|(sign_in, _, _)| {
+            sign_in
                 .login_expires_at_ms
-                .is_none_or(|expires_at_ms| expires_at_ms - observed_at_ms > EXPIRING_SOON_MS)
+                .is_some_and(|expires_at_ms| expires_at_ms - observed_at_ms <= EXPIRING_SOON_MS)
+        });
+        if let Some((sign_in, _, looked_at_ms)) = confirmed
+            && !(expiring_soon && sign_in.written_at_ms.is_some())
             && within(observed_at_ms, looked_at_ms, CONFIRMED_FOR_MS)
         {
             return sign_in;
         }
         let stored = stored.await;
-        if let Some((sign_in, _, _)) = confirmed
-            && unchanged(&sign_in, &stored)
+        if let Some((sign_in, _, looked_at_ms)) = confirmed
             && let Some(answer) = last.as_mut()
         {
-            // Not a new answer: those who wait still weigh it themselves.
-            answer.looked_at_ms = observed_at_ms;
-            return sign_in;
+            if unchanged(&sign_in, &stored) {
+                // Not a new answer: those who wait still weigh it themselves.
+                answer.looked_at_ms = observed_at_ms;
+                return sign_in;
+            }
+            if expiring_soon
+                && uncomparable(&stored)
+                && within(observed_at_ms, looked_at_ms, CONFIRMED_FOR_MS)
+            {
+                return sign_in;
+            }
         }
         let sign_in = ask(stored).await;
         *last = Some(Answer {

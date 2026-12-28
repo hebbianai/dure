@@ -988,6 +988,8 @@ export const agents: Record<string, string> = {
 	"agents.status.signedOut.noStoredLogin": "未保存登录凭据。",
 	"agents.status.signedOut.providerFallback": "提供商",
 	"agents.status.signInEnds": "登录将于 {date} 到期",
+	"agents.status.signInEndsToday": "登录将于今天到期",
+	"agents.status.signInEndsTomorrow": "登录将于明天到期",
 	"agents.status.signedOutGuidance": "已退出登录。请重新登录或切换账户",
 	"agents.status.awaitingInput": "等待输入",
 	"agents.status.unknown": "无法确认状态",

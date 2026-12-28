@@ -988,6 +988,8 @@ export const agents: Record<string, string> = {
 	"agents.status.signedOut.noStoredLogin": "저장된 로그인이 없습니다.",
 	"agents.status.signedOut.providerFallback": "프로바이더",
 	"agents.status.signInEnds": "{date}에 로그인 만료",
+	"agents.status.signInEndsToday": "오늘 로그인 만료",
+	"agents.status.signInEndsTomorrow": "내일 로그인 만료",
 	"agents.status.signedOutGuidance": "로그아웃됨. 다시 로그인하거나 계정을 전환하세요",
 	"agents.status.awaitingInput": "입력 대기",
 	"agents.status.unknown": "상태 확인 불가",

@@ -1188,12 +1188,19 @@ describe("AccountsPage sign-in state", () => {
 			expect(await soonRow.findByText(`Sign-in ends ${soonDate}`)).toBeTruthy();
 			const freshRow = within(screen.getByRole("radio", { name: "Fresh" }));
 			expect(freshRow.queryByText(/Sign-in ends/)).toBeNull();
-			// Working Claude account offers "Sign in again" directly without a confirmation dialog.
+			// Expiring Claude account shows an inline "Sign in again" button directly on the row.
+			const inlineButton = soonRow.getByRole("button", {
+				name: signInTitle("claude", "Soon"),
+			});
+			expect(inlineButton.textContent).toBe("Sign in again");
 			fireEvent.pointerDown(soonRow.getByTitle(t("settings.accounts.actionsMenu")), {
 				button: 0,
 				ctrlKey: false,
 			});
-			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			await screen.findByRole("menu");
+			expect(screen.queryByRole("menuitem", { name: "Sign in again" })).toBeNull();
+			fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+			fireEvent.click(inlineButton);
 			expect(screen.queryByRole("alertdialog")).toBeNull();
 			await waitFor(() =>
 				expect(openStartSignIn).toHaveBeenCalledWith({
@@ -1201,7 +1208,29 @@ describe("AccountsPage sign-in state", () => {
 					command: providerLoginCmd("claude", soon),
 				}),
 			);
-			// Default Claude login also offers "Sign in again" while working.
+			// Non-expiring working Claude account keeps "Sign in again" in the actions menu.
+			openStartSignIn.mockClear();
+			cleanup();
+			render(<AccountsPage />);
+			const freshRowAgain = within(screen.getByRole("radio", { name: "Fresh" }));
+			expect(
+				freshRowAgain.queryByRole("button", {
+					name: signInTitle("claude", "Fresh"),
+				}),
+			).toBeNull();
+			fireEvent.pointerDown(
+				freshRowAgain.getByTitle(t("settings.accounts.actionsMenu")),
+				{ button: 0, ctrlKey: false },
+			);
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			await waitFor(() =>
+				expect(openStartSignIn).toHaveBeenCalledWith({
+					kind: "command",
+					command: providerLoginCmd("claude", fresh),
+				}),
+			);
+			// Default Claude login also offers "Sign in again" in its menu while working.
 			openStartSignIn.mockClear();
 			cleanup();
 			render(<AccountsPage />);

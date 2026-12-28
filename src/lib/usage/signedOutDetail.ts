@@ -3,6 +3,7 @@
  * backed by the single shared contract in `cli/lib/contracts/signed-out-detail.mjs`.
  */
 
+import { daysBefore } from "@/lib/ui/clockMoment";
 import {
 	formatLoginExpiryDate,
 	formatSignedOutTime,
@@ -103,7 +104,8 @@ export function formatSignedOutDetail(
 
 /**
  * Formats an upcoming sign-in end date once within a week (e.g. "Sign-in ends
- * January 3"), or null when absent, past, or more than a week away.
+ * today", "Sign-in ends tomorrow", or "Sign-in ends January 3"), or null when
+ * absent, past, or more than a week away.
  */
 export function formatLoginExpiry(
 	expiresAtMs: number | null | undefined,
@@ -120,6 +122,9 @@ export function formatLoginExpiry(
 	if (!isLoginExpiringSoon(expiresAtMs, nowMs) || expiresAtMs == null) {
 		return null;
 	}
+	const days = daysBefore(expiresAtMs, nowMs);
+	if (days === 0) return translate("agents.status.signInEndsToday");
+	if (days === -1) return translate("agents.status.signInEndsTomorrow");
 	return translate("agents.status.signInEnds", {
 		date: formatLoginExpiryDate(expiresAtMs, locale),
 	});

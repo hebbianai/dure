@@ -112,17 +112,45 @@ function useAccountLoginParts(
 	}, [account?.id, provider, refused, onIdentity]);
 	const signedOut = !issue && (refused || signedIn === false);
 	const canSignInWorking = !first && signInKeepsWorkingLogin(provider);
-	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items, canSignInWorking);
+	const expiryNote = !issue && !signedOut ? (accountSignInExpiryText(loginExpiresAtMs) ?? undefined) : undefined;
+	const inlineSignInAgain = Boolean(expiryNote) && canSignInWorking;
+	const actions = useAccountActions(
+		home,
+		name,
+		signedOut ? undefined : onSignIn,
+		identity,
+		items,
+		canSignInWorking && !inlineSignInAgain,
+	);
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	if (issue) return { ...actions, desc: detail, trailing: <span className="text-xs text-status-warn">{issue}</span> };
 	const reserve = !detail && actions.pending && !actions.signInNote;
 	if (!signedOut) {
-		const expiryNote = accountSignInExpiryText(loginExpiresAtMs) ?? undefined;
 		// On first open, hold the address slot until both reads finish.
 		// A returning warning already reserves its own space.
 		return {
 			desc: reserve ? "\u00a0" : detail,
-			trailing: usage,
+			trailing: inlineSignInAgain ? (
+				<div className="flex items-center gap-2">
+					{usage}
+					<Button
+						type="button"
+						size="xs"
+						variant="outline"
+						className="shrink-0"
+						aria-label={signInTitle(provider, name)}
+						onClick={(event) => {
+							// The row itself selects the account.
+							event.stopPropagation();
+							onSignIn();
+						}}
+					>
+						{t("agents.signIn.again")}
+					</Button>
+				</div>
+			) : (
+				usage
+			),
 			usageNote,
 			expiryNote,
 			...actions,
