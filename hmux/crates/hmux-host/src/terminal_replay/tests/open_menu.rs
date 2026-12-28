@@ -57,7 +57,7 @@ fn screen(above: &str, below: &[&str]) -> String {
 
 /// An agent whose turn failed at its prompt, with its program's menus known.
 fn stopped() -> TerminalReplay {
-    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let mut replay = TerminalReplay::new(fence(), 24, 80, TerminalReplayLimits::default()).unwrap();
     replay.read_program_status_with(ProgramStatusAdapter {
         is_open_review: |_| false,
         ends_turn: |_| false,
