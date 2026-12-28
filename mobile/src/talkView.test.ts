@@ -823,6 +823,24 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__status")?.textContent).toBe("Working · 10 min");
 	});
 
+	it("shows a quiet heavy-turn waiting line without a spinner and clears it when work resumes", async () => {
+		open();
+		await settle();
+		const clock = turnClock(AT, () => AT);
+		view?.agentWorks({
+			turnClock: clock,
+			heavyTurnWait: { program: "cargo", ahead: 1, sinceMs: AT - 120_000 },
+		});
+		const status = host.querySelector<HTMLElement>(".chat__status");
+		expect(status?.hidden).toBe(false);
+		expect(status?.textContent).toBe("Waits for 1 other heavy command, 2\u00A0min so far · cargo");
+		expect(status?.querySelector(".dure-loader")).toBeNull();
+
+		view?.agentWorks({ workingSinceMs: AT - 60_000, turnClock: clock });
+		expect(status?.textContent).toBe("Working · 1 min");
+		expect(status?.querySelector(".dure-loader")).not.toBeNull();
+	});
+
 	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
 		try {

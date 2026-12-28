@@ -4,7 +4,7 @@ use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
 use crate::terminal_replay::{
     AttentionResponse, ControllerDraftEdit, DeferredPaste, DraftGuardScope, HeldAgentPrompt,
-    ProgramStatusRead, SubmitWrite,
+    ProgramStatusRead, SenderEditor, SubmitWrite,
 };
 
 impl SessionHost {
@@ -249,6 +249,14 @@ impl SessionHost {
         Ok(())
     }
 
+    /// The rule used at admission and again before the first byte.
+    pub fn sender_editor(&self) -> Option<SenderEditor> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. } => replay.sender_editor(),
+            _ => None,
+        }
+    }
+
     /// The encoded sender paste whose Enter must wait for its redraw.
     pub fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
         match &self.current {
@@ -260,7 +268,7 @@ impl SessionHost {
     /// Check the frame under the same lock as the first PTY byte.
     pub fn deferred_paste_ready(&self) -> bool {
         matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if replay.at_empty_qwen_editor() && !replay.has_unsubmitted_controller_draft())
+            if replay.deferred_paste_ready() && !replay.has_unsubmitted_controller_draft())
     }
 
     /// Reserve the line at the first written byte of a deferred submit.

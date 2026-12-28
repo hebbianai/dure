@@ -77,7 +77,10 @@ const paneHealthHover = {
 const settingsStorage = {
   page: "scripts/qa/settings-storage.fixture.html",
   scenes: ["en", "ko", "fr"].flatMap((lang) =>
-    ["rows", "confirm-one", "confirm-many", "result"].map((state) => `${state}-${lang}`)),
+    ["rows", "confirm-one", "confirm-many", "result", "auto-remove-offer", "auto-remove-on"].map(
+      (state) => `${state}-${lang}`,
+    ),
+  ),
 };
 
 /**
@@ -249,8 +252,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
-    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
+    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped", "withdrawn", "withdrawn-narrow"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, a Chat whose person had pressed Stop in that turn, and a Chat whose notice of the cut Dure withdrew, also in a narrow pane",
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
@@ -335,7 +338,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "settings-storage": {
     ...settingsStorage,
     viewport: { width: 760, height: 760 },
-    about: "Settings → Storage worktrees with ignored files: rows, single and scrolling multi-worktree confirmations, and post-removal result line in English, Korean and French",
+    about: "Settings → Storage worktrees: ignored-files rows, single/multi confirmations, post-removal result, one-time auto-remove offer, and auto-remove enabled with quiet history in English, Korean and French",
   },
   "project-move": {
     page: "scripts/qa/project-move.fixture.html",
@@ -460,6 +463,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
     about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+  },
+  "work-heavy-turn": {
+    page: "scripts/qa/work-heavy-turn.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["empty", "few", "many", "narrow", "few-ko", "settings-auto", "settings-busy", "settings-limit", "settings-auto-ko"],
+    about: "Work waiting line and Settings › Agents limit for dure turn: empty, few, many, narrow, and Settings Auto/Busy/Limit states",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

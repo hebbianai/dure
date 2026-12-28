@@ -16,6 +16,7 @@ export function NumberField({
   min,
   max,
   step,
+  disabled,
   className,
   ariaLabel,
   title,
@@ -28,6 +29,7 @@ export function NumberField({
   min?: number;
   max?: number;
   step?: number;
+  disabled?: boolean;
   className?: string;
   ariaLabel?: string;
   title?: string;
@@ -54,6 +56,7 @@ export function NumberField({
       min={min}
       max={max}
       step={step}
+      disabled={disabled}
       autoFocus={autoFocus}
       title={title}
       aria-label={ariaLabel}

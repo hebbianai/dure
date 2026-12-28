@@ -15,6 +15,7 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -126,6 +127,69 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+});
+
+describe("approvals on an SSH server", () => {
+	const remote = (backendProfileId?: string) =>
+		managedAgentFixture({
+			...helper,
+			provider: "claude",
+			sessionKind: "ssh",
+			runtimeBinding: {
+				...remoteHmuxManagedBinding("s-helper", "workspace-1", "host", "bridge"),
+				backendProfileId,
+			},
+		});
+
+	it("sends an approval to the backend that holds the terminal", async () => {
+		runtime(asking, "blocked");
+		shows(remote("server"));
+		await press(t("agents.chat.allow"));
+		expect(mocks.approve).toHaveBeenCalledExactlyOnceWith(
+			{
+				agentId: "helper",
+				backendProfileId: "server",
+				expectedTerminalEpoch: "epoch-1",
+			},
+			"attention-7",
+			"approve",
+		);
+		await waitFor(() => expect(card()).toBeNull());
+	});
+
+	function openTerminalOnly() {
+		expect(screen.queryByRole("button", { name: t("agents.chat.allow") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("agents.chat.deny") })).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.nativeChat.answer.openTerminal"),
+			}),
+		);
+		expect(mocks.open).toHaveBeenCalledExactlyOnceWith("helper", "Helper");
+	}
+
+	it("shows the approval but only opens the terminal for a direct attachment", () => {
+		runtime(asking, "blocked");
+		shows(remote());
+		expect(screen.getByText("pnpm db:migrate")).toBeTruthy();
+		expect(screen.getByText(t("agents.nativeChat.approval.inTerminal"))).toBeTruthy();
+		openTerminalOnly();
+		expect(mocks.approve).not.toHaveBeenCalled();
+	});
+
+	it("does not offer a second decision when the receipt is lost", async () => {
+		mocks.approve.mockRejectedValueOnce({
+			code: "agent_runtime_native_answer_unconfirmed",
+		});
+		runtime(asking, "blocked");
+		shows(remote("server"));
+		await press(t("agents.chat.allow"));
+		expect((await screen.findByRole("alert")).textContent).toContain(
+			t("agents.nativeChat.answer.error.unconfirmed"),
+		);
+		openTerminalOnly();
+		expect(mocks.approve).toHaveBeenCalledOnce();
+	});
 });
 
 describe("WorkAgentAsks", () => {

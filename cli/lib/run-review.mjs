@@ -10,7 +10,7 @@ export const REVIEW_USAGE = `  dure runs review AGENT NUMBER --reader READER [--
 export const REVIEW_HELP = `Review succeeds only for the approved commit and base branch. While waiting, use --reader to change readers.
 Only the named reader can answer or change its answer from its own local Chat or terminal.
 For a reason starting with "-", use -- as in dure runs answer ID not-yet -- "-missing file".
-This helps agents that follow the rules, but an agent with your GitHub login can merge outside Dure.`;
+An agent using your GitHub login can merge outside Dure.`;
 
 export function invalidReviewOptions(action, values) {
   if (action !== "review" && action !== "answer") return values.reader !== undefined;

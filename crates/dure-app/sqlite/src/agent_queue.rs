@@ -1042,7 +1042,14 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 crate::agent_queued_steer::notice_waits_on(&mut tx, &binding, intent, at_ms);
             let receipt = if reworded.await? {
                 let (session, id) = (&intent.interaction_session_id, &intent.client_message_id);
-                receipt_on(&mut tx, session, id).await?.unwrap_or(receipt)
+                // Withdrawn with its first message left, it has no record
+                // any more (#5068): it does not wait.
+                let withdrawn = AgentQueuedTurnStateV1::Canceled;
+                let now = receipt_on(&mut tx, session, id).await?;
+                now.unwrap_or(AgentQueuedTurnRecordV1 {
+                    state: withdrawn,
+                    ..receipt
+                })
             } else {
                 receipt
             };

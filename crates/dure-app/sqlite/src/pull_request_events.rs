@@ -148,7 +148,7 @@ impl SqliteDomainStore {
                         });
                     if !reopened && matches!(event.kind, dure_app::PullRequestEventKindV1::Closed | dure_app::PullRequestEventKindV1::Merged) {
                         sqlx::query("UPDATE pull_request_review_messages SET delivery='cancelled'
-                            WHERE state='waiting' AND delivery IN ('waiting','retry','uncertain')
+                            WHERE state IN ('waiting','notice','blocked') AND delivery IN ('waiting','retry','uncertain','told')
                             AND slot IN (SELECT slot FROM pull_request_questions WHERE json_extract(review_json,'$.url')=?)")
                             .bind(&event.pull_request.url).execute(&mut *connection).await
                             .map_err(|e| map_sqlx("write_pull_request_event", e))?;
