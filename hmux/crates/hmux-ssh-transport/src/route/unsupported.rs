@@ -16,18 +16,22 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// No profile: Dure starts no hop here, so `ssh -G` reads OpenSSH's own
-/// configuration.
+/// No hop profile here. Pass a supplied configuration straight to `ssh -G`.
 #[derive(Debug)]
-pub(super) struct Profile;
+pub(super) struct Profile(Option<std::path::PathBuf>);
 
 impl Profile {
-    pub(super) fn write(_openssh: &OpenSsh) -> Result<Self, String> {
-        Ok(Self)
+    pub(super) fn write(openssh: &OpenSsh) -> Result<Self, String> {
+        let usual = OpenSsh::of_user();
+        let config = super::explicit_config(&openssh.user_config, &usual.user_config);
+        Ok(Self(config.map(ToOwned::to_owned)))
     }
 
     pub(super) fn arguments(&self) -> Vec<&OsStr> {
-        Vec::new()
+        match &self.0 {
+            Some(path) => vec![OsStr::new("-F"), path.as_os_str()],
+            None => Vec::new(),
+        }
     }
 }
 

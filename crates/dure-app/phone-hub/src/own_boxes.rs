@@ -92,6 +92,15 @@ pub enum Unreached {
 }
 
 impl Unreached {
+    // A platform without proxy support has no hops to check. An empty
+    // list there cannot vouch for the jump host.
+    fn refused_route(proxy: Option<&hmux_ssh_transport::ProxyRoute>) -> Self {
+        match proxy {
+            Some(hmux_ssh_transport::ProxyRoute::Jump(_)) => Self::Untrusted,
+            _ => Self::Route,
+        }
+    }
+
     /// What became of a connection that failed with the transport's `code`.
     /// `accepted`: the box had shown a trusted key. The transport calls a
     /// handshake that breaks off after any key a rejected one. A phone learns that
@@ -222,13 +231,8 @@ impl PersonsSsh {
     /// keys they accepted in the Dure of `dure_home`.
     #[must_use]
     pub fn of(ssh: impl Into<PathBuf>, home: PathBuf, dure_home: &Path) -> Self {
-        let openssh = OpenSsh::new(ssh, home.join(".ssh").join("config"));
-        Self::new(openssh, AcceptedKeys::at(dure_home.join("ssh")), home)
-    }
-
-    /// `openssh` as this person uses it, also trusting the keys they accepted in
-    /// Dure, which the folder `accepted` keeps.
-    fn new(openssh: OpenSsh, accepted: AcceptedKeys, home: PathBuf) -> Self {
+        let openssh = OpenSsh::new(ssh, config_path(&home));
+        let accepted = AcceptedKeys::at(dure_home.join("ssh"));
         Self {
             openssh: openssh.with_accepted_keys(accepted.known_hosts()),
             accepted,
@@ -253,6 +257,8 @@ impl PersonsSsh {
             sends_password: false,
         };
         let alias = address.ssh_config_alias.as_deref();
+        #[cfg(windows)]
+        let _config = trust_file(&config_path(&self.home))?;
         let located = self
             .openssh
             .locate_saved_machine(saved, alias, LOOKUP_LIMIT)
@@ -260,6 +266,19 @@ impl PersonsSsh {
                 NotLocated::Route(_) => Unreached::Route,
                 NotLocated::Untrusted { why, .. } => why.into(),
             })?;
+        if located.destination.refusal().is_some() {
+            return Err(Unreached::refused_route(located.destination.proxy()));
+        }
+        #[cfg(windows)]
+        let _trust = {
+            let host = &located.known_host;
+            host.user_files
+                .iter()
+                .chain(&host.global_files)
+                .chain(&host.revoked_keys)
+                .map(|path| trust_file(path))
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let jump_host = self
             .openssh
             .untrusted_jump_host(&located.destination, LOOKUP_LIMIT)
@@ -301,7 +320,11 @@ impl PersonsSsh {
                 .find(|path| path.is_file())
                 .ok_or(Unreached::NoKeyFile)?,
         };
-        let openssh_pem = std::fs::read_to_string(&path).map_err(|_| Unreached::NoKeyFile)?;
+        #[cfg(unix)]
+        let pem = std::fs::read_to_string(&path);
+        #[cfg(windows)]
+        let pem = read_windows_key(&path);
+        let openssh_pem = pem.map_err(|_| Unreached::NoKeyFile)?;
         let key = SshAuthentication::PrivateKey {
             openssh_pem,
             passphrase: None,
@@ -329,6 +352,48 @@ impl PersonsSsh {
             None => Path::new(path).to_path_buf(),
         }
     }
+}
+
+fn config_path(home: &Path) -> PathBuf {
+    home.join(".ssh").join("config")
+}
+
+/// The private key is read through the checked handle. Never take ownership
+/// of a person's SSH files, even when an administrator created them.
+#[cfg(any(windows, test))]
+fn read_windows_key(path: &Path) -> std::io::Result<String> {
+    // OpenSSH's SSH_KEY_MAX_SIZE, before allocating space for the file.
+    const MAX_KEY_BYTES: u64 = 1024 * 1024;
+    let bytes = dure_private_files::read_owned_file(path, MAX_KEY_BYTES)?;
+    String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+
+/// Config and public keys may be readable, but nobody else may write them.
+/// Keep the file open for sharing with readers only while OpenSSH uses it.
+#[cfg(any(windows, test))]
+fn trust_file(path: &Path) -> Result<Option<std::fs::File>, Unreached> {
+    use dure_private_files::{Entry, open_without_following};
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let file = match open_without_following(path, &mut options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Unreached::Untrusted),
+    };
+    let entry = Entry::of(&file).map_err(|_| Unreached::Untrusted)?;
+    if !entry.metadata().is_file()
+        || !(entry.is_this_accounts() || entry.is_the_systems())
+        || entry.others_may_write()
+    {
+        return Err(Unreached::Untrusted);
+    }
+    Ok(Some(file))
 }
 
 /// The boxes this hub reaches itself.

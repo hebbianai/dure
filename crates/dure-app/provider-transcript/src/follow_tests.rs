@@ -301,6 +301,28 @@ fn follow_from(path: &Path, id: &str, window: &str, sink: Sender<FollowMessage>)
     .unwrap()
 }
 
+#[test]
+fn a_phone_sees_an_append_before_the_folder_reports_it() {
+    let (_directory, path) = transcript("open.jsonl");
+    let (sender, messages) = subscriber();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let length = std::cell::Cell::new(file_length(&path).unwrap());
+    let next = || wait_for_write(&messages, &path, &length, Duration::from_millis(10));
+    assert_eq!(next(), Err(RecvTimeoutError::Timeout));
+    writeln!(file, "{{}}").unwrap();
+    assert_eq!(next(), Ok(FollowMessage::Changed));
+    assert_eq!(next(), Err(RecvTimeoutError::Timeout));
+    writeln!(file, "{{}}").unwrap();
+    sender.send(FollowMessage::Changed).unwrap();
+    assert_eq!(next(), Ok(FollowMessage::Changed));
+    assert_eq!(next(), Err(RecvTimeoutError::Timeout));
+    drop(sender);
+    assert_eq!(next(), Err(RecvTimeoutError::Disconnected));
+}
+
 /// Codex appends through a handle it keeps open and flushes; each write is
 /// reported before the handle closes, and a neighbour's never is.
 #[test]

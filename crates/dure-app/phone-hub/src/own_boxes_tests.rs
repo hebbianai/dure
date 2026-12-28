@@ -5,29 +5,38 @@
 use super::*;
 use crate::trouble::{TerminalStep, take_reported};
 use std::fs;
+use std::io::Write as _;
 use std::process::Command;
 
 const NAME: &str = "[build.test]:2222";
 
 /// A person's home: an SSH config, a known_hosts and keys, and Dure's folder.
 struct Person {
-    home: tempfile::TempDir,
+    _root: tempfile::TempDir,
+    home: PathBuf,
 }
 
 impl Person {
     fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
         let person = Self {
-            home: tempfile::tempdir().unwrap(),
+            home: root.path().join("home"),
+            _root: root,
         };
-        fs::create_dir_all(person.path(".ssh")).unwrap();
-        fs::create_dir_all(person.path(".dure/ssh")).unwrap();
-        fs::write(
-            person.path(".ssh/config"),
-            format!(
-                "Host *\n UserKnownHostsFile \"{}\"\n GlobalKnownHostsFile none\n \
+        // Keys outside .ssh inherit the home directory's access list too.
+        dure_private_files::create_private_folders(&person.path(".ssh")).unwrap();
+        dure_private_files::create_private_folders(&person.path(".dure/ssh")).unwrap();
+        let mut config =
+            dure_private_files::create_private_file(&person.path(".ssh/config")).unwrap();
+        write!(
+            config,
+            "Host *\n UserKnownHostsFile \"{}\"\n GlobalKnownHostsFile none\n \
                  KnownHostsCommand none\n RevokedHostKeys none\n",
-                person.path(".ssh/known_hosts").display()
-            ),
+            person
+                .path(".ssh/known_hosts")
+                .to_str()
+                .unwrap()
+                .replace(std::path::MAIN_SEPARATOR, "/")
         )
         .unwrap();
         person
@@ -41,7 +50,7 @@ impl Person {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.home.path().join(name)
+        self.home.join(name)
     }
 
     /// Makes a key pair at `path`, and answers its public line.
@@ -70,11 +79,7 @@ impl Person {
     }
 
     fn ssh(&self) -> PersonsSsh {
-        PersonsSsh::new(
-            OpenSsh::new("ssh", self.path(".ssh/config")),
-            AcceptedKeys::at(self.path(".dure/ssh")),
-            self.home.path().to_path_buf(),
-        )
+        PersonsSsh::of("ssh", self.home.clone(), &self.path(".dure"))
     }
 
     fn opens(&self, address: &BoxAddress, named: bool) -> Result<SshExecConfig, Unreached> {
@@ -96,6 +101,59 @@ fn address(key_path: Option<&str>) -> BoxAddress {
 
 const ED25519: [&str; 2] = ["-t", "ed25519"];
 const RSA: [&str; 4] = ["-t", "rsa", "-b", "2048"];
+
+#[test]
+fn a_private_key_must_be_a_plain_file() {
+    let person = Person::new();
+    let path = person.path("key");
+    dure_private_files::create_private_file(&path)
+        .unwrap()
+        .write_all(b"secret")
+        .unwrap();
+    assert_eq!(read_windows_key(&path).unwrap(), "secret");
+    assert!(read_windows_key(&person.home).is_err());
+    assert!(trust_file(&person.path("missing")).unwrap().is_none());
+    assert!(trust_file(&person.path(".ssh/config")).unwrap().is_some());
+    assert!(trust_file(&person.home).is_err());
+    #[cfg(unix)]
+    {
+        let link = person.path("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(read_windows_key(&link).is_err());
+        assert!(trust_file(&link).is_err());
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o622)).unwrap();
+        assert!(read_windows_key(&path).is_err());
+        assert!(trust_file(&path).is_err());
+    }
+    assert_eq!(fs::read(path).unwrap(), b"secret");
+}
+
+#[test]
+fn a_lookup_leaves_the_persons_ssh_files_as_they_were() {
+    let person = Person::new();
+    assert!(
+        dure_private_files::Entry::at(&person.home)
+            .unwrap()
+            .owner_only()
+    );
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let snapshot = || {
+        [".ssh/config", ".ssh/known_hosts", ".ssh/id_ed25519"].map(|name| {
+            let path = person.path(name);
+            let entry = dure_private_files::Entry::at(&path).unwrap();
+            (entry.id(), entry.changed(), fs::read(path).unwrap())
+        })
+    };
+    let before = snapshot();
+    person.opens(&address(None), false).unwrap();
+    assert!(
+        snapshot() == before,
+        "the lookup changed a person's SSH files"
+    );
+}
 
 #[test]
 fn a_box_is_opened_only_with_a_host_key_the_person_trusts() {
@@ -191,7 +249,15 @@ fn a_reason_names_nothing_of_how_a_box_is_reached() {
 /// told by the transport's codes, so the transport says which those are.
 #[test]
 fn a_failure_the_person_can_mend_is_named() {
-    use hmux_ssh_transport::{FailedJumpHost, JumpHostFailure, SshTransportError as Error};
+    use hmux_ssh_transport::{
+        FailedJumpHost, JumpHostFailure, ProxyRoute, SshTransportError as Error,
+    };
+    let jump = ProxyRoute::Jump(vec!["gate.test".into()]);
+    assert_eq!(Unreached::refused_route(Some(&jump)), Unreached::Untrusted);
+    assert_eq!(
+        Unreached::refused_route(Some(&ProxyRoute::Command)),
+        Unreached::Route
+    );
     let target = || "build.test:2222".to_string();
     let detail = || "refused".to_string();
     let rejected = Error::HostKeyRejected {
