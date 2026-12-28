@@ -1,22 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
-import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { configureHeavyTurnLimit, readHeavyTurns } from "./dureHeavyTurns";
 
-const authority: DureBackendRouteAuthorityV1 = {
-	schemaVersion: 1,
-	profileId: "local",
-	revision: "sha256:0000000000000000000000000000000000000000000000000000000000000001",
-	backend: { id: "backend-1", generation: "gen-1" },
-	target: { source: "local", hostId: "local" },
-};
+const authority = testDureBackendRouteAuthority("local", "gen-1", "local");
+
+function envelope(result: Record<string, unknown>) {
+	return {
+		schemaVersion: 1,
+		backendId: "local",
+		backendGeneration: "gen-1",
+		routeAuthority: authority,
+		result: { schemaVersion: 1, ...result },
+	};
+}
 
 describe("dureHeavyTurns IPC", () => {
 	it("parses heavy_turn.list into privacy-safe per-agent wait summaries", async () => {
-		const invoke = vi.fn().mockResolvedValue({
-			ok: true,
-			routeAuthority: authority,
-			result: {
-				schemaVersion: 1,
+		const invoke = vi.fn().mockResolvedValue(
+			envelope({
 				limit: 2,
 				defaultLimit: 2,
 				configuredLimit: null,
@@ -46,8 +47,8 @@ describe("dureHeavyTurns IPC", () => {
 						position: 3,
 					},
 				],
-			},
-		});
+			}),
+		);
 
 		const snapshot = await readHeavyTurns("local", invoke);
 		expect(snapshot).toEqual({
@@ -68,9 +69,8 @@ describe("dureHeavyTurns IPC", () => {
 	});
 
 	it("returns undefined cleanly when the backend predates heavy_turn.v1", async () => {
-		const invoke = vi.fn().mockResolvedValue({
-			ok: false,
-			code: "backend_transport_capability_missing",
+		const invoke = vi.fn().mockRejectedValue({
+			code: "backend_transport_profile_capability_missing",
 			message: "missing capability",
 			details: { capability: "heavy_turn.v1" },
 		});
@@ -78,18 +78,15 @@ describe("dureHeavyTurns IPC", () => {
 	});
 
 	it("configures explicit and auto heavy-turn limits", async () => {
-		const invoke = vi.fn().mockResolvedValue({
-			ok: true,
-			routeAuthority: authority,
-			result: {
-				schemaVersion: 1,
+		const invoke = vi.fn().mockResolvedValue(
+			envelope({
 				limit: 4,
 				defaultLimit: 2,
 				configuredLimit: 4,
 				hostBusy: false,
 				loadLevel: "normal",
-			},
-		});
+			}),
+		);
 		const updated = await configureHeavyTurnLimit("local", 4, authority, invoke);
 		expect(updated).toMatchObject({ limit: 4, defaultLimit: 2, configuredLimit: 4 });
 		expect(invoke).toHaveBeenCalledWith(

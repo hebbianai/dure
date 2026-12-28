@@ -137,10 +137,9 @@ pub fn heavy_turn_program_name(command: &str) -> Option<String> {
         let mut chars = rest.chars();
         let mut closed = false;
         while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                if let Some(escaped) = chars.next() {
-                    out.push(escaped);
-                }
+            if ch == '\\' && chars.as_str().starts_with('"') {
+                let _ = chars.next();
+                out.push('"');
                 continue;
             }
             if ch == '"' {

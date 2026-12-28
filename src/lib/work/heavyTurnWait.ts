@@ -68,8 +68,8 @@ export function heavyTurnProgramName(command: string): string | undefined {
 		let index = 1;
 		let closed = false;
 		while (index < trimmed.length) {
-			if (trimmed[index] === "\\" && index + 1 < trimmed.length) {
-				token += trimmed[index + 1];
+			if (trimmed[index] === "\\" && trimmed[index + 1] === '"') {
+				token += '"';
 				index += 2;
 				continue;
 			}
