@@ -403,7 +403,7 @@ export function homeRowDisplayState(
 	const state =
 		reportedDisplayState(view) ??
 		(lifecycle !== "exited" && unreported(view) ? "unknown" : lifecycle);
-	if (!source.reachable && state === "exited" && view.rememberedResting) return "unknown";
+	if (!source.reachable && state === "exited" && view.rememberedResting) return "waiting";
 	return restingMarkState(state, source.reachable ? view.restingSinceMs : undefined);
 }
 
