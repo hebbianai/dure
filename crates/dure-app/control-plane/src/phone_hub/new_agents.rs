@@ -106,8 +106,10 @@ impl AgentSpawnBackend for NewAgents {
                             return Err(BackendDispatchError::terminal("phone_not_paired")
                                 .with_message(ENDED));
                         }
+                        agent_start::end_refused(&state, &mut body).await?;
+                        let place = agent_start::follow_choice(&state, &mut body).await;
                         let asked = AskedStart::of(agent_start::OPERATION, &body);
-                        let answer = agent_start::start(
+                        let mut answer = agent_start::start(
                             &state,
                             &authority,
                             agent_start::Source::Phone,
@@ -117,15 +119,23 @@ impl AgentSpawnBackend for NewAgents {
                         if let Some(asked) = asked {
                             asked.answered(&state, &answer);
                         }
+                        if let Ok(answer) = &mut answer {
+                            if let Some(place) = place {
+                                answer["placeNotice"] = place;
+                            }
+                            agent_start::tell_refusal(&state, answer).await;
+                        }
                         answer
                     }
                     Ask::Status => {
                         let body = serde_json::from_value(body).map_err(|_| {
                             BackendDispatchError::terminal("agent_spawn_status_request_invalid")
                         })?;
-                        crate::show_agent_spawn(&state, body)
+                        let mut answer = crate::show_agent_spawn(&state, body)
                             .await
-                            .map_err(BackendDispatchError::from)
+                            .map_err(BackendDispatchError::from)?;
+                        agent_start::tell_refusal(&state, &mut answer).await;
+                        Ok(answer)
                     }
                     Ask::Offer => offer(&state, body, catalog).await,
                 }
@@ -181,6 +191,13 @@ async fn offer(
     if let Some(provider) = body["providerId"].as_str() {
         let provider = ProviderIdV1::new(provider)
             .map_err(|_| BackendDispatchError::terminal("agent_spawn_request_invalid"))?;
+        let roots = (projects.projects().take(MAX_CHOICES))
+            .map(|project| (project.projection().id.clone(), project.root().into()))
+            .collect();
+        let chosen = agent_start::chosen_projects(state, &provider, roots).await;
+        if !chosen.is_empty() {
+            result["cloudProjects"] = json!(chosen);
+        }
         let defaults = state
             .store
             .provider_launch_defaults()

@@ -14,6 +14,7 @@ import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
+import { cloudBlocked, cloudTrouble, draftCloud } from "./newAgentCloud";
 import { type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
 import {
 	askStatus,
@@ -135,7 +136,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		settled: () => void send(),
 	});
 	const canEditRefusal = () =>
-		kept.attempt?.uncertain === false && !!kept.attempt.refusal;
+		(kept.attempt?.uncertain === false && !!kept.attempt.refusal) ||
+		kept.attempt?.result?.cloudRefused !== undefined;
 	const computer = () =>
 		ports.computers().find(({ id }) => id === kept.draft.hubId);
 	const defaulted = <K extends keyof NewOffer["defaults"]>(key: K) =>
@@ -210,6 +212,14 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		offer?.models.find(({ id }) => id === defaulted("model"))?.label ??
 		defaulted("model") ??
 		inherit();
+	const cloud = () => draftCloud(kept.draft, offer, defaulted("providerId"));
+	/** The cloud this task goes to when possible. */
+	const cloudFirst = () => {
+		const name = cloud();
+		return name && !kept.draft.here && !cloudBlocked(kept.draft, name)
+			? t("new.cloud.ifPossible", { cloud: name })
+			: undefined;
+	};
 	const reportsTo = () =>
 		offer?.agents.find(
 			({ agentId }) => agentId === kept.draft.parentClaim?.agentId,
@@ -219,16 +229,13 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	 * none does; an action when there is nothing to run on yet.
 	 */
 	function runLine(hub: NewComputer | undefined): {
-		text: string;
+		text: string[];
 		action: boolean;
 	} {
-		if (!hub) return { text: t("new.chooseComputer"), action: true };
-		if (!offer) return { text: hub.label, action: false };
+		if (!hub) return { text: [t("new.chooseComputer")], action: true };
+		if (!offer) return { text: [hub.label], action: false };
 		if (!defaulted("providerId"))
-			return {
-				text: `${hub.label} · ${t("new.chooseProvider")}`,
-				action: true,
-			};
+			return { text: [hub.label, t("new.chooseProvider")], action: true };
 		const labels = {
 			providerId: providerLabel,
 			executionProfile: accountLabel,
@@ -238,7 +245,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				permissionLabel(defaulted("permissionOverride")),
 		};
 		const parent = reportsTo();
+		const first = cloudFirst();
 		const changed = [
+			...(first ? [first] : []),
 			...changedRunSettings(kept.draft, offer.defaults).map((key) =>
 				labels[key](),
 			),
@@ -248,7 +257,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			text: [
 				hub.label,
 				...(changed.length ? changed : [t("new.defaultSettings")]),
-			].join(" · "),
+			],
 			action: false,
 		};
 	}
@@ -297,7 +306,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			named.replaceChildren(button);
 		}
 		const line = runLine(hub);
-		run.textContent = line.text;
+		run.replaceChildren(
+			...drawParts(line.text.flatMap((text, at) => [...(at ? [{ text: " · " }] : []), { text, whole: true as const }])),
+		);
 		run.classList.toggle("new-agent__run--action", line.action);
 		run.hidden = !!hub?.reachable && !hub.offered;
 		const target =
@@ -383,7 +394,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			failure = undefined;
 			notice = undefined;
 		} else {
-			notice = startNotice(result.receipt, computer()?.label ?? "");
+			notice = cloudTrouble(result) ?? startNotice(result.receipt, computer()?.label ?? "");
 			// The first conversation on a computer has no watch yet.
 			if (result.receipt && !awaitsStart(notice)) void ports.refresh(hubId);
 		}
@@ -401,6 +412,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			) {
 				kept = { version: 1, draft: kept.draft };
 				failure = undefined;
+				notice = undefined;
+				save();
+				sheet = "run";
+			} else if ("result" in answer && answer.result.cloudRefused !== undefined) {
+				const { idempotencyKey: insteadOf } = attempt.input;
+				kept = { ...kept, draft: { ...kept.draft, here: true, insteadOf }, attempt: undefined };
 				notice = undefined;
 				save();
 				sheet = "run";
@@ -541,6 +558,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					attempt: freezeNew(
 						{ ...kept.draft, providerId: defaulted("providerId") },
 						newActionId(),
+						cloudFirst() ? true : undefined,
 					),
 				};
 			}
@@ -562,7 +580,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			else if (removed(answer.result)) {
 				kept = { version: 1, draft: kept.draft };
 				save();
-				notice = t("new.notStarted");
+				notice = cloudTrouble(answer.result) ?? t("new.notStarted");
 			} else {
 				if (attempt.input.providerId)
 					rememberNewProvider(
@@ -572,7 +590,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					);
 				// Only the start itself says which account Dure chose, not a status read later.
 				const accountNotice = answer.result.accountNotice ?? attempt.result?.accountNotice;
-				const result = { ...answer.result, accountNotice };
+				const placeNotice = answer.result.placeNotice ?? attempt.result?.placeNotice;
+				const result = { ...answer.result, accountNotice, placeNotice };
 				kept = {
 					...kept,
 					attempt: { ...kept.attempt!, result, refusal: undefined },
@@ -612,6 +631,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							effort: undefined,
 							permissionOverride: undefined,
 							parentClaim: undefined,
+							here: undefined,
+							insteadOf: undefined,
 						}
 					: {}),
 			});
@@ -647,7 +668,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			.moveToLead(hub.id, target.agentId, kept.draft.note, { name: target.name, label: hub.label })
 			.then(() => {
 				ports.storage.removeItem(NEW_DRAFT_KEY);
-				kept = { ...kept, draft: { ...kept.draft, note: "" } };
+				kept = { ...kept, draft: { ...kept.draft, note: "", insteadOf: undefined } };
 			})
 			.catch(() => {
 				notice = t("new.moveFailed");
@@ -709,7 +730,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			});
 		} else if (active === "run") {
 			const rows: [Sheet, string][] = [
-				["computer", computer()?.label ?? t("new.chooseComputer")],
+				["computer", cloudFirst() ?? computer()?.label ?? t("new.chooseComputer")],
 				["account", accountLabel()],
 				["provider", providerLabel()],
 				["model", modelLabel()],
@@ -729,8 +750,20 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				panel.append(row);
 			}
 		} else if (active === "computer") {
+			const name = cloud();
+			const label = computer()?.label ?? "";
+			if (name) {
+				const blocked = cloudBlocked(kept.draft, name);
+				choose(t("new.cloud.ifPossible", { cloud: name }), () => selected({ here: undefined }));
+				const entry = panel.lastElementChild as HTMLButtonElement;
+				entry.classList.add("new-agent__choice--two");
+				entry.disabled ||= blocked !== undefined;
+				entry.append(element("span", "new-agent__value", blocked ?? t("new.cloud.otherwise", { computer: label })));
+			}
 			for (const hub of ports.computers())
 				choose(hub.label, () => {
+					// The computer it is on already: only the place can change.
+					if (hub.id === kept.draft.hubId) return selected({ here: name ? true : undefined });
 					preselect = true;
 					selected(
 						{
@@ -742,6 +775,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							effort: undefined,
 							permissionOverride: undefined,
 							parentClaim: undefined,
+							here: undefined,
+							insteadOf: undefined,
 						},
 						true,
 					);

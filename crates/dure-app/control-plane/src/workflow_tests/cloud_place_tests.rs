@@ -192,6 +192,151 @@ async fn a_refused_agent_can_be_ended_before_its_task_goes_on_here() {
     assert_eq!(sent, "sent\n");
 }
 
+/// What Dure last read of the test account's usage.
+fn read_usage(home: &Path, used: f64, minutes_ago: i64) {
+    let now = crate::now_ms().unwrap() / 1000 - minutes_ago * 60;
+    let credits = json!({ "unlimited": false, "balance": "12.5" });
+    let read = json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "acc-test",
+        "capturedAt": now, "attemptedAt": now, "error": null, "rateLimits": [{
+            "limitId": "codex", "usedPercent": used, "resetsAt": now + 18_000,
+            "usedPercentWeekly": used, "weeklyResetsAt": now + 86_400, "credits": credits }] }] });
+    fs::write(home.join("codex-usage-snapshots.json"), read.to_string()).unwrap();
+}
+
+/// The phone names the cloud before Send, and the computer decides at Send as
+/// for any start without a place.
+#[tokio::test]
+async fn a_start_from_the_phone_follows_the_choice() {
+    use dure_hub_protocol::agent_spawn::Ask;
+    use dure_phone_hub::permission::PhonePermission;
+    let (root, mut state, _, _) = backend().await;
+    let repository = register_child_project(&state).await;
+    let folder = repository.path();
+    install_codex_chat(&root, &mut state, CODEX);
+    register_legacy_test_credential(&root, &state).await;
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let account = state
+        .credential_profiles
+        .registered_reference(&codex, "acc-test")
+        .await
+        .unwrap();
+    let login = json!({ "kind": "credential_reference",
+        "reference_id": account.profile().reference_id,
+        "credential_generation": account.profile().credential_generation });
+    git(
+        folder,
+        &["remote", "add", "origin", "https://github.com/owner/name"],
+    );
+    git(folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let head = "refs/remotes/origin/HEAD";
+    git(folder, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+    let earlier = json!({ "worktree": { "kind": "cloud", "environmentId": "ws~asenvcfg_saved" },
+        "executionProfile": login, "interactionPreference": null });
+    apply_registered_child(&state, earlier, Some("First")).await;
+    let home = state.credential_profiles.dure_home().to_path_buf();
+    read_usage(&home, 40.0, 0);
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let state = Arc::new(state);
+    let ask = async |kind, body| {
+        super::phone_new_tests::ask(&state, kind, body, PhonePermission::always()).await
+    };
+    let choices = json!({ "schemaVersion": 1, "providerId": "codex" });
+    let offered = ask(Ask::Offer, choices.clone()).await.unwrap();
+    assert_eq!(offered.get("cloudProjects"), None);
+    let body = json!({ "schemaVersion": 1, "idempotencyKey": "press-cloud", "note": "First",
+        "providerId": "codex", "executionProfile": login, "cloudIfChosen": true,
+        "place": { "kind": "project", "projectId": "child-result-project" } });
+    let follow = async |mut body: Value| {
+        let told = crate::agent_start::follow_choice(&state, &mut body).await;
+        assert_eq!(body.get("cloudIfChosen"), None);
+        (told, body.get("worktree").cloned())
+    };
+    assert_eq!(follow(body.clone()).await, (None, None));
+
+    let grant = dure_provider_profile::CloudUseGrant {
+        repository: "Owner/Name".into(),
+        clouds: vec!["codex".into()],
+        at_ms: 1,
+    };
+    dure_provider_profile::allow_cloud_use(&home, grant).unwrap();
+    let offered = ask(Ask::Offer, choices).await.unwrap();
+    assert_eq!(offered["cloudProjects"], json!(["child-result-project"]));
+    // A phone that can't show the place, and what only a computer can follow.
+    let mut older = body.clone();
+    older.as_object_mut().unwrap().remove("cloudIfChosen");
+    assert_eq!(follow(older).await, (None, None));
+    let mut picked = body.clone();
+    picked["effort"] = json!("high");
+    assert_eq!(follow(picked).await, (None, None));
+    fs::write(folder.join("changed"), "changed").unwrap();
+    let why = json!({ "reason": "unpublished", "files": 1, "commits": 0 });
+    let here = json!({ "kind": "here", "why": why });
+    assert_eq!(follow(body.clone()).await, (Some(here), None));
+    fs::remove_file(folder.join("changed")).unwrap();
+
+    let started = ask(Ask::Start, body).await.unwrap();
+    let worktree = &started["receipt"]["plan"]["request"]["worktree"];
+    assert_eq!(worktree["environmentId"], "ws~asenvcfg_saved", "{started}");
+    let told = &started["placeNotice"];
+    assert_eq!(told["kind"], "cloud");
+    assert_eq!(told["account"], "acc-test");
+    assert_eq!(told["setFor"], "owner/name");
+    assert_eq!(told["leftPercent"], 60);
+}
+
+/// The phone may start a task here only when the cloud surely has nothing of
+/// it, and the agent that waited for it there is ended first.
+#[tokio::test]
+async fn a_phone_starts_a_refused_task_here_only_with_proof() {
+    for (script, code) in [
+        (
+            "echo 'You hit your usage limit' >&2; exit 1",
+            Some("cloud_usage_limit"),
+        ),
+        ("exit 0", None),
+    ] {
+        let (root, mut state, _, _) = backend().await;
+        let _repository = register_child_project(&state).await;
+        let codex = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo codex-cli 0.179.0; exit; fi\ncat > /dev/null\n{script}\n"
+        );
+        install_codex_chat(&root, &mut state, &codex);
+        let cloud = json!({ "worktree": { "kind": "cloud" }, "interactionPreference": null });
+        let child = apply_registered_child(&state, cloud, Some("First")).await;
+        let mut status = json!({ "receipt": child });
+        crate::agent_start::tell_refusal(&state, &mut status).await;
+        assert_eq!(
+            status.get("cloudRefused"),
+            code.map(|code| json!(code)).as_ref()
+        );
+
+        let ended = async || {
+            let mut next = json!({ "idempotencyKey": "press-here",
+                "insteadOf": child.plan.request.idempotency_key });
+            let ended = crate::agent_start::end_refused(&state, &mut next).await;
+            assert_eq!(next, json!({ "idempotencyKey": "press-here" }));
+            ended.map_err(|error| error.code)
+        };
+        let runs = async || {
+            let agents = [child.plan.agent_id.as_str()];
+            !state
+                .store
+                .removable_agents(&agents)
+                .await
+                .unwrap()
+                .is_empty()
+        };
+        assert!(runs().await);
+        if code.is_some() {
+            assert_eq!(ended().await, Ok(()));
+            assert!(!runs().await);
+        } else {
+            assert_eq!(ended().await, Err("agent_spawn_cloud_unproven".into()));
+            assert!(runs().await);
+        }
+    }
+}
+
 /// A task goes to Codex Cloud once the cloud sees the project as it is here
 /// and an earlier task of the project ran there with the same login.
 #[tokio::test]
@@ -257,19 +402,7 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     choose(&["claude", "codex"]);
     // Nobody sent it there, so it never risks paid usage.
     assert_eq!(unnamed(&state, "a", &login).await, why("unmeasured"));
-    let read_usage = |used: f64, minutes_ago: i64| {
-        let now = crate::now_ms().unwrap() / 1000 - minutes_ago * 60;
-        let credits = json!({ "unlimited": false, "balance": "12.5" });
-        fs::write(
-            home.join("codex-usage-snapshots.json"),
-            json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "acc-test",
-                "capturedAt": now, "attemptedAt": now, "error": null, "rateLimits": [{
-                    "limitId": "codex", "usedPercent": used, "resetsAt": now + 18_000,
-                    "usedPercentWeekly": used, "weeklyResetsAt": now + 86_400, "credits": credits }] }] })
-            .to_string(),
-        )
-        .unwrap();
-    };
+    let read_usage = |used, minutes_ago| read_usage(&home, used, minutes_ago);
     read_usage(100.0, 0);
     assert_eq!(unnamed(&state, "a", &login).await, why("room"));
     // What was left an hour ago may be used by now.

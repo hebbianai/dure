@@ -8,6 +8,7 @@ import {
 } from "../src/settingsPreferences";
 import { createTalkView } from "../src/talkView";
 import { renderAgentChatScreen } from "../src/agentChatView";
+import type { Launch } from "../src/homeListing";
 import { newFailed, newOffer, newResult, answered } from "./newAgentFixture";
 
 const query = new URLSearchParams(location.search);
@@ -83,14 +84,51 @@ const captureOffer =
 			};
 // A fresh New, with nothing chosen yet, on a computer that names every
 // default (fresh), names no provider (no-default) or offers none (no-provider).
+// The project's tasks use Codex Cloud when possible (#4429).
+const inCloud = scene.startsWith("cloud");
+const longName = query.has("long") ? "design-review-workstation-2" : "Studio";
+const cloudFailed = newFailed("structured_prompt_delivery", scene === "cloud-refused" ? "cloud_usage_limit" : "cloud_turn_failed");
+const cloudResult = {
+	...cloudFailed,
+	receipt: {
+		...cloudFailed.receipt!,
+		plan: {
+			agentId: "agent-demo",
+			request: { agentName: "improve-the-sign-in", providerId: "codex", worktree: { kind: "cloud" } },
+		},
+	},
+	placeNotice: { kind: "cloud", account: "Work" },
+	...(scene === "cloud-refused" ? { cloudRefused: "cloud_usage_limit" } : {}),
+};
+const launches: Record<string, Launch> = {
+	"cloud-sent": {
+		seq: 1,
+		place: { notice: { kind: "cloud", account: "Work", leftPercent: 62, setFor: "owner/name" }, providerId: "codex", computer: longName },
+	},
+	"cloud-here": {
+		seq: 1,
+		place: { notice: { kind: "here", why: { reason: "unpublished", files: 3 } }, providerId: "codex", computer: longName },
+	},
+};
 const freshOffers: Record<string, typeof newOffer> = {
 	fresh: newOffer,
+	...(inCloud ? { [scene]: { ...newOffer, cloudProjects: ["demo-project"], defaults: { providerId: "codex" } } } : {}),
 	"no-default": { ...newOffer, defaults: {} },
 	"no-provider": { ...newOffer, providers: [], defaults: {} },
 };
 const fresh = freshOffers[scene];
 const sceneOffer = fresh ?? captureOffer;
-if (!fresh) keepNew(localStorage, {
+if (inCloud) keepNew(localStorage, {
+	version: 1,
+	draft: {
+		hubId: "demo-server",
+		placeLabel: "Website",
+		note,
+		place: { kind: "project", projectId: "demo-project" },
+		...(scene === "cloud-picked" ? { model: "opus" } : {}),
+	},
+});
+else if (!fresh) keepNew(localStorage, {
 	version: 1,
 	draft: {
 		hubId: "demo-computer",
@@ -139,6 +177,7 @@ function conversation(): void {
 	};
 	const talk = createTalkView({
 		row,
+		launch: launches[scene],
 		computer: "Workbench",
 		query: async () => ({
 			result: {
@@ -183,13 +222,15 @@ const view = createNewAgentView({
 			reachable: scene !== "offline",
 			offered: scene !== "older",
 		},
-		{ id: "demo-server", label: "Studio", reachable: true, offered: true },
+		{ id: "demo-server", label: longName, reachable: true, offered: true },
 	],
 	refresh: async () => {},
 	offer: async () => answered(sceneOffer),
 	start: async () =>
 		answered(
-			scene === "failed"
+			["cloud-refused", "cloud-unknown"].includes(scene)
+				? cloudResult
+				: scene === "failed"
 				? newFailed("structured_launch", "claude_conversation_host_attach_failed", "host_exited_before_ready: capability_boundary_mismatch")
 				: ["failed-branch", "removed"].includes(scene)
 					? newFailed("worktree", "workspace_branch_already_checked_out")
@@ -197,7 +238,9 @@ const view = createNewAgentView({
 		),
 	status: async () =>
 		answered(
-			scene === "removed"
+			["cloud-refused", "cloud-unknown"].includes(scene)
+				? cloudResult
+				: scene === "removed"
 				? {
 						...newResult,
 						receipt: {
@@ -246,7 +289,11 @@ setTimeout(() => {
 		}, 150);
 	if (scene === "place")
 		host.querySelector<HTMLButtonElement>(".new-agent__to")?.click();
-	if (["after", "failed", "failed-branch", "removed"].includes(scene))
+	if (["cloud-run", "cloud-list", "cloud-picked"].includes(scene))
+		host.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
+	if (["cloud-list", "cloud-picked"].includes(scene))
+		setTimeout(() => host.querySelector<HTMLButtonElement>(".new-agent-sheet .new-agent__choice")?.click(), 150);
+	if (["after", "failed", "failed-branch", "removed", "cloud-sent", "cloud-here", "cloud-refused", "cloud-unknown"].includes(scene))
 		host.querySelector<HTMLButtonElement>(".chat__send")?.click();
 	// Its agent was removed on the computer before the phone asked again.
 	if (scene === "removed")
