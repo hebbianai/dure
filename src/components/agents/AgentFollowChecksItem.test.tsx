@@ -150,6 +150,14 @@ it.each(["backend_transport_capability_missing", "agent_follow_checks_no_branch"
 	},
 );
 
+it.each(["", "(detached)"])("shows nothing while it asks for an agent without a branch (%s)", async (branch) => {
+	mocks.get.mockReturnValue(new Promise(() => {}));
+	await open({ ...agent, branch });
+	expect(mocks.get).toHaveBeenCalledOnce();
+	expect(entry(on)).toBeNull();
+	expect(entry(off)).toBeNull();
+});
+
 it.each(["", "(detached)"])("hides the choice without an attached branch (%s)", async (branch) => {
 	await open();
 	expect(entry(on)).toBeTruthy();
@@ -234,7 +242,7 @@ it("uses the Korean menu term and retry instruction on a failed write", async ()
 	mocks.set.mockRejectedValue({ code: "offline" });
 	await open();
 	await choose(t("agents.followChecks.on"));
-	expect(mocks.error).toHaveBeenCalledWith(expect.stringMatching(/따라가기.*다시 시도하세요\.$/));
+	expect(mocks.error).toHaveBeenCalledWith(expect.stringMatching(/지켜보기.*다시 시도하세요\.$/));
 });
 
 it("rejects another agent's answer on the same branch", async () => {

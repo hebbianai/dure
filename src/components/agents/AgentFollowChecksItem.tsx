@@ -12,6 +12,8 @@ const readChoice = (profileId: string, agent: Agent) =>
 export function AgentFollowChecksItem({ agent, Item }: AgentMenuChoiceProps) {
 	const { profileId, read } = useAgentMenuChoice(agent, readChoice);
 	if (!profileId || !read) return null;
+	// Without a branch only "stop following" can appear, once the answer is there.
+	if (read === "reading" && (!agent.branch || agent.branch === "(detached)")) return null;
 	const following = read !== "reading" && read.followChecks;
 	return (
 		<Item
