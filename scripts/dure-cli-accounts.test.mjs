@@ -212,7 +212,7 @@ test("list shows one provider's logins on the chosen backend, signed in or not, 
   assert.equal(f.output.join("\n"), [
     "claude accounts on backend vm (automatic recovery: not configured)",
     "  claude-work   name unknown  5h 100% (reset time unknown) · observed 5m ago",
-    "  claude-spare  name unknown  signed out · usage unknown",
+    "  claude-spare  name unknown  signed out",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
     "Sign claude in on this backend's host: dure accounts add claude --backend vm (see dure accounts help)",

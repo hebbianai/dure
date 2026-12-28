@@ -97,6 +97,7 @@ mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
+mod exact_path;
 mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
@@ -156,6 +157,10 @@ mod pi_session_client;
 mod pi_timeline_bridge;
 mod previous_backend;
 mod primary_checkout;
+#[cfg(unix)]
+mod private_driver_socket;
+#[cfg(windows)]
+#[path = "private_driver_socket_windows.rs"]
 mod private_driver_socket;
 mod private_record;
 mod project_catalog;
@@ -206,6 +211,7 @@ mod structured_provider_runtime;
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
+mod timeline_turns;
 mod work_claim;
 mod workspace_git;
 
@@ -924,6 +930,9 @@ struct ServiceState {
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    /// What the sources of the latest changes had running in the background
+    /// right before their stop, for the sessions that follow them.
+    left_work: agent_runtime_transition_apply::left_work::LeftWorkNotes,
     /// What each Agent's latest turn ran on, for the listings.
     turn_models: agent_turn_model::TurnModels,
     compactions: agent_compaction::Compactions,
@@ -1453,18 +1462,21 @@ fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
 /// Opens or creates the owner-only regular file at `path` with `options`,
 /// never through a link.
 fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
+    #[cfg(unix)]
     let file = options
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    #[cfg(windows)]
+    let file = made_or_opened(options, path)?;
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_file() {
         return Err(ControlPlaneError::Invalid(
             "backend file must be a regular file",
         ));
     }
-    if !owner_only(&metadata) {
+    if !entry.owner_only() {
         return Err(ControlPlaneError::Invalid(
             "backend file must be owner-only",
         ));
@@ -1472,11 +1484,31 @@ fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, Co
     Ok(file)
 }
 
+/// Opens the file at `path` with `options`, never through a link, and makes it
+/// first, private, when nothing is there.
+fn made_or_opened(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    use dure_private_files::{create_private_file, open_without_following};
+    match create_private_file(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Entry::kept_at(path)?;
+        }
+        Err(error) => return Err(error),
+    }
+    open_without_following(path, options)
+}
+
 /// Opens or creates the store file at `path`, in the backend's private folder,
 /// and leaves it owner-only. The app's helper made it with the umask's mode
 /// where it started an agent before this backend was installed (#4085). A link,
 /// another kind of file and one of another account are refused as they are.
 fn owner_store_file(path: &Path) -> Result<File, ControlPlaneError> {
+    let unopened = |error: io::Error| {
+        ControlPlaneError::Message(format!(
+            "backend/application-state.sqlite3 can't be opened: {error}"
+        ))
+    };
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -1489,24 +1521,29 @@ fn owner_store_file(path: &Path) -> Result<File, ControlPlaneError> {
             Some(libc::ELOOP) => ControlPlaneError::Invalid(
                 "backend/application-state.sqlite3 is a link, not the backend's own file",
             ),
-            _ => ControlPlaneError::Message(format!(
-                "backend/application-state.sqlite3 can't be opened: {error}"
-            )),
+            _ => unopened(error),
         })?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    #[cfg(windows)]
+    let file = made_or_opened(OpenOptions::new().read(true).write(true), path).map_err(unopened)?;
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_file() {
         return Err(ControlPlaneError::Invalid(
             "backend/application-state.sqlite3 is not a regular file",
         ));
     }
-    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if !entry.is_this_accounts() {
         return Err(ControlPlaneError::Invalid(
             "backend/application-state.sqlite3 belongs to another account",
         ));
     }
-    if !owner_only(&metadata) {
+    if !entry.owner_only() {
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        // Nothing before this backend made one on Windows.
+        #[cfg(windows)]
+        return Err(ControlPlaneError::Invalid(
+            "others may open backend/application-state.sqlite3",
+        ));
     }
     Ok(file)
 }

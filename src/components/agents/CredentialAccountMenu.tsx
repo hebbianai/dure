@@ -28,6 +28,7 @@ import {
 	providerAccountMeter,
 	registeredLoginMeter,
 } from "@/lib/usage/accountUsageMeter";
+import { accountSignedOutText } from "@/lib/usage/usageLabels";
 import { PROVIDERS, type Provider } from "@/types";
 
 /** A row, the provider's default login (`id` null) among them. */
@@ -41,12 +42,14 @@ type MenuRow = Omit<AccountChoice, "id"> & { id: string | null };
  * shows what was known. */
 function loginStatus(
 	row: MenuRow,
+	provider: Provider,
 	limit: AccountMenuLimit | null,
 	checking: boolean,
 	localUsage: boolean,
 ): string | undefined {
 	if (row.id === null) return undefined;
-	if (row.reading?.signedIn === false) return t("agents.status.signedOut");
+	if (row.reading?.signedIn === false)
+		return accountSignedOutText(row.reading.signedOut, provider);
 	if (row.reading && !localUsage)
 		return accountMenuLimitDescription(limit) === ""
 			? t("usage.account.notCheckedYet")
@@ -208,7 +211,8 @@ export function CredentialAccountMenu({
 									label={named.name}
 									secondary={named.id}
 									limit={rowLimit}
-									detail={loginStatus(account, rowLimit, checking, localUsage)}
+									detail={loginStatus(account, provider, rowLimit, checking, localUsage)}
+									detailTone={account.reading?.signedIn === false ? "warn" : undefined}
 								/>
 								{followsGlobal && currentAccountId === account.id && (
 									<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">

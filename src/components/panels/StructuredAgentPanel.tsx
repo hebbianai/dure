@@ -449,6 +449,7 @@ export function StructuredAgentPanel({
 	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
 	const failedTurn = withChosenLogin(turnFailure, agent.provider, accountChoices.choiceOf);
 	const limit = useFailureLimit({
+		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel,

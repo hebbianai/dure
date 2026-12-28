@@ -13,18 +13,18 @@
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fs,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
 use dure_app::{
     CodexNotifyConfigErrorV1, MANAGED_HOOK_PROVIDERS_V1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
     PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1, ProviderIdV1, ProviderRuntimeIntegrationV1,
-    ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_native_launcher_v1, codex_notify_chain_v1, codex_user_notify_wrapper_v1,
-    effective_codex_config_root_v1, managed_hook_integration_v1,
+    ProviderRuntimeIntegrationsV1, codex_native_launcher_v1, codex_notify_chain_v1,
+    codex_user_notify_wrapper_v1, effective_codex_config_root_v1, managed_hook_integration_v1,
 };
+
+#[cfg(unix)]
+use dure_app::{claude_managed_hook_settings_v1, claude_native_hook_shim_v1};
 
 use super::{
     ChannelProviderRuntimeIntegrationSource, ProviderRuntimeIntegrationRequirement,
@@ -37,6 +37,7 @@ use crate::{
 };
 
 const CLAUDE_SETTINGS_FILE: &str = "managed-claude-backend-settings.json";
+#[cfg(unix)]
 const CLAUDE_HOOK_FILE: &str = "managed-claude-backend-hook.sh";
 const CODEX_LAUNCHER_FILE: &str = "managed-codex-backend-launch.sh";
 const CODEX_USER_NOTIFY_PREFIX: &str = "managed-codex-backend-user-notify-";
@@ -187,7 +188,7 @@ fn codex_config_root() -> Result<PathBuf, String> {
         environment.values().get("CODEX_HOME").map(String::as_str),
         environment.removals().contains("CODEX_HOME"),
         std::env::var_os("CODEX_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from),
     )
 }
 
@@ -239,7 +240,7 @@ fn publish_document(
         Ok(document) if is_backends(&document) => Some(document),
         Ok(_) => {
             if control_dir
-                .join(CLAUDE_HOOK_FILE)
+                .join(CLAUDE_SETTINGS_FILE)
                 .try_exists()
                 .map_err(ControlPlaneError::from)?
             {
@@ -258,13 +259,9 @@ fn publish_document(
     };
     if published.is_none() {
         // A channel no app ran for has no directory yet.
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(control_dir)
-            .map_err(|error| {
-                NotWritten::unwritable(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, &error)
-            })?;
+        dure_private_files::create_private_folders(control_dir).map_err(|error| {
+            NotWritten::unwritable(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, &error)
+        })?;
         if require_owner_directory(control_dir).is_err() {
             return Ok(Unavailable(Requirement::Directory));
         }
@@ -327,12 +324,19 @@ fn write_files(
     codex_config_root: Result<PathBuf, String>,
     left_out: &mut LeftOutProviders,
 ) -> Result<BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>, NotWritten> {
-    let hook = control_dir.join(CLAUDE_HOOK_FILE);
     let settings = control_dir.join(CLAUDE_SETTINGS_FILE);
-    let shim = claude_native_hook_shim_v1(control_plane, hmux_runtime)
+    #[cfg(unix)]
+    let document = {
+        let hook = control_dir.join(CLAUDE_HOOK_FILE);
+        let shim = claude_native_hook_shim_v1(control_plane, hmux_runtime)
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+        replace(control_dir, CLAUDE_HOOK_FILE, &shim, 0o700)?;
+        claude_managed_hook_settings_v1(&utf8(&hook)?)
+    };
+    #[cfg(windows)]
+    let document = dure_app::claude_program_hook_settings_v1(control_plane, hmux_runtime)
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-    replace(control_dir, CLAUDE_HOOK_FILE, &shim, 0o700)?;
-    let mut contents = serde_json::to_vec_pretty(&claude_managed_hook_settings_v1(&utf8(&hook)?))
+    let mut contents = serde_json::to_vec_pretty(&document)
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
     contents.push(b'\n');
     replace(control_dir, CLAUDE_SETTINGS_FILE, &contents, 0o600)?;
@@ -342,6 +346,10 @@ fn write_files(
             path: utf8(&settings)?,
         },
     )]);
+    // The launchers of the others are scripts, which Windows doesn't run.
+    if cfg!(windows) {
+        return Ok(integrations);
+    }
     // Codex's config is the person's own; one the backend cannot read leaves
     // Codex out, and Claude's integration still stands.
     match publish_codex(control_dir, control_plane, hmux_runtime, codex_config_root) {
@@ -413,7 +421,7 @@ fn publish_hooks(
 ) {
     use crate::backend_log::event::{LeftOut, provider_left_out};
     let directory = control_dir.join(HOOKS_DIRECTORY);
-    let created = match fs::DirBuilder::new().mode(0o700).create(&directory) {
+    let created = match dure_private_files::create_private_directory(&directory) {
         Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
             Err(NotWritten::unwritable(HOOKS_DIRECTORY, &error))
         }
@@ -479,7 +487,7 @@ mod tests {
         let control_dir = temp.path();
         // A regular file where the hooks directory belongs stops creation
         // without needing root or chmod tricks.
-        fs::write(control_dir.join(HOOKS_DIRECTORY), b"not-a-directory").unwrap();
+        std::fs::write(control_dir.join(HOOKS_DIRECTORY), b"not-a-directory").unwrap();
         let mut integrations = BTreeMap::new();
         publish_hooks(
             control_dir,
