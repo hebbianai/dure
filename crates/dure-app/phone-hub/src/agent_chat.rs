@@ -30,9 +30,10 @@ use super::permission::{Asks, PhonePermission};
 use super::server::{self, ConnectionRegistration};
 use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
-    AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
-    AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
-    AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
+    AgentClientMessageIdV1, AgentCloudChangesWaitingV1, AgentCloudRepositoryV1,
+    AgentCloudResultStateV1, AgentCloudResultV1, AgentCompactionTriggerV1,
+    AgentConversationSummaryV1, AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1,
+    AgentNoticeKindV1, AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
@@ -40,13 +41,15 @@ use dure_app::{
     without_cut_notice,
 };
 use dure_hub_protocol::agent_chat::{
-    AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
-    AgentChatNoticePart, AgentChatNoticeRemote, AgentChatNoticeSender, AgentChatOption,
-    AgentChatPending, AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
+    AgentChatAnswer, AgentChatBranchSeenBy, AgentChatChangesPlace, AgentChatDelivery,
+    AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure, AgentChatNoticePart,
+    AgentChatNoticeRemote, AgentChatNoticeSender, AgentChatOption, AgentChatPending,
+    AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
     AgentChatRefusalReason, AgentChatRole, AgentChatSkippedHook, AgentChatStatus,
     AgentChatTimeline, AgentChatToolState, AgentChatTurn, HubAgentChatActionResult,
-    HubAgentChatTimelineResult, HubAgentChatWatchEvent, MAX_AGENT_CHAT_ITEMS, encode_action,
-    encode_timeline, encode_watch_event, valid_action_id,
+    HubAgentChatTimelineResult, HubAgentChatWatchEvent, MAX_AGENT_CHAT_ITEMS,
+    MAX_AGENT_CHAT_LABEL_BYTES, encode_action, encode_timeline, encode_watch_event,
+    valid_action_id,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
@@ -261,6 +264,7 @@ fn admitted(
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PhoneTakes {
     pub chat_diffs: bool,
+    pub cloud_changes: bool,
     pub chat_alerts: bool,
 }
 
@@ -322,6 +326,13 @@ pub(crate) fn answer_request_for_device(
                 Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
+            if !takes.cloud_changes
+                && let Some(timeline) = &mut result.timeline
+            {
+                timeline
+                    .items
+                    .retain(|item| !matches!(item, AgentChatItem::CloudChanges { .. }));
+            }
             if !takes.chat_alerts
                 && let Some(timeline) = &mut result.timeline
             {
@@ -1190,6 +1201,10 @@ fn project(
             });
             continue;
         }
+        if let Some(changes) = cloud_changes(at, &row.item.body) {
+            items.push(changes);
+            continue;
+        }
         // What the provider reported about a failed turn crosses as its
         // class, status and required version only, each a word drawn as
         // written.
@@ -1351,6 +1366,41 @@ fn project(
             })
             .collect(),
     }
+}
+
+/// Where a cloud agent's turn left its changes, from what the backend kept in
+/// that turn. `None` for any other body, and for a branch name too long to
+/// cross whole: a cut one would name another branch.
+fn cloud_changes(sequence: u64, body: &AgentTimelineItemBodyV1) -> Option<AgentChatItem> {
+    let (place, branch, seen_by) = if let Some(waiting) = AgentCloudChangesWaitingV1::read(body) {
+        let seen_by = match waiting.repository {
+            AgentCloudRepositoryV1::Private => AgentChatBranchSeenBy::Private,
+            AgentCloudRepositoryV1::Internal => AgentChatBranchSeenBy::Internal,
+            AgentCloudRepositoryV1::Public => AgentChatBranchSeenBy::Public,
+            AgentCloudRepositoryV1::Unknown => AgentChatBranchSeenBy::Unknown,
+        };
+        (
+            AgentChatChangesPlace::Waiting,
+            waiting.branch,
+            Some(seen_by),
+        )
+    } else {
+        let result = AgentCloudResultV1::read(body)?;
+        let place = match result.state {
+            AgentCloudResultStateV1::Here => AgentChatChangesPlace::Here,
+            AgentCloudResultStateV1::NotFetched => AgentChatChangesPlace::NotFetched,
+            AgentCloudResultStateV1::Different => AgentChatChangesPlace::Different,
+            AgentCloudResultStateV1::CheckedOut => AgentChatChangesPlace::CheckedOut,
+            AgentCloudResultStateV1::OwnCommits => AgentChatChangesPlace::OwnCommits,
+        };
+        (place, result.branch, None)
+    };
+    (branch.len() <= MAX_AGENT_CHAT_LABEL_BYTES).then_some(AgentChatItem::CloudChanges {
+        sequence,
+        place,
+        branch,
+        seen_by,
+    })
 }
 
 fn tool_state(state: &AgentTimelineToolStateV1) -> AgentChatToolState {

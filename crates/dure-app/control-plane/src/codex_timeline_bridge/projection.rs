@@ -173,7 +173,7 @@ impl ProjectedText {
 /// completed tool inputs/outputs are not held in memory indefinitely.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ProjectedTool {
-    Running(AgentTimelineItemBodyV1),
+    Running(Box<AgentTimelineItemBodyV1>),
     Terminal { digest: [u8; 32] },
 }
 
@@ -183,7 +183,7 @@ impl ProjectedTool {
             AgentTimelineItemBodyV1::Tool {
                 state: AgentTimelineToolStateV1::Running,
                 ..
-            } => Self::Running(body.clone()),
+            } => Self::Running(Box::new(body.clone())),
             _ => Self::Terminal {
                 digest: tool_body_digest(body),
             },
@@ -330,13 +330,16 @@ impl CodexTimelineProjection {
         }
         let item_id = params.get("itemId")?.as_str()?;
         let provider_id = provider_message_id(item_id).ok()?;
-        match self.tools.get(provider_id.as_str())? {
-            ProjectedTool::Running(AgentTimelineItemBodyV1::Tool {
+        let ProjectedTool::Running(body) = self.tools.get(provider_id.as_str())? else {
+            return None;
+        };
+        match &**body {
+            AgentTimelineItemBodyV1::Tool {
                 name,
                 state: AgentTimelineToolStateV1::Running,
                 input,
                 ..
-            }) if name == "fileChange" => input.as_ref(),
+            } if name == "fileChange" => input.as_ref(),
             _ => None,
         }
     }
@@ -830,6 +833,7 @@ pub(super) fn should_append_tool_snapshot(
             ))
         }
         ProjectedTool::Running(existing_body) => {
+            let existing_body = &**existing_body;
             let AgentTimelineItemBodyV1::Tool {
                 state: existing_state,
                 ..

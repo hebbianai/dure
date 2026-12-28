@@ -104,6 +104,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
                     name: "Client X".into(),
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
+                go_on_with: None,
             },
             policy.updated_at_ms,
         )
@@ -176,6 +177,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
                     name: "Client X".into(),
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
+                go_on_with: None,
             },
             policy2.updated_at_ms,
         )
@@ -292,6 +294,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
                     name: "Client X".into(),
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
+                go_on_with: None,
             },
             policy3.updated_at_ms,
         )
@@ -300,7 +303,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
     let forward_pool = crate::agent_recovery::observe_pool(
         &state3,
         &updated_policy3,
-        &acc_a2.execution_profile(),
+        (&updated_policy3, &acc_a2.execution_profile()),
         None,
         now_ms().unwrap(),
         false,
@@ -331,7 +334,7 @@ async fn same_provider_account_counts_as_group_member_for_default_and_separate_f
     let reverse_pool = crate::agent_recovery::observe_pool(
         &state3,
         &policy_only_a2,
-        &acc_c.execution_profile(),
+        (&policy_only_a2, &acc_c.execution_profile()),
         None,
         now_ms().unwrap(),
         false,
@@ -419,6 +422,7 @@ async fn unknown_provider_account_does_not_count_as_inside_recovery_group() {
                     name: "Client X".into(),
                     accounts: vec!["acc-a".into(), "acc-b".into()],
                 }],
+                go_on_with: None,
             },
             policy.updated_at_ms,
         )

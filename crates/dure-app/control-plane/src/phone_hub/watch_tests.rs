@@ -1758,6 +1758,7 @@ async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
                 accounts: policy.accounts,
                 continue_after_reset: policy.continue_after_reset,
                 groups: policy.groups,
+                go_on_with: None,
             },
             150,
         )

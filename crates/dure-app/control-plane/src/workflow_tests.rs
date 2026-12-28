@@ -96,6 +96,7 @@ mod graph_runtime_tests;
 pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
+mod mail_tests;
 mod managed_create_reconcile_tests;
 mod managed_rehost_sweep_tests;
 mod message_sender_tests;
@@ -1728,6 +1729,7 @@ async fn fixture_with_source_launch_authority(
             &descriptor.generation,
             root.path(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             root.path(),
             hmux_identity.clone(),
@@ -2050,6 +2052,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             &state.descriptor.generation,
             database_path.parent().unwrap(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             database_path.parent().unwrap(),
             state.hmux_identity.clone(),
