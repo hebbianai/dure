@@ -33,7 +33,7 @@ import type { CensusRow } from "./census";
 import { opensChatOnly, restingAgentId } from "./chat";
 import { queueKey } from "./chatQueue";
 import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type ListedBoxes } from "./hostAccounts";
-import { type Arrangements, arrangementsOf } from "./hostArrangement";
+import type { Arrangements } from "./hostArrangement";
 import { hostListing, type HostListing } from "./hostListing";
 import { agentPlace, writablePlace } from "./personalPlaces";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
@@ -75,10 +75,8 @@ export type UnifiedSource =
  * Host's account, that Host's hub and the session (`heldRowKey`), so that no
  * other source's row, nor another hub's word about one, is taken for it.
  */
-function rowKey(source: UnifiedSource): string {
-  return source.holder
-    ? heldRowKey(source.holder, source.session.session_id)
-    : source.session.session_id;
+export function rowKey(sessionId: string, holder?: Holder): string {
+  return holder ? heldRowKey(holder, sessionId) : sessionId;
 }
 
 /** The key a hub's session is listed under, as [`rowKey`] keys its row. */
@@ -87,17 +85,30 @@ export function hubSessionKey(
   hub: HubSessions,
   session: HubProbeSession,
 ): string {
-  const holder = hosts.holder(hub, session);
-  return holder ? heldRowKey(holder, session.session_id) : session.session_id;
+  return rowKey(session.session_id, hosts.holder(hub, session));
 }
 
-/** The routes that can supply the latest actions and details for this row. */
-export function hubsForRow(input: ListingInput, row: UnifiedRow): HubSessions[] {
+/** Keep the matching session with its route. A computer may list two boxes
+ * with the same session ID. Only an unambiguous ID can address a request
+ * that carries neither the box nor the agent. */
+export interface RowRoute {
+  readonly hub: HubSessions;
+  readonly session: HubProbeSession;
+  readonly unique: boolean;
+}
+
+export function routesForRow(input: ListingInput, key: string): RowRoute[] {
   const hosts = hostListing(input);
-  return input.hubs.filter((hub) => {
-    const session = hub.sessions.find((item) => item.session_id === row.sessionId);
-    return session && hubSessionKey(hosts, hub, session) === row.key;
-  });
+  const routes: RowRoute[] = [];
+  for (const hub of input.hubs) {
+    for (const session of hub.sessions) {
+      if (hubSessionKey(hosts, hub, session) !== key) continue;
+      const unique = !hub.sessions.some((other) =>
+        other.session_id === session.session_id && hubSessionKey(hosts, hub, other) !== key);
+      routes.push({ hub, session, unique });
+    }
+  }
+  return routes;
 }
 
 /**
@@ -155,17 +166,18 @@ export function hubSessionOrigin(source: Extract<UnifiedSource, { kind: "hub" }>
     label: source.session.box_label.trim() || source.hubLabel,
     boxId: source.session.box_id,
     place: agentPlace(source),
+    holder: source.holder,
   };
 }
 
 /** Where a listed session is opened: over the phone's own SSH, or a Hub. */
 export type SessionSource =
-  | { kind: "ssh"; id: string; label: string }
+  | { kind: "ssh"; id: string; label: string; holder?: Holder }
   | ReturnType<typeof hubSessionOrigin>;
 
 export function sessionOrigin(source: UnifiedSource): SessionSource {
   return source.kind === "ssh"
-    ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
+    ? { kind: "ssh", id: source.serverId, label: source.serverLabel, holder: source.holder }
     : hubSessionOrigin(source);
 }
 
@@ -203,19 +215,33 @@ export interface UnifiedListing {
   readonly groups: UnifiedGroup[];
 }
 
-/**
- * 노트북 여러 대의 묶음을 하나로.
- *
- * 노트북 두 대를 페어링한 사람은 사이드바도 두 벌이고, 이 화면은 한 벌이다.
- * 합치는 규칙은 **먼저 나온 쪽이 이긴다**: 허브 id 순으로 훑으므로 화면을 다시
- * 그려도 같은 결과가 나온다. 시각 순으로 하면 두 노트북이 같은 서버 세션을
- * 각자의 데스크탑에 놓았을 때 줄이 화면마다 다른 묶음으로 튄다.
- *
- * 두 노트북에 같은 이름의 데스크탑이 있으면 한 묶음이 된다. 이름이 겹치는 것
- * 이상의 일은 일어나지 않아서 그대로 둔다 — 구별하려면 머리글마다 어느 컴퓨터인지
- * 를 달아야 하고, 그건 대부분의 사용자에게 없는 문제의 값을 매 줄에 물리는 것이다.
- */
-export function mergeLayouts(layouts: Record<string, HubLayout>): HubLayout {
+/** Merge the computers' sidebars in hub ID order. Resolve each placement
+ * before merging: the same session ID can name a different row on another
+ * computer. A single placement for two distinct rows cannot name either. */
+export function mergeLayouts(layouts: Record<string, HubLayout>, input: ListingInput): HubLayout {
+  const hosts = hostListing(input);
+  const owners = new Map<string, Map<string, string | null>>();
+  function record(hubId: string, id: string, key: string) {
+    const keys = owners.get(hubId) ?? new Map<string, string | null>();
+    keys.set(id, keys.has(id) && keys.get(id) !== key ? null : key);
+    owners.set(hubId, keys);
+  }
+  for (const hub of input.hubs) {
+    for (const session of hub.sessions) {
+      record(hub.hubId, session.session_id, hubSessionKey(hosts, hub, session));
+    }
+  }
+  // After a restart a computer may still be offline. Only its own remembered
+  // arrangement can associate its placement with a Host's row.
+  if (input.arranged?.size) {
+    const listed = new Set(owners.keys());
+    for (const { session, holder } of preferredSources(input, hosts)) {
+      if (!holder) continue;
+      const key = heldRowKey(holder, session.session_id);
+      const from = input.arranged.get(key)?.from;
+      if (from && !listed.has(from)) record(from, session.session_id, key);
+    }
+  }
   const placements: Record<string, HubPlacement> = {};
   const desktopOrder: string[] = [];
   for (const hubId of Object.keys(layouts).sort()) {
@@ -224,14 +250,17 @@ export function mergeLayouts(layouts: Record<string, HubLayout>): HubLayout {
       if (!desktopOrder.includes(name)) desktopOrder.push(name);
     }
     for (const [sessionId, seat] of Object.entries(layout.placements)) {
-      if (!placements[sessionId]) placements[sessionId] = seat;
+      const owner = owners.get(hubId)?.get(sessionId);
+      if (owner === null) continue;
+      const key = owner ?? sessionId;
+      if (!placements[key]) placements[key] = seat;
     }
   }
   return { placements, desktop_order: desktopOrder };
 }
 
 /**
- * What the laptop calls each session, by session id.
+ * What the laptop calls each session, by row key.
  *
  * A paired computer's listing carries the title its sidebar draws (the hub
  * catalog's `display_title`, folded into `session_name` on the way in). The
@@ -277,15 +306,10 @@ function fromSource(
   seat: HubPlacement,
   titles: ReadonlyMap<string, string>,
 ): UnifiedRow {
-  // A row from a hub is named by what was said of that row alone: no hub
-  // titles another machine's session of the same id. One from this phone's
-  // own server takes a computer's word for the session.
-  const name =
-    titles.get(rowKey(source)) ??
-    (source.kind === "ssh" ? titles.get(source.session.session_id) : undefined) ??
-    source.session.session_name?.trim();
+  const key = rowKey(source.session.session_id, source.holder);
+  const name = titles.get(key) ?? source.session.session_name?.trim();
   return {
-    key: rowKey(source),
+    key,
     sessionId: source.session.session_id,
     title: name && name.length > 0 ? name : source.session.session_id,
     state: lifecycleState(source.session.lifecycle),
@@ -404,13 +428,8 @@ function sourceRank(source: UnifiedSource, own: ReadonlySet<string>): number {
  * paired and lists the very same session id one catalog over. Which transport
  * opened the terminal has nothing to do with which computer knows the repository.
  */
-export function hubKnowing(
-  hubs: readonly HubSessions[],
-  sessionId: string,
-): string | undefined {
-  // A full Host's own hub has no app to ask, and a session id it lists names
-  // nothing on any computer.
-  return listingKnowing(computers(hubs), sessionId)?.hubId;
+export function hubKnowing(routes: readonly RowRoute[]): string | undefined {
+  return routes.find(({ hub, unique }) => !hub.account && unique)?.hub.hubId;
 }
 
 /** The paired computers among `hubs`: every hub but a full Host's own. */
@@ -526,8 +545,6 @@ export function buildUnifiedListing(
 ): UnifiedListing {
   const { hubs, layout } = input;
   const accounts = hostListing(input);
-  const arranged = arrangementsOf(input, accounts);
-  const own = new Set(hubs.filter((hub) => hub.account).map((hub) => hub.hubId));
   const titles = laptopTitles(hubs, accounts);
   const known = new Set(layout.desktop_order);
   const byDesktop = new Map<string, UnifiedRow[]>();
@@ -535,15 +552,10 @@ export function buildUnifiedListing(
   const seen = new Set<string>();
 
   const place = (source: UnifiedSource): void => {
-    const key = rowKey(source);
+    const key = rowKey(source.session.session_id, source.holder);
     if (seen.has(key)) return;
     seen.add(key);
-    // A computer's sidebar places a Host's session too, also while that
-    // computer is off: the phone remembers it. The Host's own row takes the
-    // seat only where a computer listed that session on this account: a
-    // session id alone may be another machine's.
-    const lent = source.kind === "ssh" || !own.has(source.hubId) || arranged.has(key);
-    const seat = lent ? layout.placements[source.session.session_id] : undefined;
+    const seat = layout.placements[key];
     if (seat && known.has(seat.desktop)) {
       const rows = byDesktop.get(seat.desktop);
       const row = fromSource(source, seat, titles);
@@ -569,8 +581,8 @@ export function buildUnifiedListing(
   // 자리는 있는데 지금 어느 목록에도 없는 세션. 세션 수는 노출하지 않고,
   // 사용자가 만든 데스크탑 묶음을 남길 정도의 존재 여부만 기억한다.
   const remembered = new Set<string>();
-  for (const [sessionId, seat] of Object.entries(layout.placements)) {
-    if (seen.has(sessionId) || !known.has(seat.desktop)) continue;
+  for (const [key, seat] of Object.entries(layout.placements)) {
+    if (seen.has(key) || !known.has(seat.desktop)) continue;
     remembered.add(seat.desktop);
   }
 
@@ -597,24 +609,12 @@ export function buildUnifiedListing(
 }
 
 
-/**
- * The sessions a computer has said a branch for, for the session header and
- * the source control screen: one reader, so the two never disagree.
- *
- * A branch is said only of a seat, so when a sidebar seats any session these
- * are the seated ones; a session no Space seats has no branch to lose. With no
- * seat at all, every row. Home's rows, which stand every session whatever its
- * Space (#3089), are `homeRows`.
- */
-export function allSessionRows(
-  input: ListingInput & { readonly layout: HubLayout },
-): UnifiedRow[] {
-  const listing = buildUnifiedListing(input);
-  // A Host's own group alone is no computer's sidebar: then every row.
-  if (listing.groups.some((group) => group.rows.some((row) => !row.hostGroup))) {
-    return listing.groups.flatMap((group) => group.rows);
-  }
-  return flattenRows(input);
+/** Work includes every row, with the seated rows first in sidebar order. */
+export function allSessionRows(input: ListingInput & { readonly layout: HubLayout }): UnifiedRow[] {
+  if (!input.layout.desktop_order.length) return flattenRows(input);
+  const seated = buildUnifiedListing(input).groups.flatMap((group) => group.rows);
+  const keys = new Set(seated.map((row) => row.key));
+  return [...seated, ...flattenRows(input).filter((row) => !keys.has(row.key))];
 }
 
 /**
@@ -637,7 +637,7 @@ export function flattenRows(input: ListingInput): UnifiedRow[] {
   const rows: UnifiedRow[] = [];
   const seen = new Set<string>();
   for (const source of preferredSources(input, hosts)) {
-    const key = rowKey(source);
+    const key = rowKey(source.session.session_id, source.holder);
     if (seen.has(key)) continue;
     seen.add(key);
     const row = fromSource(source, UNPLACED, titles);

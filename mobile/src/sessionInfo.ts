@@ -18,7 +18,7 @@
 
 import { accountSummaryText } from "./accountSwitch";
 import { recoveryText } from "./agentRowText";
-import type { HubSessions, UnifiedRow } from "./allSessions";
+import type { UnifiedRow } from "./allSessions";
 import { t } from "./i18n";
 import type { HubPlacement, HubProbeSession } from "./ipc";
 import { relativeTime } from "./relativeTime";
@@ -35,17 +35,17 @@ export type AttachFailures = Readonly<Record<string, AttachFailure>>;
 
 export function withAttachFailure(
   failures: AttachFailures,
-  sessionId: string,
+  rowKey: string,
   detail: string,
   atUnixMs: number,
 ): AttachFailures {
-  return { ...failures, [sessionId]: { detail, atUnixMs } };
+  return { ...failures, [rowKey]: { detail, atUnixMs } };
 }
 
 /** A controlling attach succeeded, so the earlier refusal no longer describes this session. */
-export function withoutAttachFailure(failures: AttachFailures, sessionId: string): AttachFailures {
-  if (!(sessionId in failures)) return failures;
-  const { [sessionId]: _cleared, ...rest } = failures;
+export function withoutAttachFailure(failures: AttachFailures, rowKey: string): AttachFailures {
+  if (!(rowKey in failures)) return failures;
+  const { [rowKey]: _cleared, ...rest } = failures;
   return rest;
 }
 
@@ -74,8 +74,8 @@ export interface SessionInfoFact {
 
 export interface SessionInfoInput {
   readonly row: UnifiedRow;
-  /** Every paired computer's listing: the row may have come by SSH while a laptop also lists it. */
-  readonly hubs: readonly HubSessions[];
+  /** A paired computer's listing of this row when it came over SSH. */
+  readonly relayed?: HubProbeSession;
   /** Where the laptop's sidebar placed the session, if it published one. */
   readonly seat?: HubPlacement;
   readonly failure?: AttachFailure;
@@ -86,7 +86,7 @@ export interface SessionInfoInput {
 export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
   const { row, seat, failure, now } = input;
   const session = row.source.session;
-  const listed = hubListing(row, input.hubs);
+  const listed = row.source.kind === "hub" ? row.source.session : input.relayed;
   const facts: SessionInfoFact[] = [];
   const add = (fact: SessionInfoFact): void => {
     if (fact.value.trim() !== "") facts.push(fact);
@@ -157,22 +157,6 @@ export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
  */
 export function sessionInfoText(title: string, facts: readonly SessionInfoFact[]): string {
   return [title, ...facts.map((fact) => `${fact.label}: ${fact.value}`)].join("\n");
-}
-
-/**
- * The paired computer's entry for this session, whichever route the row took.
- *
- * The row's own source first, so two laptops listing the same server session
- * describe it the way the row was drawn. Otherwise the first listing that knows
- * it, in the order [`hubKnowing`] uses.
- */
-function hubListing(row: UnifiedRow, hubs: readonly HubSessions[]): HubProbeSession | undefined {
-  if (row.source.kind === "hub") return row.source.session;
-  for (const hub of hubs) {
-    const found = hub.sessions.find((session) => session.session_id === row.sessionId);
-    if (found) return found;
-  }
-  return undefined;
 }
 
 /**

@@ -9,7 +9,7 @@
 
 import type { HubAgentRemoveRefusal } from "@/lib/hub/agentRemoveWire";
 import type { WorkListChoices } from "@/lib/work/workSections";
-import type { HubSessions } from "./allSessions";
+import type { RowRoute } from "./allSessions";
 import type { AgentRemoveOutcome } from "./agentRemoveWire";
 import { sendAgentRemoval } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
@@ -34,16 +34,15 @@ export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
  * computer that advertised `presentation.removable` for it.
  */
 export function removableAgentOf(
-  hubs: readonly HubSessions[],
-  sessionId: string,
+  routes: readonly RowRoute[],
   title: string,
 ): RemovableAgent | undefined {
-  for (const hub of hubs) {
+  for (const { hub, session } of routes) {
     if (!hub.reachable) continue;
-    const presentation = hub.sessions.find((session) => session.session_id === sessionId)?.presentation;
+    const { presentation } = session;
     const agentId = presentation?.agentId;
     if (presentation?.removable === true && agentId) {
-      return { hubId: hub.hubId, agentId, sessionId, title };
+      return { hubId: hub.hubId, agentId, sessionId: session.session_id, title };
     }
   }
   return undefined;
@@ -51,12 +50,11 @@ export function removableAgentOf(
 
 /** Row-menu item when this session's computer allows removing the agent. */
 export function removeAgentMenuItem(
-  hubs: readonly HubSessions[],
-  sessionId: string,
+  routes: readonly RowRoute[],
   title: string,
   onSelect: (target: RemovableAgent) => void,
 ): RowMenuItem | undefined {
-  const target = removableAgentOf(hubs, sessionId, title);
+  const target = removableAgentOf(routes, title);
   if (!target) return undefined;
   return {
     id: "remove",

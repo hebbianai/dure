@@ -176,12 +176,15 @@ export function createHomeListing(
 		// Read here, where every draw of the list passes: once it leads no
 		// longer, it doesn't lead again.
 		first = leadingTalk(first, lastConversation, said);
-		return {
+		const sources = {
 			census: reports ? mergeSessions(reports, serverListings) : [],
 			hubs: listings,
 			held,
-			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
+		};
+		return {
+			...sources,
+			layout: mergeLayouts(hubLayouts, sources),
 			firstTalk: first?.key,
 			choices: keptWorkChoices(localStorage),
 			notSent: unconfirmedTalks(localStorage),

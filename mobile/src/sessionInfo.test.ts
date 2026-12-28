@@ -80,7 +80,6 @@ describe("sessionInfoFacts", () => {
     ];
     const facts = sessionInfoFacts({
       row: rowOf({ hubs }, "hub-live"),
-      hubs,
       seat: { desktop: "Main", project: "storefront", order: 0, branch: "fix/login-redirect" },
       now: NOW,
     });
@@ -106,7 +105,7 @@ describe("sessionInfoFacts", () => {
   /** A line nobody reported is left out, never drawn as a dash. */
   it("omits what the computer did not report", () => {
     const hubs = [laptop([hubSession("bare", { session_name: "zsh" })])];
-    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "bare"), hubs, now: NOW });
+    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "bare"), now: NOW });
     expect(facts.map((fact) => fact.id)).toEqual(["status", "provider", "computer", "workspace", "session"]);
   });
 
@@ -115,14 +114,14 @@ describe("sessionInfoFacts", () => {
     const hubs = [laptop([hubSession("acct", {
       presentation: { kind: "agent", account: { label: "Work", pending: { label: "Spare" } } },
     })])];
-    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "acct"), hubs, now: NOW });
+    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "acct"), now: NOW });
     expect(facts.map((fact) => fact.id).slice(0, 3)).toEqual(["status", "provider", "account"]);
     expect(byId(facts).account).toBe(t("account.summaryPending", { current: "Work", next: "Spare" }));
   });
 
   it("does not repeat the title as the session name", () => {
     const hubs = [laptop([hubSession("same", { session_name: "codex-14", hmux_session_name: "codex-14" })])];
-    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "same"), hubs, now: NOW });
+    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "same"), now: NOW });
     expect(facts.some((fact) => fact.id === "name")).toBe(false);
   });
 
@@ -141,7 +140,7 @@ describe("sessionInfoFacts", () => {
       session_name: "mobile",
       presentation: { kind: "term", projectName: "agent-ide" },
     })])];
-    const facts = byId(sessionInfoFacts({ row: rowOf({ census, hubs }, "shared"), hubs, now: NOW }));
+    const facts = byId(sessionInfoFacts({ row: rowOf({ census, hubs }, "shared"), relayed: hubs[0].sessions[0], now: NOW }));
 
     expect(facts.name).toBe("feat/mobile");
     expect(facts.program).toBe("ssh");
@@ -151,18 +150,18 @@ describe("sessionInfoFacts", () => {
 
   it("says which laptop relays a remote box and when a computer stopped answering", () => {
     const relayed = [laptop([hubSession("remote", { box_id: "gate", box_label: "gate1" })])];
-    expect(byId(sessionInfoFacts({ row: rowOf({ hubs: relayed }, "remote"), hubs: relayed, now: NOW })).computer)
+    expect(byId(sessionInfoFacts({ row: rowOf({ hubs: relayed }, "remote"), now: NOW })).computer)
       .toBe(t("sessionInfo.computerVia", { computer: "gate1", hub: "맥북" }));
 
     const offline = [laptop([hubSession("gone")], false)];
-    expect(byId(sessionInfoFacts({ row: rowOf({ hubs: offline }, "gone"), hubs: offline, now: NOW })).computer)
+    expect(byId(sessionInfoFacts({ row: rowOf({ hubs: offline }, "gone"), now: NOW })).computer)
       .toBe(t("sessionInfo.computerOffline", { computer: "맥북" }));
   });
 
   it("keeps the lifecycle word only where the state label folds several", () => {
     const status = (lifecycle: string, patch: Partial<HubProbeSession> = {}, reachable = true) => {
       const hubs = [laptop([hubSession("s", { lifecycle, ready: lifecycle === "ready", ...patch })], reachable)];
-      return byId(sessionInfoFacts({ row: rowOf({ hubs }, "s"), hubs, now: NOW })).status;
+      return byId(sessionInfoFacts({ row: rowOf({ hubs }, "s"), now: NOW })).status;
     };
     expect(status("running")).toBe(t("session.status.running"));
     expect(status("exited")).toBe(t("common.exited"));
@@ -181,7 +180,7 @@ describe("sessionInfoFacts", () => {
   it("ends with the last refused attach and how long ago it was", () => {
     const hubs = [laptop([hubSession("refused")])];
     const failures = withAttachFailure({}, "refused", "Another client controls this Hmux session (hmux_controller_conflict)", NOW - 120_000);
-    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "refused"), hubs, failure: failures.refused, now: NOW });
+    const facts = sessionInfoFacts({ row: rowOf({ hubs }, "refused"), failure: failures.refused, now: NOW });
 
     const last = facts[facts.length - 1];
     expect(last?.id).toBe("lastError");

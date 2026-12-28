@@ -8551,7 +8551,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     const { recoveryText } = await import("./agentRowText");
     const limit = recoveryText({ limitResetsAtMs: reset }, Date.now());
     const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
-      ...hubProbe(), id,
+      ...hubProbe(), id, agent_spawn: undefined,
       layout: id === HUB_ID ? {
         desktop_order: ["Main"],
         placements: { shared: { desktop: "Main", project: "Tools", branch: "feature", order: 0 } },

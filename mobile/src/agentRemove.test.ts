@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentRemoveRefusalText, createAgentRemover, removableAgentOf } from "./agentRemove";
 import { type AgentRemoveOutcome, agentRemoveCommands } from "./agentRemoveWire";
-import type { HubSessions } from "./allSessions";
+import { type HubSessions, routesForRow } from "./allSessions";
 import { createApprovalGate } from "./approvalGate";
 import type { BiometricCheck } from "./biometricLock";
 import { t } from "./i18n";
@@ -32,16 +32,18 @@ function hub(reachable: boolean, removable?: boolean, agentId?: string): HubSess
 
 describe("removableAgentOf", () => {
   it("returns the removal target only when a reachable computer advertises removable", () => {
-    expect(removableAgentOf([hub(true, true, "agent-1")], "sess-1", "worker-1")).toEqual({
+    const target = (hub: HubSessions) =>
+      removableAgentOf(routesForRow({ census: [], hubs: [hub] }, "sess-1"), "worker-1");
+    expect(target(hub(true, true, "agent-1"))).toEqual({
       hubId: "hub-1",
       agentId: "agent-1",
       sessionId: "sess-1",
       title: "worker-1",
     });
-    expect(removableAgentOf([hub(true, false, "agent-1")], "sess-1", "worker-1")).toBeUndefined();
-    expect(removableAgentOf([hub(true, undefined, "agent-1")], "sess-1", "worker-1")).toBeUndefined();
-    expect(removableAgentOf([hub(false, true, "agent-1")], "sess-1", "worker-1")).toBeUndefined();
-    expect(removableAgentOf([hub(true, true, undefined)], "sess-1", "worker-1")).toBeUndefined();
+    expect(target(hub(true, false, "agent-1"))).toBeUndefined();
+    expect(target(hub(true, undefined, "agent-1"))).toBeUndefined();
+    expect(target(hub(false, true, "agent-1"))).toBeUndefined();
+    expect(target(hub(true, true, undefined))).toBeUndefined();
   });
 
   it("maps refusal codes to localized user copy", () => {

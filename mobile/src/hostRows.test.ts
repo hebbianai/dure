@@ -14,7 +14,8 @@ import {
   buildUnifiedListing,
   heldAgentKey,
   hubKnowing,
-  hubsForRow,
+  mergeLayouts,
+  routesForRow,
   type ListingInput,
   type UnifiedRow,
   type HubSessions,
@@ -88,10 +89,10 @@ function offers(agentId: string) {
 }
 
 function expectMenu(input: ListingInput, row: UnifiedRow, hubId: string, agentId: string) {
-  const hubs = hubsForRow(input, row);
-  expect(removableAgentOf(hubs, row.sessionId, row.title)).toMatchObject({ hubId, agentId, title: row.title });
-  expect(agentSettingActions(hubs, row.sessionId)).toMatchObject([{ hubId, agentId }]);
-  expect(accountHub(row.sessionId, hubs)).toMatchObject({ hubId, session: { presentation: { agentId } } });
+  const routes = routesForRow(input, row.key);
+  expect(removableAgentOf(routes, row.title)).toMatchObject({ hubId, agentId, title: row.title });
+  expect(agentSettingActions(routes)).toMatchObject([{ hubId, agentId }]);
+  expect(accountHub(routes)).toMatchObject({ hub: { hubId }, session: { presentation: { agentId } } });
 }
 
 describe("a full Host's own hub's rows", () => {
@@ -132,7 +133,7 @@ describe("a full Host's own hub's rows", () => {
     );
     expect(new Set(rows.map((row) => row.key)).size).toBe(2);
     for (const row of rows) {
-      expect(hubsForRow(input, row).map((hub) => hub.hubId)).toEqual([row.source.kind === "hub" && row.source.hubId]);
+      expect(routesForRow(input, row.key).map(({ hub }) => hub.hubId)).toEqual([row.source.kind === "hub" && row.source.hubId]);
     }
   });
 
@@ -171,13 +172,14 @@ describe("a full Host's own hub's rows", () => {
       hubId: "SHA256:another",
       hubLabel: "Another box",
     };
-    const groups = buildUnifiedListing({
+    const input = {
       census: [],
       hubs: [host(true, [session("s-placed"), session("s-new")]), other],
-      layout: placed,
       // The computer listed it on this account before it went off.
       arranged: new Map([[heldRowKey(HOST, "s-placed"), { from: "SHA256:laptop" }]]),
-    }).groups;
+    };
+    const layout = mergeLayouts({ "SHA256:laptop": placed }, input);
+    const groups = buildUnifiedListing({ ...input, layout }).groups;
     expect(groups.map((group) => [group.label, group.rows.map((row) => row.sessionId)])).toEqual([
       ["Work", ["s-placed"]],
       ["Another box", ["s-other"]],
@@ -229,8 +231,8 @@ describe("a full Host's own hub's rows", () => {
    *  never asked for a session's repository or settings. */
   it("are never the hub a computer's question goes to", () => {
     const hubs = [host(true, [session("s-1")]), laptop([session("s-1")])];
-    expect(hubKnowing(hubs, "s-1")).toBe("SHA256:laptop");
-    expect(hubKnowing([host(true, [session("s-1")])], "s-1")).toBeUndefined();
+    expect(hubKnowing(routesForRow({ census: [], hubs }, "s-1"))).toBe("SHA256:laptop");
+    expect(hubKnowing(routesForRow({ census: [], hubs }, heldRowKey(HOST, "s-1")))).toBeUndefined();
   });
 
   /** Away, a Host's hub knows only what it said last: a fresh SSH read of the
@@ -314,7 +316,7 @@ describe("a computer's rows on a full Host's account", () => {
     desktop_order: ["Work"],
   };
   const listed = (hubs: HubSessions[], census: CensusRow[] = [], seats = layout) =>
-    homeRows({ census, hubs, held, layout: seats }).rows.map((view) => ({
+    homeRows({ census, hubs, held, layout: mergeLayouts({ "SHA256:laptop": seats }, { census, hubs, held }) }).rows.map((view) => ({
       from: view.row.source.kind === "hub" ? view.row.source.hubId : view.row.source.serverId,
       key: view.row.key,
       in: view.desktopName,
@@ -333,14 +335,38 @@ describe("a computer's rows on a full Host's account", () => {
       const computer = laptop(sessions);
       const first = host(true, [session("s-1", { session_name: "a" })]);
       const second = { ...host(true, [session("s-1", { session_name: "b" })]), hubId: other.hubId };
-      const input = { census: [], hubs: [computer, first, second], held: accounts, layout: noLayout };
+      const sources = { census: [], hubs: [computer, first, second], held: accounts };
+      const input = { ...sources, layout: mergeLayouts({ [computer.hubId]: layout }, sources) };
       const rows = homeRows(input).rows.map(({ row }) => row);
       expect(rows.map((row) => row.title).sort()).toEqual(["a", "b"]);
       for (const row of rows) {
-        const hubs = hubsForRow(input, row);
-        expect(removableAgentOf(hubs, row.sessionId, row.title)).toMatchObject({ hubId: computer.hubId, agentId: row.title });
-        expect(agentSettingActions(hubs, row.sessionId)).toMatchObject([{ hubId: computer.hubId, agentId: row.title }]);
+        const routes = routesForRow(input, row.key);
+        expect(removableAgentOf(routes, row.title)).toMatchObject({ hubId: computer.hubId, agentId: row.title });
+        expect(agentSettingActions(routes)).toMatchObject([{ hubId: computer.hubId, agentId: row.title }]);
+        expect(accountHub(routes)).toBeUndefined();
+        expect(row.hostGroup).toBeDefined();
+        const direct = row.title === "a" ? first : second;
+        const also = { ...input, hubs: input.hubs.map((hub) => hub === direct
+          ? { ...hub, sessions: [session("s-1", { presentation: offers(row.title) })] } : hub) };
+        expect(accountHub(routesForRow(also, row.key))?.hub.hubId).toBe(direct.hubId);
       }
+    }
+  });
+
+  it("keeps each computer's sidebar placement when their servers share a session ID", () => {
+    const other = { hubId: "other", label: "Other" };
+    const boxes = new Map([["a", new Map([[BOX, HOST]])], ["b", new Map([[BOX, other]])]]);
+    const own = [host(true, [session("s-1")]), { ...host(true, [session("s-1")]), hubId: other.hubId }];
+    const computer = (hubId: string) => ({ ...laptop([onBox("s-1")]), hubId });
+    const sidebar = (name: string) => ({
+      desktop_order: [name], placements: { "s-1": { desktop: name, project: name, branch: name, order: 0 } },
+    });
+    const layouts = { a: sidebar("First"), b: sidebar("Second") };
+    for (const ids of [["a", "b"], ["b", "a"]]) {
+      const sources = { census: [], hubs: [...ids.map(computer), ...own], held: { ...held, boxes } };
+      const { rows } = homeRows({ ...sources, layout: mergeLayouts(layouts, sources) });
+      expect(rows.map(({ hostId, desktopName, projectName, branch }) => [hostId, desktopName, projectName, branch]))
+        .toEqual([[HOST.hubId, "First", "First", "First"], [other.hubId, "Second", "Second", "Second"]]);
     }
   });
 
