@@ -782,6 +782,35 @@ describe("architecture fitness baseline", () => {
     expect(evaluateArchitectureFitness(root, plan.baseline)).toEqual([]);
   });
 
+  test("bounds the control plane's workflow tests and the rest of its library separately", () => {
+    const root = temporaryDirectory();
+    const source = "crates/dure-app/control-plane/src";
+    const mib = 1024 * 1024;
+    for (const [file, size] of [
+      ["lib.rs", 11 * mib],
+      ["workflow_tests.rs", 6 * mib - 1],
+      ["main.rs", 1],
+      ["bin/relay.rs", 1],
+      ["workflow_tests/sample.json", 1],
+    ]) {
+      write(root, `${source}/${file}`, "");
+      fs.truncateSync(path.join(root, source, file), size);
+    }
+    const committed = baseline(root);
+    write(root, `${source}/workflow_tests/nested/case.rs`, "a");
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([]);
+
+    write(root, `${source}/workflow_tests/nested/case.rs`, "é");
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+      expect.stringContaining(`workflow_tests has ${6 * mib + 1} bytes`),
+    ]);
+    write(root, `${source}/workflow_tests/nested/case.rs`, "");
+    write(root, `${source}/phone_hub/watch_tests.rs`, "b");
+    expect(evaluateArchitectureFitness(root, committed)).toEqual([
+      expect.stringContaining(`library outside workflow_tests has ${11 * mib + 1} bytes`),
+    ]);
+  });
+
   test("rejects versionless serializable extension DTOs", () => {
     const root = temporaryDirectory();
     write(

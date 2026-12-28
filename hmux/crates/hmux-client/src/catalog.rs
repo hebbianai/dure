@@ -676,6 +676,43 @@ impl LocalSessionCatalog {
         Ok(sessions.into_iter().map(SessionDescriptor::from).collect())
     }
 
+    /// Only the shell's own exit record proves it ended. A missing PID and a
+    /// free advisory lock can both be local to one node of a shared home.
+    #[cfg(feature = "local-runtime")]
+    pub fn standalone_session_ended(
+        &self,
+        identity: &SessionCatalogIdentity,
+    ) -> Result<bool, ClientError> {
+        // The session directory and its records are keyed by workspace and
+        // session alone, just as in the Host's retired manifest lookup.
+        let key = DiscoveryKey::new(
+            identity.workspace_id(),
+            identity.session_id(),
+            "retired-placeholder",
+            1,
+        )
+        .map_err(DiscoveryError::InvalidDiscoveryKey)?;
+        let mut ended = false;
+        for path in self.discovery_paths() {
+            let Some(root) = Self::open_path_if_present(path)? else {
+                continue;
+            };
+            let Some(session) = root.open_session_if_present(key.clone())? else {
+                continue;
+            };
+            match session.read_manifest_if_present()? {
+                Some(DiscoveryManifest::Exited(exit))
+                    if exit.common.session_class == DiscoverySessionClass::Standalone =>
+                {
+                    ended = true
+                }
+                None if session.has_retired_standalone_exit()? => ended = true,
+                _ => return Ok(false),
+            }
+        }
+        Ok(ended)
+    }
+
     pub fn find(&self, selector: &SessionSelector) -> Result<SessionDescriptor, ClientError> {
         self.resolve_discovered(selector)
             .map(SessionDescriptor::from)
@@ -1815,6 +1852,35 @@ mod tests {
         let mut replaced = named("session-1").clone();
         replaced.terminal_epoch = "another".into();
         assert_eq!(inspect(&replaced), (crate::SessionHealth::Unprobed, None));
+    }
+
+    #[cfg(feature = "local-runtime")]
+    #[test]
+    fn standalone_exit_requires_a_current_or_archived_exit_for_this_session() {
+        let temp = TempDir::new().unwrap();
+        let catalog = LocalSessionCatalog::new(temp.path().join("hmux"));
+        let identity = SessionCatalogIdentity::new("workspace", "shell").unwrap();
+        let ended = || catalog.standalone_session_ended(&identity).unwrap();
+        assert!(!ended());
+        let root = DiscoveryRoot::create(catalog.discovery_root()).unwrap();
+        publish_exited_for(&root, "other", "shell", "other-token");
+        assert!(!ended());
+        let key = DiscoveryKey::new("workspace", "shell", "runner-1", 4).unwrap();
+        let directory = root.session(key).unwrap();
+        assert!(!ended());
+        publish_exited_for(&root, "workspace", "shell", "token");
+        assert!(ended());
+        let session = catalog
+            .open(&SessionSelector::new("shell", Some("workspace".into())))
+            .unwrap();
+        assert!(catalog.retire_exited_exact(&session).unwrap());
+        assert!(ended());
+
+        // This node may see neither the other node's PID nor its file lock.
+        publish_ready(&root, "workspace", "shell", "next-token");
+        assert!(!ended());
+        let _lock = directory.acquire_lifetime_lock().unwrap();
+        assert!(!ended());
     }
 
     #[cfg(feature = "local-runtime")]

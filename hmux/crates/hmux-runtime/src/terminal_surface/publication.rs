@@ -637,6 +637,7 @@ impl ServerState {
     }
 
     pub(crate) fn close_terminal_viewport_publication(&self) -> Option<u64> {
+        self.prepare_exit_viewports()?;
         close_after_dependents_complete(
             &self.viewport_publication,
             &self.terminal_surfaces,
