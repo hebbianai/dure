@@ -1452,6 +1452,11 @@ pub(crate) fn save_snapshot(
         if !state.is_mutation_authority() {
             return Ok(());
         }
+        if snapshot.stopped_early
+            && load_snapshot(state).is_some_and(|existing| !existing.stopped_early)
+        {
+            return Ok(());
+        }
         crate::private_record::write(&path, snapshot)
     })
 }

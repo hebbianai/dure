@@ -395,8 +395,10 @@ function conversationElapsed(milliseconds) {
   return value === 1 ? "1 second" : `${value} seconds`;
 }
 
-function conversationLines(conversations) {
-  if (!conversations) return [];
+function conversationLines(conversations, conversationsError) {
+  if (!conversations) {
+    return conversationsError ? ["", "Agent conversations", `  ${conversationsError}`] : [];
+  }
   const lines = ["", "Agent conversations"];
   const snapshot = conversations.snapshot;
   const cutoff = conversations.oldCutoffDays ?? 14;
@@ -462,10 +464,17 @@ function conversationLines(conversations) {
  * `timeLimitMs` how long it was asked to measure. */
 /** `holderId` gives each stopped holder's ID as the hint that removes it names it
  * (holderIds); whole when not given. */
-export function formatStorage(result, { all = false, backendId, timeLimitMs, holderId = (id) => id } = {}) {
+export function formatStorage(
+  result,
+  { all = false, backendId, timeLimitMs, conversationsError, holderId = (id) => id } = {},
+) {
   const backupLines = storeBackupLines(result);
   if (result.repositories.length === 0) {
-    return [...backupLines, "No projects are registered on this backend.", ...conversationLines(result.conversations)].join("\n");
+    return [
+      ...backupLines,
+      "No projects are registered on this backend.",
+      ...conversationLines(result.conversations, conversationsError),
+    ].join("\n");
   }
   const lines = [...volumeLines(result), ...backupLines];
   if (result.repositories.some((repository) => unmeasured(repository).length > 0)) {
@@ -476,7 +485,7 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs, hol
   for (const repository of result.repositories) {
     lines.push("", ...repositoryLines(result, repository, { all, backendId, holderId }));
   }
-  lines.push(...conversationLines(result.conversations));
+  lines.push(...conversationLines(result.conversations, conversationsError));
   const hasClean = reclaimableWorktrees(result).length > 0 || reclaimableBuildOutputs(result).length > 0;
   if (hasClean) {
     lines.push("", "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).");
@@ -804,6 +813,7 @@ export async function runStorageCommand(
     )));
     if (parsed.action === "inspect") {
       let conversations;
+      let conversationsError;
       if (backend.profile.expected.capabilities.includes(CONVERSATIONS_CAPABILITY)) {
         const remainingMs = timeLimitMs === undefined
           ? undefined
@@ -811,20 +821,33 @@ export async function runStorageCommand(
         const mode = remainingMs !== undefined && remainingMs < MIN_CONVERSATIONS_MEASURE_MS
           ? "cached"
           : "measure";
-        conversations = await request(
-          "storage.conversations.inspect",
-          {
-            schemaVersion: 1,
-            mode,
-            ...(project.projectId ? { projectId: project.projectId } : {}),
-            ...(mode === "measure" && remainingMs !== undefined ? { timeLimitMs: remainingMs } : {}),
-          },
-          [CONVERSATIONS_CAPABILITY],
-        );
+        try {
+          conversations = await request(
+            "storage.conversations.inspect",
+            {
+              schemaVersion: 1,
+              mode,
+              ...(project.projectId ? { projectId: project.projectId } : {}),
+              ...(mode === "measure" && remainingMs !== undefined ? { timeLimitMs: remainingMs } : {}),
+            },
+            [CONVERSATIONS_CAPABILITY],
+          );
+        } catch (error) {
+          conversationsError = errorText(
+            backendRequestErrorReport(error, backend.profile),
+            "measure conversations",
+            backend.profile,
+          );
+        }
       }
       const combined = conversations ? { ...inspected, conversations } : inspected;
-      output(parsed.json ? JSON.stringify(combined) : formatStorage(combined, { ...parsed, backendId: backend.profile.id,
-        timeLimitMs, holderId: await holderIds(inspected, { backend, requestBackend, registry: loadRegistry() }) }));
+      output(parsed.json ? JSON.stringify(combined) : formatStorage(combined, {
+        ...parsed,
+        backendId: backend.profile.id,
+        timeLimitMs,
+        conversationsError,
+        holderId: await holderIds(inspected, { backend, requestBackend, registry: loadRegistry() }),
+      }));
       return 0;
     }
     const rows = reclaimableWorktrees(inspected);

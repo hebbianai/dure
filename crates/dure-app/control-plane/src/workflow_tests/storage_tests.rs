@@ -465,7 +465,8 @@ async fn conversation_storage_reads_cached_and_measures_under_disposable_home_on
     .await;
     assert_eq!(unknown["error"]["code"], "backend_project_not_found");
 
-    // Zero time limit stops early without failing the request.
+    // Zero time limit stops early without failing the request, and keeps an
+    // existing complete cached snapshot rather than replacing it with a partial one.
     let cut = ask(json!({
         "schemaVersion": 1,
         "mode": "measure",
@@ -474,6 +475,10 @@ async fn conversation_storage_reads_cached_and_measures_under_disposable_home_on
     .await;
     assert_eq!(cut["kind"], BACKEND_RESPONSE_KIND, "{cut}");
     assert_eq!(cut["result"]["snapshot"]["stoppedEarly"], true);
+    let kept = ask(json!({ "schemaVersion": 1, "mode": "cached" })).await;
+    assert_eq!(kept["result"]["snapshot"]["stoppedEarly"], false);
+    assert_eq!(kept["result"]["snapshot"]["measuredAtMs"], measured_at);
+    assert_eq!(kept["result"]["snapshot"]["fileCount"], 1);
 }
 
 #[tokio::test]

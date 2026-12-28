@@ -824,6 +824,36 @@ describe("dure storage refusals", () => {
     expect(subSecond).not.toContain("1 seconds");
   });
 
+  it("still prints worktrees when conversations inspection is refused (e.g. storage_busy) (#4898)", async () => {
+    const fake = backend(inspected, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.conversations.v1", "projects.list"],
+    });
+    const baseRequest = fake.requestBackend;
+    fake.requestBackend = vi.fn(async (profile, request, options) => {
+      if (request.operation === "storage.conversations.inspect") {
+        throw new BackendTransportError(
+          "backend_request_failed",
+          "storage_busy: another storage scan is running",
+          { remoteCode: "storage_busy" },
+        );
+      }
+      return baseRequest(profile, request, options);
+    });
+
+    const plain = await run([], fake);
+    expect(plain.status).toBe(0);
+    expect(plain.text).toContain("App");
+    expect(plain.text).toContain("Build output");
+    expect(plain.text).toContain("Agent conversations");
+    expect(plain.text).toContain("Another storage scan is running on this backend; try again shortly.");
+
+    const asJson = await run(["--json"], fake);
+    expect(asJson.status).toBe(0);
+    const body = JSON.parse(asJson.text);
+    expect(body.repositories).toHaveLength(1);
+    expect(body.conversations).toBeUndefined();
+  });
+
   it("keeps worktrees with non-regenerable ignored files on --yes alone and removes them only with --include-ignored (#4806)", async () => {
     expect(parseStorageCommand(["reclaim", "--include-ignored", "--yes"])).toEqual({
       action: "reclaim",
