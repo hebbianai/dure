@@ -306,6 +306,9 @@ export function providerRunCmd(
     if (!p.resumeId) {
       throw new ProviderExplicitResumeUnsupportedError(provider);
     }
+    if (p.resumeIdPattern && !p.resumeIdPattern.test(opts.convId)) {
+      throw new Error("conversation_resume_identity_invalid");
+    }
     if (
       opts.fork &&
       p.conversationFork === "native_fork_generated" &&

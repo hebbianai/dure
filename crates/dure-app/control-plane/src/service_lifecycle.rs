@@ -1209,10 +1209,15 @@ mod tests {
         until(Some(second));
         drop(b_runs);
         until(Some(first));
+        // While C checks that B stopped, end-previous must still find A.
+        let checking_b = generation_lock::hold_stopped(&root, second)
+            .unwrap()
+            .expect("B left its generation lock");
         assert_eq!(
             previous_backend::waits_for(&root).unwrap(),
             Some((first.to_owned(), kept.then_some(a)))
         );
+        drop(checking_b);
         // The lock decides: B's intent is still there.
         drop(a_runs);
         until(None);

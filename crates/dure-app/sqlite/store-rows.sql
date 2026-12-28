@@ -482,5 +482,9 @@ INSERT INTO pull_request_review_messages (id, slot, state, speaker, reason, deli
 VALUES (1, 1, 'not-yet', 'agent-2', 'Please check the release build.', 'retry', 1, 10);
 
 -- step 118 -> 119
+UPDATE work_claims SET proven_agent_id = 'agents.agent_id', proof_updated_at_ms = 1
+WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
+
+-- step 119 -> 120
 INSERT INTO agent_unfinished_dismissals (agent_id, episode, dismissed_at_ms)
 VALUES ('agents.agent_id', 'rest:term:spawn-1:1', 1699999980000);

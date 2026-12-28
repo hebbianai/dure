@@ -74,6 +74,27 @@ describe("dure run --issue", () => {
     ], "91")).toEqual([{ agentId: "agent-kept", name: "kept", idle: true }]);
   });
 
+  it("uses a proven agent across moves and otherwise keeps the session lookup", async () => {
+    const list = scope([row("chat"), row("other")]);
+    const reported = held("other", { sessionId: "session-other", workspaceId: "workspace-other" });
+    expect(await issueOwners(list, [{ ...reported, agentId: "agent-chat" }], "91"))
+      .toEqual([{ agentId: "agent-chat", name: "chat", idle: true }]);
+    expect(await issueOwners(list, [{ ...reported, agentId: "agent-gone" }], "91")).toEqual([]);
+    for (const record of [reported, { ...reported, agentId: null }]) {
+      expect(await issueOwners(list, [record], "91"))
+        .toEqual([{ agentId: "agent-other", name: "other", idle: true }]);
+    }
+  });
+
+  it("names the agent a claim was made for, not the one that recorded it", async () => {
+    const list = scope([row("lead"), row("worker")]);
+    const owner = async (holder) =>
+      (await issueOwners(list, [{ ...held(holder), agentId: "agent-lead" }], "91")).map(({ agentId }) => agentId);
+    expect(await owner("worker")).toEqual(["agent-worker"]);
+    expect(await owner("agent-worker")).toEqual(["agent-worker"]);
+    expect(await owner("91")).toEqual(["agent-lead"]);
+  });
+
   it("omits the caller by agent or session identity, keeping the other owner", async () => {
     const list = scope([row("lead"), row("other")]);
     for (const environment of [{ DURE_AGENT_ID: "agent-lead" }, { HMUX_SESSION_ID: "session-lead" }]) {

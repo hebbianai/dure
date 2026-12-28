@@ -205,7 +205,7 @@ mod tests {
     use super::{open_qa_window, qa_window_config, QaWindowRequest};
     use crate::design_mode::DESIGN_MODE_WINDOW_LABEL;
     use crate::full_window::test_support::{self, invoke, window, MockApp};
-    use crate::full_window::{FullWindows, MAIN_WINDOW_LABEL};
+    use crate::full_window::{OpenedWindows, MAIN_WINDOW_LABEL};
     use crate::quick_message::QUICK_MESSAGE_LABEL;
 
     fn app() -> MockApp {
@@ -241,8 +241,12 @@ mod tests {
             peer.url().unwrap().query(),
             Some("qaChatDraftWindows=proof&peer=1")
         );
-        // A QA window is never recorded as a full window, even with a full-like label.
-        assert!(!app.state::<FullWindows>().admits("win-qa-peer"));
+        // A QA window is never recorded as a product window, even with a
+        // full-window or pane-window label shape.
+        let windows = app.state::<OpenedWindows>();
+        assert_eq!(windows.role("win-qa-peer"), None);
+        assert!(!windows.admits("win-qa-peer"));
+        assert!(!windows.holds_panes("win-qa-peer"));
 
         invoke(
             &main,
@@ -255,7 +259,22 @@ mod tests {
             }),
         )
         .unwrap();
-        assert!(!app.state::<FullWindows>().admits("win-195-1"));
+        assert_eq!(windows.role("win-195-1"), None);
+        assert!(!windows.admits("win-195-1"));
+
+        invoke(
+            &main,
+            "plugin:window-focus-qa|open_qa_window",
+            json!({
+                "request": {
+                    "label": "win-popout-qa-probe",
+                    "url": "index.html?qaWebviewDiagnostics=proof",
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(windows.role("win-popout-qa-probe"), None);
+        assert!(!windows.holds_panes("win-popout-qa-probe"));
 
         // Non-main windows (including torn-out full windows, popouts, session windows
         // and quick-message) are refused.
@@ -269,7 +288,10 @@ mod tests {
             .webview_windows()
             .into_keys()
             .find(|label| {
-                label.starts_with("win-") && label != "win-qa-peer" && label != "win-195-1"
+                label.starts_with("win-")
+                    && label != "win-qa-peer"
+                    && label != "win-195-1"
+                    && label != "win-popout-qa-probe"
             })
             .unwrap();
         let torn_out = app.get_webview_window(&torn_out_label).unwrap();

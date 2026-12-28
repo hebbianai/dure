@@ -1100,6 +1100,7 @@ export const settings: Record<string, string> = {
 	"settings.shortcuts.list.title": "Raccourcis clavier",
 	"settings.general.section.navigation": "Navigation",
 	"settings.general.tabOrder.title": "Ordre des onglets",
+	"settings.shortcuts.group.composer": "Zone de message",
 	"settings.shortcuts.group.global": "Global",
 	"settings.shortcuts.group.pinpoint": "Pointage",
 	"settings.shortcuts.group.terminalEditing": "Terminal · Édition",
