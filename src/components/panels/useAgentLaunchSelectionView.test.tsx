@@ -428,12 +428,16 @@ describe("useAgentLaunchSelectionView", () => {
 			},
 			atRest: {
 				changeId: "account-wait-1",
+				askedRevision: 2,
+				askedAtMs: 1_000,
+				deadlineMs: 61_000,
 				choice: { account: { id: "acct-2" } },
 			},
 		});
 		useStore.setState({ agents: [waitingChat] });
 		mocks.inspect.mockResolvedValue({
 			...running,
+			atRest: waitingChat.atRest,
 			interactionProfile: "structured_protocol",
 			interactionSessionId: "interaction-waiting-account",
 			binding: {
@@ -499,6 +503,9 @@ describe("useAgentLaunchSelectionView", () => {
 						...waitingChat,
 						atRest: {
 							changeId: "account-wait-1",
+							askedRevision: 2,
+							askedAtMs: 1_000,
+							deadlineMs: 61_000,
 							choice: { account: { id: "acct-2" } },
 							cause: "at_rest_deadline_exceeded",
 						},
