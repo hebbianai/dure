@@ -18,10 +18,10 @@ import {
 import { homedir } from "node:os";
 import { basename, join, dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn, spawnSync } from "./lib/program-launch.mjs";
+import { spawn } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
@@ -104,6 +104,7 @@ import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-hel
 import { SCHEDULE_COMMANDS } from "./lib/schedule-commands-help.mjs";
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
+import { readBundledGuide } from "./lib/skills-get-command.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { WORKFLOW_COMMANDS } from "./lib/workflow-commands-help.mjs";
 import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
@@ -240,15 +241,6 @@ async function resolveReadTarget(reg, query, opts) {
     { requestBackend: requestWithin({ deadlineMs: Number(opts.deadlineMs ?? 5_000) }) }) ?? query;
 }
 
-function run(argv, { capture = false, timeoutMs } = {}) {
-  const r = spawnSync(argv[0], argv.slice(1), {
-    encoding: "utf8",
-    stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
-    timeout: capture ? timeoutMs ?? 8000 : undefined,
-  });
-  return r;
-}
-
 async function runSystemSsh(argv) {
   const child = spawn("/usr/bin/ssh", argv, { stdio: "inherit" });
   const status = await new Promise((resolve, reject) => {
@@ -321,7 +313,7 @@ let hmuxCompatibilityInspection;
 let hmuxManagedInputInspection;
 
 function commandSucceeded(result) {
-  return result?.status === 0 || result?.kind === "success";
+  return result?.kind === "success";
 }
 
 function commandDetail(result) {
@@ -330,10 +322,9 @@ function commandDetail(result) {
   if (result?.kind === "output_limit") return "capability probe output limit exceeded";
   return (
     result?.message ||
-    result?.error?.message ||
     result?.stderr?.trim() ||
     result?.stdout?.trim() ||
-    `capability probe exited ${result?.status ?? result?.code ?? "unknown"}`
+    `capability probe exited ${result?.code ?? result?.signal ?? "unknown"}`
   );
 }
 
@@ -507,7 +498,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", "leave-here": "runBackendLeaveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
   const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
@@ -562,26 +553,16 @@ async function cmdBackend(opts) {
   }
 }
 
-function inspectHmuxCompatibility() {
+async function inspectHmuxCompatibility() {
   if (hmuxCompatibilityInspection) return hmuxCompatibilityInspection;
-  const command = hmuxCommand();
-  const capabilityResult = run([command, "capabilities", "--json"], {
-    capture: true,
-  });
-  const versionResult = run([command, "--version"], { capture: true });
-  hmuxCompatibilityInspection = createHmuxCompatibilityInspection(
-    command,
-    capabilityResult,
-    versionResult,
-  );
+  hmuxCompatibilityInspection = await inspectHmuxCompatibilityBounded(undefined, 8_000);
   return hmuxCompatibilityInspection;
 }
 
-function inspectManagedInputCompatibility() {
+async function inspectManagedInputCompatibility() {
   if (hmuxManagedInputInspection) return hmuxManagedInputInspection;
   const command = hmuxCommand();
-  const result = run([command, "capabilities", "--json"], {
-    capture: true,
+  const result = await runBoundedCommand([command, "capabilities", "--json"], {
     timeoutMs: MANAGED_INPUT_CAPABILITY_TIMEOUT_MS,
   });
   let payload;
@@ -608,16 +589,19 @@ function managedInputDirectCompatible(compatibility, draftGuard) {
     (!draftGuard || compatibility[draftGuard.overDraft ? "overDraftCompatible" : "draftGuardCompatible"]);
 }
 
-async function inspectHmuxCompatibilityBounded(signal) {
+async function inspectHmuxCompatibilityBounded(
+  signal,
+  timeoutMs = COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+) {
   const command = hmuxCommand();
   const [capabilityResult, versionResult] = await Promise.all([
     runBoundedCommand([command, "capabilities", "--json"], {
       signal,
-      timeoutMs: COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+      timeoutMs,
     }),
     runBoundedCommand([command, "--version"], {
       signal,
-      timeoutMs: COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+      timeoutMs,
     }),
   ]);
   return createHmuxCompatibilityInspection(
@@ -668,7 +652,7 @@ async function cmdDiagnostics(opts) {
   }
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
-  const hmuxInspection = inspectHmuxCompatibility();
+  const hmuxInspection = await inspectHmuxCompatibility();
   const { hub, refusals } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
@@ -716,7 +700,7 @@ function localHmuxBinding(agent) {
     : null;
 }
 
-function sendManagedInputDirect(binding, text, enter, draftGuard) {
+async function sendManagedInputDirect(binding, text, enter, draftGuard) {
   const expectedFenceJson = managedInputFenceJson(binding);
   if (!expectedFenceJson) {
     return {
@@ -726,7 +710,7 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       ),
     };
   }
-  const result = run(
+  const result = await runBoundedCommand(
     [
       hmuxCommand(),
       "--json",
@@ -742,9 +726,9 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       ...(enter === false ? [] : ["--submit"]),
       ...(draftGuard ? ["--draft-guard-wait-ms", String(draftGuard.waitMs), ...(draftGuard.overDraft ? ["--over-draft"] : [])] : []),
     ],
-    { capture: true, timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
+    { timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
   );
-  if (result.status !== 0) {
+  if (result.kind !== "success") {
     let answer;
     try {
       answer = JSON.parse(result.stdout || "");
@@ -757,16 +741,18 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
           (typeof answer.error.deliveryState === "string" ? ` (deliveryState=${answer.error.deliveryState})` : "") +
           draftGuardGuidance(code, draftGuard, text),
         { deliveryState: peerDeliveryState(answer.error.deliveryState) })
-      : result.error?.code === "ETIMEDOUT"
+      : result.kind === "timeout"
         ? new SendFailure("hmux_command_input_process_timeout",
           `hmux_command_input_process_timeout: stage=process_watchdog deadlineMs=${MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0)} deliveryState=outcome_unknown. ` +
             "Hmux did not return a final receipt; the message may already have reached the terminal. " +
             "Inspect the target with dure read and dure inspect before sending again. Input was not retried.",
           { deliveryState: OUTCOME_UNKNOWN })
         : new SendFailure("hmux_command_input_failed",
-          result.stderr?.trim() ||
-            result.error?.message ||
-            `Managed Hmux input command exited with status ${result.status ?? "unknown"}`,
+          result.kind === "output_limit"
+            ? "Managed Hmux input command exceeded its output limit"
+            : result.stderr?.trim() ||
+                result.message ||
+                `Managed Hmux input command exited with status ${result.code ?? result.signal ?? "unknown"}`,
           { deliveryState: OUTCOME_UNKNOWN });
     // Only Hmux's own verdict, before anything was written, that the Session is
     // unavailable lets a caller follow the Agent elsewhere; see failDirectInput.
@@ -904,13 +890,13 @@ async function sendExactSession(sessionId, text, opts) {
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
   } catch (error) { throw sendTargetUnavailable(error.message); }
-  const compatibility = inspectManagedInputCompatibility();
+  const compatibility = await inspectManagedInputCompatibility();
   if (!compatibility.managedInputCompatible) {
     throw sendTargetUnavailable(`Exact Session input requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. Update the selected Hmux runtime.`);
   }
   // An hmux from before the guard still delivers, as input did before it.
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
-  const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
+  const direct = await sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
   return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
@@ -949,12 +935,12 @@ async function sendText(
       managedInputFenceJson(binding) &&
       requestedIdempotencyKey === undefined
     ) {
-      const compatibility = inspectManagedInputCompatibility();
+      const compatibility = await inspectManagedInputCompatibility();
       // --ignore-draft through an hmux without writes over the draft goes
       // as ordinary input, as it did before them, not through the app.
       const guarded = managedInputDirectCompatible(compatibility, draftGuard);
       if (guarded || (draftGuard?.overDraft && compatibility.managedInputCompatible)) {
-        const direct = sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
+        const direct = await sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
         if (direct.kind === "success") return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
         failDirectInput(direct);
       }
@@ -970,7 +956,7 @@ async function sendText(
         throw sendTargetUnavailable("Remote Hmux input requires a Dure app server to verify the exact fence.");
       }
       if (binding.runtime === "hmux_managed_v1") {
-        const compatibility = inspectManagedInputCompatibility();
+        const compatibility = await inspectManagedInputCompatibility();
         if (!compatibility.managedInputCompatible) {
           throw sendTargetUnavailable(
             `Managed input without the app requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. ` +
@@ -984,9 +970,9 @@ async function sendText(
         draftGuard &&
         binding.runtime === "hmux_managed_v1" &&
         managedInputFenceJson(binding) &&
-        inspectManagedInputCompatibility().managedInputCompatible
+        (await inspectManagedInputCompatibility()).managedInputCompatible
       ) {
-        const direct = sendManagedInputDirect(binding, text, enter, null);
+        const direct = await sendManagedInputDirect(binding, text, enter, null);
         if (direct.kind !== "success") failDirectInput(direct);
         return { ...direct.input, unguardedReason: "hmux" };
       }
@@ -1585,11 +1571,8 @@ async function cmdProviderLaunchDefaults(opts) {
   const backend = await backendProfileQueryContext(opts);
   const report = await collectProviderLaunchDefaults({
     ...command,
-    idempotencyKey:
-      command.action === "get"
-        ? undefined
-        : opts.idempotencyKey ||
-          `provider-defaults:${randomUUID().replaceAll("-", "")}`,
+    idempotencyKey: command.action === "get" ? undefined
+      : opts.idempotencyKey ?? `provider-defaults:${randomUUID().replaceAll("-", "")}`,
     backend,
   });
   process.stdout.write(
@@ -1984,7 +1967,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
-    if (opts.cloudIfPossible) ({ executionProfile } = place = await (await import("./lib/run-place.mjs")).chooseRunPlace(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }));
+    if (!legacySpawn && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2964,34 +2947,17 @@ function cmdSkills(opts) {
   const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "refresh", "remove"]);
   if (!sub) return;
   const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
-  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
+  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : sub === "get" ? 3 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
     // flags, which must not turn a requested reference into a different guide.
-    const args = invocationArguments.slice(1).filter((arg) => arg !== "--json");
-    const name = args[1];
-    if (args.length !== 2 || args[0] !== "get" || !/^[a-z][a-z0-9-]*$/.test(name ?? "")) {
-      skillUsageError(usage);
-      return;
-    }
-    if (!shippedSkillNames(src).includes(name)) {
-      skillUsageError(`Bundled skill '${name}' was not found. List skills with: dure skills list`);
-      return;
-    }
-    // These installed skills are discovery stubs. Their full guides must be
-    // present in this same CLI bundle; never fall back to the stub on damage.
-    const file = ["dure", "dure-browser"].includes(name) ? "GUIDE.md" : "SKILL.md";
-    let markdown;
-    try {
-      markdown = readFileSync(join(src, name, file), "utf8");
-    } catch {
-      skillUsageError(`Bundled guide '${name}' is unreadable. Update this Dure CLI installation.`);
-      return;
-    }
-    if (!opts.json) return process.stdout.write(markdown);
+    const guide = readBundledGuide({ src, args: invocationArguments.slice(1).filter((arg) => arg !== "--json"), usage });
+    if (guide.error) return skillUsageError(guide.error);
+    if (!opts.json) return process.stdout.write(guide.markdown);
     const { packageVersion, buildId } = cliScriptIdentity(cliInvocation);
-    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`);
+    const { name, topic, markdown } = guide;
+    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, ...(topic === undefined ? {} : { topic }), cli: { packageVersion, buildId }, markdown })}\n`);
     return;
   }
   if (sub === "list") {
@@ -3425,6 +3391,7 @@ ${formatGroupRows(WORKFLOW_COMMANDS)}
                                    Refuses while a lock owner is active; after migration,
                                    the old path remains available through a compatibility symlink.
 ${formatGroupRows(SKILLS_COMMANDS)}
+  dure browser <sub> ...           Work with websites in the app's browser; see browser --help
   dure computer <sub> ...          Control the macOS desktop (osascript); see computer help
   dure github share <ssh-destination> --repo [HOST/]OWNER/REPO
                                       Share local gh issue reads with a Dure SSH terminal
@@ -3784,7 +3751,10 @@ async function main() {
       return;
     }
     const opts = parseOpts(rest);
-    try { assertNoConversationProjectOptions(opts); } catch (error) {
+    try {
+      checkedIdempotencyKey(opts.idempotencyKey);
+      assertNoConversationProjectOptions(opts);
+    } catch (error) {
       writeCliActionError(error, opts, "dure.agent-runtime/v1", "dure.agent_runtime.error");
       return;
     }
@@ -3924,6 +3894,7 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
+  if (runOptions || cmd === "workflow" || cmd === "provider-defaults") checkedIdempotencyKey(opts.idempotencyKey, fail);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
@@ -3951,9 +3922,7 @@ async function main() {
   if (cmd === "auto" || cmd === "automations") {
     fail("dure auto has been retired. Use dure schedule instead of file-based automations.json.");
   }
-  if (cmd === "provider-defaults") {
-    return await cmdProviderLaunchDefaults(opts);
-  }
+  if (cmd === "provider-defaults") return await cmdProviderLaunchDefaults(opts);
   // Resolve the shorthand once. A literal dash or a dash read from a file is text.
   if (runOptions && !opts.promptSpecified && opts.promptFile === undefined &&
       opts.literalStart !== 0 && opts.rest.length === 1 && opts.rest[0] === "-") {

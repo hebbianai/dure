@@ -399,9 +399,15 @@ thread_local! {
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
     let permission = PAIRED.with_borrow(Clone::clone);
-    answer_request(sink, |_| route, &request, &permission, false)
-        .expect("a chat request")
-        .expect("encodes")
+    answer_request(
+        sink,
+        |_| route,
+        &request,
+        &permission,
+        PhoneTakes::default(),
+    )
+    .expect("a chat request")
+    .expect("encodes")
 }
 
 fn read(
@@ -507,7 +513,7 @@ fn other_requests_are_not_chat_requests() {
             |_| BoxRoute::Local,
             &HubRequest::Catalog,
             &crate::permission::PhonePermission::always(),
-            false
+            PhoneTakes::default(),
         )
         .is_none()
     );
@@ -863,6 +869,99 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
             taken.items
         );
     }
+}
+
+/// A start nobody answered crosses as what the store wrote of it (#4817):
+/// the phone reads which failure it is from the error row, and gets no
+/// message to send again, as the agent may have it. Once the provider has the
+/// message, neither row crosses and the turn runs.
+#[test]
+fn an_unconfirmed_start_crosses_and_goes_once_confirmed() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let at = |sequence: i64, body: Value| {
+        let mut row = row(sequence, body);
+        row["item"]["clientMessageId"] = json!("first-1");
+        row["item"]["turnId"] = json!("turn-1");
+        row
+    };
+    let state = |state: &str, detail: Option<&str>| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let confirmed = json!({
+        "type": "provider_evidence", "namespace": "dure.delivery", "kind": "confirmed", "value": {}
+    });
+    let began = at(1, state("turn_started", None));
+    let said = at(
+        2,
+        json!({"type": "message", "role": "user", "markdown": "Run the tests."}),
+    );
+    let shown = |rows: Value, failure: Value, active: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = rows;
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = json!([]);
+        read["page"]["latestFailure"] = failure;
+        read["page"]["activeTurn"] = active;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new(), false)
+    };
+    let failed = at(4, state("turn_failed", Some("provider_error")));
+    let lost = shown(
+        json!([
+            began,
+            said,
+            at(
+                3,
+                json!({
+                    "type": "error", "code": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+                    "message": dure_app::AGENT_INPUT_UNCONFIRMED_WORDS,
+                })
+            ),
+            failed
+        ]),
+        json!({
+            "itemId": failed["item"]["itemId"], "createdAtMs": 4,
+            "reason": "provider_error", "userInput": "Run the tests."
+        }),
+        Value::Null,
+    );
+    let [
+        AgentChatItem::Message { .. },
+        AgentChatItem::Error {
+            code: Some(code),
+            client_message_id: Some(about),
+            ..
+        },
+        AgentChatItem::Status {
+            state: AgentChatStatus::TurnFailed,
+            ..
+        },
+    ] = lost.items.as_slice()
+    else {
+        panic!("{:?}", lost.items);
+    };
+    assert_eq!(code, dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE);
+    assert_eq!(about, "first-1");
+    assert_eq!(lost.latest_failure.unwrap().user_input, None);
+
+    let went_on = shown(
+        json!([
+            began,
+            said,
+            at(3, confirmed.clone()),
+            at(4, confirmed.clone()),
+            at(5, confirmed),
+            at(6, state("turn_started", None)),
+        ]),
+        Value::Null,
+        json!({"turnId": "turn-1", "clientMessageId": "first-1"}),
+    );
+    assert!(
+        matches!(went_on.items.as_slice(), [AgentChatItem::Message { .. }]),
+        "{:?}",
+        went_on.items
+    );
+    assert!(went_on.turn.is_some() && went_on.latest_failure.is_none());
 }
 
 /// A person's message that joined a running turn as a steer its provider
@@ -3045,7 +3144,10 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
             |_| BoxRoute::Local,
             &request,
             &crate::permission::PhonePermission::always(),
-            true,
+            PhoneTakes {
+                chat_diffs: true,
+                chat_alerts: false,
+            },
         )
         .unwrap()
         .unwrap()
@@ -3120,6 +3222,48 @@ fn chat_diffs_refuse_a_paths_only_proof_for_a_tabbed_change() {
 #[test]
 fn chat_diffs_refuse_allow_even_with_a_proof_when_the_diff_was_withheld() {
     file_approval("@@ -1 +1 @@\n-old\n+new \n", false, true);
+}
+
+#[test]
+fn a_separate_request_for_alert_answers() {
+    let backend = backend(true, |_, _| unreachable!());
+    let chats = chats(&backend);
+    // Only a phone that answers alerts is told which conversation it reads.
+    for (chat_alerts, named) in [(false, None), (true, Some("interaction-1"))] {
+        let frame = answer_request(
+            Some(&chats),
+            |_| BoxRoute::Local,
+            &HubRequest::AgentChatTimelineV1 {
+                box_id: "this-laptop".into(),
+                agent_id: "agent-1".into(),
+                before: None,
+                limit: Some(1),
+            },
+            &crate::permission::PhonePermission::always(),
+            PhoneTakes {
+                chat_diffs: false,
+                chat_alerts,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let page = shown(read_timeline(&mut frame.as_slice()).unwrap());
+        assert_eq!(page.interaction_session_id.as_deref(), named);
+    }
+    let answer = serde_json::from_value(json!({"kind":"agent_chat_alert_answer_v1",
+        "box_id":"this-laptop","agent_id":"agent-1","action_id":"answer-1",
+        "interaction_session_id":"interaction-2","request_id":"request-1",
+        "answer":{"kind":"permission","allow":false}}))
+    .unwrap();
+    assert_eq!(
+        acted(&chats, answer).code,
+        Some(AgentChatRefusal::RequestNotFound)
+    );
+    assert!(
+        backend
+            .bodies_of("agent_conversation.answer_pending")
+            .is_empty()
+    );
 }
 
 #[test]

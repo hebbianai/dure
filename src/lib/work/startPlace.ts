@@ -1,11 +1,12 @@
 import {
 	CHOOSE_PLACE,
+	UNSAID,
 	type ChosenPlace,
 	type StartPlaceWhy,
 } from "../../../cli/lib/contracts/start-place.mjs";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
-import { chooseCloudPlace, startCloud } from "./cloudPlace";
+import { chooseCloudPlace, cloudProvider, startCloud } from "./cloudPlace";
 import type { PreparedNewAgent } from "./newAgentAttempt";
 import { chosenCheckout } from "./newAgentCheckout";
 import type { StartNewAgentRequest } from "./newAgentDraft";
@@ -23,6 +24,11 @@ function pickedForHere(request: StartNewAgentRequest): string[] {
 	].filter((pick): pick is string => Boolean(pick));
 }
 
+/** The person picked no place, so only their choice for the repository sends
+ * this start to the cloud, as that choice is when it starts. */
+const onlyIfChosen = ({ cloudIfPossible, cloudSetFor }: StartNewAgentRequest) =>
+	!cloudIfPossible || cloudSetFor !== undefined;
+
 /** What the backend is asked about a start's place. Asked again with the same
  * key, it also says whether the cloud refused that start. */
 export function placeQuestion(request: StartNewAgentRequest, { body }: PreparedNewAgent): Record<string, unknown> {
@@ -34,6 +40,7 @@ export function placeQuestion(request: StartNewAgentRequest, { body }: PreparedN
 		accountFixed: request.accountChoice !== "app_selected",
 		...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
 		place: body.place,
+		...(onlyIfChosen(request) ? { onlyIfChosen: true } : {}),
 	};
 }
 
@@ -65,8 +72,27 @@ export async function placeStart(
 	request: StartNewAgentRequest,
 	prepared: PreparedNewAgent,
 ): Promise<PreparedNewAgent> {
-	if (!request.cloudIfPossible) return prepared;
+	const lasting = onlyIfChosen(request);
+	if (
+		lasting &&
+		(request.placeChosen ||
+			request.cloud ||
+			request.hostId ||
+			!cloudProvider(request.provider)?.decidable ||
+			prepared.body.place.kind === "no_project")
+	)
+		return prepared;
 	const chosenPlace = await choosePlace(request, prepared);
+	if (
+		lasting &&
+		chosenPlace.kind === "here" &&
+		(request.cloudSetFor === undefined
+			? UNSAID.has(chosenPlace.why.reason)
+			: chosenPlace.why.reason === "not_chosen")
+	)
+		return chosenPlace.why.reason === "not_chosen"
+			? { ...prepared, cloudOffer: placeQuestion(request, prepared) }
+			: prepared;
 	if (chosenPlace.kind === "here") return { ...prepared, chosenPlace };
 	const login = parseAgentExecutionProfileV1(chosenPlace.executionProfile);
 	return {

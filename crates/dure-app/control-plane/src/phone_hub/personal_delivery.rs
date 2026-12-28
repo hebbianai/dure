@@ -161,9 +161,10 @@ pub(crate) async fn read_chat_input(
 
 /// Keep the preview and its author intact. Only what the records prove ends
 /// the wait for a message that the person wrote last: it was withdrawn, its
-/// agent has it, or nobody knows whether its agent has something they wrote
-/// since it last wrote (#4301). That last one hides the other two: Dure
-/// gives no such message again by itself, so its row waits for the person.
+/// agent has it, they deleted it and it is no longer on its way, or nobody
+/// knows whether its agent has something they wrote since it last wrote
+/// (#4301). That last one hides the others: Dure gives no such message again
+/// by itself, so its row waits for the person.
 ///
 /// A record that can't be read marks nothing on its row: that message then
 /// reads as waiting, and never costs the person the list.
@@ -212,13 +213,18 @@ async fn all_settled(
         return Ok(unknown);
     };
     let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
-    let check = |seqs, posted| settled(state, opened, &row.conversation, &id, seqs, posted);
-    let mut since = check(vec![newest.seq], 0).await?;
+    let check = |seqs, posted, deleted| {
+        settled(state, opened, &row.conversation, &id, seqs, posted, deleted)
+    };
+    let stands = opened.message_stands(row.conversation.clone(), newest.seq);
+    let deleted = !stands.await.map_err(personal_error)?;
+    let mut since = check(vec![newest.seq], 0, deleted).await?;
     if since.unconfirmed {
         return Ok(since);
     }
     // An earlier input may still wait, need an answer, or have ended with
-    // nobody knowing whether it arrived. Walk back to the last reply.
+    // nobody knowing whether it arrived. Walk back to the last reply. One
+    // they deleted on the way there may still be on its way to the agent.
     let Some(reply) = opened
         .reply_status(row.conversation.clone())
         .await
@@ -230,8 +236,8 @@ async fn all_settled(
     let start = reply.answered.saturating_add(1);
     while end > start && !since.unconfirmed {
         let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
-        let earlier = opened
-            .reply_inputs(
+        let (standing, deleted) = opened
+            .inputs_and_deleted(
                 row.conversation.clone(),
                 first - 1,
                 Range::Before(end),
@@ -239,11 +245,13 @@ async fn all_settled(
             )
             .await
             .map_err(personal_error)?;
-        let seqs = earlier.iter().map(|message| message.seq).collect();
-        let more = check(seqs, reply.posted).await?;
+        let more = check(standing, reply.posted, false).await?;
         since.waits |= more.waits;
         since.received |= more.received;
         since.unconfirmed |= more.unconfirmed;
+        if !deleted.is_empty() {
+            since.waits |= check(deleted, reply.posted, true).await?.waits;
+        }
         end = first;
     }
     Ok(since)
@@ -252,6 +260,13 @@ async fn all_settled(
 /// What the records say of the messages `seqs`. One whose delivery nothing
 /// tells of waits, and one the person took back waits for nothing. None is
 /// unconfirmed that the agent has written after: `posted` is its newest post.
+///
+/// Of ones the person `deleted` the row says one thing only, as the
+/// conversation says nothing under them: that they wait, while the records
+/// show them still on their way to the agent. That is one the route handed
+/// on before it was deleted, which the agent has not taken and nobody took
+/// back. Text that a terminal's Host still holds reads as given: once its
+/// message is gone, no record tells it from text that was typed.
 async fn settled(
     state: &ServiceState,
     opened: &Opened,
@@ -259,6 +274,7 @@ async fn settled(
     agent: &AgentIdV1,
     seqs: Vec<u64>,
     posted: u64,
+    deleted: bool,
 ) -> Result<Since, BackendDispatchError> {
     let count = seqs.len();
     let deliveries = opened
@@ -266,7 +282,7 @@ async fn settled(
         .await
         .map_err(personal_error)?;
     let mut since = Since {
-        waits: deliveries.len() != count,
+        waits: !deleted && deliveries.len() != count,
         ..Since::default()
     };
     for delivery in deliveries {
@@ -275,8 +291,11 @@ async fn settled(
             continue;
         }
         match has(state, opened, agent, &delivery).await? {
-            Has::Yes => since.received = true,
-            Has::Unconfirmed => since.unconfirmed |= delivery.seq > posted,
+            Has::Yes => since.received |= !deleted,
+            Has::Unconfirmed => since.unconfirmed |= !deleted && delivery.seq > posted,
+            // The route gives nobody a deleted message that it had not
+            // handed on.
+            Has::No if deleted && delivery.state != DeliveryState::Taken => {}
             Has::No => {
                 let ids = mention_ids(&opened.organization, &delivery.id);
                 let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
@@ -1041,6 +1060,34 @@ pub(super) async fn posted(
                 .iter()
                 .filter_map(|(item, reason)| notice(&item.principal, reason)),
         );
+    }
+}
+
+/// A deleted message starts no later turn. What still waits of it in the
+/// queue of an agent's conversation is taken back, as the person's "take
+/// back" does, whatever its delivery says by now: the route may be handing
+/// it on. What a turn took, typed text and a Session's inbox are past
+/// taking back, and stay as they are. Where a take-back fails, the list's
+/// row goes on saying that the message waits.
+pub(super) async fn deleted(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: ResourceId,
+    seq: u64,
+) {
+    let Ok(found) = opened.message_deliveries(conversation, vec![seq]).await else {
+        return;
+    };
+    for delivery in &found {
+        let Ok(agent) = AgentIdV1::new(delivery.agent.as_str()) else {
+            continue;
+        };
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
+    }
+    if !found.is_empty() {
+        // A row may have read its wait while the queue still held it.
+        state.phone_hub.personal_progress.invalidate();
     }
 }
 

@@ -101,6 +101,10 @@ mod exact_path;
 mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
+#[cfg(test)]
+mod fixture_files;
+#[cfg(test)]
+mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod generation_lock;
@@ -208,7 +212,6 @@ mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
-mod storage_pressure;
 mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
@@ -4701,6 +4704,12 @@ async fn dispatch_authorized(
         }
         agent_start::CLOUD_ENVIRONMENTS => {
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
+        }
+        agent_start::CLOUD_CHOICE => {
+            boxed_operation(|| agent_start::cloud_choice(state, &request.body)).await
+        }
+        agent_start::CLOUD_OFFER => {
+            boxed_operation(|| agent_start::cloud_offer(state, &request.body)).await
         }
         agent_start::CHOOSE_PLACE => {
             boxed_operation(|| agent_start::choose_place(state, &request.body)).await

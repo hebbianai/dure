@@ -22,6 +22,8 @@ export type { CloudChoices };
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
 interface CloudProvider {
 	name: string;
+	/** What a sentence calls it, where that isn't its name. */
+	calledIn?(): string;
 	reviewIn: string;
 	review(): string;
 	checkoutRequired?(): string;
@@ -61,6 +63,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	claude: {
 		name: "Claude Cloud",
+		calledIn: () => t("settings.cloudUse.claude"),
 		decidable: true,
 		externalSetup: {
 			url: "https://claude.ai/code",
@@ -130,6 +133,9 @@ export function cloudWriter(
 	return adapter;
 }
 
+/** The providers whose clouds "Always for owner/name" names and covers. */
+export const CLOUDS_IN_USE: readonly Provider[] = ["codex", "claude"];
+
 export interface CloudPlace {
 	kind: "cloud";
 	environmentId?: string;
@@ -197,6 +203,47 @@ export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
 	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+export interface CloudChoice {
+	/** `owner/name` on GitHub. */
+	repository: string;
+	/** The providers whose clouds its tasks use when possible. */
+	clouds: readonly string[];
+}
+
+/** What the person chose for the project at `place`, as it is now; undefined
+ * for one that isn't on GitHub, and from a backend that can't say. */
+export async function readCloudChoice(place: unknown): Promise<CloudChoice | undefined> {
+	try {
+		const { result } = await localRequester()("agent_spawn.cloud_choice", { schemaVersion: 1, place });
+		const { repository, clouds } = result;
+		return typeof repository === "string" && Array.isArray(clouds)
+			? { repository, clouds: clouds.filter((cloud) => typeof cloud === "string") }
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export interface CloudOffer {
+	/** `owner/name` on GitHub. */
+	repository: string;
+	/** Another cloud has the person's yes for it already. */
+	also: boolean;
+}
+
+/** Whether to ask the person to let the repository's tasks use the cloud. A
+ * backend that can't say is no reason to ask. */
+export async function askCloudOffer(body: Record<string, unknown>): Promise<CloudOffer | undefined> {
+	try {
+		const offer = asRecord((await localRequester()("agent_spawn.cloud_offer", body)).result.offer);
+		return typeof offer?.repository === "string" && typeof offer.also === "boolean"
+			? { repository: offer.repository, also: offer.also }
+			: undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** Ends a Run whose agent never got a session; false when it has one, or when

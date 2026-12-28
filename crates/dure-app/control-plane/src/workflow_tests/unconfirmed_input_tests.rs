@@ -267,6 +267,54 @@ impl Listed {
         ]
         .map(|fact| row.get(fact).is_some())
     }
+
+    /// The person deletes their message `seq`, and the route passes.
+    async fn delete(&self, seq: u64) {
+        let delete = dure_team::host::Command::Delete {
+            conversation: self.dm.clone(),
+            seq,
+            signed: None,
+        };
+        let done = personal::command(&self.chat.state, None, &delete)
+            .await
+            .unwrap();
+        assert_eq!(done["reply"]["reply"], "done", "{done}");
+        pass(
+            &self.chat.state,
+            &self.opened,
+            &mut Route::default(),
+            &Runtimes,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Their message `seq` goes from the conversation only, as a backend
+    /// deleted one before a delete took it out of the agent's queue.
+    async fn delete_only(&self, seq: u64) {
+        let state = &self.chat.state;
+        let (opened, home) = crate::phone_hub::personal_ops::opened(state, None)
+            .await
+            .unwrap();
+        let delete = dure_team::host::Command::Delete {
+            conversation: self.dm.clone(),
+            seq,
+            signed: None,
+        };
+        let person = crate::team::Who::Person {
+            present: Default::default(),
+        };
+        let done = opened.run(&home, person, delete).await.unwrap();
+        assert!(matches!(done, crate::team::Decided::Done(_)));
+        pass(state, &self.opened, &mut Route::default(), &Runtimes)
+            .await
+            .unwrap();
+    }
+
+    /// The number of the conversation's newest message.
+    async fn newest(&self) -> u64 {
+        self.row().await["newest"]["seq"].as_u64().unwrap()
+    }
 }
 
 /// The Work list's row says so where nobody knows whether the agent has
@@ -345,6 +393,176 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
     let runtimes = &chat.state.agent_conversation_runtimes;
     assert!(runtimes.retire(session, &binding.runtime).unwrap());
     assert_eq!(listed.says().await, [true, false, false]);
+}
+
+/// What the person deleted says nothing in the list, as the conversation
+/// says nothing under it. The row read the delivery of the conversation's
+/// newest message whatever had become of that message. It kept saying that
+/// nobody knows whether it arrived, on top and counted, or that it waits,
+/// of one that was gone (#3633). One thing the row still says of such a
+/// message: that it waits, while it is still on its way to the agent. A
+/// delete takes it out of the agent's own queue, as "take back" does, so
+/// that it is on its way only where a delete left it there.
+#[tokio::test]
+async fn the_work_list_says_nothing_of_a_message_the_person_deleted() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    // One whose hand-over got no answer.
+    listed.write("first").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    assert_eq!(listed.says().await, [true, false, false]);
+    listed.delete(listed.newest().await).await;
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One the route had not handed on is given to nobody.
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    let post = personal::post(&listed.dm, TEXT, "not-handed");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    assert_eq!(listed.says().await, [false; 3]);
+    listed.delete(listed.newest().await).await;
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One in the agent's queue leaves it, as when the person takes it back:
+    // no later turn starts with it, and the row is quiet at once.
+    listed.write("queued").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    listed.delete(listed.newest().await).await;
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [false, false, true]);
+
+    // One that a delete left in the queue is still on its way there: the
+    // row says that it waits, until the agent has it.
+    listed.write("left-queued").await;
+    listed.delete_only(listed.newest().await).await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
+    // A later one that is given to nobody does not hide it.
+    let post = personal::post(&listed.dm, TEXT, "behind-it");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(listed.says().await, [false; 3]);
+    let heard = chat.provider.heard().len();
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    // The agent was given that one only, not the one the delete took back.
+    assert_eq!(chat.provider.heard().len(), heard + 1);
+    assert_eq!(listed.says().await, [false, false, true]);
+}
+
+/// What the person wrote before a message they deleted still counts: the
+/// row goes on saying that nobody knows whether the earlier one arrived.
+#[tokio::test]
+async fn the_work_list_reads_on_behind_a_message_the_person_deleted() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("first").await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("second").await;
+    listed.delete_only(listed.newest().await).await;
+    assert_eq!(listed.says().await, [true, false, false]);
+    // The agent has the deleted one by now: still the earlier one's word.
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert_eq!(listed.says().await, [true, false, false]);
+}
+
+/// A deleted message starts no later turn under another ID either. What
+/// waits of it again after a turn that ended without reading it, and what
+/// the person sent again as an edit, leave the queue with it, and nothing
+/// else of theirs does: not another message, and not the notice of a cut
+/// turn that gives several messages again as one input (#3633).
+#[tokio::test]
+async fn a_deleted_message_leaves_the_queue_under_every_id() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("taken").await;
+    let (gone, queue) = (listed.newest().await, chat.queue().await);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+
+    let (store, session) = (&chat.state.store, &binding.interaction_session_id);
+    let first = AgentClientMessageIdV1::new(&queue[0]).unwrap();
+    let taken = store.agent_input_effect(session, &first).await;
+    let taken = taken.unwrap().unwrap().intent;
+    let edit = format!("{}1", dure_app::edited_input_prefix(first.as_str()));
+    for again in [dure_app::refused_steer_queue_id(first.as_str()), edit] {
+        let again = AgentStartTurnIntentV1 {
+            client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+            turn_id: AgentTurnIdV1::new(&again).unwrap(),
+            ..taken.clone()
+        };
+        store.enqueue_agent_turn(&again, None).await.unwrap();
+    }
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("another").await;
+    assert_eq!(chat.queue().await.len(), 3);
+
+    listed.delete(gone).await;
+    let left = chat.queue().await;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(!left[0].starts_with(first.as_str()), "{left:?}");
+
+    let notice = dure_app::refused_steer_queue_id(&left[0]);
+    let several = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new(&notice).unwrap(),
+        turn_id: AgentTurnIdV1::new(&notice).unwrap(),
+        input: dure_app::cut_notice_with_messages(&["another", "one more"]),
+        ..taken.clone()
+    };
+    store.enqueue_agent_turn(&several, None).await.unwrap();
+    listed.delete(listed.newest().await).await;
+    assert_eq!(chat.queue().await, [notice]);
+}
+
+/// Nor does one that is deleted while the route hands it on: the route
+/// reads the message once more when its agent's queue has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_deleted_while_it_is_handed_on_leaves_the_queue() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let post = personal::post(&listed.dm, TEXT, "on-its-way");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    let delete = dure_team::host::Command::Delete {
+        conversation: listed.dm.clone(),
+        seq: listed.newest().await,
+        signed: None,
+    };
+    let state = Arc::clone(&chat.state);
+    *chat.provider.before_steer.lock().unwrap() = Some(Box::new(move || {
+        let deleted = personal::command(&state, None, &delete);
+        let done =
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(deleted));
+        assert_eq!(done.unwrap()["reply"]["reply"], "done");
+    }));
+    pass(
+        &chat.state,
+        &listed.opened,
+        &mut Route::default(),
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert!(chat.provider.before_steer.lock().unwrap().is_none());
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [false, false, true]);
 }
 
 /// The row says it too of a message its provider took and ended without

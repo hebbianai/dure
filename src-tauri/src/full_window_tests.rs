@@ -3,15 +3,20 @@ use tauri::test::MockRuntime;
 use tauri::utils::config::{Config, WindowConfig};
 use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WindowEvent};
 
-use super::test_support::{self, create_window, invoke, window, MockApp};
+use super::test_support::{self, answer, create_window, invoke, window, MockApp};
 use super::{
     caller, desktop_url, for_listed_windows, forget_destroyed, full_window_config,
-    main_rebuilt_by, minted_label, open_desktop_window, own_page, FullWindows,
-    FULL_WINDOW_COMMANDS, MAIN_WINDOW_LABEL, PANE_WINDOW_COMMANDS,
+    main_rebuilt_by, minted_label, open_desktop_window, open_secondary_window, own_page,
+    secondary_window_config, secondary_window_spec, FullWindows, SecondaryWindowFrame,
+    SecondaryWindowOptions, SecondaryWindowRole, FULL_WINDOW_COMMANDS, MAIN_WINDOW_LABEL,
+    PANE_WINDOW_COMMANDS, PRESENTATION_WINDOW_LABEL,
 };
 
 fn builder() -> tauri::Builder<MockRuntime> {
-    tauri::test::mock_builder().invoke_handler(tauri::generate_handler![open_desktop_window])
+    tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
+        open_desktop_window,
+        open_secondary_window,
+    ])
 }
 
 fn app() -> MockApp {
@@ -24,6 +29,19 @@ fn open_desktop(window: &WebviewWindow<MockRuntime>, desktop_id: &str) -> Result
         "open_desktop_window",
         json!({ "desktopId": desktop_id, "title": "Dure — Desk" }),
     )
+}
+
+fn open_secondary(
+    window: &WebviewWindow<MockRuntime>,
+    role: serde_json::Value,
+    title: &str,
+    options: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let mut body = json!({ "role": role, "title": title });
+    if let Some(options) = options {
+        body["options"] = options;
+    }
+    answer(window, "open_secondary_window", body)
 }
 
 /// The labels of windows that exist now and did not before.
@@ -43,15 +61,26 @@ fn full_window_shape(label: &str) -> bool {
 }
 
 #[test]
-fn a_qa_window_page_cannot_create_a_window_with_a_full_window_label() {
+fn non_main_windows_cannot_create_arbitrary_windows() {
     let app = app();
+    let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    let before: Vec<String> = app.webview_windows().into_keys().collect();
+    open_desktop(&main, "desk-a").unwrap();
+    let torn_out = opened_since(&app, &before).pop().unwrap();
+
     for label in [
+        torn_out.as_str(),
+        "win-1751234567890-0",
+        "win-popout-desk-a",
+        "win-session-agent-a",
         "desktop-hmux-qa-run-a",
         "win-presentation",
         "win-diff-agent-a",
         "win-source-control",
     ] {
-        let page = window(&app, label);
+        let page = app
+            .get_webview_window(label)
+            .unwrap_or_else(|| window(&app, label));
         let refused = create_window(&page, "win-1-1").expect_err(label);
         assert!(refused.contains("not allowed"), "{label}: {refused}");
         assert!(app.get_webview_window("win-1-1").is_none(), "{label}");
@@ -59,26 +88,372 @@ fn a_qa_window_page_cannot_create_a_window_with_a_full_window_label() {
 }
 
 #[test]
-fn windows_whose_panes_open_windows_keep_window_creation() {
+fn only_main_keeps_js_window_creation_for_qa_harnesses() {
     let app = app();
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-    let mut pages = vec![main];
-    for label in [
-        "win-1751234567890-0",
-        "win-popout-desk-a",
-        "win-session-agent-a",
+    create_window(&main, "win-qa-peer").unwrap();
+    assert!(app.get_webview_window("win-qa-peer").is_some());
+}
+
+#[test]
+fn pane_windows_open_secondary_windows_by_role_and_reuse_existing_ones() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_listed_windows(
+        tauri::generate_handler![open_desktop_window, open_secondary_window],
+    )));
+    let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    let before: Vec<String> = app.webview_windows().into_keys().collect();
+    open_desktop(&main, "desk-a").unwrap();
+    let torn_out = app
+        .get_webview_window(&opened_since(&app, &before)[0])
+        .unwrap();
+
+    // main opens a popout; the popout opens a session window; the session
+    // window opens diff, source control and presentation windows.
+    let opened = open_secondary(
+        &main,
+        json!({ "kind": "popout", "desktopId": "desk-a" }),
+        "Desk A",
+        Some(json!({ "focus": false })),
+    )
+    .unwrap();
+    assert_eq!(opened, json!({ "label": "win-popout-desk-a", "created": true }));
+    let popout = app.get_webview_window("win-popout-desk-a").unwrap();
+    assert_eq!(popout.url().unwrap().query(), Some("popout=desk-a"));
+
+    // Asking for the same popout again reuses it instead of failing.
+    let reused = open_secondary(
+        &torn_out,
+        json!({ "kind": "popout", "desktopId": "desk-a" }),
+        "Desk A",
+        None,
+    )
+    .unwrap();
+    assert_eq!(reused, json!({ "label": "win-popout-desk-a", "created": false }));
+
+    let session_opened = open_secondary(
+        &popout,
+        json!({
+            "kind": "sessionWindow",
+            "agentId": "agent-1",
+            "sourceWindow": "win-popout-desk-a",
+            "sourcePane": "desk-a:agent:agent-1"
+        }),
+        "Dure — Agent",
+        Some(json!({ "focus": true, "alwaysOnTop": true })),
+    )
+    .unwrap();
+    assert_eq!(
+        session_opened,
+        json!({ "label": "win-session-agent-1", "created": true })
+    );
+    let session = app.get_webview_window("win-session-agent-1").unwrap();
+    assert_eq!(
+        session.url().unwrap().query(),
+        Some("sessionWindow=agent-1&sourceWindow=win-popout-desk-a&sourcePane=desk-a%3Aagent%3Aagent-1")
+    );
+
+    let diff_opened = open_secondary(
+        &session,
+        json!({ "kind": "diff", "agentId": "agent-1" }),
+        "Diff — Agent",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        diff_opened,
+        json!({ "label": "win-diff-agent-1", "created": true })
+    );
+    assert_eq!(
+        app.get_webview_window("win-diff-agent-1")
+            .unwrap()
+            .url()
+            .unwrap()
+            .query(),
+        Some("diff=agent-1")
+    );
+
+    let scm_opened = open_secondary(
+        &session,
+        json!({ "kind": "sourceControl" }),
+        "Source Control",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        scm_opened,
+        json!({ "label": "win-source-control", "created": true })
+    );
+    assert_eq!(
+        app.get_webview_window("win-source-control")
+            .unwrap()
+            .url()
+            .unwrap()
+            .query(),
+        Some("panel=source-control")
+    );
+
+    let presentation_opened = open_secondary(
+        &popout,
+        json!({ "kind": "presentation" }),
+        "shot.png",
+        Some(json!({
+            "focus": true,
+            "frame": { "width": 1361.0, "height": 850.0, "x": 76.0, "y": 85.0 }
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        presentation_opened,
+        json!({ "label": PRESENTATION_WINDOW_LABEL, "created": true })
+    );
+    assert_eq!(
+        app.get_webview_window(PRESENTATION_WINDOW_LABEL)
+            .unwrap()
+            .url()
+            .unwrap()
+            .query(),
+        Some("panel=presentation")
+    );
+}
+
+#[test]
+fn non_pane_windows_and_invalid_ids_cannot_open_secondary_windows() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_listed_windows(
+        tauri::generate_handler![open_secondary_window],
+    )));
+    let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    create_window(&main, "win-9-9").unwrap();
+    let unrecorded_full = app.get_webview_window("win-9-9").unwrap();
+
+    for page in [
+        unrecorded_full,
+        window(&app, "desktop-hmux-qa-run-a"),
+        window(&app, "win-presentation"),
+        window(&app, "win-diff-agent-a"),
+        window(&app, "win-source-control"),
+        window(&app, "win-popout"),
+        window(&app, "win-popout-"),
+        window(&app, "win-session-"),
+        window(&app, "dure-design-browser"),
+        window(&app, crate::quick_message::QUICK_MESSAGE_LABEL),
     ] {
-        pages.push(window(&app, label));
+        let before: Vec<String> = app.webview_windows().into_keys().collect();
+        let refused = open_secondary(
+            &page,
+            json!({ "kind": "diff", "agentId": "agent-z" }),
+            "Diff",
+            None,
+        )
+        .expect_err(page.label());
+        assert!(refused.contains("pane_window_required"), "{}: {refused}", page.label());
+        assert!(opened_since(&app, &before).is_empty(), "{}", page.label());
     }
-    for (index, page) in pages.iter().enumerate() {
-        let created = format!("win-diff-agent-{index}");
-        create_window(page, &created).unwrap_or_else(|error| panic!("{}: {error}", page.label()));
-        assert!(
-            app.get_webview_window(&created).is_some(),
-            "{}",
-            page.label()
-        );
+
+    // A pane window navigated to another site is refused too.
+    let popout = window(&app, "win-popout-desk-nav");
+    popout.navigate("https://example.com/".parse().unwrap()).unwrap();
+    let led_away = open_secondary(
+        &popout,
+        json!({ "kind": "sourceControl" }),
+        "Source Control",
+        None,
+    )
+    .unwrap_err();
+    assert!(led_away.contains("pane_window_required"), "{led_away}");
+
+    // Invalid IDs are refused before any window is built.
+    let too_long = "a".repeat(120);
+    for bad_id in ["", "space:1", "../main", "a&b=1", "a b", too_long.as_str()] {
+        for role in [
+            json!({ "kind": "popout", "desktopId": bad_id }),
+            json!({ "kind": "diff", "agentId": bad_id }),
+            json!({ "kind": "sessionWindow", "agentId": bad_id }),
+        ] {
+            let before: Vec<String> = app.webview_windows().into_keys().collect();
+            let refused = open_secondary(&main, role.clone(), "Dure", None).expect_err(bad_id);
+            assert_eq!(refused, "\"invalid_window_id\"", "{role}");
+            assert!(opened_since(&app, &before).is_empty(), "{role}");
+        }
     }
+}
+
+#[test]
+fn secondary_window_configs_inherit_platform_chrome_and_apply_role_defaults() {
+    let mut mac_config = Config::default();
+    mac_config.app.windows = vec![WindowConfig {
+        label: MAIN_WINDOW_LABEL.into(),
+        title: "Dure".into(),
+        width: 1480.0,
+        height: 940.0,
+        min_width: Some(900.0),
+        min_height: Some(600.0),
+        x: Some(10.0),
+        y: Some(20.0),
+        maximized: true,
+        title_bar_style: TitleBarStyle::Overlay,
+        hidden_title: true,
+        transparent: true,
+        accept_first_mouse: true,
+        drag_drop_enabled: false,
+        data_store_identifier: Some([7; 16]),
+        data_directory: Some("store-dir".into()),
+        ..Default::default()
+    }];
+
+    // Popout opens at 1200x820 (min 480x320) with main's chrome and storage,
+    // without inheriting main's position or maximized state.
+    let popout_spec = secondary_window_spec(SecondaryWindowRole::Popout {
+        desktop_id: "desk-1".into(),
+    })
+    .unwrap();
+    let popout = secondary_window_config(
+        &mac_config,
+        &popout_spec,
+        "Desk 1".into(),
+        SecondaryWindowOptions {
+            focus: false,
+            always_on_top: true,
+            frame: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(popout.label, "win-popout-desk-1");
+    assert_eq!(popout.url, WebviewUrl::App("index.html?popout=desk-1".into()));
+    assert_eq!((popout.width, popout.height), (1200.0, 820.0));
+    assert_eq!((popout.min_width, popout.min_height), (Some(480.0), Some(320.0)));
+    assert_eq!((popout.x, popout.y, popout.center, popout.maximized), (None, None, false, false));
+    assert!(!popout.focus);
+    assert!(popout.always_on_top);
+    assert_eq!(popout.title_bar_style, TitleBarStyle::Overlay);
+    assert!(popout.hidden_title);
+    assert!(popout.transparent);
+    assert!(popout.accept_first_mouse);
+    assert!(!popout.drag_drop_enabled);
+    assert_eq!(popout.data_store_identifier, Some([7; 16]));
+    assert_eq!(popout.data_directory, Some("store-dir".into()));
+
+    // Saved frame overrides size/place/maximized; non-finite values fall back.
+    let placed = secondary_window_config(
+        &mac_config,
+        &popout_spec,
+        "Desk 1".into(),
+        SecondaryWindowOptions {
+            focus: true,
+            always_on_top: false,
+            frame: Some(SecondaryWindowFrame {
+                width: Some(900.0),
+                height: Some(600.0),
+                x: Some(300.0),
+                y: Some(200.0),
+                center: true,
+                maximized: true,
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!((placed.width, placed.height), (900.0, 600.0));
+    assert_eq!((placed.x, placed.y, placed.center, placed.maximized), (Some(300.0), Some(200.0), false, true));
+
+    let sanitized = secondary_window_config(
+        &mac_config,
+        &popout_spec,
+        "Desk 1".into(),
+        SecondaryWindowOptions {
+            focus: true,
+            always_on_top: false,
+            frame: Some(SecondaryWindowFrame {
+                width: Some(-10.0),
+                height: Some(f64::NAN),
+                x: Some(f64::INFINITY),
+                y: Some(100.0),
+                center: false,
+                maximized: false,
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!((sanitized.width, sanitized.height), (1200.0, 820.0));
+    assert_eq!((sanitized.x, sanitized.y), (None, None));
+
+    // Source control keeps a standard visible title bar on macOS so traffic
+    // lights do not overlap its header, while still inheriting glass & storage.
+    let scm_spec = secondary_window_spec(SecondaryWindowRole::SourceControl).unwrap();
+    let scm = secondary_window_config(
+        &mac_config,
+        &scm_spec,
+        "Source Control".into(),
+        SecondaryWindowOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(scm.label, "win-source-control");
+    assert_eq!(scm.title_bar_style, TitleBarStyle::Visible);
+    assert!(!scm.hidden_title);
+    assert!(scm.drag_drop_enabled);
+    assert!(scm.transparent);
+    assert_eq!((scm.width, scm.height), (980.0, 720.0));
+    assert_eq!((scm.min_width, scm.min_height), (Some(320.0), Some(400.0)));
+
+    // Presentation centres by default, and uses exact coordinates when given.
+    let pres_spec = secondary_window_spec(SecondaryWindowRole::Presentation).unwrap();
+    let pres_default = secondary_window_config(
+        &mac_config,
+        &pres_spec,
+        "shot.png".into(),
+        SecondaryWindowOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(pres_default.label, PRESENTATION_WINDOW_LABEL);
+    assert_eq!((pres_default.width, pres_default.height, pres_default.center), (1280.0, 860.0, true));
+    assert_eq!((pres_default.min_width, pres_default.min_height), (Some(480.0), Some(360.0)));
+
+    // Session window sanitizes control-char sourceWindow to main and drops invalid sourcePane.
+    let session_spec = secondary_window_spec(SecondaryWindowRole::SessionWindow {
+        agent_id: "agent-1".into(),
+        source_window: Some("bad\nwindow".into()),
+        source_pane: Some("bad\0pane".into()),
+    })
+    .unwrap();
+    assert_eq!(
+        session_spec.url,
+        WebviewUrl::App("index.html?sessionWindow=agent-1&sourceWindow=main".into())
+    );
+
+    // On Linux and Windows, main is opaque without overlay chrome; secondary
+    // windows match main instead of forcing macOS glass options.
+    let mut opaque_config = Config::default();
+    opaque_config.app.windows = vec![WindowConfig {
+        label: MAIN_WINDOW_LABEL.into(),
+        transparent: false,
+        title_bar_style: TitleBarStyle::Visible,
+        hidden_title: false,
+        drag_drop_enabled: false,
+        ..Default::default()
+    }];
+    let opaque_popout = secondary_window_config(
+        &opaque_config,
+        &popout_spec,
+        "Desk 1".into(),
+        SecondaryWindowOptions::default(),
+    )
+    .unwrap();
+    assert!(!opaque_popout.transparent);
+    assert_eq!(opaque_popout.title_bar_style, TitleBarStyle::Visible);
+    assert!(!opaque_popout.hidden_title);
+    assert!(opaque_popout.window_effects.is_none());
+    assert_eq!(opaque_popout.data_store_identifier, None);
+    assert_eq!(opaque_popout.data_directory, None);
+
+    // Missing main window config fails closed instead of inventing storage/chrome.
+    opaque_config.app.windows.clear();
+    assert!(
+        secondary_window_config(
+            &opaque_config,
+            &popout_spec,
+            "Desk 1".into(),
+            SecondaryWindowOptions::default(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -109,9 +484,14 @@ fn a_window_a_page_named_like_a_full_window_is_not_one() {
 #[test]
 fn a_window_a_page_names_main_while_main_is_closed_is_not_main() {
     let app = test_support::app_without_windows(builder());
-    let popout = window(&app, "win-popout-desk-a");
-    create_window(&popout, MAIN_WINDOW_LABEL).unwrap();
-    let named = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    for label in ["win-popout-desk-a", "win-session-agent-a", "win-1751234567890-0"] {
+        let surviving = window(&app, label);
+        let refused = create_window(&surviving, MAIN_WINDOW_LABEL).expect_err(label);
+        assert!(refused.contains("not allowed"), "{label}: {refused}");
+        assert!(app.get_webview_window(MAIN_WINDOW_LABEL).is_none(), "{label}");
+    }
+    // Defense in depth: even an unrecorded `main` is not admitted.
+    let named = window(&app, MAIN_WINDOW_LABEL);
     assert!(!app.state::<FullWindows>().admits(MAIN_WINDOW_LABEL));
     assert_eq!(
         open_desktop(&named, "desk-a").unwrap_err(),
@@ -136,10 +516,24 @@ fn a_main_the_reopen_builds_is_main_and_one_a_page_made_is_not() {
 
     let app = test_support::app_without_windows(builder());
     let popout = window(&app, "win-popout-desk-a");
-    create_window(&popout, MAIN_WINDOW_LABEL).unwrap();
-    // The reopen finds that `main` and only reveals it.
+    assert!(create_window(&popout, MAIN_WINDOW_LABEL).is_err());
+    // Defense in depth: if an unrecorded `main` is already present, reopen
+    // only reveals it and does not record it as a full window.
+    window(&app, MAIN_WINDOW_LABEL);
     main_rebuilt_by(app.handle(), || {});
     assert!(!admits(&app));
+}
+
+#[test]
+fn reopening_twice_rebuilds_and_records_main_once() {
+    let app = test_support::app_without_windows(builder());
+    let popout = window(&app, "win-popout-desk-a");
+    super::reopen_main(app.handle());
+    super::reopen_main(app.handle());
+    assert!(app.state::<FullWindows>().admits(MAIN_WINDOW_LABEL));
+    assert!(app.get_webview_window(MAIN_WINDOW_LABEL).is_some());
+    assert!(app.get_webview_window(popout.label()).is_some());
+    assert_eq!(app.webview_windows().len(), 2);
 }
 
 #[test]

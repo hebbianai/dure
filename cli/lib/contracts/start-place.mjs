@@ -1,12 +1,19 @@
 /** Asks a backend whether the provider's cloud can run a task (#4429). */
 export const CHOOSE_PLACE = "agent_spawn.choose_place.v1";
 
+/** Asks a backend whether the person chose the cloud for a project's tasks. */
+export const CLOUD_CHOICE = "agent_spawn.cloud_choice.v1";
+
 /** The place a backend chose, or undefined when this build can't read it. */
 export function chosenPlace(result) {
   const destination = result?.schemaVersion === 1 ? result.destination : undefined;
   if (destination?.kind === "here") return typeof destination.why?.reason === "string" ? destination : undefined;
   return destination?.kind === "cloud" ? destination : undefined;
 }
+
+/** Reasons a start stays here that are no news where the person picked no
+ * place: it is an ordinary start. The desktop and the phone share this rule. */
+export const UNSAID = new Set(["not_chosen", "files", "picked", "backend", "unchecked"]);
 
 /** What a repeated start is told when the cloud surely never had its task:
  * why, for which login, and the agent and the start that waited for it. */

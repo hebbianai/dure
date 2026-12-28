@@ -19,6 +19,7 @@ mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
 mod cloud_push;
+mod cloud_use;
 mod codex_usage_reader;
 mod codex_trust;
 mod conv;
@@ -69,6 +70,7 @@ mod hmux_exact_termination;
 mod hmux_input_contract;
 mod hub;
 mod hmux_diagnostics;
+mod dictation_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod webview_recovery;
@@ -167,6 +169,8 @@ mod volume_identity;
 mod working_directory;
 #[cfg(any(windows, test))]
 mod windows_notifications;
+#[cfg(any(windows, test))]
+mod windows_reopen;
 
 #[cfg(test)]
 mod capabilities_tests;
@@ -228,6 +232,8 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
     "cloud-push.allowed-v1",
+    "cloud-use.allowed-v1",
+    "cloud-use.declined-v1",
     "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -2142,6 +2148,30 @@ fn migrate_legacy_app_identity_data() {
     }
 }
 
+#[cfg(windows)]
+fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
+    let mut requests = match windows_reopen::listen(name) {
+        Ok(requests) => requests,
+        Err(error) => {
+            eprintln!("[app-startup] cannot listen for another launch: {error}");
+            return;
+        }
+    };
+    // Leave the Win32 callback before asking Tauri to build a WebView.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while requests.recv().await.is_some() {
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || full_window::reopen_main(&handle))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
 pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
@@ -2188,14 +2218,22 @@ pub fn run() {
     )
     .expect("failed to launch the macOS development app from Dure.app");
     // Claim before any migration, CLI bootstrap, coordinator, descriptor/hook
-    // publication or window construction. A duplicate launch never activates
-    // the incumbent or steals focus.
-    let app_instance = match app_channel::current_for_bundle(&context.config().identifier)
-        .and_then(app_instance::claim_startup)
-    {
+    // publication or window construction. Only the owner starts the app.
+    let channel = app_channel::current_for_bundle(&context.config().identifier);
+    #[cfg(windows)]
+    let reopen = channel.as_ref().ok().and_then(|channel| {
+        windows_reopen::listener_name(&channel.name, &channel.app_root, |key| {
+            std::env::var_os(key).is_some()
+        })
+    });
+    let app_instance = match channel.and_then(app_instance::claim_startup) {
         Ok(Some(instance)) => instance,
         Ok(None) => {
             eprintln!("[app-startup] app_channel_in_use");
+            #[cfg(windows)]
+            if let Some(name) = &reopen {
+                windows_reopen::notify(name);
+            }
             return;
         }
         Err(error) => {
@@ -2281,6 +2319,10 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            #[cfg(windows)]
+            if let Some(name) = &reopen {
+                listen_for_reopen(app.handle(), name);
+            }
             awake::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
@@ -2412,6 +2454,7 @@ pub fn run() {
             durable_writes::durable_write_newest,
             durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
+            full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,
@@ -2621,6 +2664,10 @@ pub fn run() {
             cloud_push::cloud_push_allow,
             cloud_push::cloud_push_grants,
             cloud_push::cloud_push_take_back,
+            cloud_use::cloud_use_allow,
+            cloud_use::cloud_use_decline,
+            cloud_use::cloud_use_grants,
+            cloud_use::cloud_use_take_back,
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
@@ -2678,6 +2725,7 @@ pub fn run() {
             webview_diagnostics::read_webview_diagnostics,
             pane_recovery_diagnostics::append_pane_recovery_diagnostic,
             pane_recovery_diagnostics::read_pane_recovery_diagnostics,
+            dictation_diagnostics::read_dictation_diagnostics,
             error_report::save_error_report_bundle,
             agent_pull_request,
             agent_pull_request_create,

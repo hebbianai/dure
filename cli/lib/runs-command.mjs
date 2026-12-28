@@ -1,6 +1,7 @@
 import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
+import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
@@ -25,7 +26,7 @@ import { collectConversationAgentResume, conversationAgentArgs, formatConversati
   from "./conversation-agent-resume.mjs";
 import { agentRunningConversation, conversationHolders, earlierHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
-import { followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
+import { FOLLOW_PR_HELP, supportsReviews, followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
 import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
@@ -34,6 +35,7 @@ import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, re
 import { firstPromptLines } from "./run-first-prompt.mjs";
 import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
+import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-messages.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
@@ -65,7 +67,7 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
-  dure runs follow-checks <agent> [on|off] [--backend ID] [--json]
+  dure runs follow-pr <agent> [on|off] [--backend ID] [--json]  (also follow-checks)
   dure runs handover <agent> [--backend ID] [--json]   Start fresh from the agent's written handover
   dure runs compact <agent> [--backend ID] [--json]    Compact with a short summary
   Both take a local Claude agent name or ID and wait for its current turn to end.
@@ -92,12 +94,7 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, closed, reopened or merged) and show checks while the pull request is open.
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
-Follow-checks shows the agent's branch and open pull requests. It is off by default.
-On a branch other than the default, turn it on to tell the agent once per failing commit,
-including a failure that still stands. Dure waits for the next turn and wakes a
-resting agent. Off or the end of the watch cancels waiting messages.
-Show says what was sent, what waits and when a person is needed (run.followChecks
-in --json). The message grants no permissions.
+${FOLLOW_PR_HELP}
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
@@ -105,12 +102,12 @@ that (runtime.projectionContext.lastStart in --json).
 For Claude and Codex it names the model and effort the agent's latest turn ran on, as
 the provider recorded them, and warns when that is not the model the agent is set to
 (turnModel in --json: latestTurn, selected, and differs for the warning).
-For a Run that did not launch, show names the launch state, the stage and the error,
-and says when it waits for the person to trust its folder (launch in --json). It
-prints the open, switch-account and resume commands only for an Agent whose runtime
-the backend has recorded, as they are refused without one.
-Switch-account and resume read such an Agent's runtime once more before they refuse,
-and go on if the backend has recorded it since; otherwise they say how far its launch got.
+It counts messages that wait behind a handover or may not have arrived (waitingMessages in --json).
+For a Run that did not launch, show names the launch state, the stage and the error, and says when it
+waits for the person to trust its folder (launch in --json). It prints the open, switch-account and
+resume commands only for an Agent whose runtime the backend has recorded, as they are refused without
+one. Switch-account and resume read such an Agent's runtime once more before they refuse, and go on if
+the backend has recorded it since; otherwise they say how far its launch got.
 List shows recovery (on/off) and current liveness (alive/resting/exited); either is
 unknown when its backend cannot report it. These are recovery and liveness in --json.
 An agent that rests was stopped while idle and keeps its conversation; LIVE says for
@@ -341,8 +338,7 @@ export function parseRunsOptions(args) {
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
       agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
-      "run-parent": { type: "boolean" },
-      "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+      "run-parent": { type: "boolean" }, "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
       "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
@@ -373,7 +369,7 @@ export function parseRunsOptions(args) {
   if (values.conversation === undefined && (values.agent !== undefined || values["new-agent"])) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
-  return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
+  return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: checkedIdempotencyKey(values["idempotency-key"]), rest: positionals,
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), stopProcesses: values["stop-processes"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
@@ -391,7 +387,7 @@ const NO_RUNTIME_CODES = Object.freeze({
  * out so the retry previews first and returns its own exact Apply command. */
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(["notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery", "keep-awake", "follow-pr", "follow-checks", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
@@ -400,7 +396,7 @@ function exactRunRetry({ action, agentId, opts, backendId }) {
 }
 // Actions whose optional third word sets a value.
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
-  "keep-awake": KEEP_AWAKE_SWITCHES, "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
+  "keep-awake": KEEP_AWAKE_SWITCHES, "follow-pr": ["on", "off"], "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
 // What a person types to select one Agent or registered account: a name or ID.
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 /** How long --when-idle waits by default, and at most, in seconds. */
@@ -463,7 +459,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]
         .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
@@ -566,11 +562,11 @@ export async function collectRunsCommand({
         pinned: opts.rest[2] === undefined ? undefined : opts.rest[2] === "off" });
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
-    if (action === "follow-checks") {
-      const { followChecks, error } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
+    if (action === "follow-pr" || action === "follow-checks") {
+      const { followChecks, reviewsSupported, error } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
         choice: opts.rest[2] });
       if (error) return failure(error, owner());
-      return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: followChecks } }), followChecks };
+      return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: followChecks } }), followChecks, reviewsSupported };
     }
     if (action === "keep-awake") {
       const { keepAwake, error } = await requestKeepAwake({ backend, requestBackend, agentId: selected.agentId,
@@ -637,7 +633,9 @@ export async function collectRunsCommand({
         named: (entry) => withSelector(registry, entry) });
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        ...launch, ...manager, ...(selected.followChecks && { reviewsSupported: supportsReviews(backend) }),
+        ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
+        ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
         ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -830,7 +828,7 @@ function runsReportText(report, nowMs) {
   if (report.action === "resume") return formatRunRecovery(report.recovery, reference).join("\n");
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
-  if (report.action === "follow-checks") return formatFollowChecks(report, reference.name);
+  if (report.action === "follow-pr" || report.action === "follow-checks") return formatFollowChecks(report, reference.name);
   if (report.action === "handover" && report.state === "uncertain")
     return "The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it.";
   if (report.action === "handover" && report.state === "starting")
@@ -872,14 +870,14 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report, reference),
-    ...formatLastStart(runtime, nowMs),
+    ...formatLastStart(runtime, nowMs), ...formatWaitingMessages(report.waitingMessages),
     ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
       `Operation: ${run.operationId}`,
       ...formatRunLifecycleLine(run),
       ...pullRequestLines(run, nowMs),
-      ...followChecksLine(run),
+      ...followChecksLine(run, report.reviewsSupported),
       ...(run.parentAgent ? [`Parent agent: ${parentSelector ?? "not in the app's Agent list"}`] : []),
       ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),

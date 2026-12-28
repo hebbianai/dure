@@ -43,6 +43,7 @@ fs2.workspace = true
 getrandom.workspace = true
 hmux-client = { path = "../hmux-client", features = ["offline-pairing", "terminal-state-stream"] }
 hmux-host = { path = "../hmux-host" }
+hmux-local-platform = { path = "../hmux-local-platform" }
 hmux-runtime-contract = { path = "../hmux-runtime-contract" }
 hmux-ssh-transport = { path = "../hmux-ssh-transport" }
 libc.workspace = true

@@ -17,6 +17,7 @@ import {
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { ownerOnly } from "./owner-file.mjs";
@@ -802,8 +803,12 @@ export async function performBackendProfileRequest(
   } else {
     fail("backend_transport_endpoint_unsupported");
   }
+  // SSH can lose the remote exit status after delivering the whole answer.
+  // Only a validated result or refusal settles the request in that case.
+  const lostStatus = profile.transport.kind === "ssh" && exchange?.kind === "nonzero" &&
+    exchange.code === 255 && exchange.stdout?.length > 0;
   try {
-    if (exchange?.kind !== "success") {
+    if (exchange?.kind !== "success" && !lostStatus) {
       if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
       // A partial reply must not trigger recovery for an absent endpoint.
       if (profile.transport.kind === "local" && exchange?.kind === "nonzero" && exchange.stdout?.length) {
@@ -821,6 +826,11 @@ export async function performBackendProfileRequest(
       requiredCapabilities,
       maxResponseBytes,
     });
+  } catch (error) {
+    if (lostStatus && error.code !== "backend_transport_remote_error") {
+      mapExchangeFailure(exchange, "ssh");
+    }
+    throw error;
   } finally {
     if (clearResponse && Buffer.isBuffer(exchange?.stdout)) exchange.stdout.fill(0);
   }
@@ -850,6 +860,9 @@ export function backendTransportErrorReport(error, profile) {
         : {}),
       ...(validToken(typed.details?.reasonCheck)
         ? { reasonCheck: typed.details.reasonCheck }
+        : {}),
+      ...(isDureDomainIdV1(typed.details?.alternative)
+        ? { alternative: typed.details.alternative }
         : {}),
       ...(validToken(typed.details?.reasonLogin)
         ? { reasonLogin: typed.details.reasonLogin }

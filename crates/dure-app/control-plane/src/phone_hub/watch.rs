@@ -18,11 +18,10 @@
 //! pass. So it does with each read between two passes, where a nudge waits
 //! for it. The pass is still read for the hub's rows meanwhile.
 //!
-//! Between two passes it reads the agents last read working every 5 s, while
-//! no screen is attached, and an agent it is nudged to read at once: one the
-//! screen alerted about, or one a phone wrote to through this hub (#1246 S3
-//! design 6.3). With a screen attached it keeps the resting pace: the
-//! screen's alerts nudge it for the agents the screen shows (question 2).
+//! Between passes a Host change, a screen alert or a phone write nudges
+//! the watch, even with a screen attached. Without a screen it also reads
+//! working agents every 5 s when their subscription is unavailable or a
+//! change still needs a successful probe.
 //!
 //! The agents on chat have no Host to read. While the watch runs, a feed of
 //! their conversations tells each change (`chat_watch.rs`), and the same task
@@ -34,6 +33,8 @@
 //!
 //! A backend lists it as `alerts.v1`.
 
+#[path = "answer_alerts.rs"]
+mod answer_alerts;
 #[path = "limit_notices.rs"]
 mod limit_notices;
 
@@ -46,9 +47,9 @@ use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRecoveryStore as _, DomainStore as _,
 };
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
-use dure_hub_protocol::push::{PushApproval, PushId};
+use dure_hub_protocol::push::{PushApproval, PushChatApproval, PushId};
 use dure_phone_hub::alerts::{
-    AgentFacts, Alert, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, Subject,
+    AgentFacts, Alert, Approval, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, Subject,
 };
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::layout::SidebarLayout;
@@ -123,14 +124,12 @@ struct Shown {
     on: On,
     reading: Reading,
     failure: Option<crate::hmux_session_inspection::AgentRuntimeState>,
-    /// The request Allow once and Deny answer, when the Host holds one that
-    /// can be answered now.
-    answer: Option<PushApproval>,
+    /// The pending request the phone can answer now.
+    answer: Option<Approval>,
 }
 
 impl Shown {
-    /// A chat agent. Its alert answers nothing: an answer names a Host. A
-    /// tap opens the conversation, where the person answers.
+    /// The feed already names the pending request and its conversation.
     fn chat(activity: &AgentActivityV1) -> Self {
         let (reading, conversation) = chat_watch::reading(activity);
         Self {
@@ -139,7 +138,21 @@ impl Shown {
             on: On::Chat(conversation),
             reading,
             failure: None,
-            answer: None,
+            answer: activity
+                .attention_id
+                .as_ref()
+                .filter(|_| activity.attention == "approval_required")
+                .and_then(|id| {
+                    Some(Approval::Chat(PushChatApproval {
+                        interaction_session_id: activity
+                            .interaction_session_id
+                            .as_str()
+                            .to_owned()
+                            .try_into()
+                            .ok()?,
+                        request_id: id.clone().try_into().ok()?,
+                    }))
+                }),
         }
     }
 
@@ -174,13 +187,14 @@ impl Shown {
             failure: (reading.attention == AgentRuntimeAttention::Error)
                 .then(|| host.runtime.clone()),
             reading,
-            answer,
+            answer: answer.map(Approval::Terminal),
         })
     }
 }
 
 /// What a phone is told of `episode`, or nothing: a finished turn alerts
-/// nothing by itself (#3124).
+/// nothing by itself (#3124). One that answers what the person typed raises
+/// a notice instead (`answer_alerts.rs`).
 fn occasion(episode: &Episode, shown: &Shown) -> Option<Occasion> {
     match episode.kind {
         EpisodeKind::Approval => Some(Occasion::Approval {
@@ -322,7 +336,13 @@ impl HostReader for AlertWatch {
     /// task has dealt with what it was told: the working agents only while
     /// no screen is attached, and what it is nudged to read.
     fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
-        if !self.runs || self.behind.load(Ordering::Acquire) {
+        if self.behind.load(Ordering::Acquire) {
+            return false;
+        }
+        // A listed pass while behind wrote only the rows. The task has
+        // caught up now and can take the phone's waiting read again.
+        self.runs |= self.on && self.rows.writes();
+        if !self.runs {
             return false;
         }
         if between == Between::Quick
@@ -343,6 +363,14 @@ impl HostReader for AlertWatch {
         self.runs && Shown::of(reading).is_some()
     }
 
+    fn defers_nudges(&self) -> bool {
+        self.on && self.behind.load(Ordering::Acquire)
+    }
+
+    fn answers_here(&self) -> bool {
+        self.runs
+    }
+
     fn reads_working(&self) -> bool {
         self.runs
     }
@@ -352,6 +380,7 @@ impl HostReader for AlertWatch {
 struct Watch {
     backend: std::sync::Weak<ServiceState>,
     limits: limit_notices::LimitNotices,
+    answers: answer_alerts::AnswerAlerts,
     store: Arc<SqliteDomainStore>,
     /// Announces each change to a conversation.
     conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
@@ -383,6 +412,7 @@ impl Watch {
         Self {
             backend: Default::default(),
             limits: Default::default(),
+            answers: Default::default(),
             store: Arc::clone(&state.store),
             conversations: Arc::clone(&state.agent_conversations),
             runtimes: Arc::clone(&state.agent_conversation_runtimes),
@@ -521,6 +551,7 @@ impl Watch {
             ChatNews::Shows(activity) => self.look_at_chat(*activity).await,
             ChatNews::Left(agent) => {
                 self.limits.forget(&agent);
+                self.answers.forget(&agent);
                 self.untold.remove(&agent);
                 if let Some(alerting) = &self.alerting {
                     alerting.owner.chat_left(&agent);
@@ -591,6 +622,7 @@ impl Watch {
     /// phones is raised again on the next pass. Whether it was dealt with.
     async fn look(&mut self, shown: &Shown) -> bool {
         let limit = if let Some(state) = self.backend.upgrade() {
+            self.answers.observe(&state, shown, &self.now_ms);
             let Some(limit) = self
                 .limits
                 .observe(&state, shown, (self.now_ms)() as i64)

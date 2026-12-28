@@ -96,7 +96,7 @@ async fn switch_account(
 }
 
 /// Restarts the Agent's provider in a new Session: a native rehost.
-async fn rehost(
+pub(super) async fn rehost(
     store: &SqliteDomainStore,
     operation: &str,
     source: &AgentRuntimeSelectionV1,

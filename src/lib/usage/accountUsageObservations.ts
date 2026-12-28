@@ -9,6 +9,7 @@
 import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 import type { UsageRecentReport } from "@/lib/ipc";
+import { loginGeneralLimits } from "@/lib/usage/accountUsageMeter";
 import {
 	accountCheckFreshness,
 	accountLoginUsage,
@@ -70,16 +71,12 @@ function loginReading(
 		.filter(({ group, resetsAtMs }) => group === groups?.own && (resetsAtMs == null || resetsAtMs > nowMs))
 		.reduce<number | null>((used, window) => Math.max(used ?? 0, window.usedPercent), null);
 	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
-	const seconds = (ms: number | null | undefined) =>
-		ms == null ? null : ms / 1000;
+	const general = loginGeneralLimits(usage, nowSec);
 	return {
-		usedPercent: usage.fiveHour?.usedPercent ?? groupUsed,
-		usedPercentWeekly: usage.weekly?.usedPercent ?? null,
-		resetsAtSec: earliestReset(
-			seconds(usage.fiveHour?.resetsAtMs),
-			seconds(usage.weekly?.resetsAtMs),
-		),
-		observedAtSec: seconds(usage.capturedAtMs),
+		usedPercent: general.usedPercent ?? groupUsed,
+		usedPercentWeekly: general.usedPercentWeekly,
+		resetsAtSec: earliestReset(general.resetsAt, general.weeklyResetsAt),
+		observedAtSec: usage.capturedAtMs == null ? null : usage.capturedAtMs / 1000,
 		...(limit && {
 			full: {
 				...(limitedModel !== undefined && { model: limitedModel }),

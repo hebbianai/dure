@@ -1,8 +1,8 @@
 use std::sync::Mutex as StdMutex;
 
+use dure_backend_client::local_stream::LocalListener;
 use futures_util::{SinkExt, StreamExt};
 use tempfile::TempDir;
-use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -10,7 +10,8 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 use super::*;
 use crate::provider_timeline_journal::HydratedTimeline;
 use crate::timeline_bridge_test_support::{
-    ConversationService, conversation_fixture, newest_page, outlive_the_first_receipt, turn_ends,
+    ConversationService, conversation_fixture, conversation_with_reference, newest_page,
+    outlive_the_first_receipt, turn_ends,
 };
 
 const SESSION: &str = "acp-session-1";
@@ -56,6 +57,7 @@ impl Agent {
         }
         let result = match method {
             "initialize" => json!({"protocolVersion": 1}),
+            "session/new" => session,
             "session/load" => {
                 let mut out = self.replay.iter().map(update).collect::<Vec<_>>();
                 out.push(json!({"jsonrpc": "2.0", "id": id, "result": session}));
@@ -138,13 +140,13 @@ struct FakeAcp {
 }
 
 impl FakeAcp {
-    fn start(listener: UnixListener, agent: Agent) -> Self {
+    fn start(listener: LocalListener, agent: Agent) -> Self {
         let agent = Arc::new(StdMutex::new(agent));
         let (to_bridge, mut outgoing) = mpsc::unbounded_channel::<Value>();
         let server = tokio::spawn({
             let agent = Arc::clone(&agent);
             async move {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = crate::fixture_stream::accepted(&listener).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 loop {
                     let replies = tokio::select! {
@@ -312,8 +314,8 @@ async fn attach_again(
     agent: Agent,
     settings: ProviderTurnSettings,
 ) -> (FakeAcp, Result<AttachedProviderConnection, Error>) {
-    let endpoint = temporary.path().join(socket);
-    let acp = FakeAcp::start(UnixListener::bind(&endpoint).unwrap(), agent);
+    let endpoint = crate::fixture_stream::endpoint(temporary.path(), socket);
+    let acp = FakeAcp::start(LocalListener::bind(&endpoint).unwrap(), agent);
     let login = AttachLogin::Serves {
         home: None,
         running: false,
@@ -325,6 +327,7 @@ async fn attach_again(
         login,
         &settings,
         Arc::clone(service),
+        std::future::ready(None),
     )
     .await;
     (acp, attached)
@@ -374,6 +377,51 @@ async fn answer(
         )
         .await
         .unwrap();
+}
+
+/// A new conversation and one opened again both get Dure's tools, for their
+/// own agent, and the words that say which agent that is.
+#[tokio::test]
+async fn a_conversation_opens_with_dures_tools_for_its_agent() {
+    for (reference, method) in [(None, "session/new"), (Some(SESSION), "session/load")] {
+        let (temporary, service, binding) =
+            conversation_with_reference("antigravity", reference).await;
+        let endpoint = crate::fixture_stream::endpoint(temporary.path(), "agent.sock");
+        let acp = FakeAcp::start(
+            LocalListener::bind(&endpoint).unwrap(),
+            Agent::in_mode("default"),
+        );
+        let _attached = attach_inner(
+            &binding,
+            &endpoint,
+            temporary.path(),
+            AttachLogin::Serves {
+                home: None,
+                running: false,
+            },
+            &settings(ProviderPermissionModeV1::Default),
+            Arc::clone(&service),
+            std::future::ready(Some(DureTools {
+                command: "/opt/dure".into(),
+                args: vec!["relay".into()],
+            })),
+        )
+        .await
+        .unwrap();
+        let agent = acp.agent();
+        let opened = agent
+            .sent
+            .iter()
+            .find(|message| message["method"] == method);
+        let params = &opened.unwrap()["params"];
+        assert_eq!(params["mcpServers"][0]["name"], "dure-orchestration");
+        assert_eq!(
+            params["mcpServers"][0]["env"],
+            json!([{"name": "DURE_AGENT_ID", "value": binding.agent_id}])
+        );
+        let words = params["_meta"]["antigravity"]["systemPrompt"]["append"].as_str();
+        assert!(words.unwrap().contains(binding.agent_id.as_str()));
+    }
 }
 
 /// A conversation that began in a terminal opens in Chat with what it said:

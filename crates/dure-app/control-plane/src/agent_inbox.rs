@@ -45,7 +45,7 @@ use crate::child_result_delivery::ChildParent;
 use crate::first_prompt::{FirstPrompt, HeldFor};
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::phone_hub::personal_route::{Typing as WorkTyping, TypingAttempt};
-use crate::pull_requests::follow::Failure;
+use crate::pull_requests::follow::Delivery;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
@@ -511,6 +511,64 @@ pub(crate) async fn withdraw(
     queued_input(state, agent_id, ids, true).await
 }
 
+/// Takes back all that still waits of one Message in the queue of the
+/// agent's conversation, so that no later turn starts with any of it: the
+/// input itself, its copy under a second ID (a steer was refused, or its
+/// turn ended without reading it), and what its person sent again as an
+/// edit. For a Message that is gone: [`withdraw`] asks what became of one
+/// input, and leaves such a copy. What a turn took, typed text and a
+/// Session's inbox are past taking back. So is the notice of a cut turn
+/// that gives several messages again: it is one input, under the second ID
+/// of the first, and the others' words stay with it.
+pub(crate) async fn withdraw_all(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    ids: &InboxMessageIds,
+) -> Result<(), BackendDispatchError> {
+    use dure_app::AgentQueuedTurnStore as _;
+    let conversations = &state.agent_conversations;
+    let binding = conversations.service().binding_for_agent(agent_id).await;
+    let binding = binding.map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
+    let Some(binding) = binding else {
+        return Ok(());
+    };
+    let (store, session) = (&state.store, binding.interaction_session_id);
+    let (original, mut after, mut done) = (ids.input_id.as_str(), Some(0), Ok(()));
+    while let Some(sequence) = after {
+        let page = store.read_queued_agent_turns(&session, sequence);
+        let page = page.await.map_err(|_| "agent_queue_store_failed")?;
+        after = page.next_after;
+        for input in page.inputs {
+            let id = input.client_message_id.as_str();
+            let again = dure_app::refused_steer_original_id(id);
+            if again.unwrap_or(id) != original && !dure_app::is_edited_input_of(id, original) {
+                continue;
+            }
+            if again.is_some() {
+                let kept = store.inspect_agent_input(&session, &input.client_message_id);
+                let kept = kept.await.map_err(|_| "agent_queue_store_failed")?;
+                let alone = kept.is_some_and(|kept| {
+                    dure_app::cut_notice_messages(&kept.intent().input).len() < 2
+                });
+                if !alone {
+                    continue;
+                }
+            }
+            let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                client_message_id: input.client_message_id,
+                notice_revision: None,
+            };
+            // Go on with the rest: each would start a turn of its own.
+            if let Err(error) = withdraw_queued(state, &withdrawal).await {
+                done = Err(error);
+            }
+        }
+    }
+    done
+}
+
 /// Inspect a queued input even if its sender is still waiting for fresh evidence.
 pub(crate) async fn queued_input(
     state: &ServiceState,
@@ -699,10 +757,12 @@ async fn open_message(
 /// A sender that must remember the final Host call across restarts.
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
-    Checks(&'a Failure),
+    PullRequest(&'a Delivery),
     Context {
         before: &'a dure_app_sqlite::ContextAction,
         after: &'a dure_app_sqlite::ContextAction,
+        /// The only conversation it may be typed into.
+        conversation: Option<&'a str>,
     },
 }
 
@@ -714,10 +774,10 @@ impl Typing<'_> {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Work(work) => work.record(sending).await,
-            Self::Checks(f) => f.typing(state, sending).await,
+            Self::PullRequest(f) => f.typing(state, sending).await,
             // As with Work, commit the claim immediately before typing and
             // restore it only on a definite refusal.
-            Self::Context { before, after } => state
+            Self::Context { before, after, .. } => state
                 .store
                 .keep_context_action(if sending { after } else { before }, None)
                 .await
@@ -767,6 +827,17 @@ async fn type_message(
             .await
             .map_err(BackendDispatchError::from)?
     };
+    // The Host checks the conversation the request names as it writes.
+    if let Some(Typing::Context {
+        conversation: Some(only),
+        ..
+    }) = &typing
+        && !matches!(&request.intent, WorkflowPromptDeliveryIntentV1::AgentMessage {
+            provider_conversation_id, ..
+        } if provider_conversation_id == only)
+    {
+        return Err(RECIPIENT_UNAVAILABLE.into());
+    }
     if let Some(typing) = &typing {
         typing.record(state, true).await?;
     }
@@ -803,17 +874,18 @@ async fn type_message(
                     // answer changes.
                     claim.keep(TypingOutcome::Held);
                     let sender = match typing {
+                        // Its row says what became of it, and only the person
+                        // sends it again.
+                        Some(Typing::Context { .. }) => return Ok(()),
                         Some(Typing::Work(work)) => HeldFor::Note(HeldNote {
                             key,
                             attempt: HeldAttempt::Work(work.attempt()),
                         }),
-                        Some(Typing::Checks(f)) => HeldFor::Note(HeldNote {
+                        Some(Typing::PullRequest(f)) => HeldFor::Note(HeldNote {
                             key,
-                            attempt: HeldAttempt::Checks(f.clone()),
+                            attempt: HeldAttempt::PullRequest(f.clone()),
                         }),
-                        Some(Typing::Context { .. }) | None => {
-                            HeldFor::Message(Box::new(HeldMessage(message)))
-                        }
+                        None => HeldFor::Message(Box::new(HeldMessage(message))),
                     };
                     state.first_prompts.follow(session, sender);
                     return Ok(());
@@ -866,7 +938,7 @@ pub(crate) async fn prompt_host(
 
 enum HeldAttempt {
     Work(TypingAttempt),
-    Checks(Failure),
+    PullRequest(Delivery),
 }
 
 /// A tracked message the Host holds as the agent's first prompt.
@@ -899,7 +971,7 @@ impl HeldNote {
         if arrived {
             match self.attempt {
                 HeldAttempt::Work(work) => work.arrived(state).await,
-                HeldAttempt::Checks(f) => {
+                HeldAttempt::PullRequest(f) => {
                     let _ = f.record(state, "told").await;
                 }
             }

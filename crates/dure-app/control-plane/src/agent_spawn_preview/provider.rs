@@ -222,7 +222,7 @@ async fn check(
     let requested = candidate.settings.model.as_ref().map(|m| m.as_str());
     let model = quota_model(provider, requested)?;
     let automatic_group = requested.is_none() && model.is_some();
-    let room = included_room(provider, account, &login, model, now)?;
+    let mut room = included_room(provider, account, &login, model, now)?;
     if !automatic_group && !supported(state, candidate) {
         return Err(unsupported());
     }
@@ -263,18 +263,18 @@ async fn check(
                 .await
                 .map_err(|_| unconfirmed())?
             {
-                Some(true) => Ok(true),
-                Some(false) => Err(signed_out()),
-                None if provider.as_str() != "codex" => Ok(false),
+                Some(status) if status.is_signed_in() => Ok((true, status.login_expires_at_ms())),
+                Some(_) => Err(signed_out()),
+                None if provider.as_str() != "codex" => Ok((false, None)),
                 None => {
                     let Some(runtime) = state.structured_runtimes.resolve(provider) else {
-                        return Ok(false);
+                        return Ok((false, None));
                     };
                     match runtime
                         .confirm_login(provider, profile, super::LOGIN_PROBE)
                         .await
                     {
-                        Ok(confirmed) => Ok(confirmed),
+                        Ok(confirmed) => Ok((confirmed, None)),
                         Err(error) if error.code == "codex_app_server_credential_unavailable" => {
                             Err(signed_out())
                         }
@@ -292,7 +292,9 @@ async fn check(
         };
         let (sign_in, listing) =
             tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
-        inconclusive = !sign_in.unwrap_or(Ok(false))?;
+        let (confirmed, login_expires_at_ms) = sign_in.unwrap_or(Ok((false, None)))?;
+        inconclusive = !confirmed;
+        room.0.login_expires_at_ms = login_expires_at_ms;
         match listing {
             Ok(result) => {
                 let models = result?;
@@ -566,6 +568,7 @@ fn included_room(
                 spares_other_model: false,
             })
         }),
+        login_expires_at_ms: None,
     };
     Ok((
         room,
@@ -730,13 +733,9 @@ mod tests {
         provider: &str,
     ) -> AgentExecutionProfileV1 {
         use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
-        use std::os::unix::fs::DirBuilderExt;
 
         let directory = format!("{provider}-one");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(root.join("accounts").join(&directory))
+        dure_private_files::create_private_folders(&root.join("accounts").join(&directory))
             .unwrap();
         let profile = state
             .credential_profiles

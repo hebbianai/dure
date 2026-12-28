@@ -3109,7 +3109,7 @@ async fn a_steer_the_host_never_answered_says_so() {
     let temp_dir = TempDir::new().unwrap();
     let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
     let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
-    let (near, mut far) = tokio::net::UnixStream::pair().unwrap();
+    let (near, mut far) = crate::fixture_stream::pair().await;
     let (host, _events, _terminal) = ClaudeDch1Client::from_stream(near, "host-generation-1");
     let bridge = ClaudeTimelineBridge::new(
         Arc::new(AgentConversationService::new(Arc::clone(&store))),
@@ -3499,7 +3499,7 @@ impl StartOverHost {
         let store = fixture(&root.path().join("domain.sqlite")).await;
         let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
         let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
-        let (near, host) = dure_backend_client::local_stream::LocalStream::pair().unwrap();
+        let (near, host) = crate::fixture_stream::pair().await;
         let (client, _, _) = ClaudeDch1Client::from_stream(near, "host-generation-1");
         let bridge = ClaudeTimelineBridge::new(
             Arc::clone(&service),
@@ -3645,8 +3645,41 @@ async fn a_start_whose_reply_is_lost_before_its_acceptance_is_unconfirmed_until_
     );
     let unanswered = start.effect().await;
     assert_eq!(unanswered.state, dure_app::AgentTurnEffectStateV1::Failed);
+    // The conversation says so too, before it closes the turn (#4817).
+    let page = tail(&start.store).await;
+    assert!(page.active_turn.is_none());
+    let [.., said, closed] = page.rows.as_slice() else {
+        panic!("{:?}", page.rows);
+    };
+    assert!(
+        matches!(&said.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            && matches!(
+                &closed.item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnFailed,
+                    ..
+                }
+            ),
+        "{:?}",
+        page.rows
+    );
 
     start.accepted_event().await;
+    let page = tail(&start.store).await;
+    assert_eq!(
+        page.active_turn.map(|turn| turn.client_message_id),
+        Some(start.intent.client_message_id.clone())
+    );
+    assert!(page.latest_failure.is_none());
+    assert!(!page.rows.iter().any(|row| matches!(
+        &row.item.body,
+        AgentTimelineItemBodyV1::Error { .. }
+            | AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                ..
+            }
+    )));
     let accepted = start.effect().await;
     assert_eq!(accepted.state, dure_app::AgentTurnEffectStateV1::Accepted);
     assert_eq!(accepted.provider_receipt, start.accepted_receipt());

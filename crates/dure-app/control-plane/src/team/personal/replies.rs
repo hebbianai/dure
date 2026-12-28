@@ -171,6 +171,48 @@ impl Opened {
             .await
     }
 
+    /// Whether the message `seq` is still there: nobody deleted it.
+    pub(crate) async fn message_stands(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<bool, PersonalError> {
+        self.look(move |facts| {
+            facts
+                .message(&conversation, seq)
+                .is_some_and(|message| message.deleted_at_ms.is_none())
+        })
+        .await
+    }
+
+    /// The numbers of the person's messages after `answered` in one page:
+    /// those that stand, then those they deleted. A list reads both, since
+    /// a deleted one can still be on its way to the agent. A reply reads
+    /// [`Self::reply_inputs`], to which a deleted message is nothing.
+    pub(crate) async fn inputs_and_deleted(
+        &self,
+        conversation: ResourceId,
+        answered: u64,
+        range: Range,
+        limit: usize,
+    ) -> Result<(Vec<u64>, Vec<u64>), PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| {
+            let (mut standing, mut deleted) = (Vec::new(), Vec::new());
+            for message in facts.messages(&conversation, Among::All, range, limit) {
+                if message.author != person || message.seq <= answered {
+                    continue;
+                }
+                match message.deleted_at_ms {
+                    None => standing.push(message.seq),
+                    Some(_) => deleted.push(message.seq),
+                }
+            }
+            (standing, deleted)
+        })
+        .await
+    }
+
     /// The person's unanswered messages in one page. A partial automatic
     /// reply can itself fall after the cutoff, so skip the agent's posts.
     pub(crate) async fn reply_inputs(
@@ -191,6 +233,40 @@ impl Opened {
                         && message.deleted_at_ms.is_none()
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Whether the agent itself wrote to the person between two times, both
+    /// included. An automatic reply is Dure's, not its own word. A page that
+    /// may leave some of its messages out says it did.
+    pub(crate) async fn agent_wrote_between(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        from_ms: i64,
+        until_ms: i64,
+    ) -> Result<bool, PersonalError> {
+        const PAGE: usize = 200;
+        let person = self.person.clone();
+        self.look(move |facts| {
+            let Some(principal) = facts.agent_principal(&home, &agent) else {
+                return false;
+            };
+            let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
+                return false;
+            };
+            let page = facts.messages(&conversation, Among::All, Range::Latest, PAGE);
+            let partial = page.len() >= PAGE
+                && page
+                    .first()
+                    .is_some_and(|oldest| oldest.created_at_ms > from_ms);
+            partial
+                || page.iter().any(|message| {
+                    message.author == principal
+                        && (from_ms..=until_ms).contains(&message.created_at_ms)
+                        && automatic_reply_to(&message.client_id).is_none()
+                })
         })
         .await
     }

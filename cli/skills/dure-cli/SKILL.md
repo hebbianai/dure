@@ -107,6 +107,8 @@ computer otherwise, and says which and why in one line. It checks what it can: e
 the cloud ready, an account with room. If the cloud then refuses the task and surely has nothing
 of it, the task goes on here as a new agent. It doesn't judge the task: leave the option out when the
 work needs this computer's apps, devices, services, logins or system.
+Your person can choose this for a repository in the app. A start that names no place then does the
+same by itself, so pass `--here` when the work needs this computer. You can't turn the choice on.
 When the project's GitHub repository is private, Dure asks a Codex or Claude cloud agent
 to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dure-…`,
 unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a
@@ -688,7 +690,7 @@ finished a turn and is idle, needs input or approval, exited, or failed to
 launch. A settled child stays settled, so `--children next --after CURSOR`,
 with `observation.cursor` from the last result, waits for the next child to
 settle anew instead. Name another parent with `dure wait --children all <agent>` or
-`<session> --workspace ID`. The `dure` skill covers the states and exit codes.
+`<session> --workspace ID`. `dure skills get dure children` covers the states and exit codes.
 The parent does not have to wait: each finished turn, request for input or
 approval, error, exit or stop of a child also arrives in its inbox as one short
 Message. It carries the pull request links and the first paragraph of the

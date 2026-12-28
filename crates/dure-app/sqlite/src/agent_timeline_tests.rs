@@ -3562,6 +3562,12 @@ async fn a_turns_boundary_message_and_end_are_read_by_index() {
             ][..],
         ),
         (
+            super::agent_timeline::ENDED_BEHIND_ANOTHER_SQL,
+            &[
+                "agent_timeline_rows_lifecycle (interaction_session_id=? AND timeline_epoch=? AND lifecycle_state=? AND sequence<?",
+            ][..],
+        ),
+        (
             super::agent_timeline::OPEN_TURNS_SQL,
             &[
                 "agent_timeline_rows_lifecycle (interaction_session_id=? AND timeline_epoch=? AND lifecycle_state=?",

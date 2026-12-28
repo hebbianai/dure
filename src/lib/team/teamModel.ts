@@ -427,6 +427,14 @@ export function isSentSecret(message: TeamMessage): boolean {
 	return !message.answers?.value && !message.ask && /^offer-[0-9a-f]{32}$/.test(message.clientId);
 }
 
+/** Whether a message asks for a password, key or code (`secret` or
+ * `secretElsewhere`), whatever its state. Its card is the only place for a
+ * value, so neither desktop nor phone offers Reply on it (#4837). */
+export function isSecretAsk(message: Pick<TeamMessage, "ask">): boolean {
+	const kind = message.ask?.response?.kind;
+	return kind === "secret" || kind === "secretElsewhere";
+}
+
 export interface TeamMessage {
 	id: string;
 	conversation: ConversationId;
@@ -498,7 +506,8 @@ export interface TeamRecentConversation {
 	conversation: ConversationId;
 	kind: TeamConversation["kind"];
 	with: readonly TeamParty[];
-	/** The person took back their queued messages in this conversation. */
+	/** The person took back or deleted all they wrote since its agent's last
+	 * answer, and none of it is still on its way to the agent. */
 	messagesWithdrawn?: true;
 	/** Its agent has all the person wrote since its last answer, besides what
 	 * they took back. Older backends don't say. */
