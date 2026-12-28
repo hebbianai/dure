@@ -379,3 +379,94 @@ async fn a_typed_message_answered_without_words_gets_no_typed_reminder() {
     assert_eq!(start.deliverer.requests().len(), typed_before);
     assert_eq!(failures(), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_turn_typed_before_an_edit_cannot_read_or_answer_the_replacement() {
+    use dure_team::host::Command;
+    for provider in ["claude", "codex"] {
+        let mut start = without_inbox(provider).await;
+        let old = typed(&mut start, "Old question").await;
+        let dm =
+            serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+        command(
+            &start.state,
+            None,
+            &Command::Edit {
+                conversation: dm,
+                seq: 3,
+                body: "New question".into(),
+                signed: None,
+            },
+        )
+        .await
+        .unwrap();
+        *start.deliverer.outcomes.lock().unwrap() = [DeliveryOutcome::Succeed].into();
+        start.pass().await;
+        let new = start.deliverer.requests().last().unwrap().handoff.clone();
+        assert!(new.contains("New question"), "{new}");
+        let (opened, home) = personal_ops::opened(&start.state, None).await.unwrap();
+        let run = recorded(&start.state, "terminal-start").await;
+        let conversation: dure_team::id::ResourceId =
+            serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+        let current = || opened.message_deliveries(conversation.clone(), vec![3]);
+        let revised = current().await.unwrap()[0].created_at_ms;
+        start.transcript_at_ms = revised - 4;
+        history(&start, &[(&old, Some("Stale answer"))]);
+        start.report("waiting", "none", 2);
+        let result =
+            personal_replies::finish(&start.state, &opened, &home, &run.plan.agent_id, true)
+                .await
+                .unwrap();
+        assert!(!result.posted);
+        assert!(!current().await.unwrap()[0].update.as_ref().unwrap().read);
+        history(
+            &start,
+            &[(&old, Some("Stale answer")), (&new, Some("Fresh answer"))],
+        );
+        start.report("waiting", "none", 3);
+        start.pass().await;
+        assert_eq!(
+            bodies(&start).await,
+            [NOTE, "Notes", "New question", "Fresh answer"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_edit_of_an_answered_message_still_reports_the_failed_attempt() {
+    use dure_team::host::Command;
+    let start = without_inbox("claude").await;
+    let conversation: dure_team::id::ResourceId =
+        serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+    command(
+        &start.state,
+        None,
+        &Command::Edit {
+            conversation: conversation.clone(),
+            seq: 1,
+            body: "Please check the notes".into(),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (opened, home) = personal_ops::opened(&start.state, None).await.unwrap();
+    let delivery = opened
+        .message_deliveries(conversation, vec![1])
+        .await
+        .unwrap()
+        .remove(0);
+    let plan = opened
+        .plan_delivery(&home, delivery.id, [delivery.agent].into())
+        .await
+        .unwrap();
+    opened
+        .keep_at_home(vec![plan.inbox[0].typing(true)])
+        .await
+        .unwrap();
+    let page = start.page().await;
+    assert_eq!(
+        page[0]["notDelivered"][0]["limit"], "delivery.unconfirmed",
+        "{page:?}"
+    );
+}

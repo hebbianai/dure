@@ -30,6 +30,7 @@ import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
 import type { NeedsYouCard } from "./homeProjection";
 import { loadWorkFolds, saveWorkFold } from "./workFolds";
+import type { createWorkMessageSearch, WorkMatches } from "./workMessageSearch";
 import { namesOnSeveralComputers, projectWork, type WorkSearch, workItems } from "./workList";
 import {
   type CurrentConversation,
@@ -98,6 +99,7 @@ export interface CensusModel {
   readonly firstTalk?: string;
   /** Search, while it is open: the words typed and the quick scope. */
   readonly search?: WorkSearch;
+  readonly messages?: Pick<ReturnType<typeof createWorkMessageSearch>, "look" | "stop">;
   /** The computers this phone paired with, how many of them answer now, and
    * the name of what doesn't when it is one thing (`footComputers`). Without
    * it, those that listed their sessions. */
@@ -145,6 +147,7 @@ export interface CensusActions extends PhoneUpdateActions, WorkRowGestures {
   readonly search?: (search: WorkSearch | undefined) => void;
   /** The words in Search changed: kept without a redraw. */
   readonly typed?: (search: WorkSearch) => void;
+  readonly redrawResults?: (draw: () => void) => void;
 }
 
 /**
@@ -212,9 +215,21 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
   // screen would close the keyboard.
   const results = element("div", "work-results");
   const drawResults = (query: string): void => {
-    if (search) results.replaceChildren(...renderSearchResults({ ...search, query }, rowsModel, actions));
+    if (!search) return;
+    const next = { ...search, query };
+    const show = (found?: WorkMatches) => {
+      const draw = () => results.replaceChildren(...renderSearchResults(next, rowsModel, actions, found));
+      if (results.isConnected && actions.redrawResults) actions.redrawResults(draw);
+      else draw();
+    };
+    if (model.messages) model.messages.look(next, show);
+    else show();
   };
-  screen.append(renderSearchBar(search, searching, drawResults));
+  if (!search) model.messages?.stop();
+  screen.append(renderSearchBar(search, searching, (query) => {
+    drawResults(query);
+    body.scrollTop = 0;
+  }));
   if (search) screen.append(renderScopes(list, search, searching));
   // Rows that scroll under the bar fade at the edge rather than being cut,
   // and the foot fades while there is more (`fadeWhileScrollable`).

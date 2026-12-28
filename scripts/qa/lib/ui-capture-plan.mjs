@@ -109,6 +109,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-narrow": {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 390, height: 780 },
+    scenes: ["connect", "tracker", "expired", "renewal"].flatMap((scene) => [scene, `${scene}-ko`]),
+    about: "Settings › Apps with mail and an issue tracker before and after sign-in",
+  },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },
@@ -438,11 +444,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
     about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
   },
+  "work-goes-on-with": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["limit", "unsent", "unread", "untold"].flatMap((state) => ["", "-narrow", "-ko", "-narrow-ko"].map((as) => `${state}${as}`)),
+    about: "A terminal agent at its limit that another provider can go on with: the button, why a press didn't move it, and one that moved and wasn't told what to go on with",
+  },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",
     viewport: { width: 900, height: 960 },
     scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
     about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
+  },
+  "work-message-edit": {
+    page: "scripts/qa/work-not-delivered.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["edit-box", "edit-saved", "edit-read", "edit-delete", "edit-telling", "edit-told"],
+    about: "Editing a Work message, waiting for the agent, its read receipt and deletion before and after the agent is told",
   },
   "work-not-delivered": {
     page: "scripts/qa/work-not-delivered.fixture.html",
@@ -469,6 +487,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1200, height: 760 },
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
+  },
+  "settings-dictation": {
+    page: "scripts/qa/settings-dictation.fixture.html",
+    viewport: { width: 760, height: 760 },
+    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko"],
+    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, and fresh install",
+  },
+  "settings-dictation-narrow": {
+    page: "scripts/qa/settings-dictation.fixture.html",
+    viewport: { width: 320, height: 760 },
+    scenes: ["ready", "ready-ko", "downloading", "failed"],
+    about: "Settings › Appearance & language › Dictation speech model picker in a narrow layout",
   },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",

@@ -483,6 +483,18 @@ pub enum DeliveryState {
     Unknown,
 }
 
+/// A change to the person's words. A previous delivery means the home
+/// already took a version. Earlier replies cannot answer this version.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeliveryUpdate {
+    pub previous: Option<DeliveryId>,
+    pub after: u64,
+    pub retracted: bool,
+    /// The agent marked this version read, even if its cursor was already ahead.
+    pub read: bool,
+}
+
 /// One message on its way to one agent.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -498,15 +510,47 @@ pub struct Delivery {
     /// The thread a reply belongs in: the message's root, or the message.
     pub thread: u64,
     pub sender: Sender,
-    /// The text as it was when the delivery was made. An edit of the
-    /// message changes neither this nor what the agent was given. Settled,
-    /// the delivery is sent no more and keeps no copy. A delete takes this
-    /// copy away with the message's own text, as a purge does: the
-    /// delivery stays as a record, and if it was not sent yet it is not
-    /// sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<DeliveryUpdate>,
+    /// The latest words while this delivery waits. Settled deliveries keep
+    /// their identity for turns that cite them, but no copy of the words.
     pub body: String,
     pub state: DeliveryState,
     pub created_at_ms: i64,
+}
+
+impl Delivery {
+    pub fn retracted(&self) -> bool {
+        self.update.as_ref().is_some_and(|update| update.retracted)
+    }
+
+    /// Only a person can revise their words. A retraction carries no text.
+    pub fn valid_update(&self) -> bool {
+        self.update.is_none()
+            || (self.sender.kind.is(PrincipalKind::PERSON)
+                && (!self.retracted() || self.body.is_empty()))
+    }
+
+    /// The sequence is the message's own, including for a reply in a thread.
+    pub fn words(&self, body: &str) -> String {
+        if !self.valid_update() {
+            return String::new();
+        }
+        let seq = self.seq;
+        if self.retracted() {
+            format!("The person took message {seq} back.")
+        } else if self
+            .update
+            .as_ref()
+            .is_some_and(|update| update.previous.is_some())
+        {
+            format!(
+                "The person changed message {seq}. Please go by these; if what you already did differs, say so.\n\n{body}"
+            )
+        } else {
+            body.to_owned()
+        }
+    }
 }
 
 /// Why a text is not acceptable.
@@ -549,6 +593,11 @@ pub(crate) fn check_reaction(emoji: &str) -> Result<(), &'static str> {
 pub(crate) fn check_body(body: &str, has_files: bool) -> Result<(), &'static str> {
     if has_files && body.is_empty() {
         return Ok(());
+    }
+    // Allow CRLF in messages while keeping the signed bytes and size
+    // limit intact. A bare carriage return is still a control character.
+    if body.len() <= MAX_BODY_BYTES && body.contains("\r\n") {
+        return check_text(&body.replace("\r\n", "\n"), MAX_BODY_BYTES);
     }
     check_text(body, MAX_BODY_BYTES)
 }

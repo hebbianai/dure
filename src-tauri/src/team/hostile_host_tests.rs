@@ -786,6 +786,7 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
     let page = Answer::Messages(MessagePage {
         messages: vec![words.clone()],
         receipts: Vec::new(),
+        agent_deliveries: Vec::new(),
         progress: None,
         more: false,
         following: None,

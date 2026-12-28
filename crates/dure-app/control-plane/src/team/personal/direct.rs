@@ -214,12 +214,14 @@ impl Opened {
             via: None,
         };
         let named = vec![HomeChange::Named { agent, name }];
-        Ok(match self.run_keeping(home, who, open, named).await? {
-            Decided::Done(Reply::Conversation { id }) => Decided::Done((id, principal)),
-            Decided::Done(other) => return Err(unexpected(&other)),
-            Decided::Refused(refusal) => Decided::Refused(refusal),
-            Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
-        })
+        Ok(
+            match self.run_keeping(home, who, open, named, None).await? {
+                Decided::Done(Reply::Conversation { id }) => Decided::Done((id, principal)),
+                Decided::Done(other) => return Err(unexpected(&other)),
+                Decided::Refused(refusal) => Decided::Refused(refusal),
+                Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
+            },
+        )
     }
 
     /// Keeps what `agent` says to the person, as a message of the agent's in
@@ -563,6 +565,21 @@ impl Opened {
         }
     }
 
+    pub(crate) async fn open_questions(
+        &self,
+        home: &HomeId,
+        agent: &AgentRef,
+    ) -> Result<Option<(ResourceId, Vec<u64>)>, PersonalError> {
+        let (at, person, of) = (home.clone(), self.person.clone(), agent.clone());
+        self.look(move |facts| {
+            let principal = facts.agent_principal(&at, &of)?;
+            let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
+            let open = facts.open_asks(&conversation, MAX_OPEN_ASKS);
+            Some((conversation, open))
+        })
+        .await
+    }
+
     /// Withdraws the open questions of `agent`, which this backend removed:
     /// it never reads an answer, and no command of it fetches a value any
     /// more (#2843). Each is withdrawn as the agent would withdraw it, and
@@ -572,16 +589,7 @@ impl Opened {
         home: &HomeId,
         agent: AgentRef,
     ) -> Result<(), PersonalError> {
-        let (at, person, of) = (home.clone(), self.person.clone(), agent.clone());
-        let open = self
-            .look(move |facts| {
-                let principal = facts.agent_principal(&at, &of)?;
-                let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
-                let open = facts.open_asks(&conversation, MAX_OPEN_ASKS);
-                Some((conversation, open))
-            })
-            .await?;
-        let Some((conversation, open)) = open else {
+        let Some((conversation, open)) = self.open_questions(home, &agent).await? else {
             return Ok(());
         };
         for seq in open {
@@ -688,4 +696,42 @@ pub(super) fn serve_sent(
 
 pub(super) fn unexpected(reply: &Reply) -> PersonalError {
     PersonalError::Unavailable(format!("the workspace answered {reply:?}"))
+}
+
+/// The immutable first prompt has already gone to the launched runtime.
+/// Only apply that evidence when this decision actually supersedes its ID.
+/// A deletion of an apparently unsent note kept a cancelled retraction in
+/// case of a late take. Make it pending now, with its own delivery ID.
+pub(super) fn include_launch(
+    changes: &mut [Change],
+    launched: dure_team::conversation::Delivery,
+    ids: &mut dyn IdSource,
+) {
+    use dure_team::conversation::DeliveryState;
+    let Some(Change::SettleDelivery { state, .. }) = changes.iter_mut().find(|c| {
+        matches!(c, Change::SettleDelivery { id, state: DeliveryState::Cancelled } if id == &launched.id)
+    }) else {
+        return;
+    };
+    *state = DeliveryState::Taken;
+    for change in changes {
+        match change {
+            Change::AddDelivery(delivery) if delivery.principal == launched.principal => {
+                if let Some(update) = &mut delivery.update {
+                    update.previous = Some(launched.id.clone());
+                }
+            }
+            Change::ReviseDelivery(delivery)
+                if delivery.id == launched.id && delivery.retracted() =>
+            {
+                delivery.id = ids.delivery();
+                delivery.state = DeliveryState::Pending;
+                if let Some(update) = &mut delivery.update {
+                    update.previous = Some(launched.id.clone());
+                }
+                *change = Change::AddDelivery(delivery.clone());
+            }
+            _ => {}
+        }
+    }
 }

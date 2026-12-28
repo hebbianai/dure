@@ -1158,6 +1158,11 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         person_key: *organization.member.keys.person(),
     };
     let read = MessagesRead {
+        agent_deliveries: vec![dure_team::host::AgentDelivery {
+            seq: 1,
+            previously_taken: true,
+            retraction_taken: None,
+        }],
         place: general.clone(),
         root: Some(super::super::reading::RootShown::Unverified {
             seq: 4,
@@ -1201,6 +1206,10 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
     );
     assert_eq!(written["answer"], "messages");
     let with = &written["with"];
+    assert_eq!(
+        with["agentDeliveries"],
+        json!([{"seq": 1, "previouslyTaken": true}])
+    );
     assert_eq!(with["messages"][0]["shownAs"], "signed");
     assert_eq!(with["messages"][0]["body"], "hello");
     assert_eq!(with["messages"][1]["shownAs"], "agent");
@@ -1717,6 +1726,7 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
             dure_team::host::Answer::Messages(dure_team::host::MessagePage {
                 messages: vec![root],
                 receipts: Vec::new(),
+                agent_deliveries: Vec::new(),
                 progress: None,
                 more: false,
                 following: None,

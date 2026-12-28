@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { providerMoveTarget } from "./providerMove";
 
 describe("providerMoveTarget", () => {
-	it("offers Codex to a Claude Chat agent in any mode Codex has", () => {
+	it("offers Codex to a Claude agent in any mode Codex has", () => {
 		for (const mode of ["default", "auto_edit", "skip_permissions"] as const) {
 			expect(providerMoveTarget("claude", mode)).toBe("codex");
 		}

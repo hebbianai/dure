@@ -243,6 +243,7 @@ export function MessageMenu({
 /** Editing one's own message in place. The text stays while the host
  * answers, and stays if it refuses. */
 export function EditBody({
+	toAgent,
 	body,
 	busy,
 	closed,
@@ -251,6 +252,7 @@ export function EditBody({
 	onCancel,
 }: {
 	body: string;
+	toAgent: boolean;
 	busy: boolean;
 	/** Nothing is written in the conversation now: the words stay here. */
 	closed: boolean;
@@ -301,7 +303,10 @@ export function EditBody({
 					}
 				}}
 			/>
-			<p className="m-0 text-meta text-muted-foreground">{t("team.message.editHint")}</p>
+			<p className="m-0 text-meta text-muted-foreground">
+				{t("team.message.editHint")}
+				{toAgent && ` · ${t("team.message.agentEditHint")}`}
+			</p>
 		</div>
 	);
 }

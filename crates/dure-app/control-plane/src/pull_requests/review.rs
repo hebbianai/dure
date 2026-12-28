@@ -1,0 +1,701 @@
+//! A manual review is anchored to the observer's opening and a fresh forge head.
+use super::*;
+use crate::{
+    BackendDispatchError, BackendRequest,
+    agent_inbox::{AgentInbox, Attempt, Hearing, InboxMessage, InboxMessageIds, Typing},
+    agent_name,
+    agent_process::{self, Peer},
+    agent_spawn_parents::{RunParent, run_parents},
+    child_result_delivery::ChildParent,
+};
+use dure_app::{AgentIdV1, AgentSpawnJournalStore};
+use dure_app_sqlite::pr_review::Review;
+use dure_source_control::forge::{HeadPullRequest, HeadRevision};
+
+pub(crate) const REVIEW: &str = "agent_runtime.pr_review.review";
+pub(crate) const ANSWER: &str = "agent_runtime.pr_review.answer";
+const NO_QUESTION: &str = "This question is no longer open. It may have gone to another reader.";
+const UNREAD: &str = "Dure can't read the current pull request head from GitHub.";
+const PROCESS: &str = "Dure can't verify that this process belongs to the reader on this computer.";
+fn failed<T>(_: T) -> String {
+    "Dure couldn't read or save this review.".into()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Ask {
+    schema_version: u16,
+    agent_id: AgentIdV1,
+    reader_id: AgentIdV1,
+    number: u64,
+    backend: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Answer {
+    schema_version: u16,
+    id: String,
+    answer: String,
+    reason: Option<String>,
+}
+
+pub(crate) async fn dispatch(
+    state: &ServiceState,
+    request: &BackendRequest,
+    peer: Option<&Peer>,
+) -> Result<Value, BackendDispatchError> {
+    if !request
+        .expected
+        .required_capabilities
+        .iter()
+        .any(|c| c == "agent_runtime.pr_review.v1")
+    {
+        return Err(BackendDispatchError::terminal(
+            "agent_runtime_transition_request_invalid",
+        ));
+    }
+    let result = run(state, request, peer).await;
+    Ok(result
+        .unwrap_or_else(|message| json!({"schemaVersion":1,"state":"refused","message":message})))
+}
+
+async fn run(
+    state: &ServiceState,
+    request: &BackendRequest,
+    peer: Option<&Peer>,
+) -> Result<Value, String> {
+    let invalid = |_| "Give Dure a valid review request.".to_string();
+    let mut backend = None;
+    if !state.is_mutation_authority() {
+        return Err(failed(()));
+    }
+    let answer;
+    let asked;
+    let (author, reader, n, reply) = if request.operation == ANSWER {
+        if peer.is_none()
+            || request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|c| c == "backend.transport.ssh_gateway")
+        {
+            return Err(PROCESS.into());
+        }
+        answer = serde_json::from_value::<Answer>(request.body.clone()).map_err(invalid)?;
+        if answer.schema_version != 1
+            || !matches!(
+                (answer.answer.as_str(), answer.reason.as_deref()),
+                ("yes", None) | ("not-yet", Some(_))
+            )
+            || answer
+                .reason
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty() || s.len() > 8192)
+        {
+            return Err("Answer yes or not-yet with a reason of up to 8192 bytes.".into());
+        }
+        let id = answer
+            .id
+            .parse()
+            .map_err(|_| "Give Dure the question number.")?;
+        asked = state
+            .store
+            .review(id)
+            .await
+            .map_err(failed)?
+            .ok_or(NO_QUESTION)?;
+        if agent_process::of_the_agent(state, &asked.reader, peer)
+            .await
+            .is_err()
+        {
+            if agent_process::of_the_agent(state, &asked.details.author, peer)
+                .await
+                .is_ok()
+            {
+                return Err(format!(
+                    "The author can't answer for PR #{}.",
+                    asked.details.number
+                ));
+            }
+            return Err(PROCESS.into());
+        }
+        (
+            asked.details.author.clone(),
+            asked.reader.clone(),
+            asked.details.number,
+            Some((&asked, answer.answer.as_str(), answer.reason)),
+        )
+    } else {
+        let ask: Ask = serde_json::from_value(request.body.clone()).map_err(invalid)?;
+        if ask.schema_version != 1 || ask.number == 0 {
+            return Err("Give Dure a pull request number.".into());
+        }
+        if ask
+            .backend
+            .as_deref()
+            .is_some_and(|id| !dure_backend_client::valid_profile_id(id))
+        {
+            return Err("Give Dure a valid backend ID.".into());
+        }
+        backend = ask.backend;
+        (ask.agent_id, ask.reader_id, ask.number, None)
+    };
+    let history = state
+        .store
+        .pull_request_events_of_agent(&author)
+        .await
+        .map_err(failed)?;
+    let mut openings = history.iter().map(|r| &r.event).filter(|e| {
+        e.kind == PullRequestEventKindV1::Opened
+            && e.subject.agent_id == author
+            && e.pull_request.number == n
+    });
+    let event = openings
+        .next()
+        .ok_or_else(|| format!("Dure hasn't seen this agent open PR #{n}."))?;
+    if openings.next().is_some() {
+        return Err(format!(
+            "More than one repository has a PR #{n} for this agent."
+        ));
+    }
+    let version = state
+        .store
+        .review_version(&event.event_id)
+        .await
+        .map_err(failed)?;
+    let (revision, checkout) = live(state, event).await?;
+    if reply.is_some()
+        && agent_process::of_the_agent(state, &reader, peer)
+            .await
+            .is_err()
+    {
+        return Err(PROCESS.into());
+    }
+    let current = state
+        .store
+        .review_at(&event.event_id, &revision.head_ref_oid)
+        .await
+        .map_err(failed)?;
+    if reply.is_none() {
+        // A decision survives its reader. A queued question can itself be
+        // starting the reader, before there is a session root to check.
+        if let Some(q) = &current
+            && q.details.base == revision.base_ref_name
+            && (q.state != "waiting" || (q.reader == reader && delivering(state, q)))
+        {
+            let (_, name) = names(state, &author, &q.reader).await?;
+            if q.reader != reader {
+                return Err(match &q.details.reason {
+                    Some(reason) => format!("Not yet from {name}: {reason}"),
+                    None => format!("{name} already said yes to this commit."),
+                });
+            }
+            return Ok(result(q, &name, false));
+        }
+        independent(state, &author, &reader, n).await?;
+        available(state, &author, &reader).await?;
+    }
+    decide(
+        state,
+        event,
+        &reader,
+        &revision,
+        Observation {
+            current,
+            version,
+            checkout: Some(checkout),
+            backend,
+        },
+        reply,
+    )
+    .await
+}
+
+pub(crate) fn readable(pull: Option<&HeadPullRequest>) -> Result<&HeadRevision, String> {
+    let pr = pull.ok_or(UNREAD)?;
+    if pr.merged_at.is_some() || pr.state == "MERGED" {
+        return Err(format!("PR #{} has already merged.", pr.number));
+    }
+    if pr.state == "CLOSED" || pr.closed_at.is_some() {
+        return Err(format!("PR #{} is closed.", pr.number));
+    }
+    if pr.is_cross_repository {
+        return Err("Pull requests from forks aren't supported yet.".into());
+    }
+    let rev = pr.revision.as_ref().ok_or(UNREAD)?;
+    if rev.is_draft {
+        return Err(format!("PR #{} is still a draft.", pr.number));
+    }
+    if pr.state != "OPEN"
+        || !matches!(rev.head_ref_oid.len(), 40 | 64)
+        || !rev
+            .head_ref_oid
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        || rev.head_ref_oid.bytes().all(|c| c == b'0')
+    {
+        return Err(UNREAD.into());
+    }
+    Ok(rev)
+}
+
+async fn live(
+    state: &ServiceState,
+    event: &PullRequestEventV1,
+) -> Result<(HeadRevision, String), String> {
+    let pr = &event.pull_request;
+    let receipt = state
+        .store
+        .agent_spawn_receipt_by_agent_id(&event.subject.agent_id)
+        .await
+        .map_err(failed)?
+        .ok_or(UNREAD)?;
+    if receipt.operation_id != event.subject.run {
+        return Err(UNREAD.into());
+    }
+    let checkout = receipt.checkout_registration.ok_or(UNREAD)?.instance;
+    let query = HeadPullRequestQuery::new([pr.head_branch.as_str()]).with_revision();
+    let page = state
+        .pull_requests
+        .forge
+        .head_pull_requests(Path::new(&checkout.git_common_dir), &query)
+        .await
+        .map_err(|_| UNREAD)?;
+    if !page.repository.eq_ignore_ascii_case(&pr.repository) {
+        return Err(UNREAD.into());
+    }
+    let pull = page
+        .branches
+        .iter()
+        .filter(|(b, _)| b == &pr.head_branch)
+        .flat_map(|(_, items)| items)
+        .find(|p| p.number == pr.number && p.url == pr.url);
+    Ok((readable(pull)?.clone(), checkout.canonical_path))
+}
+
+async fn names(
+    state: &ServiceState,
+    author: &AgentIdV1,
+    reader: &AgentIdV1,
+) -> Result<(String, String), String> {
+    let ids = [author.clone(), reader.clone()];
+    let parents = run_parents(&state.store, ids.clone())
+        .await
+        .map_err(failed)?;
+    let names = agent_name::called(&state.store, &ids, parents.names)
+        .await
+        .map_err(failed)?;
+    let name = |id: &AgentIdV1| {
+        names
+            .get(id)
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| id.as_str().to_string())
+    };
+    Ok((name(author), name(reader)))
+}
+
+pub(crate) async fn independent(
+    state: &ServiceState,
+    author: &AgentIdV1,
+    reader: &AgentIdV1,
+    n: u64,
+) -> Result<(), String> {
+    if reader == author {
+        return Err(format!("The author can't answer for PR #{n}."));
+    }
+    if !state
+        .store
+        .review_agent_present(reader)
+        .await
+        .map_err(failed)?
+    {
+        return Err("This reader is no longer here.".into());
+    }
+    let (a, r) = names(state, author, reader).await?;
+    for (child, other, from, to) in [(reader, author, &a, &r), (author, reader, &r, &a)] {
+        let mut at = child.clone();
+        let mut seen = BTreeSet::new();
+        loop {
+            if seen.len() >= 256 || !seen.insert(at.clone()) {
+                return Err(failed(()));
+            }
+            let links = run_parents(&state.store, [at.clone()])
+                .await
+                .map_err(failed)?;
+            if !links.unread.is_empty() {
+                return Err("Dure can't tell who started these agents.".into());
+            }
+            at = match links.parents.into_iter().next().map(|(_, p)| p) {
+                Some(RunParent::Agent(id) | RunParent::Session { lead: Some(id), .. }) => id,
+                Some(RunParent::Session {
+                    session,
+                    lead: None,
+                }) => {
+                    // A person's own session has no agent. More than one
+                    // possible parent, however, cannot prove independence.
+                    let owners = state
+                        .store
+                        .recorded_session_agents(&[session])
+                        .await
+                        .map_err(failed)?;
+                    if owners.iter().filter(|(_, owner)| owner != &at).count() > 1 {
+                        return Err("Dure can't tell who started these agents.".into());
+                    }
+                    first_was_a_persons(state, &at).await?;
+                    break;
+                }
+                None => {
+                    first_was_a_persons(state, &at).await?;
+                    break;
+                }
+            };
+            if &at == other {
+                return Err(format!(
+                    "{from} started {to}, so {r} can't answer for PR #{n}."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A start can be recorded as an agent's without saying which agent it was.
+async fn first_was_a_persons(state: &ServiceState, agent: &AgentIdV1) -> Result<(), String> {
+    if state
+        .store
+        .review_agent_started_by_agent(agent)
+        .await
+        .map_err(failed)?
+    {
+        return Err("Dure can't tell who started these agents.".into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn available(
+    state: &ServiceState,
+    author: &AgentIdV1,
+    reader: &AgentIdV1,
+) -> Result<(), String> {
+    use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+    let (_, name) = names(state, author, reader).await?;
+    if !cfg!(any(target_os = "macos", target_os = "linux"))
+        || state
+            .store
+            .agent_runs_in_cloud(reader)
+            .await
+            .map_err(failed)?
+    {
+        return Err(format!(
+            "{name} can't answer here. Choose a local reader on Linux or macOS."
+        ));
+    }
+    if let Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) =
+        read_from(&state.store, reader).await
+        && transition.is_dormant()
+    {
+        if transition.dormant_conversation().is_some()
+            || crate::agent_runtime_transition_apply::deferred::rests_for_a_message(state, reader)
+                .await
+                .is_some()
+        {
+            return Ok(());
+        }
+        return Err(format!(
+            "{name} can't be woken by a message. Start it or choose another reader."
+        ));
+    }
+    if let Ok(root) = agent_process::session_root(state, reader).await {
+        #[cfg(test)]
+        if state
+            .phone_hub
+            .secrets
+            .test()
+            .roots
+            .contains_key(reader.as_str())
+        {
+            return Ok(());
+        }
+        if tokio::task::spawn_blocking(move || {
+            hmux_client::exact_local_process_generation(root.process_id).ok() == Some(root)
+        })
+        .await
+        .unwrap_or(false)
+        {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{name} can't answer until it is restarted. Restart it or choose another reader."
+    ))
+}
+
+pub(crate) struct Observation {
+    pub current: Option<Review>,
+    pub version: i64,
+    pub checkout: Option<String>,
+    pub backend: Option<String>,
+}
+
+type Reply<'a> = (&'a Review, &'a str, Option<String>);
+pub(crate) async fn decide(
+    state: &ServiceState,
+    event: &PullRequestEventV1,
+    reader: &AgentIdV1,
+    rev: &HeadRevision,
+    observation: Observation,
+    answer: Option<Reply<'_>>,
+) -> Result<Value, String> {
+    let store = &state.store;
+    let (_, name) = names(state, &event.subject.agent_id, reader).await?;
+    let now = crate::now_ms().map_err(failed)?;
+    let head = &rev.head_ref_oid;
+    let mut reissue = None;
+    let mut retried = false;
+    let q = if let Some((old, choice, reason)) = answer {
+        if old.opening != event.event_id
+            || &old.head != head
+            || old.details.base != rev.base_ref_name
+        {
+            if let Some(q) = &observation.current
+                && q.reader == *reader
+                && q.details.base == rev.base_ref_name
+                && q.details.proof.is_some()
+            {
+                return Err(format!(
+                    "Your yes carried over to {}. To change it, answer question {}.",
+                    &head[..7],
+                    q.id
+                ));
+            }
+            return Err(format!(
+                "PR #{} now waits for {name}'s yes on {} against {}.",
+                event.pull_request.number,
+                &head[..7],
+                rev.base_ref_name
+            ));
+        }
+        if let Some(current) = &observation.current
+            && current.id == old.id
+            && current.state == choice
+            && current.details.reason == reason
+        {
+            if current.delivery != "uncertain" || delivering(state, current) {
+                return Ok(result(current, &name, false));
+            }
+            reissue = Some(current.revision);
+        }
+        let mut q = old.clone();
+        q.state = choice.into();
+        q.details.reason = reason;
+        q.details.answered = Some(now);
+        q.details.proof = None;
+        q
+    } else {
+        let mut q = Review::ask(
+            event,
+            reader.clone(),
+            head.clone(),
+            rev.base_ref_name.clone(),
+            now,
+        );
+        q.details.backend = observation.backend;
+        if let Some(current) = observation.current {
+            if current.reader == *reader && current.details.base == rev.base_ref_name {
+                if current.state == "waiting"
+                    && matches!(current.delivery.as_str(), "cancelled" | "uncertain")
+                    && !delivering(state, &current)
+                {
+                    reissue = Some(current.revision);
+                    retried = current.delivery == "uncertain";
+                }
+                q.details.previous = current.details.previous;
+            }
+        } else if let Some(old) = store
+            .latest_yes(&event.event_id, reader, &rev.base_ref_name)
+            .await
+            .map_err(failed)?
+        {
+            q.details.previous = Some(old.head.clone());
+            if let Some(dir) = observation.checkout
+                && !rev.base_ref_name.is_empty()
+            {
+                let (next, remote) = (head.clone(), rev.base_ref_oid.clone());
+                let proof = tokio::task::spawn_blocking(move || {
+                    let scratch = tempfile::tempdir().ok()?;
+                    dure_git_checkout::clean_review_merge(
+                        Path::new(&dir),
+                        scratch.path(),
+                        &old.head,
+                        &next,
+                        &remote,
+                    )
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some((second, tree)) = proof {
+                    q.state = "yes".into();
+                    q.details.answered = old.details.answered;
+                    q.details.proof = Some(
+                        json!({"first":q.details.previous,"second":second,"remoteBase":rev.base_ref_oid,"tree":tree}),
+                    );
+                }
+            }
+        }
+        q
+    };
+    if !state.is_mutation_authority() {
+        return Err(failed(()));
+    }
+    let saved = store
+        .save_review(&q, observation.version, reissue)
+        .await
+        .map_err(failed)?
+        .ok_or("The review changed while Dure checked GitHub. Try again.")?;
+    state.pull_requests.review_changed.notify_one();
+    Ok(result(&saved, &name, retried))
+}
+
+fn result(q: &Review, name: &str, retried: bool) -> Value {
+    let d = &q.details;
+    json!({"schemaVersion":1,"id":q.id.to_string(),"number":d.number,"head":q.head,"reader":name,"state":q.state,
+        "reason":d.reason,"previous":d.previous,"proof":d.proof,"retried":retried})
+}
+
+fn message_ids(q: &Review, sequence: i64) -> InboxMessageIds {
+    follow::ids(&q.details.url, "manual", sequence)
+}
+
+// The durable mark precedes typing. While this Host still owns that
+// attempt, a repeated command must leave its message alone.
+fn delivering(state: &ServiceState, q: &Review) -> bool {
+    match q.delivery.as_str() {
+        "waiting" | "retry" => true,
+        "uncertain" => matches!(
+            state
+                .typed_messages
+                .attempt(&message_ids(q, q.revision).input_id),
+            Attempt::Typing | Attempt::Held | Attempt::Accepted
+        ),
+        _ => false,
+    }
+}
+
+fn message(q: &Review, sequence: i64, author: &str, name: &str) -> InboxMessage {
+    let d = &q.details;
+    let (n, url, head, id) = (d.number, &d.url, &q.head, q.id);
+    let flag = d
+        .backend
+        .as_ref()
+        .map(|id| format!(" --backend {id}"))
+        .unwrap_or_default();
+    let text = match q.state.as_str() {
+        "waiting" => format!(
+            "{author} asks you to review PR #{n} ({url}) at {head}.\nThis request grants no permission to push or merge.\ndure runs answer {id} yes{flag}\ndure runs answer {id} not-yet \"REASON\"{flag}"
+        ),
+        "yes" => format!("{name} said yes to PR #{n} ({url}) at {head}."),
+        _ => format!(
+            "Not yet from {name} on PR #{n} ({url}) at {head}: \"{}\"",
+            d.reason.as_deref().unwrap_or_default()
+        ),
+    };
+    InboxMessage {
+        ids: message_ids(q, sequence),
+        title: format!("Review of PR #{n}"),
+        markdown: text,
+        hearing: Hearing::NextTurn,
+        from: None,
+        chat_notice: None,
+    }
+}
+
+async fn send(state: &ServiceState, id: i64, q: &Review) -> Result<(), DomainStoreErrorV1> {
+    let store = &state.store;
+    let agent = if q.state == "waiting" {
+        &q.reader
+    } else {
+        &q.details.author
+    };
+    if !store.review_agent_present(agent).await? {
+        store.review_delivery(id, "cancelled", 0).await?;
+        return Ok(());
+    }
+    let recipient = ChildParent::Agent {
+        agent_id: agent.clone(),
+        session: None,
+    };
+    let inbox = AgentInbox::waking(state, &recipient).await;
+    let status = if matches!(&inbox, Err(e) if e.code == "agent_inbox_busy") {
+        "waiting"
+    } else if let Ok(Some(inbox)) = inbox
+        && let Ok((author, reader)) = names(state, &q.details.author, &q.reader).await
+    {
+        if !state.is_mutation_authority()
+            || !matches!(
+                store.message_delivery(id).await?.as_deref(),
+                Some("waiting" | "retry")
+            )
+        {
+            return Ok(());
+        }
+        let msg = message(q, id, &author, &reader);
+        let key = msg.ids.input_id.clone();
+        match inbox
+            .deliver_with(state, msg, false, Some(Typing::Review(id)), None)
+            .await
+        {
+            Ok(())
+                if state.typed_messages.attempt(&key) != Attempt::Accepted
+                    && store.message_delivery(id).await?.as_deref() == Some("uncertain") =>
+            {
+                return Ok(());
+            }
+            Ok(()) => "told",
+            Err(e) if e.code == "agent_inbox_busy" => "waiting",
+            Err(e) if e.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE => "uncertain",
+            Err(_) => "retry",
+        }
+    } else {
+        "retry"
+    };
+    if let Ok(now) = crate::now_ms() {
+        store.review_delivery(id, status, now).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn resume(state: &ServiceState) -> Result<(), DomainStoreErrorV1> {
+    let Ok(now) = crate::now_ms() else {
+        return Ok(());
+    };
+    for item in state.store.pending_reviews(now).await? {
+        if !state.is_mutation_authority() {
+            break;
+        }
+        send(state, item.id, &item.question).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn run_loop(state: Arc<ServiceState>) {
+    // Once a day, remove questions and deliveries for pull requests that
+    // have remained closed or merged for more than 90 days.
+    let mut sweep = 0;
+    loop {
+        if state.is_mutation_authority() {
+            if let Ok(now) = crate::now_ms()
+                && now >= sweep
+                && state.store.sweep_reviews(now).await.is_ok()
+            {
+                sweep = now + 86_400_000;
+            }
+            let _ = resume(&state).await;
+        }
+        tokio::select! {
+            _ = state.pull_requests.review_changed.notified() => {},
+            _ = tokio::time::sleep(Duration::from_secs(15)) => {},
+        }
+    }
+}

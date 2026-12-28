@@ -202,6 +202,10 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_previous_backend_check",
     "dure_previous_backend_end",
     "telemetry_set_choice",
+    "dictation_models",
+    "dictation_model_select",
+    "dictation_model_remove",
+    "dictation_model_download_cancel",
     "notification_request_authorization",
     "notification_open_settings",
     "open_privacy_pane",
@@ -578,6 +582,15 @@ pub(crate) fn open_desktop_window<R: Runtime>(
     Ok(())
 }
 
+/// Whether a window with this config is to be maximized only once it is open;
+/// the config then no longer asks for it. On macOS tauri-runtime-wry 2.12
+/// places a window again after it has begun to maximize it, which leaves it at
+/// full size on the corner it had before, where macOS no longer takes it for
+/// maximized.
+fn maximize_once_open(config: &mut WindowConfig, places_again: bool) -> bool {
+    places_again && std::mem::take(&mut config.maximized)
+}
+
 /// Opens a secondary window (popout, diff, session, source control or
 /// presentation) by typed role, or reports that its window already exists.
 /// Only windows that hold panes may ask.
@@ -599,12 +612,21 @@ pub(crate) fn open_secondary_window<R: Runtime>(
             created: false,
         });
     }
-    let config = secondary_window_config(app.config(), &spec, title, options.unwrap_or_default())?;
+    let mut config =
+        secondary_window_config(app.config(), &spec, title, options.unwrap_or_default())?;
+    let maximize = maximize_once_open(&mut config, cfg!(target_os = "macos"));
     match WebviewWindowBuilder::from_config(app, &config).and_then(WebviewWindowBuilder::build) {
-        Ok(_) => Ok(SecondaryWindowOpened {
-            label: spec.label,
-            created: true,
-        }),
+        Ok(opened) => {
+            // The window is open, at the frame it goes back to, also when this
+            // fails.
+            if let Some(Err(error)) = maximize.then(|| opened.maximize()) {
+                eprintln!("[window] {} was not maximized: {error}", spec.label);
+            }
+            Ok(SecondaryWindowOpened {
+                label: spec.label,
+                created: true,
+            })
+        }
         Err(_) if app.get_webview_window(&spec.label).is_some() => Ok(SecondaryWindowOpened {
             label: spec.label,
             created: false,

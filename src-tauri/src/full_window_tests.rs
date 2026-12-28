@@ -6,8 +6,8 @@ use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WindowEvent};
 use super::test_support::{self, answer, create_window, invoke, window, MockApp};
 use super::{
     caller, desktop_url, for_listed_windows, forget_destroyed, full_window_config,
-    main_rebuilt_by, minted_label, open_desktop_window, open_secondary_window, own_page,
-    secondary_window_config, secondary_window_spec, FullWindows, SecondaryWindowFrame,
+    main_rebuilt_by, maximize_once_open, minted_label, open_desktop_window, open_secondary_window,
+    own_page, secondary_window_config, secondary_window_spec, FullWindows, SecondaryWindowFrame,
     SecondaryWindowOptions, SecondaryWindowRole, FULL_WINDOW_COMMANDS, MAIN_WINDOW_LABEL,
     PANE_WINDOW_COMMANDS, PRESENTATION_WINDOW_LABEL,
 };
@@ -346,6 +346,16 @@ fn secondary_window_configs_inherit_platform_chrome_and_apply_role_defaults() {
     .unwrap();
     assert_eq!((placed.width, placed.height), (900.0, 600.0));
     assert_eq!((placed.x, placed.y, placed.center, placed.maximized), (Some(300.0), Some(200.0), false, true));
+
+    // Where the window library would place a maximized window again, the
+    // config keeps the frame and the maximizing is left for later.
+    let mut later = placed.clone();
+    assert!(maximize_once_open(&mut later, true));
+    assert_eq!(later, WindowConfig { maximized: false, ..placed.clone() });
+    assert!(!maximize_once_open(&mut later, true));
+    let mut at_once = placed.clone();
+    assert!(!maximize_once_open(&mut at_once, false));
+    assert_eq!(at_once, placed);
 
     let sanitized = secondary_window_config(
         &mac_config,
