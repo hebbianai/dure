@@ -3,9 +3,11 @@
 use super::*;
 use crate::agent_conversation_outcome::ConversationOutcome;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_transition_apply::source_background_work::pending_scheduled_prompts;
 use dure_app::{
-    AgentRuntimeBindingAuthorityV1, AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1,
-    AgentTimelineCursorV1, DomainStore, ScheduleLaunchStateV1,
+    AgentGoalStatusV1, AgentGoalStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+    AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, AgentTimelineCursorV1, DomainStore,
+    ScheduleLaunchStateV1,
 };
 
 pub(super) async fn inspect(
@@ -48,8 +50,6 @@ pub(crate) async fn confirm(
     let spawn = store.agent_spawn_receipt(operation).await.ok()??;
     let key = &spawn.plan.request.idempotency_key;
     let (run, _) = store.schedule_occurrence(key).await.ok()??;
-    let schedule = store.schedule(&run.schedule_id).await.ok()??;
-    schedule.target.run_template()?;
     let name = name(state, &spawn).await?;
     let (current, cursor) = check(state, &run, &spawn, &name).await.ok()?;
     (current == revision).then_some(cursor)
@@ -82,6 +82,28 @@ async fn check(
     if observed.is_removed() {
         return Err("removed");
     }
+    if name != spawn.plan.request.agent_name {
+        return Err("renamed");
+    }
+    if run.run.as_ref().is_some_and(|r| r.blocked_by.is_some()) {
+        return Err("decision");
+    }
+    if store.unread_agent_messages(id).await.map_err(unreadable)? > 0 {
+        return Err("input");
+    }
+    if store
+        .agent_goal(id)
+        .await
+        .map_err(unreadable)?
+        .is_some_and(|goal| {
+            matches!(
+                goal.status,
+                AgentGoalStatusV1::Active | AgentGoalStatusV1::Paused
+            )
+        })
+    {
+        return Err("goal");
+    }
     let rest = observed.resting_since_ms();
     let (selection, authority) = match &observed {
         AgentRuntimeObservedV1::Stable {
@@ -94,6 +116,9 @@ async fn check(
         ),
         _ => return Err("unreadable"),
     };
+    if selection.execution_profile != spawn.plan.request.execution_profile {
+        return Err("history");
+    }
     let facts = (run, selection, rest, name);
     let (snapshot, cursor) = match authority {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -106,21 +131,34 @@ async fn check(
                 .await
                 .map_err(unreadable)?
                 .ok_or("unreadable")?;
-            let revision = host.runtime_revision().ok_or("unreadable")?;
+            let runtime = host.agent_runtime_state.as_ref().ok_or("unreadable")?;
+            if runtime.last_turn_by_person {
+                return Err("input");
+            }
             if host.is_agent_working()
                 || host.has_background_work()
                 || host.controller_input_pending == Some(true)
             {
                 return Err("working");
             }
+            // Stop preview may learn the provider conversation on this very Session.
+            let session = dure_app::WorkflowSessionGenerationV1::from_checkpoint_authority(
+                authority,
+                &selection.provider_id,
+            );
             (
-                serde_json::to_vec(&(facts, authority, revision, &host.output_seq)),
+                serde_json::to_vec(&(
+                    facts,
+                    session,
+                    authority.binding.binding_generation,
+                    runtime.revision(),
+                    &host.output_seq,
+                )),
                 None,
             )
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            let page =
-                check_chat(state, spawn, binding, selection.revision, rest.is_some()).await?;
+            let page = check_chat(state, spawn, binding, selection, rest.is_some()).await?;
             (
                 serde_json::to_vec(&(facts, &page.binding, &page.final_cursor)),
                 Some(page.final_cursor),
@@ -161,14 +199,14 @@ async fn check_chat(
     state: &ServiceState,
     spawn: &AgentSpawnJournalReceiptV1,
     binding: &dure_app::AgentInteractionBindingV1,
-    revision: i64,
+    selection: &AgentRuntimeSelectionV1,
     resting: bool,
 ) -> Result<dure_app::AgentTimelinePageV1, &'static str> {
     let original = agent_spawn_apply::structured_binding(spawn).map_err(|_| "history")?;
     let page = conversation::read(state, binding)
         .await
         .map_err(unreadable)?;
-    if revision != 1
+    if selection.revision != 1
         || original.interaction_session_id != binding.interaction_session_id
         || !page.binding.history_complete
     {
@@ -181,6 +219,13 @@ async fn check_chat(
         .map_err(unreadable)?
     {
         return Err("input");
+    }
+    if let Some(conversation) = binding.provider_conversation_ref.as_deref()
+        && pending_scheduled_prompts(state, selection, conversation)
+            .await
+            .is_some_and(|prompts| !prompts.is_empty())
+    {
+        return Err("working");
     }
     let activity = ConversationOutcome::read(&page, &state.agent_conversation_runtimes).activity;
     let asking = !page.pending_requests.is_empty();

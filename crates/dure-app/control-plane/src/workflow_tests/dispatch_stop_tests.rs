@@ -39,7 +39,7 @@ enum SpawnWorkspaceOwnership {
 }
 
 enum SpawnRuntime {
-    Structured,
+    Structured(ProviderIdV1, AgentExecutionProfileV1, &'static str),
     Native {
         spawn_session: WorkflowSessionGenerationV1,
         current_authority: Box<AgentCheckpointBindingAuthorityV1>,
@@ -143,7 +143,11 @@ async fn seed_dispatch_stop(
         state,
         root,
         ownership,
-        SpawnRuntime::Structured,
+        SpawnRuntime::Structured(
+            ProviderIdV1::new("provider.codex").unwrap(),
+            AgentExecutionProfileV1::ProviderDefault,
+            "dispatch-conversation",
+        ),
         SpawnOutcome::Succeeded,
     )
     .await
@@ -234,7 +238,7 @@ async fn seed_dispatch_stop_with_runtime(
     let workspace_id = WorkspaceIdV1::new("dispatch-workspace").unwrap();
     let agent_id = AgentIdV1::new("dispatch-agent").unwrap();
     let provider_id = match &runtime {
-        SpawnRuntime::Structured => ProviderIdV1::new("provider.codex").unwrap(),
+        SpawnRuntime::Structured(provider, ..) => provider.clone(),
         SpawnRuntime::Native {
             current_authority, ..
         } => {
@@ -300,15 +304,15 @@ async fn seed_dispatch_stop_with_runtime(
         .unwrap();
 
     let (interaction_profile, structured_binding, current_session) = match &runtime {
-        SpawnRuntime::Structured => {
+        SpawnRuntime::Structured(_, profile, conversation) => {
             let binding = AgentInteractionBindingV1 {
                 schema_version: 1,
                 interaction_session_id: AgentInteractionSessionIdV1::new("dispatch-interaction")
                     .unwrap(),
                 agent_id: agent_id.clone(),
                 provider_id: provider_id.clone(),
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                provider_conversation_ref: Some("dispatch-conversation".into()),
+                execution_profile: profile.clone(),
+                provider_conversation_ref: Some((*conversation).into()),
                 runtime: AgentProviderRuntimeFenceV1 {
                     runtime_generation: "dispatch-runtime".into(),
                     provider_epoch: "dispatch-provider".into(),
@@ -373,12 +377,17 @@ async fn seed_dispatch_stop_with_runtime(
             )
         }
     };
+    let profile = structured_binding
+        .as_ref()
+        .map_or(AgentExecutionProfileV1::ProviderDefault, |b| {
+            b.execution_profile.clone()
+        });
     let selection = AgentRuntimeSelectionV1 {
         schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
         interaction_profile,
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        execution_profile: profile.clone(),
         permission_mode: ProviderPermissionModeV1::Default,
         model: None,
         effort: None,
@@ -421,7 +430,7 @@ async fn seed_dispatch_stop_with_runtime(
             idempotency_key: "dispatch-spawn-request".into(),
             project_id: ProjectIdV1::new("dispatch-project").unwrap(),
             provider_id: provider_id.clone(),
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            execution_profile: profile.clone(),
             agent_name: "dispatch-agent".into(),
             worktree: worktree.clone(),
             provider_conversation_ref: Default::default(),
@@ -440,7 +449,7 @@ async fn seed_dispatch_stop_with_runtime(
         agent_id: agent_id.clone(),
         workspace_id: workspace_id.clone(),
         launch: match &runtime {
-            SpawnRuntime::Structured => AgentSpawnLaunchPlanV1::StructuredProtocol,
+            SpawnRuntime::Structured(..) => AgentSpawnLaunchPlanV1::StructuredProtocol,
             SpawnRuntime::Native { spawn_session, .. } => AgentSpawnLaunchPlanV1::NativeCli {
                 session_id: spawn_session.session_id.clone(),
                 runtime: AgentSpawnRuntimePlanV1 {
@@ -462,12 +471,12 @@ async fn seed_dispatch_stop_with_runtime(
         }
     };
     let (launch_inputs, launch_evidence) = match (&runtime, structured_binding) {
-        (SpawnRuntime::Structured, Some(binding)) => (
+        (SpawnRuntime::Structured(..), Some(binding)) => (
             AgentSpawnStageInputsV1::StructuredLaunch {
                 agent_id: agent_id.clone(),
                 workspace_id: workspace_id.clone(),
                 provider_id: provider_id.clone(),
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                execution_profile: profile.clone(),
                 provider_conversation_ref: Default::default(),
             },
             AgentSpawnStageEvidenceV1::StructuredLaunch { binding },
@@ -618,7 +627,7 @@ async fn seed_dispatch_stop_with_runtime(
         repository,
         checkout,
         spawn_session: match runtime {
-            SpawnRuntime::Structured => None,
+            SpawnRuntime::Structured(..) => None,
             SpawnRuntime::Native { spawn_session, .. } => Some(spawn_session),
         },
         current_session,

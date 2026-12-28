@@ -631,6 +631,8 @@ pub(crate) struct AgentRuntimeState {
     observed_through_output_seq: String,
     #[serde(default = "zero_u64_string")]
     turn_completed_count: String,
+    #[serde(default)]
+    pub(crate) last_turn_by_person: bool,
     /// Who the Host learned this state from, as its token: `provider_event`
     /// is the provider's own report from this process. Kept as a token like
     /// `turn_failure`, so a source this backend does not know reads as none.

@@ -1046,6 +1046,56 @@ async fn authorized_stop_is_never_superseded_by_another_plan() {
 }
 
 #[tokio::test]
+async fn schedule_prune_rechecks_the_cursor_and_input_when_authorizing_the_close() {
+    let dir = TempDir::new().unwrap();
+    let fixture = fixture(&dir.path().join("domain.sqlite")).await;
+    let store = &fixture.store;
+    let plan = preserve_plan(&fixture, "schedule-stop", 200);
+    let planned = store.plan_agent_dispatch_stop(&plan).await.unwrap();
+    let request = authorize_request(&plan);
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = plan.runtime_authority()
+    else {
+        panic!("expected Chat");
+    };
+    let cursor = crate::agent_timeline::timeline_cursor_on(
+        &mut store.pool.acquire().await.unwrap(),
+        binding,
+    )
+    .await
+    .unwrap();
+    let mut stale = cursor.clone();
+    stale.sequence += 1;
+    for observed in [&stale, &cursor] {
+        if observed == &cursor {
+            // A person can send input before it appears on the timeline.
+            sqlx::query("INSERT INTO agent_person_inputs (interaction_session_id,client_message_id) VALUES (?1,'later')")
+                .bind(binding.interaction_session_id.as_str()).execute(&store.pool).await.unwrap();
+        }
+        assert!(matches!(
+            store
+                .authorize_agent_dispatch_stop_by(&request, None, Some(observed))
+                .await,
+            Err(DomainStoreErrorV1::IdentityConflict { .. })
+        ));
+        assert_eq!(
+            store
+                .agent_dispatch_stop(plan.operation_id())
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&planned)
+        );
+        assert!(
+            store
+                .agent_runtime_close(&request.runtime_close_intent.operation_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn failed_parent_authorization_rolls_back_the_new_child_close() {
     let temp_dir = TempDir::new().unwrap();
     let Fixture { store, plan, .. } = fixture(&temp_dir.path().join("domain.sqlite")).await;
