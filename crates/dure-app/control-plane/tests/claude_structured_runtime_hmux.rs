@@ -1,6 +1,11 @@
+#[path = "support/fixture_process.rs"]
+pub mod fixture_process;
+
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -37,24 +42,28 @@ use hmux_client::{
 use sha2::{Digest, Sha256};
 
 fn required_executable(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required")))
-        .canonicalize()
-        .unwrap()
+    dunce::canonicalize(PathBuf::from(
+        std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required")),
+    ))
+    .unwrap()
 }
 
 fn owner_directory(path: &Path) {
-    fs::create_dir(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(path).unwrap();
 }
 
 fn kill_exact_process(process: &ProcessDescriptor) {
     if probe_local_process_generation(process).unwrap() == LocalProcessGenerationStatus::Absent {
         return;
     }
+    #[cfg(windows)]
+    crate::fixture_process::end(process);
+    #[cfg(unix)]
     let status = Command::new("/bin/kill")
         .args(["-KILL", &process.process_id.to_string()])
         .status()
         .unwrap();
+    #[cfg(unix)]
     assert!(
         status.success(),
         "exact fixture process did not accept SIGKILL"
@@ -86,19 +95,24 @@ fn shared_sdk_host_process_id(state_root: &Path) -> u32 {
     process_ids.remove(0)
 }
 
+#[cfg(unix)]
 fn process_is_live(process_id: u32) -> bool {
+    // SAFETY: Signal zero only queries the recorded process.
     (unsafe { libc::kill(process_id as libc::pid_t, 0) }) == 0
 }
 
 /// Waits until a child of this process has ended, and leaves it to its owner to
 /// reap. Linux shows a killed program with several threads as a zombie before
 /// the last of them is gone, and its owner can't see it end until then.
+#[cfg(unix)]
 async fn wait_for_child_end(process_id: u32) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
+        // SAFETY: An all-zero siginfo_t is the empty waitid result.
         let mut ended: libc::siginfo_t = unsafe { std::mem::zeroed() };
         let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         assert_eq!(
+            // SAFETY: ended is writable for a full siginfo_t.
             unsafe { libc::waitid(libc::P_PID, process_id, &mut ended, options) },
             0,
             "the shared SDK Host can't be waited for: {}",
@@ -126,6 +140,10 @@ impl Drop for ExactSessionGuard {
             if probe_local_process_generation(process).ok()
                 == Some(LocalProcessGenerationStatus::Live)
             {
+                #[cfg(windows)]
+                crate::fixture_process::end(process);
+                #[cfg(unix)]
+                // SAFETY: The session guard just verified this fixture's process generation.
                 let _ = unsafe { libc::kill(process.process_id as libc::pid_t, libc::SIGKILL) };
             }
         }
@@ -141,16 +159,18 @@ async fn register_managed_credential_profile(
     let profile_directory_name =
         ProviderCredentialProfileDirectoryNameV1::new(&provider_id, "claude-managed-runtime")
             .unwrap();
-    let metadata =
-        fs::symlink_metadata(home.join("accounts").join(profile_directory_name.as_str())).unwrap();
+    let (profile_device, profile_inode) =
+        dure_private_files::Entry::at(&home.join("accounts").join(profile_directory_name.as_str()))
+            .unwrap()
+            .node_id();
     let credential_generation = format!(
         "credential-v1-{:x}",
         Sha256::digest(
             format!(
                 "provider-credential-profile/v1\0{}\0{reference_id}\0{}\0{}",
                 provider_id.as_str(),
-                metadata.dev(),
-                metadata.ino(),
+                profile_device,
+                profile_inode,
             )
             .as_bytes(),
         )
@@ -163,8 +183,8 @@ async fn register_managed_credential_profile(
             credential_generation: credential_generation.clone(),
         },
         profile_directory_name,
-        profile_device: metadata.dev(),
-        profile_inode: metadata.ino(),
+        profile_device,
+        profile_inode,
     };
     store
         .register_provider_credential_profile(None, &registration)
@@ -322,28 +342,22 @@ impl ProductionClaudeStack {
     async fn new(prefix: &str) -> Self {
         let node = required_executable("DURE_NODE_BIN");
         let hmux_runtime = required_executable("DURE_HMUX_RUNTIME_BIN");
-        let relay = PathBuf::from(env!("CARGO_BIN_EXE_dure-claude-process-relay"))
-            .canonicalize()
-            .unwrap();
+        let relay = dunce::canonicalize(PathBuf::from(env!(
+            "CARGO_BIN_EXE_dure-claude-process-relay"
+        )))
+        .unwrap();
         let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let driver = manifest_root.join("provider-drivers/claude");
-        let entrypoint = driver
-            .join("shared-sdk-host-entrypoint.mjs")
-            .canonicalize()
-            .unwrap();
-        let installer = manifest_root
-            .join("tests/fixtures/claude-runtime-install.mjs")
-            .canonicalize()
-            .unwrap();
-        let fake_claude = manifest_root
-            .join("tests/fixtures/fake-claude-agent-sdk-cli.mjs")
-            .canonicalize()
-            .unwrap();
-        let temporary = tempfile::Builder::new()
-            .prefix(prefix)
-            .tempdir_in("/tmp")
-            .unwrap();
-        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let entrypoint =
+            dunce::canonicalize(driver.join("shared-sdk-host-entrypoint.mjs")).unwrap();
+        let installer =
+            dunce::canonicalize(manifest_root.join("tests/fixtures/claude-runtime-install.mjs"))
+                .unwrap();
+        let fake_claude =
+            dunce::canonicalize(manifest_root.join("tests/fixtures/fake-claude-agent-sdk-cli.mjs"))
+                .unwrap();
+        let temporary = crate::fixture_files::private_tempdir(prefix);
+
         let discovery_root = temporary.path().join("discovery");
         let host_state_root = temporary.path().join("host-state");
         let relay_state_root = temporary.path().join("relay-state");
@@ -480,28 +494,21 @@ fn start_turn_intent(
 async fn replacement_manager_reconciles_one_hmux_relay_and_replaces_one_credential_runtime() {
     let node = required_executable("DURE_NODE_BIN");
     let hmux_runtime = required_executable("DURE_HMUX_RUNTIME_BIN");
-    let relay = PathBuf::from(env!("CARGO_BIN_EXE_dure-claude-process-relay"))
-        .canonicalize()
-        .unwrap();
+    let relay = dunce::canonicalize(PathBuf::from(env!(
+        "CARGO_BIN_EXE_dure-claude-process-relay"
+    )))
+    .unwrap();
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let driver = manifest_root.join("provider-drivers/claude");
-    let entrypoint = driver
-        .join("shared-sdk-host-entrypoint.mjs")
-        .canonicalize()
-        .unwrap();
-    let installer = manifest_root
-        .join("tests/fixtures/claude-runtime-install.mjs")
-        .canonicalize()
-        .unwrap();
-    let fake_claude = manifest_root
-        .join("tests/fixtures/fake-claude-agent-sdk-cli.mjs")
-        .canonicalize()
-        .unwrap();
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-claude-managed-runtime-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let entrypoint = dunce::canonicalize(driver.join("shared-sdk-host-entrypoint.mjs")).unwrap();
+    let installer =
+        dunce::canonicalize(manifest_root.join("tests/fixtures/claude-runtime-install.mjs"))
+            .unwrap();
+    let fake_claude =
+        dunce::canonicalize(manifest_root.join("tests/fixtures/fake-claude-agent-sdk-cli.mjs"))
+            .unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dure-claude-managed-runtime-");
+
     let discovery_root = temporary.path().join("discovery");
     let host_state_root = temporary.path().join("host-state");
     let relay_state_root = temporary.path().join("relay-state");

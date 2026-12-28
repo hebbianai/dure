@@ -1,6 +1,8 @@
+#[path = "../src/fixture_files.rs"]
+pub mod fixture_files;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -159,35 +161,32 @@ struct HostMarker {
 }
 
 fn required_executable(name: &str) -> PathBuf {
-    let path = PathBuf::from(
+    let path = dunce::canonicalize(PathBuf::from(
         std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required for this QA test")),
-    )
-    .canonicalize()
+    ))
     .unwrap();
     assert!(path.is_file(), "{name} is not a file");
     path
 }
 
 fn exact_directory_from_env(name: &str) -> PathBuf {
-    let path = PathBuf::from(
+    let path = dunce::canonicalize(PathBuf::from(
         std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required for this QA test")),
-    )
-    .canonicalize()
+    ))
     .unwrap();
     assert!(path.is_dir(), "{name} is not a directory");
     path
 }
 
 fn owner_directory(path: &Path) {
-    fs::create_dir(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(path).unwrap();
 }
 
 fn install_runtime(paths: &FixturePaths, source: &Path) -> RuntimeArtifactMeasurement {
-    let installer = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/claude-runtime-install.mjs")
-        .canonicalize()
-        .unwrap();
+    let installer = dunce::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-runtime-install.mjs"),
+    )
+    .unwrap();
     let output = Command::new(&paths.node)
         .args([
             installer.as_os_str(),
@@ -601,22 +600,19 @@ fn replacement_measurement(
 fn initialized_claude_runtime_matrix_1_5_20_replaces_backend_and_cleans_exactly() {
     let node = required_executable("DURE_NODE_BIN");
     let hmux_runtime = required_executable("DURE_HMUX_RUNTIME_BIN");
-    let relay = PathBuf::from(env!("CARGO_BIN_EXE_dure-claude-process-relay"))
-        .canonicalize()
-        .unwrap();
+    let relay = dunce::canonicalize(PathBuf::from(env!(
+        "CARGO_BIN_EXE_dure-claude-process-relay"
+    )))
+    .unwrap();
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let driver = manifest_root.join("provider-drivers/claude");
-    let entrypoint = driver
-        .join("shared-sdk-host-entrypoint.mjs")
-        .canonicalize()
-        .unwrap();
-    let fake_claude = manifest_root
-        .join("tests/fixtures/fake-claude-agent-sdk-cli.mjs")
-        .canonicalize()
-        .unwrap();
+    let entrypoint = dunce::canonicalize(driver.join("shared-sdk-host-entrypoint.mjs")).unwrap();
+    let fake_claude =
+        dunce::canonicalize(manifest_root.join("tests/fixtures/fake-claude-agent-sdk-cli.mjs"))
+            .unwrap();
     let source = std::env::var_os("DURE_SCALE_CLAUDE_RUNTIME_SOURCE")
         .map(PathBuf::from)
-        .map(|path| path.canonicalize().unwrap())
+        .map(|path| dunce::canonicalize(&path).unwrap())
         .unwrap_or(fake_claude);
     let provider_mode = if std::env::var_os("DURE_SCALE_CLAUDE_RUNTIME_SOURCE").is_some() {
         "real"
@@ -632,11 +628,8 @@ fn initialized_claude_runtime_matrix_1_5_20_replaces_backend_and_cleans_exactly(
         );
     }
 
-    let temporary = tempfile::Builder::new()
-        .prefix("dcs-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let temporary = crate::fixture_files::private_tempdir("dcs-");
+
     let root = temporary.path().to_path_buf();
     let discovery_root = root.join("discovery");
     let host_state_root = root.join("host");

@@ -105,9 +105,9 @@ mod exact_path;
 mod file_access;
 mod first_prompt;
 #[cfg(test)]
-mod fixture_executable;
+pub mod fixture_executable;
 #[cfg(test)]
-mod fixture_files;
+pub mod fixture_files;
 #[cfg(test)]
 mod fixture_stream;
 mod folder_questions;
@@ -138,7 +138,7 @@ mod listed_sign_ins;
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod managed_create_recovery_test_support;
 #[cfg(windows)]
 mod managed_launch;
