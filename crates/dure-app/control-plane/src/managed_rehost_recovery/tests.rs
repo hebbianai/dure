@@ -11,7 +11,6 @@ use hmux_client::{
     ManagedRehostRequest, ManagedStopOutcome, ManagedStopReceipt, PermissionMode,
 };
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const OPERATION_ID: &str =
@@ -140,9 +139,7 @@ impl RehostPublisher for ScriptedPublisher {
 }
 
 fn discovery_root() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    root
+    crate::fixture_files::private_root()
 }
 
 /// Reserve the operation the way `hmux managed-rehost` does, then let the

@@ -250,7 +250,10 @@ pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
                 digest: [0; 32],
                 state: FileState {
                     size: 3,
-                    ..FileState::of(&dure_private_files::Entry::at(&std::env::temp_dir()).unwrap())
+                    // A file that stays as it is while other tests run.
+                    ..FileState::of(
+                        &dure_private_files::Entry::at(&std::env::current_exe().unwrap()).unwrap(),
+                    )
                 },
             },
             identity_file: None,

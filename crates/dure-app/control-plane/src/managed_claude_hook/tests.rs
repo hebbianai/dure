@@ -68,6 +68,9 @@ fn requires_all_exact_fence_fields_before_reporting() {
 fn names_the_process_that_ran_the_hook() {
     // Claude starts each hook as its own child and the shim `exec`s this
     // companion, so its parent is the Claude process the event belongs to.
+    #[cfg(windows)]
+    assert_eq!(hook_parent_process(), None);
+    #[cfg(unix)]
     assert_eq!(
         hook_parent_process(),
         Some(std::os::unix::process::parent_id()).filter(|process| *process > 1)
