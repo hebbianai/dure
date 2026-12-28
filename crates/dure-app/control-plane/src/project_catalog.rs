@@ -363,12 +363,16 @@ fn project_snapshot_in(
     }
     if !owner_writes_alone(&entry) {
         let home = home.ok_or(SHARED_ROOT)?;
-        let project = SharedProject::observe(home, path)?;
-        if project.id() != entry.id() {
-            return Err("backend_project_root_changed");
-        }
-        if !project.allowed(home) && approved_repository(home, path).is_none() {
-            return Err(SHARED_ROOT);
+        // First, because Claude keeps its worktrees in the project's `.claude`,
+        // a name that is refused for a project of its own.
+        if approved_repository(home, path).is_none() {
+            let project = SharedProject::observe(home, path)?;
+            if project.id() != entry.id() {
+                return Err("backend_project_root_changed");
+            }
+            if !project.allowed(home) {
+                return Err(SHARED_ROOT);
+            }
         }
     }
     Ok(FileSnapshot::from(&entry))
@@ -376,6 +380,8 @@ fn project_snapshot_in(
 
 /// A worktree must be inside this project and its Git record must point
 /// back to it. Neither a path prefix nor a .git pointer alone is enough.
+/// The accepted project is neither in Dure's folder nor around it, nor in a
+/// folder with sign-ins, so what lies inside it isn't either.
 fn approved_repository(home: &Path, tree: &Path) -> Option<PathBuf> {
     let root = dure_git_checkout::linked_worktree_repository(tree)?;
     (tree.starts_with(&root)
@@ -1110,17 +1116,19 @@ mod tests {
         dure_private_files::create_private_directory(&home).unwrap();
         let root = repository(&parent, "project");
         let child = repository(&root, "other");
-        let tree = root.join(".worktrees/topic");
-        let record = root.join(".git/worktrees/topic");
-        fs::create_dir_all(&tree).unwrap();
-        fs::create_dir_all(&record).unwrap();
-        fs::write(tree.join(".git"), format!("gitdir: {}\n", record.display())).unwrap();
-        fs::write(record.join("commondir"), "../..\n").unwrap();
-        fs::write(
-            record.join("gitdir"),
-            format!("{}\n", tree.join(".git").display()),
-        )
-        .unwrap();
+        let linked = |tree: &str, name: &str| {
+            let tree = root.join(tree);
+            let record = root.join(".git/worktrees").join(name);
+            fs::create_dir_all(&tree).unwrap();
+            fs::create_dir_all(&record).unwrap();
+            fs::write(tree.join(".git"), format!("gitdir: {}\n", record.display())).unwrap();
+            fs::write(record.join("commondir"), "../..\n").unwrap();
+            let pointer = format!("{}\n", tree.join(".git").display());
+            fs::write(record.join("gitdir"), pointer).unwrap();
+            (tree, record)
+        };
+        let (tree, record) = linked(".worktrees/topic", "topic");
+        let (claudes, _) = linked(".claude/worktrees/review", "review");
         let check = |path: &Path, others: bool| project_snapshot_in(path, Some(&home), |_| !others);
         assert!(check(&root, false).is_ok());
         assert_eq!(check(&root, true).unwrap_err(), SHARED_ROOT);
@@ -1133,6 +1141,8 @@ mod tests {
         );
         assert!(observed_repository_id(&tree, Some(&home)).is_some());
         assert!(check(&tree, true).is_ok());
+        assert!(check(&claudes, true).is_ok());
+        assert!(check(&root.join(".claude"), true).is_err());
         assert_eq!(check(&child, true).unwrap_err(), SHARED_ROOT);
         assert_eq!(
             project_snapshot_in(&root, None, |_| false).unwrap_err(),
