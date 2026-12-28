@@ -24,6 +24,9 @@ mod drivers {
     pub(crate) mod provider_account_process;
 }
 
+#[path = "../src/structured_provider_runtime/agent_id.rs"]
+mod structured_provider_runtime;
+
 #[cfg(unix)]
 use drivers::{fixture_executable, fixture_files, json_rpc_socket_client};
 use drivers::{private_driver_socket, provider_account_process};
