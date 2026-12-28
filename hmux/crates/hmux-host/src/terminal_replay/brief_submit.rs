@@ -18,9 +18,11 @@
 //! brief to the person.
 //!
 //! A program already at rest when the brief reached it had its prompt up, so
-//! only the screen can tell that it dropped the Enter (`left_message`). A
-//! program that reports no status is never second-guessed: the brief waits
-//! for its provider report as before.
+//! only the screen can tell that it dropped the Enter (`left_message`), which
+//! is also all there is to go by for a program its terminal silences
+//! (`ProgramStatusAdapter::silenced`). Any other program that reports no
+//! status is never second-guessed: the brief waits for its provider report as
+//! before.
 //!
 //! Until the program shows it took the brief's Enter up, a sender's guarded
 //! write waits behind it (`brief_enter_untaken`, #2361). Before the prompt

@@ -16,6 +16,7 @@ import type {
 import { agentKey, heldAgentKey, type ListingInput, type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import { type LimitAlertCopy, limitAlertCopy } from "./limitAlert";
 import type { Unsent } from "./personalKept";
 
 /** Rust `PushActivation`: the agent a tapped alert names. */
@@ -77,6 +78,8 @@ export interface AlertActions {
 	/** The title of a message from a command on a server, `{server}` where
 	 * its name goes: the extension puts it in. */
 	readonly serverCommandTitle: string;
+	/** What a limit notice's alert says from its facts. */
+	readonly limit: LimitAlertCopy;
 }
 
 interface AlertSettings {
@@ -113,6 +116,7 @@ function alertActions(settings: AlertSettings): AlertActions {
 		summaryMany: t("notifications.push.summaryMany"),
 		stoppedAgents: t("notifications.push.stoppedAgents"),
 		serverCommandTitle: t("notifications.push.serverCommandTitle"),
+		limit: limitAlertCopy(),
 	};
 }
 

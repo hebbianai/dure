@@ -146,6 +146,7 @@ export interface StructuredTerminalViewportTransport {
 		onTransportConfirmed?: () => void,
 		origin?: "user" | "surface",
 	) => bigint | undefined;
+	readonly scrollToBottom: () => void;
 	readonly sendViewportIntent: (
 		encode: (
 			recordId: bigint,

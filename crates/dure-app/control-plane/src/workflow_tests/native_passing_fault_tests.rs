@@ -1,4 +1,4 @@
-//! A Claude terminal Agent whose turn a passing fault cut off goes on by
+//! A terminal Agent whose turn a passing fault cut off goes on by
 //! itself in the same terminal (#4529): after a short wait, only while the
 //! provider answers, a few times in a row, and never over a person.
 
@@ -33,20 +33,20 @@ fn provider_error(attention: &str) -> Value {
 }
 
 /// The computer is on a network over which nothing reaches the provider.
-fn network_is_gone() {
+pub(super) fn network_is_gone() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     PROVIDER.set(Some(format!("http://{}", listener.local_addr().unwrap())));
 }
 
 /// The computer is on a new network, over which the provider answers at an
 /// address of its own, though only with a refusal, since nobody logs in.
-async fn new_network() -> tokio::net::TcpListener {
+pub(super) async fn new_network() -> tokio::net::TcpListener {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     PROVIDER.set(Some(format!("http://{}", listener.local_addr().unwrap())));
     listener
 }
 
-async fn answer_each(listener: tokio::net::TcpListener) {
+pub(super) async fn answer_each(listener: tokio::net::TcpListener) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     loop {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -236,6 +236,50 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
     );
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     assert_eq!(claude.prompts.requests().len(), 1);
+}
+
+/// A busy computer: the Host answers too late just when recovery looks.
+#[tokio::test]
+async fn a_host_that_answers_too_late_ends_no_wait_and_one_that_is_gone_does() {
+    let mut claude = cut_off().await;
+    // The Host pass reports an error once, so a first look looks again.
+    claude.hosts.inspect_unanswered("g", "unprobed");
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    assert!(claude.attempts().await.is_empty());
+
+    claude.show(provider_error("cut-1"));
+    let Ok(AgentRecoveryHoldV1::WaitsUntil(at)) = claude.advance().await else {
+        panic!("the attempt waits");
+    };
+    let late = Err("agent_recovery_host_unavailable");
+    claude.hosts.inspect_unanswered("g", "unprobed");
+    assert_eq!(claude.advance().await, late);
+    let listed = claude.waits().await;
+    assert_eq!(listed["waits"][0]["resumeAtMs"], at);
+    claude.wait_is_over().await;
+    assert_eq!(claude.advance().await, late);
+    assert!(claude.prompts.requests().is_empty());
+
+    claude.show(provider_error("cut-1"));
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert_eq!(claude.prompts.requests().len(), 1);
+
+    claude.show(provider_error("cut-2"));
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    claude.hosts.inspect_unanswered("g", "stale_transport");
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(
+        claude.attempts().await.last().unwrap().stopped,
+        Some(AgentRecoveryStopV1::Superseded)
+    );
 }
 
 /// A laptop moved to another network: the answers of all its agents were cut,
@@ -620,4 +664,34 @@ async fn an_error_calls_nobody_until_recovery_said_what_it_does() {
     let lists = claude.waits().await;
     assert_eq!(lists["faults"].as_array().unwrap().len(), 1);
     assert_eq!(lists["faultsOver"], json!([]));
+}
+
+/// Codex's driver reports a provider error only for a fault that passes, so
+/// recovery needs no record to go on after it; a program whose error says
+/// nothing of that stays stopped.
+#[tokio::test]
+async fn a_codex_terminal_goes_on_too_and_other_programs_do_not() {
+    let mut claude = cut_off().await;
+    for name in ["codex", "qwen-code"] {
+        claude.hosts.add(name, name).await;
+        claude.hosts.inspect(name, name, &provider_error("cut-1"));
+        claude.hosts.show(name, provider_error("cut-1"));
+    }
+    let [codex, qwen] = ["codex", "qwen-code"].map(|name| AgentIdV1::new(name).unwrap());
+    let hold = crate::agent_recovery::advance(claude.state(), &codex).await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    let hold = crate::agent_recovery::advance(claude.state(), &qwen).await;
+    assert_eq!(hold, Ok(AgentRecoveryHoldV1::Released));
+    claude.wait_is_over().await;
+    assert_eq!(
+        crate::agent_recovery::advance(claude.state(), &codex).await,
+        Ok(AgentRecoveryHoldV1::Owned)
+    );
+    let typed = claude.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.session_id, "codex-session");
+    assert_eq!(typed[0].handoff, dure_app::CONTINUE_AFTER_FAULT_V1);
 }

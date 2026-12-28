@@ -62,10 +62,10 @@ export async function collectRunLaunch({ run, backend, requestBackend }) {
   // Only facts: what `dure run` advises names a command that a schedule or a
   // workflow, which start Runs too, never ran.
   const { error } = runReceiptSummary(report);
-  const firstPrompt = asking.answer();
+  const firstPrompt = asking.answer(), settlement = asking.settlement();
   return { launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
     error: error && { code: error.code, detail: error.detail, message: folderTrustStanding(receipt) },
-    ...(firstPrompt ? { firstPrompt } : {}) } };
+    ...(settlement && { settlement }), ...(firstPrompt && { firstPrompt }) } };
 }
 
 /**
@@ -122,6 +122,6 @@ export function formatRunLaunch({ launch, launchError }, reference) {
     ...(error ? [`Error: ${error.code}`] : []),
     ...(error?.detail ? [`Detail: ${error.detail}`] : []),
     ...(error?.message ? [error.message] : []),
-    ...firstPromptLines(firstPrompt, reference),
+    ...firstPromptLines(firstPrompt, reference, launch.settlement?.state),
   ];
 }

@@ -49,7 +49,7 @@ impl Entry {
     /// Dure's folder that belongs to the Administrators group. This account
     /// becomes its owner here, where nothing but the owner is in the way: a
     /// plain file or folder with one name, that nobody else may open, in a
-    /// folder nobody else may open. Anything else is answered as it is.
+    /// folder nobody else may read or change. Anything else is answered as it is.
     ///
     /// # Errors
     /// As [`Self::at`].
@@ -87,15 +87,18 @@ impl Entry {
             && self.kept_from_others()
     }
 
-    /// Whether the folder `path` is in is this account's and kept from others.
-    /// It can belong to the Administrators group itself: a program that runs
-    /// with an administrator's rights makes folders too, and the group can
-    /// change anything in any folder.
+    /// Whether the folder `path` is in is this account's, and nobody else may
+    /// read or change it. It can belong to the Administrators group itself: a
+    /// program that runs with an administrator's rights makes folders too, and
+    /// the group can change anything in any folder. A person's profile, where
+    /// Dure's home is, belongs to Windows, which lets store apps pass through.
     #[cfg(windows)]
     fn holds_only_ours(path: &Path) -> bool {
         path.parent().is_some_and(|folder| {
             Self::at(folder).is_ok_and(|folder| {
-                !folder.is_link() && folder.is_this_accounts() && folder.kept_from_others()
+                !folder.is_link()
+                    && (folder.is_this_accounts() || folder.is_the_systems())
+                    && !folder.others_may_open()
             })
         })
     }
@@ -349,6 +352,43 @@ fn since_1970(steps: i64) -> (i64, i64) {
         steps.rem_euclid(STEPS) * 100,
     )
 }
+
+/// Puts `source` in the place of `target` in one step, on the same drive.
+///
+/// On Windows a program that holds the old file open, such as a virus scanner,
+/// keeps it in its place. That lasts a moment, for which this waits.
+///
+/// # Errors
+/// The move's own error. `source` and `target` are as they were then.
+pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let deadline = std::time::Instant::now() + HELD_WAIT;
+        while std::time::Instant::now() < deadline {
+            match std::fs::rename(source, target) {
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                    ) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                moved => return moved,
+            }
+        }
+    }
+    std::fs::rename(source, target)
+}
+
+#[cfg(windows)]
+const ERROR_ACCESS_DENIED: i32 = 5;
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
+/// How long [`replace_file`] waits for a program that holds the old file.
+#[cfg(windows)]
+const HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Makes the names in `folder` last through a power cut.
 ///

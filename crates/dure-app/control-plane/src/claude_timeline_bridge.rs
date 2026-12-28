@@ -854,7 +854,7 @@ where
                     }),
                 )
                 .await
-                .map_err(provider_error)
+                .map_err(start_error)
         })
     }
 
@@ -1802,6 +1802,19 @@ fn digest(value: &impl serde::Serialize) -> Result<String, ClaudeTimelineBridgeE
 
 fn provider_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
     AgentProviderCommandErrorV1::new("claude_dch1", error.to_string())
+}
+
+/// A start the host never answered may have reached Claude too. Whoever sent
+/// it decides whether to send it again, as for Codex and Pi (#4797).
+fn start_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
+    if error.unanswered {
+        AgentProviderCommandErrorV1::new(
+            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+            dure_app::AGENT_INPUT_UNCONFIRMED_WORDS,
+        )
+    } else {
+        provider_error(error)
+    }
 }
 
 /// A steer the host never answered may have reached Claude

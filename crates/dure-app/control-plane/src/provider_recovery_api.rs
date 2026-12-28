@@ -241,6 +241,14 @@ pub(crate) async fn invoke(
                 "names": names,
             });
             if request.observe_logins {
+                // The default login has no registered credential generation.
+                if let Some(open) = state
+                    .credential_profiles
+                    .first_setup_at(&request.provider_id, None)
+                    .await
+                {
+                    result["defaultFirstSetupOpen"] = json!(open);
+                }
                 let mut agents = std::collections::BTreeMap::<String, Vec<Value>>::new();
                 for (account, agent_id, name) in state
                     .store
@@ -466,7 +474,9 @@ pub(crate) async fn invoke(
                     json!({
                         "agentId": wait.agent_id,
                         "attemptId": wait.attempt_id,
-                        "cause": fault.as_ref().and_then(|fault| fault.cause),
+                        "cause": wait
+                            .fault_cause
+                            .or(fault.as_ref().and_then(|fault| fault.cause)),
                         "unreached": fault.is_some_and(|fault| fault.unreached),
                     })
                 })
@@ -479,7 +489,7 @@ pub(crate) async fn invoke(
                 "schemaVersion": 1,
                 "faults": faults,
                 "faultsOver": faults_over,
-                "faultProviders": dure_provider_profile::transcript::API_ERROR_WRITERS,
+                "faultProviders": dure_app::PASSING_FAULT_PROVIDERS,
                 "waits": waits,
                 "limitNotices": state.phone_hub.notices.subscribers() > 0,
                 "signedOutSwitches": signed_out_switches,

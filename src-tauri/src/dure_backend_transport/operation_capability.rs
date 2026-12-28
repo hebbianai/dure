@@ -50,6 +50,12 @@ fn enabled_in_build(capability: &str) -> bool {
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    // Only the app's native side sends these (#4625).
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| body.get("kept").is_some() || body.get("endKept").is_some(),
+        capability: "agent_secret.kept.v1",
+    },
     BodyCapability {
         operations: &["team.personal_secret"],
         applies: |body| {
@@ -195,6 +201,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["sessions.list"],
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
+    },
+    // A waiting change that tells its agent to go on once it applied (#4621).
+    // A backend that takes the field also keeps a change for its agent's
+    // rest. Before `atRest`, which holds it: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.pointer("/atRest/goesOn").is_some(),
+        capability: "agent_runtime.transition.at_rest.goes_on.v1",
     },
     // A change that waits for its agent's rest instead of being refused
     // while the agent is busy (#3902); an older backend refuses the field.
@@ -502,6 +516,18 @@ mod tests {
     #[test]
     fn only_the_single_card_read_requires_release_once() {
         let operation = "team.personal_secret";
+        // A backend from before kept values is never sent one, nor asked to end it.
+        for body in [
+            serde_json::json!({"preview":{},"kept":{}}),
+            serde_json::json!({"give":{"deadlineMs":7},"kept":{"project":"p"}}),
+            serde_json::json!({"sendFirst":{},"kept":{"project":"p"}}),
+            serde_json::json!({"endKept":"e"}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.kept.v1")
+            );
+        }
         for body in [
             serde_json::json!({"sendFirst":{"deadlineMs":7}}),
             serde_json::json!({"offer":{"seq":1,"until":true}}),
@@ -710,6 +736,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
@@ -741,6 +768,7 @@ mod tests {
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
+            "agent_secret.kept.v1",
             "agent_secret.release_once.v1",
             "agent_secret.send_first.v1",
             "agent_secret.until.v1",
@@ -886,6 +914,13 @@ mod tests {
     #[test]
     fn a_change_that_waits_for_rest_needs_the_backend_that_keeps_it() {
         let operation = "agent_runtime.transition";
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"agentId": "agent-1", "atRest": {"goesOn": true}})
+            ),
+            Some("agent_runtime.transition.at_rest.goes_on.v1")
+        );
         // Whatever else the body carries: the first match decides.
         for body in [
             serde_json::json!({"agentId": "agent-1", "atRest": {}}),

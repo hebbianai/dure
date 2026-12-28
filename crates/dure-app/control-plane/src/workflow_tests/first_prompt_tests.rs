@@ -225,7 +225,10 @@ async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it
         };
         let give = async || {
             let inbox = AgentInbox::of(&state, &recipient).await.unwrap().unwrap();
-            inbox.deliver_at_start(&state, message()).await.unwrap();
+            inbox
+                .deliver_with(&state, message(), true, None, None)
+                .await
+                .unwrap();
         };
         give().await;
         // Handed on again while the Host holds it, it is not typed twice.
@@ -238,4 +241,304 @@ async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it
         assert_eq!(requests[0].handoff, requests[typed - 1].handoff);
         assert_eq!(requests[0].session, requests[typed - 1].session);
     }
+}
+
+#[tokio::test]
+async fn a_held_delegation_records_loss_without_making_up_a_write_receipt() {
+    for answer in [
+        FirstPrompt::LetGo(AgentExited),
+        FirstPrompt::Written,
+        FirstPrompt::Unknown,
+        FirstPrompt::NotSaid,
+    ] {
+        let (_root, state, _, prompts) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+        let failure = delegate_once(&state, request()).await.unwrap_err();
+        assert_eq!(
+            failure.code,
+            workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START
+        );
+        let task = receipt(failure.details.as_ref().unwrap());
+        assert_eq!(settle_all(&state, answer).await, 1);
+        let show = || {
+            show_delegate_once(
+                &state,
+                DelegateOnceShowBody {
+                    schema_version: 1,
+                    task_id: task.task_id.clone(),
+                    dispatch_id: task.dispatch_id.clone(),
+                    generation: task.generation,
+                },
+            )
+        };
+        let shown = show().await.unwrap();
+        assert_eq!(shown.get("firstPrompt"), answer.wire().as_ref(), "{shown}");
+        let prompt = &shown["receipt"]["promptDelivery"];
+        if matches!(answer, FirstPrompt::LetGo(_)) {
+            assert_eq!(prompt["state"], "failed");
+            assert_eq!(prompt["errorCode"], "agent_exited");
+            state.phone_hub.shutdown().await;
+            state.store.close().await;
+            let (next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+            assert_eq!(delegate_once(&next, request()).await.unwrap(), shown);
+        } else {
+            assert_eq!(prompt["state"], "uncertain");
+            assert!(prompt.get("evidence").is_none());
+        }
+        assert_eq!(prompts.requests().len(), 1);
+    }
+}
+
+async fn complete_held_task(answer: FirstPrompt) {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let failure = delegate_once(&state, request()).await.unwrap_err();
+    let active = receipt(failure.details.as_ref().unwrap());
+    assert_eq!(settle_all(&state, answer).await, 1);
+    bind_fixture_worker_context(&state, &active).await;
+    let completed = complete_delegate_once(
+        &state,
+        DelegateOnceCompleteBody {
+            schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
+            task_id: active.task_id,
+            dispatch_id: active.dispatch_id,
+            generation: active.generation,
+            session: active.session.unwrap(),
+            result: Some("done".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        receipt(&completed).status,
+        WorkflowDispatchStateV1::Completed
+    );
+}
+
+#[tokio::test]
+async fn a_worker_completes_a_held_delegation_after_the_host_types_it() {
+    complete_held_task(FirstPrompt::Written).await;
+}
+
+#[tokio::test]
+async fn a_worker_completes_a_held_delegation_after_a_second_send() {
+    complete_held_task(FirstPrompt::LetGo(WriteFailed)).await;
+}
+
+fn worker_report(
+    state: &ServiceState,
+    task: &DelegateOnceReceiptV1,
+    answer: Value,
+    activity: &str,
+) {
+    let session = task.session.as_ref().unwrap();
+    let shown = json!({
+        "schema_version":1, "session_id":session.session_id, "workspace_id":session.workspace_id,
+        "session_class":"managed", "provider_id":session.provider_id, "lifecycle":"ready","health":"healthy",
+        "runner_principal":session.runner_principal,"runner_instance":session.runner_instance,
+        "channel_epoch":session.channel_epoch,"host_instance_id":session.host_instance_id,
+        "terminal_epoch":session.terminal_epoch,"output_seq":"1",
+        "agentRuntimeState":{"terminal_epoch":session.terminal_epoch,"revision":"1",
+        "observed_through_output_seq":"1","lifecycle":"running","activity":activity,"attention":"none",
+        "turn_completed_count":"0","fresh_prompt":answer}
+    });
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", session.session_id)),
+        shown.to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_worker_still_holding_the_prompt_corrects_a_remembered_unknown() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    settle_all(&state, FirstPrompt::Unknown).await;
+    worker_report(&state, &task, json!({"state":"held"}), "waiting");
+    let read = delegation_receipt(&state, task).await.unwrap();
+    assert_eq!(read["firstPrompt"]["state"], "held");
+}
+
+#[tokio::test]
+async fn a_completed_worker_after_restart_can_show_its_lost_first_prompt() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    state.phone_hub.shutdown().await;
+    state.store.close().await;
+    let (next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+    let loss = json!({"state":"let_go","reason":"person_prompt"});
+    worker_report(&next, &task, loss.clone(), "working");
+    bind_fixture_worker_context(&next, &task).await;
+    complete_delegate_once(
+        &next,
+        DelegateOnceCompleteBody {
+            schema_version: DELEGATE_ONCE_SCHEMA_VERSION_V1,
+            task_id: task.task_id.clone(),
+            dispatch_id: task.dispatch_id.clone(),
+            generation: task.generation,
+            session: task.session.clone().unwrap(),
+            result: Some("done".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let shown = show_delegate_once(
+        &next,
+        DelegateOnceShowBody {
+            schema_version: 1,
+            task_id: task.task_id.clone(),
+            dispatch_id: task.dispatch_id.clone(),
+            generation: task.generation,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown["receipt"]["status"], "completed");
+    assert_eq!(shown["firstPrompt"], loss);
+    // A stale active receipt races completion. Recording must not fail the read.
+    assert!(delegation_receipt(&next, task).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_worker_busy_after_loss_reports_the_first_prompt_as_history() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    settle_all(&state, FirstPrompt::LetGo(WriteFailed)).await;
+    worker_report(
+        &state,
+        &task,
+        FirstPrompt::LetGo(WriteFailed).wire().unwrap(),
+        "working",
+    );
+    let shown = show_delegate_once(
+        &state,
+        DelegateOnceShowBody {
+            schema_version: 1,
+            task_id: task.task_id,
+            dispatch_id: task.dispatch_id,
+            generation: task.generation,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown["settlement"]["state"], "working", "{shown}");
+}
+
+#[tokio::test]
+async fn sessions_show_keeps_a_first_prompt_when_the_session_is_gone() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+    let task = receipt(
+        delegate_once(&state, request())
+            .await
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap(),
+    );
+    settle_all(&state, FirstPrompt::Written).await;
+    let session = task.session.unwrap();
+    let request = test_request(
+        &state,
+        "sessions.show",
+        &["sessions.show", "agent_spawn.first_prompt.v1"],
+        json!({"schemaVersion":1,"sessionId":session.session_id,"workspaceId":session.workspace_id}),
+    );
+    let read = dispatch(&state, &serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(read["firstPrompt"]["state"], "written");
+    assert_eq!(read["session"]["terminal_epoch"], session.terminal_epoch);
+}
+
+#[tokio::test]
+async fn an_unread_worker_does_not_end_a_first_prompt_wait() {
+    for answer in [FirstPrompt::LetGo(WriteFailed), FirstPrompt::Unknown] {
+        let (_root, state, _, _) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+        let failure = delegate_once(&state, request()).await.unwrap_err();
+        let task = receipt(failure.details.as_ref().unwrap());
+        settle_all(&state, answer).await;
+        let session = task.session.as_ref().unwrap();
+        fs::write(
+            state
+                .hmux_identity
+                .discovery_root
+                .join(format!("session-{}.json", session.session_id)),
+            "malformed",
+        )
+        .unwrap();
+        if answer == FirstPrompt::Unknown {
+            assert!(
+                state
+                    .first_prompts
+                    .remembered(&session.session_id, &session.workspace_id)
+                    .is_none()
+            );
+        }
+        let read = delegation_receipt(&state, task.clone()).await.unwrap();
+        assert_eq!(read["settlement"]["state"], "unavailable", "{read}");
+        worker_report(&state, &task, answer.wire().unwrap(), "working");
+        let read = delegation_receipt(&state, task).await.unwrap();
+        assert_eq!(read["settlement"]["state"], "working", "{read}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_first_prompt_query_only_reports_a_proven_absence() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let tool = &state.hmux_identity;
+    write_fixture_executable(&tool.executable_path, "#!/bin/sh\nexit 1\n");
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        &tool.executable_path,
+        &tool.runtime_executable_path,
+        &tool.discovery_root,
+    )
+    .unwrap();
+    let body = SessionsShowBody {
+        schema_version: 1,
+        session_id: "absent".into(),
+        workspace_id: Some("workspace-1".into()),
+    };
+    assert_eq!(
+        show_session(&state, &body).await.unwrap_err(),
+        "hmux_session_not_found"
+    );
+    // Discovery refuses a folder others can read, so nothing proves that the
+    // Session is gone.
+    let folder = &state.hmux_identity.discovery_root;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        show_session(&state, &body).await.unwrap_err(),
+        "hmux_session_query_failed"
+    );
 }
