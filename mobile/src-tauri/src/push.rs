@@ -3,6 +3,7 @@ use crate::{
     hub_conversation::{ApprovalAnswerInput, PromptInput},
     hub_personal::{self, Answered},
     hub_store::HubEntry,
+    limit_alert::LimitCopy,
     CommandError, HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
@@ -234,6 +235,10 @@ pub struct AlertActions {
     /// message then keeps the relay's sentence.
     #[serde(default)]
     server_command_title: String,
+    /// What a limit notice's alert says from its facts. None in a mirror
+    /// older than them: such an alert then says the computer's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) limit: Option<LimitCopy>,
 }
 
 impl AlertActions {
@@ -1148,6 +1153,7 @@ pub(super) mod tests {
             summary_many: "{count} new messages in Work".into(),
             stopped_agents: "{count} agents stopped".into(),
             server_command_title: "Command on {server}".into(),
+            limit: Some(crate::limit_alert::tests::copy("en")),
         });
         (context, actions)
     }
@@ -1644,5 +1650,11 @@ pub(super) mod tests {
             AlertActions::load(&path).unwrap().server_command_title(),
             ""
         );
+        // And one written before a limit's sentences, which then says the
+        // computer's text.
+        let mut older = serde_json::to_value(&actions).unwrap();
+        older.as_object_mut().unwrap().remove("limit");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert_eq!(AlertActions::load(&path).unwrap().limit, None);
     }
 }
