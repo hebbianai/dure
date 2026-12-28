@@ -536,9 +536,10 @@ pub struct SessionPresentation {
     pub waits_for_lead: Option<bool>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
-    /// there), `unlisted` (its account is not on the recovery list) or
-    /// `other_organization` (every other allowed account belongs to another
-    /// organization). A word rather than an enum, so a phone
+    /// there), `unlisted` (its account is not on the recovery list),
+    /// `outside_group` (a recovery group bounds it or every other allowed
+    /// account) or `other_organization` (every other allowed account belongs
+    /// to another organization). A word rather than an enum, so a phone
     /// reads a reason a newer desktop adds as a plain wait instead of
     /// failing the catalog. Absent from older desktops; an older phone
     /// ignores it.
@@ -873,6 +874,35 @@ pub const MOST_BOX_KEYS: usize = 8;
 /// carries its SSH config alias, of at most 512 bytes, in hex.
 const LONGEST_BOX_ID: usize = 2048;
 
+/// Maximum UTF-8 character count carried in [`HubBox::box_label`].
+const LONGEST_BOX_LABEL: usize = 128;
+
+/// Sanitizes an optional display name for [`HubBox::box_label`]: trims spaces,
+/// drops control and unseen characters, bounds length, and turns blank text
+/// into `None` without ever discarding the box's account identity.
+pub fn clean_box_label(label: Option<String>) -> Option<String> {
+    let text = label?;
+    let cleaned: String = text
+        .trim()
+        .chars()
+        .filter(|&ch| !ch.is_control() && !crate::notice::is_unseen_character(ch))
+        .take(LONGEST_BOX_LABEL)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Reads [`HubBox::box_label`] leniently: a wrong JSON type yields `None`
+/// instead of failing deserialization and dropping the box's account identity.
+fn readable_box_label<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    Ok(clean_box_label(Some(text)))
+}
+
 /// A remote box this computer read rows from, and the account it reached the
 /// box as to read them (#2247): the user its connection logged in as and the
 /// pinned host key that connection verified, as a `SHA256:` fingerprint. Never
@@ -897,6 +927,15 @@ const LONGEST_BOX_ID: usize = 2048;
 pub struct HubBox {
     /// The box as its rows name it ([`HubCatalogEntry::box_id`]).
     pub box_id: String,
+    /// The display name the desktop app gives this SSH host (#2690). Optional
+    /// so older desktops omit it and older phones ignore it without changing
+    /// [`HUB_CATALOG_VERSION`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_box_label"
+    )]
+    pub box_label: Option<String>,
     #[serde(flatten)]
     pub account: HostMachine,
 }
@@ -907,8 +946,20 @@ impl HubBox {
     /// [`MOST_BOX_KEYS`] keys.
     #[must_use]
     pub fn checked(box_id: String, account: HostMachine) -> Option<Self> {
-        let named = Self { box_id, account };
+        let named = Self {
+            box_id,
+            box_label: None,
+            account,
+        };
         named.is_well_formed().then_some(named)
+    }
+
+    /// Attaches the desktop app's display name for this box, sanitized and
+    /// bounded; blank text leaves it unset.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.box_label = clean_box_label(Some(label.into()));
+        self
     }
 
     fn is_well_formed(&self) -> bool {
@@ -929,8 +980,24 @@ impl HubCatalog {
     /// another's ([`HubBox::checked`]). Any other box is left unnamed, and a
     /// phone shows its rows as they come.
     pub fn name_box(&mut self, box_id: String, account: HostMachine) {
+        self.name_box_labeled(box_id, account, None);
+    }
+
+    /// Like [`Self::name_box`], also carrying the desktop app's display name
+    /// for the box when known (#2690).
+    pub fn name_box_labeled(
+        &mut self,
+        box_id: String,
+        account: HostMachine,
+        box_label: Option<&str>,
+    ) {
         if self.boxes.len() < MOST_BOXES {
-            self.boxes.extend(HubBox::checked(box_id, account));
+            if let Some(mut named) = HubBox::checked(box_id, account) {
+                if let Some(label) = box_label {
+                    named = named.with_label(label);
+                }
+                self.boxes.push(named);
+            }
         }
     }
 }
@@ -2028,6 +2095,40 @@ mod tests {
         HostMachine {
             user: user.to_string(),
             host_key_fingerprints: vec![crate::fingerprint::of_der(b"an ssh host key")],
+        }
+    }
+
+    #[test]
+    fn hub_box_label_is_optional_and_sanitized() {
+        let mut cat = catalog();
+        cat.name_box_labeled(
+            "box-2".into(),
+            account("dev"),
+            Some("  Build\u{202E} Box\n "),
+        );
+        let encoded = encode(&cat).unwrap();
+        let decoded = read(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded.boxes.len(), 1);
+        assert_eq!(decoded.boxes[0].box_label.as_deref(), Some("Build Box"));
+
+        // Older desktops omit box_label; newer phones decode it as None.
+        let mut without_label = serde_json::to_value(&cat).unwrap();
+        without_label["boxes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("box_label");
+        let parsed: HubCatalog = serde_json::from_value(without_label).unwrap();
+        assert_eq!(parsed.boxes[0].box_label, None);
+
+        // A wrong JSON type in box_label yields None without dropping the box or its account.
+        for bad in [serde_json::json!(42), serde_json::json!({ "name": "x" })] {
+            let mut wrong_type = serde_json::to_value(&cat).unwrap();
+            wrong_type["boxes"][0]["box_label"] = bad;
+            let parsed: HubCatalog = serde_json::from_value(wrong_type).unwrap();
+            assert_eq!(parsed.boxes.len(), 1);
+            assert_eq!(parsed.boxes[0].box_id, "box-2");
+            assert_eq!(parsed.boxes[0].account, account("dev"));
+            assert_eq!(parsed.boxes[0].box_label, None);
         }
     }
 

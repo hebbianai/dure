@@ -779,7 +779,12 @@ describe("push-gate-scope", () => {
     const users = filesUnder("hmux/crates").filter(
       (path) => path.endsWith(".rs") && count(path, /dure\.mjs/g) + count(path, CLI_PATH) > 0,
     );
-    expect(users.sort()).toEqual([OBSERVATION, SMOKE, ...IGNORED].sort());
+    const WORDS = "hmux/crates/hmux-cli/src/first_prompt_words.rs";
+    expect(users.sort()).toEqual([OBSERVATION, SMOKE, WORDS, ...IGNORED].sort());
+    // This source compiles a CLI input but never starts the CLI.
+    expect(count(WORDS, CLI_PATH)).toBe(1);
+    expect(code(WORDS)).toContain('include_str!("../../../../cli/lib/first-prompt-words.json")');
+    expect(count(WORDS, /dure\.mjs|Command::new/g)).toBe(0);
 
     for (const path of IGNORED) {
       expect(count(path, /#\[test\]/g), path).toBeGreaterThan(0);
@@ -1118,3 +1123,14 @@ describe("the files that decide the checks (#2866)", () => {
     }
   });
 });
+
+it.each(["cli/lib/first-prompt-words.json", "hmux/crates/hmux-cli/src/first_prompt_words.rs"])(
+  "covers the shared first prompt input %s in every build that compiles it", (file) => {
+    expect(classifyChangedPaths([file])).toEqual(expect.arrayContaining(["app-core", "hmux-core"]));
+    for (const scope of ["app-core", "hmux-core"]) expect(suiteOwnsPath(scope, file)).toBe(true);
+    const script = (name) => fs.readFileSync(new URL(name, import.meta.url), "utf8");
+    expect(script("backend-runtime-inputs.txt").split("\n")).toContain(file);
+    if (file.startsWith("cli/")) {
+      for (const name of ["install-hmux.sh", "stage-hmux-remote-resources.sh"]) expect(script(name)).toContain(file);
+    }
+  });

@@ -3472,3 +3472,238 @@ async fn steer_turn_returns_accepted_when_event_settles_before_unanswered_reply(
         .unwrap();
     assert_eq!(receipt.state, dure_app::AgentTurnEffectStateV1::Accepted);
 }
+
+/// How the host ends a `start_turn` it read.
+#[derive(Clone, Copy)]
+enum HostAnswer {
+    /// Its connection breaks before any response.
+    Lost,
+    /// It answers that it did not take the turn.
+    Refused,
+}
+
+/// Claude's bridge over a real host connection, for a new turn whose
+/// command the host reads and then ends as `answer` says.
+struct StartOverHost {
+    _root: TempDir,
+    store: Arc<SqliteDomainStore>,
+    service: Arc<AgentConversationService<SqliteDomainStore>>,
+    bridge: ClaudeTimelineBridge<SqliteDomainStore, ClaudeDch1Client>,
+    host: Option<dure_backend_client::local_stream::LocalStream>,
+    intent: AgentStartTurnIntentV1,
+}
+
+impl StartOverHost {
+    async fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let store = fixture(&root.path().join("domain.sqlite")).await;
+        let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+        let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+        let (near, host) = dure_backend_client::local_stream::LocalStream::pair().unwrap();
+        let (client, _, _) = ClaudeDch1Client::from_stream(near, "host-generation-1");
+        let bridge = ClaudeTimelineBridge::new(
+            Arc::clone(&service),
+            client,
+            interaction.clone(),
+            identity(),
+        )
+        .unwrap();
+        Self {
+            _root: root,
+            store,
+            service,
+            bridge,
+            host: Some(host),
+            intent: AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: interaction,
+                runtime: runtime(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-lost-1").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("prompt-lost-1").unwrap(),
+                input: "run the tests".into(),
+                requested_at_ms: 10,
+            },
+        }
+    }
+
+    /// The host's own `user_message_accepted`, read as after a reattach: by
+    /// a bridge over another connection to the same Query.
+    async fn accepted_event(&self) {
+        ClaudeTimelineBridge::new(
+            Arc::clone(&self.service),
+            FakeTransport::new(Arc::clone(&self.store), [], []),
+            self.intent.interaction_session_id.clone(),
+            identity(),
+        )
+        .unwrap()
+        .ingest_pushed(&claude_event(
+            1,
+            "user_message_accepted",
+            json!({ "clientMessageId": self.intent.client_message_id }),
+        ))
+        .await
+        .unwrap();
+    }
+
+    /// Starts the turn. The host's event is stored before its answer when
+    /// `event_first`.
+    async fn start(
+        &mut self,
+        event_first: bool,
+        answer: HostAnswer,
+    ) -> Result<dure_app::AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let mut host = self.host.take().unwrap();
+        let host_side = async {
+            let mut request = vec![0_u8; 64 * 1024];
+            assert!(host.read(&mut request).await.unwrap() > 0);
+            if event_first {
+                self.accepted_event().await;
+            }
+            if matches!(answer, HostAnswer::Refused) {
+                let refusal = crate::claude_sdk_host_client::encode_frame(json!({
+                    "error": { "reason": "query_busy" },
+                    "hostGeneration": "host-generation-1",
+                    "kind": "response",
+                    "ok": false,
+                    "requestSequence": 1,
+                    "serverSequence": 1
+                }))
+                .unwrap();
+                host.write_all(&refusal).await.unwrap();
+            }
+            drop(host);
+        };
+        let (started, ()) = tokio::join!(
+            self.service.start_turn(&self.bridge, &self.intent, None),
+            host_side
+        );
+        started
+    }
+
+    async fn effect(&self) -> dure_app::AgentTurnEffectReceiptV1 {
+        self.store
+            .agent_input_effect(
+                &self.intent.interaction_session_id,
+                &self.intent.client_message_id,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn accepted_receipt(&self) -> Option<Value> {
+        Some(json!({
+            "acceptedEventSequence": 1,
+            "clientMessageId": self.intent.client_message_id
+        }))
+    }
+}
+
+/// The host's `user_message_accepted` is stored, and then the reply to
+/// `start_turn` is lost: the caller gets the accepted turn, which stays as
+/// the event left it (#4797).
+#[tokio::test]
+async fn a_start_whose_reply_is_lost_after_its_acceptance_is_accepted() {
+    let mut start = StartOverHost::new().await;
+
+    let receipt = start.start(true, HostAnswer::Lost).await.unwrap();
+
+    assert_eq!(receipt.state, dure_app::AgentTurnEffectStateV1::Accepted);
+    assert_eq!(receipt.intent, start.intent);
+    assert_eq!(receipt.provider_receipt, start.accepted_receipt());
+    assert_eq!(start.effect().await, receipt);
+    let page = tail(&start.store).await;
+    assert_eq!(
+        page.active_turn.map(|turn| turn.client_message_id),
+        Some(start.intent.client_message_id.clone())
+    );
+    assert!(!page.rows.iter().any(|row| matches!(
+        &row.item.body,
+        AgentTimelineItemBodyV1::Error { .. }
+            | AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                ..
+            }
+    )));
+}
+
+/// The reply is lost before the host's event is read: until then nobody
+/// knows whether Claude has the message, so it is unconfirmed and not
+/// refused. The event then settles it for a sender that asks again and for
+/// a completion that comes again (#4797).
+#[tokio::test]
+async fn a_start_whose_reply_is_lost_before_its_acceptance_is_unconfirmed_until_the_event() {
+    let mut start = StartOverHost::new().await;
+
+    let lost = start.start(false, HostAnswer::Lost).await.unwrap_err();
+    assert!(
+        matches!(&lost, AgentConversationErrorV1::Provider(error)
+            if error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE),
+        "{lost:?}"
+    );
+    let unanswered = start.effect().await;
+    assert_eq!(unanswered.state, dure_app::AgentTurnEffectStateV1::Failed);
+
+    start.accepted_event().await;
+    let accepted = start.effect().await;
+    assert_eq!(accepted.state, dure_app::AgentTurnEffectStateV1::Accepted);
+    assert_eq!(accepted.provider_receipt, start.accepted_receipt());
+
+    // The host's connection is gone, so a second command would fail.
+    let again = start
+        .service
+        .start_turn(&start.bridge, &start.intent, None)
+        .await
+        .unwrap();
+    assert_eq!(again, accepted);
+    let completed = start
+        .store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: start.intent.interaction_session_id.clone(),
+            runtime: start.intent.runtime.clone(),
+            client_message_id: start.intent.client_message_id.clone(),
+            state: dure_app::AgentTurnEffectStateV1::Failed,
+            provider_receipt: unanswered.provider_receipt,
+            updated_at_ms: accepted.updated_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    assert_eq!(completed, accepted);
+    assert_eq!(start.effect().await, accepted);
+}
+
+/// The host answered that it did not take the turn. That is no lost reply:
+/// it is stored as the refusal it is, and it conflicts with an acceptance
+/// the host's event stored before it (#4797).
+#[tokio::test]
+async fn a_start_the_host_refuses_is_never_a_lost_reply() {
+    let mut refused = StartOverHost::new().await;
+    let error = refused.start(false, HostAnswer::Refused).await.unwrap_err();
+    assert!(
+        matches!(&error, AgentConversationErrorV1::Provider(error)
+            if error.code == "claude_dch1"
+                && error.detail == "dure_claude_timeline_bridge_remote_query_busy"),
+        "{error:?}"
+    );
+    let effect = refused.effect().await;
+    assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Failed);
+    assert_eq!(effect.provider_receipt.unwrap()["errorCode"], "claude_dch1");
+
+    let mut accepted = StartOverHost::new().await;
+    let error = accepted.start(true, HostAnswer::Refused).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            AgentConversationErrorV1::Store(
+                dure_app::DomainStoreErrorV1::IdempotencyConflict { .. }
+            )
+        ),
+        "{error:?}"
+    );
+    let effect = accepted.effect().await;
+    assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+    assert_eq!(effect.provider_receipt, accepted.accepted_receipt());
+}

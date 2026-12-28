@@ -23,9 +23,10 @@ pub(super) async fn verify_exact_orchestration_session(
     .await
     {
         Ok(hmux) => hmux,
-        Err(HmuxSessionInspectionFailure::DescriptorUnavailable)
-            if exact_generation_exited(state, session, &stop_fence).await =>
-        {
+        Err(
+            HmuxSessionInspectionFailure::DescriptorUnavailable
+            | HmuxSessionInspectionFailure::DescriptorUnprobed,
+        ) if exact_generation_exited(state, session, &stop_fence).await => {
             return Err(stale_generation("hmux_session_exited"));
         }
         Err(failure) => return Err(observation_error(failure)),
@@ -148,7 +149,8 @@ fn observation_error(failure: HmuxSessionInspectionFailure) -> BackendDispatchEr
             "The backend's Hmux runtime changed after startup. Restart the Dure app that owns this backend, reconnect the tools, and retry the same context lookup."
         }
         HmuxSessionInspectionFailure::DescriptorTimeout
-        | HmuxSessionInspectionFailure::DescriptorUnavailable => {
+        | HmuxSessionInspectionFailure::DescriptorUnavailable
+        | HmuxSessionInspectionFailure::DescriptorUnprobed => {
             "The backend could not observe the managed Session. Retry the same lookup after connectivity recovers; do not reset the Dispatch or create another Run."
         }
         _ => {

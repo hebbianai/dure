@@ -24,6 +24,10 @@ export function formatMomentIn(
 }
 
 export const CLOCK: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
+/** A moment within a week. */
+export const WEEKDAY_CLOCK: Intl.DateTimeFormatOptions = { weekday: "short", ...CLOCK };
+/** Any other moment. */
+export const DATE_CLOCK: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", ...CLOCK };
 
 function localDayStart(ms: number): number {
 	const day = new Date(ms);
@@ -62,7 +66,7 @@ export function momentLabelIn(language: string, ms: number, nowMs: number): stri
 	const days = daysBefore(ms, nowMs);
 	if (days === 0) return formatMomentIn(language, "clock", CLOCK, ms);
 	if (Math.abs(days) < 7) {
-		return formatMomentIn(language, "weekdayClock", { weekday: "short", ...CLOCK }, ms);
+		return formatMomentIn(language, "weekdayClock", WEEKDAY_CLOCK, ms);
 	}
 	return dayAndClockIn(language, ms, nowMs);
 }
@@ -71,5 +75,5 @@ export function momentLabelIn(language: string, ms: number, nowMs: number): stri
 export function dayAndClockIn(language: string, ms: number, nowMs: number): string {
 	return daysBefore(ms, nowMs) === 0
 		? formatMomentIn(language, "clock", CLOCK, ms)
-		: formatMomentIn(language, "dateClock", { month: "short", day: "numeric", ...CLOCK }, ms);
+		: formatMomentIn(language, "dateClock", DATE_CLOCK, ms);
 }
