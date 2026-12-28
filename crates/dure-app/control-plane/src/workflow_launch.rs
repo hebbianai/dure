@@ -80,6 +80,11 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
         None
     }
 
+    /// The one agent given this exact Host, if any.
+    fn agent_of_host(&self, _host: &ProcessDescriptor) -> Option<dure_app::AgentIdV1> {
+        None
+    }
+
     /// The Hosts this launcher's runtime started and gave agents, for the
     /// backend that replaces this one.
     fn started_hosts_to_carry(&self) -> Vec<started_hosts::Carried> {
@@ -312,6 +317,10 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
         generation: &started_hosts::Generation,
     ) -> Option<ProcessDescriptor> {
         self.started.of(agent, generation)
+    }
+
+    fn agent_of_host(&self, host: &ProcessDescriptor) -> Option<dure_app::AgentIdV1> {
+        self.started.agent_of(host)
     }
 
     fn started_hosts_to_carry(&self) -> Vec<started_hosts::Carried> {

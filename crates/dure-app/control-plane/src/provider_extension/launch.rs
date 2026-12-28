@@ -150,7 +150,7 @@ fn bind_launch_channel(
 }
 
 #[cfg(unix)]
-pub(super) fn wrap_launch_channel(
+pub(crate) fn wrap_launch_channel(
     plan: &mut AgentProviderLaunchPlanV1,
     channel: &str,
     directory: Option<&Path>,
@@ -183,7 +183,7 @@ fn put_before(plan: &mut AgentProviderLaunchPlanV1, mut command: Vec<String>) {
     plan.arguments = command;
 }
 
-pub(super) fn bind_session_channel(
+pub(crate) fn bind_session_channel(
     source: &dyn ProviderRuntimeIntegrationSource,
     plan: &mut AgentProviderSessionLaunchPlanV1,
 ) -> Result<(), ExtensionFailureCodeV1> {

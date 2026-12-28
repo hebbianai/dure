@@ -3,12 +3,9 @@
 //! A pipe is no file: its name is free again once the last end of it closed,
 //! and its access list, not a folder's, keeps other accounts out.
 
-use std::io;
 use std::path::Path;
 
-use hmux_local_platform::transport::windows_named_pipe::{
-    has_free_end, is_pipe_busy, keep_to_this_account,
-};
+use hmux_local_platform::transport::windows_named_pipe::has_free_end;
 
 #[path = "private_driver_socket/windows_endpoint.rs"]
 mod endpoint;
@@ -19,17 +16,6 @@ pub(crate) use endpoint::{
 /// Whether the pipe at `path` waits for a client.
 pub(crate) fn is_listening(path: &Path) -> bool {
     has_free_end(path)
-}
-
-/// Whether the program this process started serves `path` for this account
-/// alone, or nothing while nobody serves it yet. Node can't keep its own pipes
-/// to one account, so this does it.
-pub(crate) fn served_by(path: &Path, program: u32) -> Option<bool> {
-    match keep_to_this_account(path, program) {
-        Ok(()) => Some(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound || is_pipe_busy(&error) => None,
-        Err(_) => Some(false),
-    }
 }
 
 /// Why nobody can be waited for at an address. A pipe gives no reason before a
