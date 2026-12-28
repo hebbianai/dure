@@ -271,7 +271,7 @@ pub(crate) async fn mail_connect(
 }
 
 fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<()> {
-    if let Some(id) = previous {
+    let confirmed = if let Some(id) = previous {
         // An expired access token can still have a valid refresh grant.
         // Keep the old row for retry until the service confirms revocation.
         let _guard = RENEWAL.lock().map_err(|_| STORAGE)?;
@@ -282,8 +282,10 @@ fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<
             }
             book.token(id)
         })?;
-        oauth::revoke_issues(&token).map_err(reason)?;
-    }
+        oauth::revoke_issues(&token).map_err(reason)?
+    } else {
+        true
+    };
     let auth = oauth::connect_issues(app).map_err(reason)?;
     let issued = auth.token.clone();
     let result = with_accounts(app, |book| {
@@ -291,6 +293,8 @@ fn sign_in_issues(app: &AppHandle, previous: Option<&ConnectionIdV1>) -> Result<
     });
     if result.is_err() {
         let _ = oauth::revoke_issues(&issued);
+    } else if !confirmed {
+        return Err("missing_sign_in");
     }
     result
 }
