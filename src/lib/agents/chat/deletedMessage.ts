@@ -2,7 +2,6 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationType
 import {
 	isDeliveryConfirmedRow,
 	isDeliveryUnconfirmedRow,
-	isPersonMessageRow,
 } from "@/lib/agents/chat/unconfirmedDelivery";
 
 type Body = AgentTimelineRowV1["item"]["body"];
@@ -58,10 +57,16 @@ export function saidUnconfirmedOfDeleted(body: Body): boolean {
 	return standsFor(body, "unconfirmed");
 }
 
-/** What the backend gives as deleted once a message is: the message itself,
- * and Dure's word that its delivery could not be confirmed. */
+/** What the backend gives as deleted once a message is: the person's message
+ * itself, and Dure's word that its delivery could not be confirmed. It leaves
+ * every other row as it is, also a notice that holds another agent's message
+ * (`show_on` in the store's `agent_deleted_messages.rs`). */
 function readBeforeTheDelete(row: AgentTimelineRowV1): boolean {
-	return isPersonMessageRow(row) || isDeliveryUnconfirmedRow(row);
+	const { body } = row.item;
+	return (
+		(body.type === "message" && body.role === "user") ||
+		isDeliveryUnconfirmedRow(row)
+	);
 }
 
 /** Whether a live `after` delta tells of a delete that only a fresh `Tail`
