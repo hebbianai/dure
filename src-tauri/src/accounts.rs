@@ -19,8 +19,17 @@ fn codex_sign_in_warning_at(
 
 #[tauri::command(async)]
 pub fn antigravity_setup_command(dir: String) -> Option<String> {
-    let (root, _) = crate::app_home::app_root_resolution().ok()?;
-    dure_provider_profile::antigravity_setup_command(&root, &dir)
+    #[cfg(unix)]
+    {
+        let (root, _) = crate::app_home::app_root_resolution().ok()?;
+        dure_provider_profile::antigravity_setup_command(&root, &dir)
+    }
+    // A line for a POSIX shell. Windows has no further account it could name.
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 /// A local app hint only. Neither the settings nor any login leave the host.
