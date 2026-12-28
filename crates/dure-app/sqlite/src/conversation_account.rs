@@ -165,7 +165,8 @@ impl SqliteDomainStore {
         let query = sqlx::AssertSqlSafe(format!(
             "SELECT {SELECTION_COLUMNS}, COALESCE(a.given_name, a.display_name) AS name
              FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
-             WHERE {}",
+             WHERE {}
+             ORDER BY name, selections.agent_id",
             active_assignment()
         ));
         sqlx::query(query)

@@ -667,7 +667,7 @@ impl SqliteDomainStore {
         mut excluded: AgentRecoverySetAsideV1,
         now: i64,
     ) -> Result<bool, DomainStoreErrorV1> {
-        if !pools_accounts(&policy.provider_id) {
+        if !policy.enabled || !policy.active_at(now) || !pools_accounts(&policy.provider_id) {
             return Ok(false);
         }
         let mut connection = self

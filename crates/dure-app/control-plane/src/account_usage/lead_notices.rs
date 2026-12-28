@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
+    AgentExecutionProfileV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentRuntimeSelectionV1, ProviderIdV1, ProviderRecoveryStore as _,
 };
 use dure_provider_profile::login_usage::UsageWindowV1;
@@ -15,8 +15,7 @@ use crate::agent_conversation_outcome::{ConversationOutcome, OUTCOME_TAIL_ROWS, 
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::{account_name, moves_at_a_limit, observe_pool, shown_name};
-use crate::agent_spawn_parents::session_lead;
-use crate::child_result_delivery::ChildParent;
+use crate::child_result_delivery::{ChildParent, recipient};
 use crate::phone_hub::notice_record::{MAX_IDS, limit_login, opaque};
 use crate::provider_login_observation::{
     ProviderLoginObservationV1, ScopedWindow, shown_limit_scope,
@@ -31,9 +30,6 @@ pub(super) async fn follow(state: &ServiceState, mut closing: watch::Receiver<bo
     // even when no provider's collection schedule runs here.
     let mut interval = tokio::time::interval(super::PACES.catalog);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    if *closing.borrow_and_update() {
-        return;
-    }
     let checks = async {
         loop {
             interval.tick().await;
@@ -45,7 +41,8 @@ pub(super) async fn follow(state: &ServiceState, mut closing: watch::Receiver<bo
         }
     };
     tokio::select! {
-        _ = closing.changed() => {}
+        biased;
+        _ = closing.wait_for(|&closed| closed) => {}
         () = checks => {}
     }
 }
@@ -128,9 +125,10 @@ async fn will_stay(
         .await
         .ok()??;
     let source = &selected.execution_profile;
-    let pool = observe_pool(state, &policy, source, model, now, terminal)
+    let mut pool = observe_pool(state, &policy, source, model, now, terminal)
         .await
         .ok()?;
+    pool.set_aside.unusable.extend(pool.listed_signed_out);
     let available = state
         .store
         .recovery_has_target(&policy, source, pool.set_aside, now)
@@ -141,7 +139,7 @@ async fn will_stay(
 }
 
 struct Notice {
-    lead: AgentIdV1,
+    lead: ChildParent,
     provider: ProviderIdV1,
     login: AgentExecutionProfileV1,
     kind: &'static str,
@@ -155,6 +153,23 @@ fn label(name: &str) -> String {
 }
 
 impl Notice {
+    fn include(&mut self, lead: &ChildParent, name: &str) {
+        // Runs of the same agent can differ in whether they recorded its session.
+        if let (
+            ChildParent::Agent { session, .. },
+            ChildParent::Agent {
+                session: fallback, ..
+            },
+        ) = (&mut self.lead, lead)
+            && session.is_none()
+        {
+            session.clone_from(fallback);
+        }
+        if !self.children.iter().any(|child| child == name) {
+            self.children.push(name.into());
+        }
+    }
+
     fn message(&self, id: &str, name: Option<String>) -> InboxMessage {
         let account = match &self.login {
             AgentExecutionProfileV1::ProviderDefault => "default login".to_string(),
@@ -206,15 +221,11 @@ impl Notice {
     }
 
     async fn deliver(&self, state: &ServiceState, id: &str) -> bool {
-        let parent = ChildParent::Agent {
-            agent_id: self.lead.clone(),
-            session: None,
-        };
-        let Ok(Some(inbox)) = AgentInbox::of(state, &parent).await else {
+        let Ok(Some(inbox)) = AgentInbox::of(state, &self.lead).await else {
             return false;
         };
         if let AgentInbox::Conversation(binding) = &inbox
-            && (!matches!(child_runtime(state, &self.lead).await, Ok(ChildRuntime::Chat(current)) if &current == binding)
+            && (!matches!(child_runtime(state, &binding.agent_id).await, Ok(ChildRuntime::Chat(current)) if &current == binding)
                 || !chat_alive(state, binding).await)
         {
             return false;
@@ -275,18 +286,19 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
         if windows.peek().is_none() {
             continue;
         }
-        let lead = match parent {
-            ChildParent::Agent { agent_id, .. } => agent_id.clone(),
-            ChildParent::Session(session) => {
-                let Ok(Some(id)) = session_lead(&state.store, session, child).await else {
-                    continue;
-                };
-                id
-            }
+        let Ok((lead, _)) = recipient(state, child, parent).await else {
+            continue;
         };
         let unsent: Vec<_> = windows
             .filter_map(|(kind, scope, window)| {
-                let id = opaque(&(&lead, &key, kind, scope, window.resets_at_ms));
+                let period = (&key, kind, scope, window.resets_at_ms);
+                let id = match &lead {
+                    ChildParent::Agent { agent_id, .. } => opaque(&(("agent", agent_id), period)),
+                    ChildParent::Session(session) => opaque(&(
+                        ("session", &session.workspace_id, &session.session_id),
+                        period,
+                    )),
+                };
                 (!sent.contains_key(&id)).then_some((id, kind, scope, window))
             })
             .collect();
@@ -308,20 +320,30 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
                 window,
                 children: Vec::new(),
             });
-            notice
-                .children
-                .push(super::by_agent::agent_name(child.as_str(), name).into());
+            notice.include(&lead, super::by_agent::agent_name(child.as_str(), name));
         }
     }
     for (id, notice) in pending {
         if sent.len() >= MAX_IDS {
             break;
         }
-        if notice.deliver(state, &id).await {
-            let until = notice
-                .window
-                .resets_at_ms
-                .unwrap_or_else(|| now.saturating_add(dure_app::ProviderAccountWeekV1::LENGTH_MS));
+        // With no reset time the receipt spans one window. A fresh reading
+        // after it expires must also be a new message to the inbox.
+        let (message_id, until) = match notice.window.resets_at_ms {
+            Some(reset) => (id.clone(), reset),
+            None => {
+                let length = if notice.kind == "5h" {
+                    5 * 60 * 60 * 1000
+                } else {
+                    dure_app::ProviderAccountWeekV1::LENGTH_MS
+                };
+                (
+                    opaque(&(&id, notice.window.captured_at_ms)),
+                    now.saturating_add(length),
+                )
+            }
+        };
+        if notice.deliver(state, &message_id).await {
             sent.insert(id, until);
         }
     }
@@ -335,8 +357,12 @@ mod tests {
 
     #[test]
     fn the_notice_bounds_the_list_and_does_not_expose_login_identifiers() {
-        let notice = Notice {
-            lead: AgentIdV1::new("lead").unwrap(),
+        let lead = ChildParent::Agent {
+            agent_id: dure_app::AgentIdV1::new("lead").unwrap(),
+            session: None,
+        };
+        let mut notice = Notice {
+            lead: lead.clone(),
             provider: ProviderIdV1::new("codex").unwrap(),
             login: AgentExecutionProfileV1::CredentialReference {
                 reference_id: "internal-reference".into(),
@@ -351,6 +377,8 @@ mod tests {
             },
             children: (1..=10).map(|i| format!("worker-{i}")).collect(),
         };
+        notice.include(&lead, "worker-2");
+        assert_eq!(notice.children.len(), 10);
         let body = notice
             .message("notice", Some("internal-reference".into()))
             .markdown;

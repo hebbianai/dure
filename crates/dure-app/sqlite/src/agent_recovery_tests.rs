@@ -3941,6 +3941,27 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
 }
 
 #[tokio::test]
+async fn lead_limit_notice_requires_an_active_switch_policy_to_count_a_target() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("policy.sqlite"), policy()).await;
+    let source = interaction_binding();
+    let mut policy = store
+        .provider_recovery_policy(&source.provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    for (enabled, now, expected) in [(true, 100, true), (true, 99, false), (false, 100, false)] {
+        policy.enabled = enabled;
+        policy.continue_after_reset = true;
+        let available = store
+            .recovery_has_target(&policy, &source.execution_profile, unusable([]), now)
+            .await
+            .unwrap();
+        assert_eq!(available, expected, "enabled={enabled}, now={now}");
+    }
+}
+
+#[tokio::test]
 async fn selection_skips_every_id_of_the_source_or_a_set_aside_login() {
     let root = TempDir::new().unwrap();
     let store = initialized(&root.path().join("aliases.sqlite")).await;
