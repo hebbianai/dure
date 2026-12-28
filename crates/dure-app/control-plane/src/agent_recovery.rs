@@ -1428,7 +1428,8 @@ async fn advance_locked(
             if attempt.native_failure.terminal_epoch == failure.terminal_epoch
                 && attempt.native_failure.attention_id == failure.attention_id
     );
-    let result = advance_attempt(state, agent_id, observed_at_ms, record).await;
+    // Boxed: the attempt's future is large, and its callers' are too.
+    let result = Box::pin(advance_attempt(state, agent_id, observed_at_ms, record)).await;
     if let (Some(failure), Some(reached)) = (&native, reached.as_ref()) {
         reconcile_reached_limit(state, agent_id, failure, reached, matches_observed, &result).await;
     }
@@ -1591,7 +1592,8 @@ async fn advance_attempt(
                         continue;
                     }
                     if waits_for_unsent_text(state, &record, observed_at_ms).await? {
-                        if let Some(code) = unread_conversation(state, &record).await? {
+                        let unread = Box::pin(unread_conversation(state, &record));
+                        if let Some(code) = unread.await? {
                             record = set_aside_target(state, &record, &[], &code).await?;
                             continue;
                         }
