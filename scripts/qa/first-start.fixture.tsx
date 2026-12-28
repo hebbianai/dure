@@ -41,8 +41,8 @@ const places: Record<string, ChosenPlace> = {
  "place-unused": { kind: "here", why: { reason: "unused" } },
 };
 const chosenPlace = places[scene];
-// The question after a start that stayed here.
-const offer = { "place-busy": { repository: "sample/repository-with-a-long-name", also: false }, "place-also": { repository: "sample/repo", also: true } }[scene];
+// The question after a start that stayed here, and what a yes to it leaves.
+const offer = { "place-busy": { repository: "sample/repository-with-a-long-name", also: false }, "place-also": { repository: "sample/repo", also: true }, "place-kept": { repository: "sample/repo", also: false } }[scene];
 const asksFor = scene === "place-also" ? "claude" as const : "codex" as const;
 const launch = scene.startsWith("account-") || chosenPlace !== undefined || offer !== undefined;
 const ids = launch ? ["target"] : scene === "reply" || scene === "phone" ? ["target", "other"] : [];
@@ -84,6 +84,7 @@ bridge.invoke = async (command, args = {}) => {
   if (args.operation === "provider_recovery.get") return answer({ schemaVersion: 1, providerId: "codex", policy: null, profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "codex-personal", credentialGeneration: "credential-1" }], logins: [{ credentialGeneration: "credential-1", signedIn: true }] });
   if (args.operation === "provider_catalog.read") return answer({ schemaVersion: 1, models: [] });
  }
+ if (command === "cloud_use_allow" && offer) return undefined;
  if (command === "app_caps" && offer) {
   const capabilities = await original(command, args) as { features: string[] };
   return { ...capabilities, features: [...capabilities.features, "cloud-use.declined-v1"] };
@@ -144,5 +145,12 @@ await new Promise<void>(resolve => {
 });
 window.addEventListener("pagehide", stop, { once: true });
 createRoot(document.getElementById("root")!).render(<Fixture />);
+if (scene === "place-kept") {
+ const name = t("work.place.always", { repository: offer!.repository });
+ const press = setInterval(() => {
+  const yes = [...document.querySelectorAll("button")].find(button => button.textContent === name);
+  if (yes) { clearInterval(press); yes.click(); }
+ }, 50);
+}
 
 Object.assign(window, { firstStartFixture: () => ({ direct: directConversations().getState(), hydrated: useStore.persist.hasHydrated(), seen: useStore.getState().uiPrefs.firstStartHintsSeen, selected: useWorkConversationStore.getState().selected }) });

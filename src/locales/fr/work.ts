@@ -201,6 +201,7 @@ export const work: Record<string, string> = {
 	"work.place.offer": "Cet ordinateur est occupé. Exécuter les tâches de {repository} dans {cloud} quand c'est possible ?",
 	"work.place.offerAlso": "Exécuter aussi les tâches de {repository} dans {cloud} quand c'est possible ?",
 	"work.place.offerDismiss": "Ne plus demander",
+	"work.place.offerKept": "À partir de la prochaine tâche, {repository} s'exécute dans {cloud} quand c'est possible.",
 	"work.place.cloud": "Dure a choisi {cloud}.",
 	"work.place.cloudAccount": "Dure a choisi {cloud}, compte « {chosen} ».",
 	"work.place.cloudLeft": "Dure a choisi {cloud}, compte « {chosen} » : il reste {left} % cette semaine.",

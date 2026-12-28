@@ -11,16 +11,18 @@ import type { Provider } from "@/types";
 
 interface CloudOfferQuestion extends CloudOffer {
 	provider: Provider;
+	/** The person said yes: nothing is asked any more. */
+	always: boolean;
 	saving: boolean;
 	/** Always, or not asked again; both only for the cloud it names. */
 	answer(always: boolean): void;
 }
 
-/** Asked after a start that stayed here, until the person answers or writes to
- * the agent. Only the main window can keep the answer. */
+/** Asked after a start that stayed here. It goes when the person declines or
+ * writes to the agent; a yes stays until then. Only the main window can keep the answer. */
 export function useCloudOffer(started: StartedNewAgent): CloudOfferQuestion | undefined {
 	const asked = isMainWindow() ? started.cloudOffer : undefined;
-	const [open, setOpen] = useState<{ asked: typeof asked; offer: CloudOffer }>();
+	const [open, setOpen] = useState<{ asked: typeof asked; offer: CloudOffer; always?: boolean }>();
 	const [saving, setSaving] = useState(false);
 	useEffect(() => {
 		if (!asked) return;
@@ -37,16 +39,17 @@ export function useCloudOffer(started: StartedNewAgent): CloudOfferQuestion | un
 	}, [asked]);
 	if (!asked || open?.asked !== asked) return undefined;
 	const { provider } = asked;
-	const { offer } = open;
+	const { offer, always: kept = false } = open;
 	return {
 		...offer,
 		provider,
+		always: kept,
 		saving,
 		answer: async (always) => {
 			setSaving(true);
 			try {
 				await (always ? allowCloudUse : declineCloudUse)(offer.repository, [provider]);
-				setOpen((now) => (now?.asked === asked ? undefined : now));
+				setOpen((now) => (now?.asked !== asked ? now : always ? { ...now, always } : undefined));
 			} catch (error) {
 				showErrorToast(t("settings.cloudPush.failed", { error: errorMessage(error) }));
 			} finally {

@@ -201,6 +201,7 @@ export const work: Record<string, string> = {
 	"work.place.offer": "此电脑正忙。{repository} 的任务是否尽可能在 {cloud} 上运行？",
 	"work.place.offerAlso": "{repository} 的任务是否也尽可能在 {cloud} 上运行？",
 	"work.place.offerDismiss": "不再询问",
+	"work.place.offerKept": "从下一个任务起，{repository} 的任务会尽可能在 {cloud} 上运行。",
 	"work.place.cloud": "Dure 选择了 {cloud}。",
 	"work.place.cloudAccount": "Dure 选择了 {cloud}，账号“{chosen}”。",
 	"work.place.cloudLeft": "Dure 选择了 {cloud}，账号“{chosen}”：本周还剩 {left}%。",

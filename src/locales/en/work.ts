@@ -200,6 +200,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.place.offer": "This computer is busy. Let tasks of {repository} run in {cloud} when possible?",
 	"work.place.offerAlso": "Let tasks of {repository} also run in {cloud} when possible?",
 	"work.place.offerDismiss": "Don't ask again",
+	"work.place.offerKept": "From the next task, {repository} runs in {cloud} when possible.",
 	"work.place.cloud": "Dure chose {cloud}.",
 	"work.place.cloudAccount": "Dure chose {cloud}, account “{chosen}”.",
 	"work.place.cloudLeft": "Dure chose {cloud}, account “{chosen}”: {left}% left this week.",

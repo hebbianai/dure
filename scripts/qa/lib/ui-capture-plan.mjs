@@ -52,7 +52,7 @@ const launchAccount = {
 
 const cloudStepScenes = ["waiting", "other", "sent"]
   .flatMap((state) => ["", "-ko"].map((lang) => `cloud_environment_unavailable-${state}-narrow${lang}`))
-const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused", "busy", "also"]
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused", "busy", "also", "kept"]
   .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
 
 const paneHealthHover = {

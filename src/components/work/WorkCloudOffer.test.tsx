@@ -50,7 +50,9 @@ it("asks for the cloud it names, and keeps a yes for that one only", async () =>
 	await press(always);
 	expect(app.allow).toHaveBeenCalledWith("owner/name", ["codex"]);
 	expect(app.decline).not.toHaveBeenCalled();
-	expect(shown.textContent).toBe("");
+	// What the yes changes, with nothing left to press.
+	expect(shown.textContent).toBe(t("work.place.offerKept", { repository: "owner/name", cloud: "Codex Cloud" }));
+	expect(screen.queryByRole("button")).toBeNull();
 });
 
 it("asks about another cloud beside one that has the yes, and not again", async () => {
@@ -61,6 +63,7 @@ it("asks about another cloud beside one that has the yes, and not again", async 
 	await press(t("work.place.offerDismiss"));
 	expect(app.decline).toHaveBeenCalledWith("owner/name", ["claude"]);
 	expect(app.allow).not.toHaveBeenCalled();
+	// A no leaves no line.
 	expect(shown.textContent).toBe("");
 });
 
@@ -69,7 +72,8 @@ it("stays open when the answer can't be kept", async () => {
 	const shown = await show();
 	await press(always);
 	expect(app.toast).toHaveBeenCalledWith(expect.stringContaining("Disk full"));
-	expect(shown.textContent).toContain("owner/name");
+	expect(shown.textContent).toContain(t("work.place.offer", { repository: "owner/name", cloud: "Codex Cloud" }));
+	expect(screen.getAllByRole("button")).toHaveLength(2);
 });
 
 it("asks nothing where no answer can be kept or none is wanted", async () => {

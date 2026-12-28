@@ -201,6 +201,7 @@ export const work: Record<string, string> = {
 	"work.place.offer": "이 컴퓨터가 바쁩니다. {repository}의 작업을 가능하면 {cloud}에서 실행할까요?",
 	"work.place.offerAlso": "{repository}의 작업을 가능하면 {cloud}에서도 실행할까요?",
 	"work.place.offerDismiss": "다시 묻지 않기",
+	"work.place.offerKept": "다음 작업부터 {repository}의 작업은 가능하면 {cloud}에서 실행합니다.",
 	"work.place.cloud": "Dure가 {cloud}를 골랐습니다.",
 	"work.place.cloudAccount": "Dure가 {cloud}의 “{chosen}” 계정을 골랐습니다.",
 	"work.place.cloudLeft": "Dure가 {cloud}의 “{chosen}” 계정을 골랐습니다. 이번 주 {left}% 남음.",

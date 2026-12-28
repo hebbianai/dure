@@ -201,6 +201,7 @@ export const work: Record<string, string> = {
 	"work.place.offer": "このコンピューターは混み合っています。{repository} のタスクを可能なら {cloud} で実行しますか？",
 	"work.place.offerAlso": "{repository} のタスクを可能なら {cloud} でも実行しますか？",
 	"work.place.offerDismiss": "今後は確認しない",
+	"work.place.offerKept": "次のタスクから、{repository} のタスクは可能なら {cloud} で実行します。",
 	"work.place.cloud": "Dure が {cloud} を選びました。",
 	"work.place.cloudAccount": "Dure が {cloud} の「{chosen}」アカウントを選びました。",
 	"work.place.cloudLeft": "Dure が {cloud} の「{chosen}」アカウントを選びました。今週の残り {left}%。",
