@@ -11,6 +11,7 @@ pub mod local_peer_identity;
 #[cfg(windows)]
 pub mod other_accounts;
 pub mod panic_evidence;
+pub mod parent_process;
 pub mod peer_attestation;
 pub mod private_storage;
 pub mod processor_load;

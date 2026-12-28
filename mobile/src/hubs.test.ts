@@ -188,6 +188,12 @@ describe("hubListing", () => {
     expect(hubListing(hub(), probe())).not.toHaveProperty("personal");
   });
 
+  it("offers message search only for a readable personal workspace that advertises it", () => {
+    expect(hubListing(hub(), probe({ personal: true, personal_search_v1: true })).personalSearchV1).toBe(true);
+    expect(hubListing(hub(), probe({ personal: true }))).not.toHaveProperty("personalSearchV1");
+    expect(hubListing(hub(), probe({ personal_search_v1: true }))).not.toHaveProperty("personalSearchV1");
+  });
+
   it("keeps whether the computer takes what the person chose or filled in for a question", () => {
     expect(hubListing(hub(), probe({ personal: true, personal_answers: true })).personalAnswers).toBe(true);
     expect(hubListing(hub(), probe({ personal: true }))).not.toHaveProperty("personalAnswers");

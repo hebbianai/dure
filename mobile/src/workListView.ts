@@ -8,8 +8,11 @@
 
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
-import { readerMessageUnconfirmed, waitsForPerson } from "@/lib/team/recentConversations";
+import { readerMessageUnconfirmed, recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
+import { messageExcerpt } from "@/lib/work/messageExcerpt";
 import type { RowAgentAway } from "@/lib/work/rowAgentNow";
+import { shortIds } from "../../cli/lib/short-id.mjs";
+import type { WorkMatches } from "./workMessageSearch";
 import type { UnifiedRow } from "./allSessions";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconMessage from "./assets/icon-message-square.svg";
@@ -90,7 +93,7 @@ export interface WorkRowGestures extends Pick<PressHoldHooks, "pressing"> {
 
 export interface WorkRowsActions extends WaitActions, Partial<WorkRowGestures> {
 	readonly openFailedStart?: (key: string) => void;
-	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]>) => void;
+	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]> & { match?: number }) => void;
 	/** The person folded a group, or opened it again. */
 	readonly fold?: (key: string, folded: boolean) => void;
 }
@@ -393,6 +396,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	else button.disabled = true;
 	const hold = actions.hold;
 	if (view?.row.source.reachable && hold) bindPressHold(button, { pressing: actions.pressing, hold: (rect) => hold(view.row, rect) });
+	else if (actions.pressing) bindPressHold(button, { pressing: actions.pressing });
 	item$.append(button);
 	return item$;
 }
@@ -481,6 +485,7 @@ export function renderSearchBar(search: WorkSearch | undefined, actions: WorkSea
 	field.append(glyph(iconSearch, 16, "work-search__icon"));
 	const input = element("input", "work-search__input");
 	input.type = "search";
+	input.maxLength = 80;
 	input.enterKeyHint = "search";
 	input.autocomplete = "off";
 	input.spellcheck = false;
@@ -543,25 +548,95 @@ export function renderScopes(list: WorkList, search: WorkSearch, actions: WorkSe
 	return row;
 }
 
+/** Each button opens the exact conversation and sequence that were read.
+ * The project and computer stay visible even when agent names coincide. */
+function messageRows(
+	hits: WorkMatches["hits"],
+	search: WorkSearch,
+	model: WorkRowsModel,
+	actions: WorkRowsActions,
+): HTMLElement[] {
+	const items = new Map(searchWork(model.list, { ...search, query: "" }).map((item) => [item.talk?.key, item]));
+	const list = element("ul", "work-rows");
+	list.dataset.list = "messages";
+	const conversations = new Map<string, Set<string>>();
+	const matches = hits.flatMap(({ talk, message }) => {
+		const item = items.get(talk.key);
+		if (!item && search.scope && search.scope.kind !== "computer") return [];
+		const party = recentAgent(talk.row);
+		const name = party?.name ?? party?.agentId ?? t("talk.agent");
+		const where = [party?.project ?? item?.view?.projectName, talk.source.label].filter(Boolean).join(" · ");
+		const label = JSON.stringify([name, where]);
+		const alike = conversations.get(label) ?? new Set<string>();
+		conversations.set(label, alike.add(talk.key));
+		return [{ talk, message, name, where, alike, id: party?.agentId ?? talk.row.conversation }];
+	});
+	const short = shortIds(matches.map(({ id }) => id));
+	for (const { talk, message, name, where, alike, id } of matches) {
+		const button = element("button", "work-row__open work-match");
+		button.type = "button";
+		const body = element("span", "work-row__body");
+		const head = element("span", "work-row__head");
+		const when = element("time", "work-row__time", compactTime(message.createdAtMs, model.now));
+		when.dateTime = new Date(message.createdAtMs).toISOString();
+		head.append(element("span", "work-row__name", name), when);
+		const excerpt = element("span", "work-match__excerpt");
+		const [before = "", after = ""] =
+			message.shownAs === "local" ? t("work.conversations.yours", { text: "\n" }).split("\n") : [];
+		excerpt.append(before);
+		for (const part of messageExcerpt(message.body, search.query))
+			excerpt.append(part.match ? element("mark", undefined, part.text) : part.text);
+		excerpt.append(after);
+		const detail = alike.size > 1 ? `${where} · ${short(id)}` : where;
+		body.append(head, excerpt, element("span", "work-row__facts", detail));
+		button.append(body);
+		if (actions.pressing) bindPressHold(button, { pressing: actions.pressing });
+		button.addEventListener("click", () => actions.openTalk?.({ ...talk, match: message.seq }));
+		const row = element("li", "work-row");
+		row.append(button);
+		list.append(row);
+	}
+	if (!list.childElementCount) return [];
+	const heading = element("div", "work-heading");
+	heading.append(groupHeading(t("work.search.messages"), list.childElementCount));
+	return [heading, list];
+}
+
 /** What Search finds, under a heading that says how many. */
 export function renderSearchResults(
 	search: WorkSearch,
 	model: WorkRowsModel,
 	actions: WorkRowsActions,
+	messages?: WorkMatches,
 ): HTMLElement[] {
 	const found = searchWork(model.list, search);
 	const heading = element("div", "work-heading");
 	const typed = search.query.trim() !== "";
+	const rowsOnly = typed && !messages;
 	heading.append(
 		groupHeading(
-			typed
+			rowsOnly
 				? t(found.length === 1 ? "work.search.matches.one" : "work.search.matches.other", { n: found.length })
 				: t("work.search.rows"),
-			typed ? undefined : found.length,
+			rowsOnly ? undefined : found.length,
 		),
 	);
-	if (found.length === 0) return [heading, element("p", "work-search__none", t("work.search.none"))];
-	return [heading, renderWorkRows("found", found, model, actions)];
+	const rows = found.length ? [heading, renderWorkRows("found", found, model, actions)] : [];
+	const matches = messages?.hits.length ? messageRows(messages.hits, search, model, actions) : [];
+	rows.push(...matches);
+	if (!rows.length && !messages?.pending) {
+		if (typed && messages) rows.push(element("p", "work-search__none", t("work.conversations.noMatches")));
+		else rows.push(heading, element("p", "work-search__none", t("work.search.none")));
+	}
+	const status = (words: string) => {
+		const line = element("p", "work-search__none", words);
+		line.setAttribute("role", "status");
+		rows.push(line);
+	};
+	if (messages?.pending) status(t("work.search.searching"));
+	if (matches.length > 0 && messages?.more) status(t("work.search.more"));
+	for (const { computer, why } of messages?.missed ?? []) status(t(`work.search.${why}`, { computer }));
+	return rows;
 }
 
 export interface WorkFootModel {

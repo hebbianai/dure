@@ -126,3 +126,15 @@ it("lifecycle sends the observed revision and never retries transport failures",
 		}),
 	);
 });
+
+it("keeps a Windows project path local to the backend", () => {
+	const projectPath = "C:\\My Project";
+	expect(parseEnvironment({ ...environment, projectPath })?.projectPath).toBe(projectPath);
+	expect(parseEnvironment({ ...environment, projectPath: "C:relative" })).toBeNull();
+	expect(
+		parseEnvironment({
+			...environment,
+			connection: { ...environment.connection, projectRoot: projectPath },
+		}),
+	).toBeNull();
+});

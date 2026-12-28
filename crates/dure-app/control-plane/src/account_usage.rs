@@ -14,6 +14,7 @@ pub(crate) mod by_agent;
 mod claude_host;
 mod codex_host;
 mod launch;
+pub(crate) mod lead_notices;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,7 @@ pub(crate) fn checks<R: AccountUsageReader>() -> bool {
 /// refresh asks for too. Each is `None` in a build that does not check that
 /// provider's ([`checks`]).
 pub(crate) struct AccountUsage {
+    lead_limits: crate::phone_hub::notice_record::NoticeRecord,
     calls: Arc<tokio::sync::Mutex<by_agent::CachedCalls>>,
     claude: Option<Arc<ProviderAccounts<ClaudeUsage>>>,
     codex: Option<Arc<ProviderAccounts<CodexUsage>>>,
@@ -110,6 +112,7 @@ impl AccountUsage {
             person: person_home.clone(),
         });
         Self {
+            lead_limits: crate::phone_hub::notice_record::NoticeRecord::lead_limits(&home.root),
             calls: Arc::default(),
             claude: accounts_of(&home),
             codex: accounts_of(&home),
@@ -264,6 +267,7 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
     let usage = &state.account_usage;
     let providers = usage.signals();
     tokio::join!(
+        lead_notices::follow(&state, closing.clone()),
         check_provider_when_active(&state, usage.claude.as_deref(), &providers, closing.clone()),
         check_provider_when_active(&state, usage.codex.as_deref(), &providers, closing.clone()),
         check_provider_when_active(&state, usage.grok.as_deref(), &providers, closing.clone()),

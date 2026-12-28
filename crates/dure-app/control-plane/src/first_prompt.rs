@@ -17,8 +17,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dure_app::WorkflowSessionGenerationV1;
-use hmux_session_protocol::{FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState};
+use dure_app::{OperationIdV1, WorkflowSessionGenerationV1};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -26,53 +25,8 @@ use tokio::task::JoinSet;
 use crate::ServiceState;
 use crate::agent_inbox::{HeldMessage, HeldNote};
 use crate::agent_runtime_transition_apply::HeldNotice;
+pub(crate) use crate::hmux_session_inspection::FirstPrompt;
 use crate::hmux_session_inspection::HmuxSessionInspection;
-
-/// What is known of the first prompt one start of an agent was given.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FirstPrompt {
-    /// The Host doesn't say, as one that predates the answer, or says
-    /// something this backend doesn't know. Everybody is told what they were
-    /// told before Hosts could say.
-    NotSaid,
-    /// The Host still keeps it.
-    Held,
-    /// It reached the terminal, whole or in part.
-    Written,
-    /// The Host let it go, and wrote nothing of it.
-    LetGo(FreshPromptLetGoReason),
-    /// The Host stopped, and nobody heard what became of it.
-    Unknown,
-}
-
-impl FirstPrompt {
-    /// Whether nothing the Host says later changes it.
-    fn is_settled(self) -> bool {
-        matches!(self, Self::Written | Self::LetGo(_))
-    }
-
-    pub(crate) fn of(said: Option<&FreshPromptProjection>) -> Self {
-        let Some(said) = said else {
-            return Self::NotSaid;
-        };
-        match said.state {
-            FreshPromptState::Held => Self::Held,
-            FreshPromptState::Written => Self::Written,
-            _ => said.let_go_reason().map_or(Self::NotSaid, Self::LetGo),
-        }
-    }
-
-    /// The answer as clients read it, or `None` where there is none to give.
-    pub(crate) fn wire(self) -> Option<Value> {
-        match self {
-            Self::NotSaid => None,
-            Self::Held => Some(json!({ "state": "held" })),
-            Self::Written => Some(json!({ "state": "written" })),
-            Self::LetGo(reason) => Some(json!({ "state": "let_go", "reason": reason })),
-            Self::Unknown => Some(json!({ "state": "unknown" })),
-        }
-    }
-}
 
 /// Whose prompt a Host holds, and with it what is done once the Host answers.
 pub(crate) enum HeldFor {
@@ -101,6 +55,9 @@ const ANSWERS_KEPT: usize = 4096;
 pub(crate) struct FirstPrompts {
     known: Mutex<Known>,
     added: Notify,
+    /// The handovers this backend is sending now, by their delivery: what
+    /// became of them is not known yet, and no other backend's to say.
+    sending: Mutex<HashSet<OperationIdV1>>,
 }
 
 #[derive(Default)]
@@ -132,6 +89,23 @@ impl FirstPrompts {
         self.added.notify_one();
     }
 
+    pub(crate) fn sending(&self, delivery: &OperationIdV1) {
+        self.handovers().insert(delivery.clone());
+    }
+
+    /// Whether it was being sent until now.
+    pub(crate) fn sent(&self, delivery: &OperationIdV1) -> bool {
+        self.handovers().remove(delivery)
+    }
+
+    pub(crate) fn is_sending(&self, delivery: &OperationIdV1) -> bool {
+        self.handovers().contains(delivery)
+    }
+
+    fn handovers(&self) -> std::sync::MutexGuard<'_, HashSet<OperationIdV1>> {
+        self.sending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -147,7 +121,7 @@ impl FirstPrompts {
 
     /// Remembers `answer`. One that says nothing, as from a Host that stopped
     /// meanwhile, does not take the place of what the Host had said.
-    fn answered(&self, session: &WorkflowSessionGenerationV1, answer: FirstPrompt) {
+    pub(crate) fn answered(&self, session: &WorkflowSessionGenerationV1, answer: FirstPrompt) {
         let terminal_epoch = &session.terminal_epoch;
         let mut known = self.known();
         known.starts.remove(terminal_epoch);
@@ -282,6 +256,7 @@ pub(crate) async fn settle_all(state: &ServiceState, answer: FirstPrompt) -> usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmux_session_protocol::FreshPromptLetGoReason;
 
     fn said(value: Value) -> FirstPrompt {
         FirstPrompt::of(Some(&serde_json::from_value(value).unwrap()))

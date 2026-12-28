@@ -298,3 +298,147 @@ export function catalogEffortOptions(
 	}
 	return options;
 }
+
+/** Providers whose model picks include aliases or context-window qualifiers
+ * (`[1m]`) that resolve to canonical or dated model ids in transcripts. */
+const MODEL_ALIAS_RULES: Partial<
+	Record<
+		Provider,
+		{
+			readonly canonicalPrefix: string;
+			readonly families: ReadonlySet<string>;
+		}
+	>
+> = {
+	claude: {
+		canonicalPrefix: "claude-",
+		families: new Set(["fable", "haiku", "opus", "sonnet"]),
+	},
+};
+
+function splitModelWindowSuffix(model: string): readonly [string, string] {
+	const bracket = model.indexOf("[");
+	return bracket === -1
+		? [model, ""]
+		: [model.slice(0, bracket), model.slice(bracket)];
+}
+
+function isDatedModelRelease(
+	canonicalPrefix: string,
+	canonical: string,
+	candidate: string,
+): boolean {
+	if (
+		!canonical.startsWith(canonicalPrefix) ||
+		!candidate.startsWith(`${canonical}-`)
+	) {
+		return false;
+	}
+	return /^\d{8}$/u.test(candidate.slice(canonical.length + 1));
+}
+
+function resolveCatalogModel(
+	value: string,
+	models: readonly ObservedProviderModelV1[] | undefined,
+	allowSuffixCarry: boolean,
+): string {
+	if (!models || models.length === 0) return value;
+	const exact = models.find((entry) => entry.value === value);
+	if (exact?.resolvedModel) return exact.resolvedModel;
+	if (!allowSuffixCarry) return value;
+	const [base, suffix] = splitModelWindowSuffix(value);
+	if (!suffix) return value;
+	const baseEntry = models.find((entry) => entry.value === base);
+	if (!baseEntry?.resolvedModel) return value;
+	const [resolvedBase] = splitModelWindowSuffix(baseEntry.resolvedModel);
+	return `${resolvedBase}${suffix}`;
+}
+
+/** Effort level a provider runs and records in its transcript for `effort`.
+ * Differs only for session-mode extensions such as Claude's `ultracode`, which
+ * runs at its gate rung (`xhigh`). */
+export function observedEffortLevel(
+	provider: Provider | string,
+	effort: string,
+): string {
+	const extensions = SESSION_EFFORT_EXTENSIONS[provider as Provider];
+	const extension = extensions?.find((entry) => entry.option.value === effort);
+	return extension ? extension.gate : effort;
+}
+
+/** Whether a turn's recorded effort confirms the selected effort. */
+export function sameObservedTurnEffort(
+	provider: Provider | string,
+	selected: string | null,
+	observed: string | null,
+): boolean {
+	if (selected === observed) return true;
+	if (selected === null || observed === null) return false;
+	return (
+		observedEffortLevel(provider, selected) ===
+		observedEffortLevel(provider, observed)
+	);
+}
+
+/** Whether a turn's recorded model confirms the selected model, resolving
+ * provider aliases (such as Claude's `default` / `opus` / `opus[1m]` against
+ * `claude-opus-5-5[1m]` and dated releases) via the session catalog when
+ * present. Explicit context-window qualifiers (`[1m]`) must match so 200k↔1M
+ * switches are never falsely confirmed. */
+export function sameObservedTurnModel(
+	provider: Provider | string,
+	selected: string | null,
+	observed: string | null,
+	models?: readonly ObservedProviderModelV1[],
+): boolean {
+	if (selected === observed) return true;
+	if (selected === null || observed === null) return false;
+	const rules = MODEL_ALIAS_RULES[provider as Provider];
+	const resolvedSelected = resolveCatalogModel(
+		selected,
+		models,
+		rules !== undefined,
+	);
+	const resolvedObserved = resolveCatalogModel(
+		observed,
+		models,
+		rules !== undefined,
+	);
+	if (resolvedSelected === resolvedObserved) return true;
+	if (!rules) return false;
+	const [selBase, selSuffix] = splitModelWindowSuffix(resolvedSelected);
+	const [obsBase, obsSuffix] = splitModelWindowSuffix(resolvedObserved);
+	if (selSuffix !== obsSuffix) {
+		// Without a catalog entry, an unqualified family alias (`opus`) can
+		// resolve to a `[1m]` canonical model (`claude-opus-5-5[1m]`), whereas
+		// an explicit `[1m]` pick never matches a 200k model.
+		const unqualifiedSelMatches =
+			selSuffix === "" &&
+			rules.families.has(selBase) &&
+			obsBase.startsWith(rules.canonicalPrefix) &&
+			obsBase.split("-").includes(selBase);
+		const unqualifiedObsMatches =
+			obsSuffix === "" &&
+			rules.families.has(obsBase) &&
+			selBase.startsWith(rules.canonicalPrefix) &&
+			selBase.split("-").includes(obsBase);
+		return unqualifiedSelMatches || unqualifiedObsMatches;
+	}
+	if (selBase === obsBase) return true;
+	if (rules.families.has(selBase)) {
+		return (
+			obsBase.startsWith(rules.canonicalPrefix) &&
+			obsBase.split("-").includes(selBase)
+		);
+	}
+	if (rules.families.has(obsBase)) {
+		return (
+			selBase.startsWith(rules.canonicalPrefix) &&
+			selBase.split("-").includes(obsBase)
+		);
+	}
+	return (
+		isDatedModelRelease(rules.canonicalPrefix, selBase, obsBase) ||
+		isDatedModelRelease(rules.canonicalPrefix, obsBase, selBase)
+	);
+}

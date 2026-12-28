@@ -1,5 +1,5 @@
 import type { AgentPart, SearchEntry } from "@/lib/settings/settingsNavigation";
-import { Bell, Bot, HardDrive, Keyboard, Lock, Palette, Server, Smartphone, TerminalSquare, Users } from "lucide-react";
+import { Bell, Bot, HardDrive, LayoutGrid, Keyboard, Lock, Palette, Server, Smartphone, TerminalSquare, Users } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { providerLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
@@ -10,7 +10,7 @@ import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
 // The same destinations serve the sidebar, search and links from older clients.
 export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "plugins" | "usage"
-  | "terminal" | "shortcuts" | "notifications" | "mobile" | "workspaces"
+  | "terminal" | "shortcuts" | "notifications" | "apps" | "mobile" | "workspaces"
   | "servers" | "backends" | "environments" | "appearance" | "general"
   | "storage" | "updates" | "privacy" | "macos";
 
@@ -24,6 +24,11 @@ function labels(prefix: string) {
 
 function titles(prefix: string, names: string) {
   return names.split(" ").map(name => t(`settings.${prefix}.${name}.title`));
+}
+
+// Search the former labels in either language, but focus the current switch.
+function keywords(...keys: (keyof typeof settingsEnglishTranslations)[]) {
+  return keys.flatMap(key => [t(key), settingsEnglishTranslations[key]]);
 }
 
 function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Record<PageId, SearchEntry[]>>) {
@@ -47,7 +52,7 @@ export function betaSetting(label: string) {
   ].includes(label);
 }
 
-export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null) {
+export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = [], usage: UsageRecentReport | null = null, apps = false) {
   const at = (part: AgentPart, ...labels: string[]) => labels.map(label => ({ part, label }));
   const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
   return [
@@ -88,10 +93,16 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), t("settings.shortcuts.group.pinpoint"), "Pinpoint", ...allShortcuts().map(s => t(s.command))],
       }),
       page("notifications", Bell, t("settings.notifications.title"), {
-        notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send")],
+        notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send"),
+          { label: t("agents.nextUp.needsYou"), keywords: keywords("settings.nav.keyword.approvalRequired") },
+          { label: t("settings.notifications.event.messages.title"), keywords: keywords("settings.nav.keyword.agentMessage", "settings.nav.keyword.teamMessages") },
+          { label: t("settings.notifications.event.sessions.title"), keywords: keywords("settings.nav.keyword.sessionExited", "settings.nav.keyword.terminalBell") }],
       }),
     ] },
     { group: t("settings.nav.connections"), items: [
+      ...(mac && apps ? [page("apps", LayoutGrid, t("settings.nav.apps"), {
+        apps: [t("settings.mail.title"), t("settings.mail.setup"), t("settings.issues.title")],
+      })] : []),
       page("mobile", Smartphone, t("settings.nav.phone"), {
         mobile: [t("settings.mobilePairing.title"), t("settings.mobile.install.pairCta"), t("settings.mobile.devices.title"),
           t("settings.mobile.devices.revoke"), t("settings.mobile.pair.useOneTime"), "QR"],
@@ -120,6 +131,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme resourceMonitor"),
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
         general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder hiddenControls interfaceMode"),
+          t("settings.general.dictation.section"), t("settings.general.dictation.model.title"), t("settings.nav.keyword.speechToText"), "Whisper",
           ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {

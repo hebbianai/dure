@@ -4,7 +4,7 @@
     "hub_catalog_version": 5,
     "sessions": [],
     "unreachable": [],
-    "personal": { "version": 1, "answers": true, "messagesReplaceV1": true }
+    "personal": { "version": 1, "answers": true, "messagesReplaceV1": true, "searchV1": true }
   },
   "catalog_before_answers": {
     "hub_catalog_version": 5,
@@ -19,6 +19,7 @@
   ],
   "queries": [
     { "read": "recent", "kinds": ["dm"], "limit": 50 },
+    { "read": "search", "text": "pool timeout", "kinds": ["dm"], "limit": 50 },
     {
       "read": "recent",
       "kinds": ["dm"],
@@ -45,6 +46,10 @@
     }
   ],
   "refused_queries": [
+    { "read": "search", "text": "pool", "kinds": [], "limit": 50 },
+    { "read": "search", "text": "pool", "kinds": ["channel"], "limit": 50 },
+    { "read": "search", "text": "pool", "kinds": ["dm"], "limit": 50, "agent": "another" },
+    { "read": "search", "text": "pool", "kinds": ["dm"], "limit": 50, "conversation": "cnv-0b" },
     { "read": "conversations", "limit": 50 },
     { "read": "members", "after": 0, "limit": 50 },
     { "read": "audit", "after": 0, "limit": 50 },

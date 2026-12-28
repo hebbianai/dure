@@ -66,6 +66,10 @@ impl LocalSecrets for PersonalPhones {
 }
 
 impl PersonalBackend for PersonalPhones {
+    fn supports_search(&self) -> bool {
+        personal_ops::features().contains(&dure_team::host::feature::SEARCH)
+    }
+
     fn has_any(&self) -> bool {
         self.workspace.founded()
     }

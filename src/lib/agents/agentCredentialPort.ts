@@ -10,7 +10,7 @@ import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgen
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 /** The pane a switch names as its source: the one pane that presents the
  * agent when there is exactly one, otherwise the agent's canonical pane id,
@@ -38,6 +38,9 @@ export function agentCredentialPort(agentId: string, backendProfileId?: string) 
 				shareConversations?: true;
 				stopAtRevision?: number;
 				keepCurrentLogin?: true;
+				/** Another provider the agent goes on with, on its login
+				 * `targetCredentialId` (#2857). */
+				targetProviderId?: Provider;
 			},
 		) =>
 			requestAgentCredentialTransition({

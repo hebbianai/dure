@@ -279,6 +279,106 @@ describe("launch selection presentation", () => {
 		expect(state(ran)).toBe("next_turn");
 	});
 
+	it("confirms Claude aliases and ultracode, marks mid-turn picks as next_step, and serializes appliesMidTurn (#2718)", () => {
+		const claudeCatalog = [
+			{
+				value: "opus",
+				resolvedModel: "claude-opus-5-6",
+				displayName: "Opus",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+			{
+				value: "sonnet",
+				resolvedModel: "claude-sonnet-5-6",
+				displayName: "Sonnet",
+				supportsEffort: true,
+				supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+			},
+		];
+		const claudeLaunch = launchView({ model: "opus", effort: "ultracode" });
+		// Resolved model + xhigh effort confirm alias + ultracode; idle omits appliesMidTurn.
+		expect(
+			nextTurnPresentation(
+				claudeLaunch,
+				{ model: "claude-opus-5-6", effort: "xhigh", inSession: true },
+				{ provider: "claude", models: claudeCatalog, turnRunning: false },
+			),
+		).toEqual({
+			modelWaiting: false,
+			effortWaiting: false,
+			state: "next_turn",
+		});
+		// Mid-turn pick keeps state "next_turn" (so older windows still parse the
+		// presentation) and sets appliesMidTurn while the turn runs.
+		expect(
+			nextTurnPresentation(
+				claudeLaunch,
+				{ model: "claude-sonnet-5-6", effort: "low", inSession: true },
+				{ provider: "claude", models: claudeCatalog, turnRunning: true },
+			),
+		).toEqual({
+			modelWaiting: true,
+			effortWaiting: true,
+			state: "next_turn",
+			appliesMidTurn: true,
+		});
+		// Clamped effort after a carrying turn ends reports not_taken.
+		expect(
+			nextTurnPresentation(
+				launchView({ model: "opus", effort: "max" }),
+				{
+					model: "claude-opus-5-6",
+					effort: "high",
+					inSession: true,
+					started: { model: "opus", effort: "max", ended: true },
+				},
+				{ provider: "claude", models: claudeCatalog, turnRunning: false },
+			),
+		).toEqual({
+			modelWaiting: false,
+			effortWaiting: true,
+			state: "not_taken",
+		});
+		// Cross-window serialization round-trips appliesMidTurn with state "next_turn",
+		// rejecting non-true flag and unknown state values.
+		const settings = agentRuntimeSettingActions({
+			provider: "claude",
+			launch: claudeLaunch,
+			models: claudeCatalog,
+			observedModel: null,
+			busy: false,
+			turnRunning: true,
+			takesTurnSettings: true,
+		});
+		const presentation = agentLaunchSelectionPresentation({
+			launch: claudeLaunch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle", provider: "claude" },
+			nextTurn: {
+				modelWaiting: true,
+				effortWaiting: false,
+				state: "next_turn",
+				appliesMidTurn: true,
+			},
+		});
+		const sent = JSON.parse(JSON.stringify(presentation));
+		expect(parseAgentLaunchSelectionPresentation(sent)).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				nextTurn: { ...sent.nextTurn, appliesMidTurn: false },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				nextTurn: { ...sent.nextTurn, state: "next_step" },
+			}),
+		).toBeUndefined();
+	});
+
 	it("sends what waits for the next turn and why a restart waits for the turn", () => {
 		const launch = launchView();
 		const settings = agentRuntimeSettingActions({

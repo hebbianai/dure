@@ -26,6 +26,7 @@ import {
   appRootDependency,
   ensureAppRoot,
   insideWindowsFolder,
+  ownsEntry,
 } from "../cli/lib/app-control-location.mjs";
 import { commandReadsHome } from "../cli/lib/home-check.mjs";
 import { recordingOutput } from "../cli/lib/browser-recording-output.mjs";
@@ -455,6 +456,22 @@ describe("ensureAppRoot on Windows", () => {
     const read = security({ rules: [...privateRules, { sid: another, allow: true, rights }] });
     expect(() => ensureAppRoot(root, windows(answering([], read), new Map([[root, outside()]]))))
       .toThrow(refused("dure_root_open"));
+  });
+
+  it("requires the current user's file owner SID before removing a staging name", () => {
+    const path = join(scratch(), "record");
+    writeFileSync(path, "whole");
+    const file = statSync(path, { bigint: true });
+    for (const owner of [another, administrators, person]) {
+      const run = (command, args, options) => {
+        expect(command).toBe(powershell);
+        expect(args.at(-1)).toContain("[System.IO.File]::GetAccessControl");
+        expect(options.env.DURE_OWNER_PATH).toBe(path);
+        return security({ owner });
+      };
+      expect(ownsEntry(path, file, windows(run))).toBe(owner === person);
+    }
+    expect(ownsEntry(path, file, windows(() => ({ status: 1 })))).toBe(false);
   });
 
   it("checks a home before a program reads there, once, and makes nothing", () => {

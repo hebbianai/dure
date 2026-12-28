@@ -41,11 +41,17 @@ function byFrom({ by, in: within }, now) {
   } else {
     const clock = /^([01]?[0-9]|2[0-3]):([0-5][0-9])$/u.exec(by.trim());
     if (clock) {
-      // The next time the clock here says it: today, or else tomorrow.
-      const day = new Date(now);
-      day.setHours(Number(clock[1]), Number(clock[2]), 0, 0);
-      if (day.getTime() <= now) day.setDate(day.getDate() + 1);
-      at = day.getTime();
+      // Step through elapsed minutes because the local clock can repeat or skip an hour.
+      const hour = Number(clock[1]);
+      const minute = Number(clock[2]);
+      const next = now - (now % UNIT_MS.m) + UNIT_MS.m;
+      for (let ms = next; ms <= now + MOST_AHEAD_MS; ms += UNIT_MS.m) {
+        const local = new Date(ms);
+        if (local.getHours() === hour && local.getMinutes() === minute) {
+          at = ms;
+          break;
+        }
+      }
     } else if (/(?:[zZ]|[+-][0-9]{2}:?[0-9]{2})$/u.test(by.trim())) {
       at = Date.parse(by.trim());
     }
