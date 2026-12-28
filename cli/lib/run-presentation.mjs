@@ -812,7 +812,8 @@ export function formatRunPresentation(presentation) {
     return `pane\tfailed (${presentation.error.code}); the Run continues headlessly. ${presentation.error.message}`;
   }
   if (presentation.state === "background" && presentation.reason) {
-    return `pane\tbackground (${presentation.reason}); the Run continues without a pane.`;
+    return `pane\tbackground (${presentation.reason}); the Run continues without a pane. ` +
+      `dure runs open ${presentation.agent?.agentId ?? "AGENT"} --space ID gives it one.`;
   }
   return "pane\theadless";
 }

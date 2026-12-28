@@ -3444,7 +3444,8 @@ describe("dure run and spawn CLI", () => {
       ["--send-delivery", ""]]) {
       const refused = run(extra);
       expect(refused.status).not.toBe(0);
-      expect(refused.stderr).toContain("dure run — backend-owned Run");
+      expect(refused.stderr).toContain("--send-delivery");
+      expect(refused.stderr).not.toContain("Usage:");
     }
     expect(existsSync(remote.log)).toBe(false);
   });
@@ -3577,7 +3578,9 @@ describe("dure run and spawn CLI", () => {
       const result = runCli(root, args, env);
       const planned = args[1] === "status" || args[1] === "apply";
       expect(result.status, args.join(" ")).toBe(planned ? 2 : 1);
-      expect(result.stderr).toContain(planned ? `Unknown flag ${args.at(-2)}.` : "dure run — backend-owned Run");
+      const flag = args.find((arg) => arg === "--model" || arg === "--effort");
+      expect(result.stderr).toContain(planned ? `Unknown flag ${flag}.` : args[1] === "--reuse" ? `it takes no ${flag}.` : `${flag} takes `);
+      expect(result.stderr).not.toContain("Usage:");
     }
     expect(existsSync(remote.log)).toBe(false);
   });
@@ -3593,7 +3596,7 @@ describe("dure run and spawn CLI", () => {
       const result = runCli(root, args);
       const reuse = args[1] === "--reuse";
       expect(result.status, args.join(" ")).toBe(reuse ? 1 : 2);
-      expect(result.stderr).toContain(reuse ? "dure run — backend-owned Run" : "Unknown flag --send-delivery.");
+      expect(result.stderr).toContain(reuse ? "it takes no --send-delivery." : "Unknown flag --send-delivery.");
     }
   });
 
@@ -3712,7 +3715,7 @@ describe("dure run and spawn CLI", () => {
     );
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("--project PROJECT | --path PATH");
+    expect(result.stderr).toBe("--project and --path both select the project: give one.\nThe options: dure run --help\n");
     expect(existsSync(remote.log)).toBe(false);
   });
 
@@ -4208,7 +4211,8 @@ describe("dure run and spawn CLI", () => {
     const text = await run(false);
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
     expect(text.stdout).toContain(
-      "pane\tbackground (worker_column_full); the Run continues without a pane.",
+      "pane\tbackground (worker_column_full); the Run continues without a pane. " +
+        "dure runs open agent-0123456789abcdef0123456789abcdef --space ID gives it one.",
     );
   });
 

@@ -270,7 +270,7 @@ describe.each([
     });
     expect(runCommandExitCode(0, presentation)).toBe(0);
     expect(formatRunPresentation(presentation)).toBe(
-      "pane\tbackground (worker_column_full); the Run continues without a pane.",
+      `pane\tbackground (worker_column_full); the Run continues without a pane. dure runs open ${receipt.plan.agentId} --space ID gives it one.`,
     );
     expect(runReceiptSummary({ kind: "dure.agent_spawn.apply", receipt }, presentation))
       .toMatchObject({ presentation: "background", panelId: null, spaceId: null });

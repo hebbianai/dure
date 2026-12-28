@@ -25,7 +25,8 @@ import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-opt
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
-import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
+import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
@@ -1618,12 +1619,8 @@ async function cmdAgentSpawn(sub, opts) {
       (opts.account !== undefined && !opts.account) ||
       (opts.setupCommand !== undefined &&
         (!opts.setupCommand || dedicatedWorktree?.kind !== "dedicated")) ||
-      (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
-      (opts.permissionOverride !== undefined &&
-        !["require_approvals", "auto_edit", "bypass_approvals"].includes(
-          opts.permissionOverride,
-        )) ||
-      invalidRunParentOptions(opts) ||
+      permissionProblem(opts) !== null ||
+      runParentProblem(opts) !== null ||
       invalidLaunchSelection(opts) ||
       (opts.worktree === false &&
         (opts.baseCommit !== undefined || opts.branch !== undefined)));
@@ -1719,22 +1716,6 @@ function writeAgentSpawnReport(report, opts, formatters) {
   process.exitCode = formatters.agentSpawnQueryExitCode(report);
 }
 
-/** Whether any of the parent flags a new Run takes is given. */
-function hasRunParentOptions(opts) {
-  return opts.parent !== undefined || opts.parentWorkspace !== undefined || opts.noParent === true;
-}
-
-/** The parent flags `dure run` and `dure spawn preview` share:
- * --parent AGENT, --parent SESSION_ID --parent-workspace ID, or --no-parent. */
-function invalidRunParentOptions(opts) {
-  return (
-    (opts.parent !== undefined && !opts.parent) ||
-    (opts.parentWorkspace !== undefined &&
-      (!opts.parentWorkspace || opts.parent === undefined)) ||
-    (opts.noParent === true && opts.parent !== undefined)
-  );
-}
-
 /** The parent a new Run records (run-parent.mjs), or null after writing why
  * it can't be resolved. `registry`, the app's Agent list, resolves
  * --parent AGENT. */
@@ -1780,26 +1761,8 @@ function writeCliActionError(
 }
 
 async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
-  if (
-    !opts.project ||
-    !opts.name ||
-    (Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
-    (Boolean(opts.agent) && Boolean(opts.provider) && opts.agent !== opts.provider) ||
-    opts.pathSpecified === true ||
-    opts.worktreeSpecified === true ||
-    opts.spaceSpecified === true ||
-    opts.baseCommit !== undefined ||
-    opts.branch !== undefined ||
-    opts.skipPermissions === true ||
-    opts.permissionOverride !== undefined ||
-    opts.setupCommand !== undefined ||
-    opts.runtime !== undefined || opts.sendDelivery !== undefined ||
-    opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true || opts.ephemeral === true ||
-    hasLaunchSelection(opts) ||
-    hasRunParentOptions(opts)
-  ) {
-    fail(RUN_HELP);
-  }
+  const problem = spawnReuseProblem(opts, { positionalPrompt });
+  if (problem) fail(`${problem}\n${RUN_OPTIONS_HINT}`);
   const idempotencyKey =
     opts.idempotencyKey ||
     `reuse-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -1859,44 +1822,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       ? await import("./lib/lead-run-prompt.mjs")
       : null;
   const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
-  if (
-    (opts.account !== undefined && !opts.account) ||
-    (opts.listEnvironments ? Boolean(prompt || opts.environmentId !== undefined || opts.lead) : !legacySpawn && !prompt) ||
-    (opts.mergePolicy !== undefined &&
-      (opts.lead !== true ||
-        !leadRun.LEAD_MERGE_POLICIES.includes(opts.mergePolicy))) ||
-    (legacySpawn && Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
-    (legacySpawn &&
-      Boolean(opts.agent) &&
-      Boolean(opts.provider) &&
-      opts.agent !== opts.provider) ||
-    (opts.projectSpecified && !opts.project) ||
-    (opts.pathSpecified && !opts.path) ||
-    (opts.projectSpecified && opts.pathSpecified) ||
-    (opts.spaceSpecified && !opts.space) ||
-    (opts.worktreeSpecified && opts.worktree !== false && !opts.worktree) ||
-    (typeof opts.worktree === "string" && !isDureSlugV1(opts.worktree)) ||
-    ((opts.baseCommit !== undefined || opts.branch !== undefined) &&
-      typeof opts.worktree !== "string") ||
-    (opts.setupCommand !== undefined &&
-      (!opts.setupCommand || typeof opts.worktree !== "string")) ||
-    (opts.runtime !== undefined && !["chat", "terminal"].includes(opts.runtime)) ||
-    (opts.runtime === "chat" && opts.setupCommand !== undefined) ||
-    (opts.sendDelivery !== undefined &&
-      (!AGENT_SPAWN_SEND_DELIVERIES.includes(opts.sendDelivery) || opts.runtime === "chat")) ||
-    (opts.baseCommit !== undefined && !opts.baseCommit) ||
-    (opts.branch !== undefined && !opts.branch) ||
-    opts.windowLabel !== undefined ||
-    invalidRunParentOptions(opts) || invalidLaunchSelection(opts) ||
-    (opts.notify !== undefined && !CHILD_RESULT_NOTIFY_MODES.includes(opts.notify)) ||
-    (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
-    (opts.permissionOverride !== undefined &&
-      !["require_approvals", "auto_edit", "bypass_approvals"].includes(
-        opts.permissionOverride,
-      ))
-  ) {
-    fail(RUN_HELP);
-  }
+  const usageProblem = runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn,
+    mergePolicies: leadRun?.LEAD_MERGE_POLICIES ?? [], sendDeliveries: AGENT_SPAWN_SEND_DELIVERIES, notifyModes: CHILD_RESULT_NOTIFY_MODES });
+  if (usageProblem) fail(`${usageProblem}\n${RUN_OPTIONS_HINT}`);
   if (opts.listEnvironments) {
     const { listCloudEnvironments } = await import("./lib/run-cloud-environments.mjs");
     const backend = await backendProfileQueryContext(opts);
