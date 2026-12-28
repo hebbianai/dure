@@ -299,3 +299,112 @@ async fn heavy_turn_resolves_caller_agent_name_and_rejects_invalid_requests() {
         assert_eq!(refused["error"]["details"]["disposition"], "terminal");
     }
 }
+
+#[tokio::test]
+async fn inherited_turns_bypass_turn_slots_and_staged_backend_reloads_policy_on_authority() {
+    // Part 1: inherited nested turns bypass the long-lived turn_slots pool.
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    state.heavy_turns = Arc::new(crate::heavy_turn::HeavyTurns::with_hardware(
+        crate::heavy_turn::HardwareProfile {
+            logical_cores: Some(4),
+            physical_memory_bytes: Some(8 * 1024 * 1024 * 1024),
+        },
+        Some(1),
+    ));
+    state.turn_slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let state = Arc::new(state);
+
+    let (first, first_reply) = TurnClient::open(
+        &state,
+        "req-slot-1",
+        json!({ "schemaVersion": 1, "command": "cargo test" }),
+    )
+    .await;
+    assert_eq!(first_reply["result"]["state"], "granted");
+    let first_id = first_reply["result"]["turnId"].as_str().unwrap().to_owned();
+
+    // Even with zero turn_slots left, a nested turn inherits immediately and closes cleanly.
+    let (nested, nested_reply) = TurnClient::open(
+        &state,
+        "req-slot-nested",
+        json!({
+            "schemaVersion": 1,
+            "command": "pnpm test",
+            "parentTurnId": first_id,
+        }),
+    )
+    .await;
+    assert_eq!(
+        nested_reply["kind"], BACKEND_RESPONSE_KIND,
+        "{nested_reply}"
+    );
+    assert_eq!(nested_reply["result"]["state"], "inherited");
+    assert_eq!(nested_reply["result"]["turnId"], first_id);
+    nested.close().await;
+
+    // A non-inherited waiter still respects turn_slots capacity and does not leak a queued entry.
+    let (saturated, saturated_reply) = TurnClient::open(
+        &state,
+        "req-slot-full",
+        json!({ "schemaVersion": 1, "command": "vitest" }),
+    )
+    .await;
+    assert_eq!(
+        saturated_reply["kind"], BACKEND_ERROR_KIND,
+        "{saturated_reply}"
+    );
+    assert_eq!(
+        saturated_reply["error"]["code"],
+        "backend_subscription_capacity"
+    );
+    saturated.close().await;
+    let listed = turn_request(&state, "heavy_turn.list", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(listed["result"]["waiting"], json!([]));
+
+    first.close().await;
+    let (after_release, after_reply) = TurnClient::open(
+        &state,
+        "req-slot-after",
+        json!({ "schemaVersion": 1, "command": "cargo test" }),
+    )
+    .await;
+    assert_eq!(after_reply["result"]["state"], "granted");
+    after_release.close().await;
+
+    // Part 2: a staged backend loaded before the outgoing generation persists a new limit
+    // reloads the policy file once it takes mutation authority.
+    let (_staged_root, mut staged, _, _) = fixture(Vec::new()).await;
+    let root = staged
+        .canonical_descriptor_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    staged.heavy_turns = Arc::new(crate::heavy_turn::HeavyTurns::load(&root));
+    assert!(!staged.is_mutation_authority());
+
+    // Simulate the outgoing generation persisting a limit change while this backend is staged.
+    crate::private_record::write(
+        &root.join("heavy-turn-policy-v1.json"),
+        &json!({ "schemaVersion": 1, "limit": 5 }),
+    )
+    .unwrap();
+
+    // Before authority, sync does not run yet.
+    let staged_ref = Arc::new(staged);
+    let before = turn_request(
+        &staged_ref,
+        "heavy_turn.list",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await;
+    assert_eq!(before["result"]["configuredLimit"], Value::Null);
+    let mut staged = Arc::try_unwrap(staged_ref).ok().expect("sole Arc owner");
+
+    // Once activated as mutation authority, the persisted limit is loaded on first use.
+    make_fixture_mutation_authority(&mut staged);
+    let activated = Arc::new(staged);
+    let after = turn_request(&activated, "heavy_turn.list", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(after["result"]["configuredLimit"], 5);
+    assert_eq!(after["result"]["limit"], 5);
+}

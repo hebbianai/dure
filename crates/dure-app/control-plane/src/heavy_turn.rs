@@ -5,18 +5,20 @@
 //! and the drop guard frees the turn and wakes the next FIFO waiter; no lock
 //! files exist on disk.
 //!
-//! Automatic concurrency uses the same host readings as #4858 and Hmux
-//! (`hmux-cli/src/runtime_status.rs` / #4841): logical cores, physical memory,
-//! and Hmux's `critical` busy threshold (> 2.0 waiting processes per core).
+//! Automatic concurrency uses the shared host readings in
+//! `hmux_local_platform::processor_load` (#4429, #4841, #4858): logical cores,
+//! physical memory, and Hmux's `critical` busy threshold (> 2.0 waiting
+//! processes per core).
 
 use std::collections::VecDeque;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dure_app::AgentIdV1;
 use dure_backend_client::local_stream::LocalStream;
+use hmux_local_platform::processor_load::{ProcessorLoad, physical_memory_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
@@ -59,73 +61,18 @@ pub(crate) struct HardwareProfile {
 impl HardwareProfile {
     pub(crate) fn current() -> Self {
         Self {
-            logical_cores: std::thread::available_parallelism()
-                .ok()
-                .map(std::num::NonZeroUsize::get),
+            logical_cores: ProcessorLoad::read().logical_cores,
             physical_memory_bytes: physical_memory_bytes(),
         }
     }
 
-    /// Hmux's load level (`hmux-cli/src/runtime_status.rs` / #4841):
-    /// `<= 1.0` per core is `normal`, `<= 2.0` is `elevated`, `> 2.0` is
-    /// `critical`, and `None` is `unknown`.
-    pub(crate) fn load_level(self, one_minute_load: Option<f64>) -> &'static str {
-        let per_core = one_minute_load
-            .zip(self.logical_cores)
-            .filter(|&(_, cores)| cores > 0)
-            .map(|(load, cores)| load / cores as f64);
-        match per_core {
-            Some(value) if value <= 1.0 => "normal",
-            Some(value) if value <= 2.0 => "elevated",
-            Some(_) => "critical",
-            None => "unknown",
+    pub(crate) fn load_level(self, one_minute: Option<f64>) -> &'static str {
+        ProcessorLoad {
+            one_minute,
+            logical_cores: self.logical_cores,
         }
+        .level()
     }
-}
-
-#[cfg(unix)]
-fn one_minute_load() -> Option<f64> {
-    let mut load = [0.0_f64; 1];
-    // SAFETY: `getloadavg` writes at most one f64 into `load`.
-    let count = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
-    (count == 1 && load[0].is_finite() && load[0] >= 0.0).then_some(load[0])
-}
-
-#[cfg(not(unix))]
-fn one_minute_load() -> Option<f64> {
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn physical_memory_bytes() -> Option<u64> {
-    let (mut bytes, mut size) = (0_u64, std::mem::size_of::<u64>());
-    // SAFETY: `hw.memsize` writes one u64 into `bytes` with no input buffer.
-    let status = unsafe {
-        libc::sysctlbyname(
-            c"hw.memsize".as_ptr(),
-            (&raw mut bytes).cast(),
-            &raw mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (status == 0 && size == std::mem::size_of::<u64>() && bytes > 0).then_some(bytes)
-}
-
-#[cfg(target_os = "linux")]
-fn physical_memory_bytes() -> Option<u64> {
-    // SAFETY: sysconf reads immutable host configuration values.
-    let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
-    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let total = u64::try_from(pages)
-        .ok()?
-        .checked_mul(u64::try_from(page_size).ok()?)?;
-    (total > 0).then_some(total)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn physical_memory_bytes() -> Option<u64> {
-    None
 }
 
 /// Default concurrency from logical processors and physical memory: one heavy
@@ -160,32 +107,6 @@ fn read_policy(root: &Path) -> Option<usize> {
         .filter(|limit| (1..=MAX_CONCURRENT_LIMIT).contains(limit))
 }
 
-fn write_policy(state: &ServiceState, limit: Option<usize>) -> Result<(), BackendDispatchError> {
-    let root = state
-        .canonical_descriptor_path
-        .parent()
-        .ok_or_else(|| BackendDispatchError::from("backend_operation_failed"))?;
-    with_descriptor_transition(root, |_| {
-        if !state.is_mutation_authority() {
-            return Err(crate::ControlPlaneError::Invalid(
-                "backend authority is switching generations",
-            ));
-        }
-        let record = PolicyRecord {
-            schema_version: 1,
-            limit,
-        };
-        private_record::write(&root.join(POLICY_FILE_NAME), &record)
-    })
-    .map_err(|_| {
-        if !state.is_mutation_authority() {
-            state.waits_for_authority()
-        } else {
-            BackendDispatchError::from("backend_operation_failed")
-        }
-    })
-}
-
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TurnInfo {
@@ -212,6 +133,11 @@ struct QueuedTurn {
 struct QueueState {
     next_seq: u64,
     configured_limit: Option<usize>,
+    /// True once `configured_limit` has been loaded (or written) while this
+    /// backend held mutation authority. A staged backend prepares before
+    /// activation, so it refreshes once after activation to pick up any limit
+    /// changed by the outgoing generation.
+    synced_with_authority: bool,
     running: Vec<TurnInfo>,
     waiting: VecDeque<QueuedTurn>,
 }
@@ -245,6 +171,7 @@ impl QueueState {
 pub(crate) struct HeavyTurns {
     hardware: HardwareProfile,
     default_limit: usize,
+    policy_root: Option<PathBuf>,
     read_load: LoadReader,
     state: Mutex<QueueState>,
 }
@@ -257,14 +184,26 @@ impl Default for HeavyTurns {
 
 impl HeavyTurns {
     pub(crate) fn load(root: &Path) -> Self {
-        Self::with_hardware(HardwareProfile::current(), read_policy(root))
+        Self::build(
+            HardwareProfile::current(),
+            read_policy(root),
+            Some(root.to_path_buf()),
+            false,
+            Arc::new(|| ProcessorLoad::read().one_minute),
+        )
     }
 
     pub(crate) fn with_hardware(
         hardware: HardwareProfile,
         configured_limit: Option<usize>,
     ) -> Self {
-        Self::with_hardware_and_load(hardware, configured_limit, Arc::new(one_minute_load))
+        Self::build(
+            hardware,
+            configured_limit,
+            None,
+            true,
+            Arc::new(|| ProcessorLoad::read().one_minute),
+        )
     }
 
     #[cfg(test)]
@@ -273,22 +212,26 @@ impl HeavyTurns {
         configured_limit: Option<usize>,
         read_load: LoadReader,
     ) -> Self {
-        Self::with_hardware_and_load(hardware, configured_limit, read_load)
+        Self::build(hardware, configured_limit, None, true, read_load)
     }
 
-    fn with_hardware_and_load(
+    fn build(
         hardware: HardwareProfile,
         configured_limit: Option<usize>,
+        policy_root: Option<PathBuf>,
+        synced_with_authority: bool,
         read_load: LoadReader,
     ) -> Self {
         Self {
             hardware,
             default_limit: default_limit_for(hardware),
+            policy_root,
             read_load,
             state: Mutex::new(QueueState {
                 next_seq: 0,
                 configured_limit: configured_limit
                     .filter(|limit| (1..=MAX_CONCURRENT_LIMIT).contains(limit)),
+                synced_with_authority,
                 running: Vec::new(),
                 waiting: VecDeque::new(),
             }),
@@ -306,19 +249,42 @@ impl HeavyTurns {
         (level, level == "critical")
     }
 
+    /// Once this backend holds mutation authority, reload the persisted policy
+    /// once so a staged backend picks up any `--limit` change made before
+    /// activation.
+    fn sync_policy_if_authority(&self, service: &ServiceState) {
+        let Some(root) = self.policy_root.as_deref() else {
+            return;
+        };
+        if !service.is_mutation_authority() {
+            return;
+        }
+        {
+            if self.lock_state().synced_with_authority {
+                return;
+            }
+        }
+        let disk_limit = read_policy(root);
+        let mut state = self.lock_state();
+        if !state.synced_with_authority {
+            state.configured_limit = disk_limit;
+            state.synced_with_authority = true;
+        }
+    }
+
     fn enter(
         self: &Arc<Self>,
         mut info: TurnInfo,
         parent_turn_id: Option<&str>,
-    ) -> (Value, TurnSession) {
+    ) -> (Value, Option<TurnSession>) {
         let (load_level, host_busy) = self.load_reading();
         let mut state = self.lock_state();
         if let Some(parent) = parent_turn_id
-            && state.running.iter().any(|entry| entry.turn_id == parent)
+            .filter(|parent| state.running.iter().any(|entry| entry.turn_id == *parent))
         {
             return (
                 json!({ "schemaVersion": 1, "state": "inherited", "turnId": parent }),
-                TurnSession::Inherited,
+                None,
             );
         }
         state.next_seq = state.next_seq.saturating_add(1);
@@ -334,7 +300,7 @@ impl HeavyTurns {
             state.running.push(info);
             return (
                 json!({ "schemaVersion": 1, "state": "granted", "turnId": turn_id, "limit": limit }),
-                TurnSession::Held(guard),
+                Some(TurnSession::Held(guard)),
             );
         }
         let running = state.running.clone();
@@ -358,11 +324,11 @@ impl HeavyTurns {
         });
         (
             reply,
-            TurnSession::Waiting {
+            Some(TurnSession::Waiting {
                 turn_id,
                 grant_rx,
                 _guard: guard,
-            },
+            }),
         )
     }
 
@@ -426,22 +392,53 @@ impl HeavyTurns {
         })
     }
 
-    fn set_configured_limit(&self, configured_limit: Option<usize>, now: i64) -> Value {
-        let (load_level, host_busy) = self.load_reading();
-        let mut state = self.lock_state();
-        state.configured_limit = configured_limit;
-        let limit = state.effective_limit(self.default_limit, host_busy);
-        state.promote_waiting(limit, now);
-        json!({
-            "schemaVersion": 1,
-            "limit": limit,
-            "defaultLimit": self.default_limit,
-            "configuredLimit": state.configured_limit,
-            "hostBusy": host_busy,
-            "loadLevel": load_level,
-            "hardware": self.hardware,
-            "runningCount": state.running.len(),
-            "waitingCount": state.waiting.len(),
+    /// Persists `configured_limit` and updates in-memory state under the same
+    /// transition lock so concurrent writes cannot diverge disk and memory.
+    fn configure(
+        &self,
+        service: &ServiceState,
+        configured_limit: Option<usize>,
+        now: i64,
+    ) -> Result<Value, BackendDispatchError> {
+        let root = service
+            .canonical_descriptor_path
+            .parent()
+            .ok_or_else(|| BackendDispatchError::from("backend_operation_failed"))?;
+        with_descriptor_transition(root, |_| {
+            if !service.is_mutation_authority() {
+                return Err(crate::ControlPlaneError::Invalid(
+                    "backend authority is switching generations",
+                ));
+            }
+            let record = PolicyRecord {
+                schema_version: 1,
+                limit: configured_limit,
+            };
+            private_record::write(&root.join(POLICY_FILE_NAME), &record)?;
+            let (load_level, host_busy) = self.load_reading();
+            let mut state = self.lock_state();
+            state.configured_limit = configured_limit;
+            state.synced_with_authority = true;
+            let limit = state.effective_limit(self.default_limit, host_busy);
+            state.promote_waiting(limit, now);
+            Ok(json!({
+                "schemaVersion": 1,
+                "limit": limit,
+                "defaultLimit": self.default_limit,
+                "configuredLimit": state.configured_limit,
+                "hostBusy": host_busy,
+                "loadLevel": load_level,
+                "hardware": self.hardware,
+                "runningCount": state.running.len(),
+                "waitingCount": state.waiting.len(),
+            }))
+        })
+        .map_err(|_| {
+            if !service.is_mutation_authority() {
+                service.waits_for_authority()
+            } else {
+                BackendDispatchError::from("backend_operation_failed")
+            }
         })
     }
 }
@@ -458,7 +455,6 @@ impl Drop for TurnGuard {
 }
 
 enum TurnSession {
-    Inherited,
     Held(TurnGuard),
     Waiting {
         turn_id: String,
@@ -535,6 +531,7 @@ pub(crate) async fn invoke(
             if parsed.schema_version != 1 {
                 return Err(request_invalid("heavy_turn.list schemaVersion must be 1"));
             }
+            state.heavy_turns.sync_policy_if_authority(state);
             Ok(state.heavy_turns.snapshot())
         }
         CONFIGURE_OPERATION => {
@@ -547,10 +544,9 @@ pub(crate) async fn invoke(
             {
                 return Err(request_invalid("heavy_turn.configure request is invalid"));
             }
-            write_policy(state, parsed.limit)?;
-            Ok(state
+            state
                 .heavy_turns
-                .set_configured_limit(parsed.limit, now_ms().unwrap_or(0)))
+                .configure(state, parsed.limit, now_ms().unwrap_or(0))
         }
         _ => Err("backend_operation_unsupported".into()),
     }
@@ -559,10 +555,11 @@ pub(crate) async fn invoke(
 async fn open_acquire(
     state: Arc<ServiceState>,
     body: Value,
-) -> Result<(Value, TurnSession), BackendDispatchError> {
+) -> Result<(Value, Option<TurnSession>), BackendDispatchError> {
     if !state.is_mutation_authority() {
         return Err(state.waits_for_authority());
     }
+    state.heavy_turns.sync_policy_if_authority(&state);
     let parsed: AcquireBodyV1 = serde_json::from_value(body)
         .map_err(|_| request_invalid("heavy_turn.acquire request is invalid"))?;
     if parsed.schema_version != 1
@@ -619,7 +616,6 @@ async fn stream_acquire(
     _turn_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     match session {
-        TurnSession::Inherited => Ok(()),
         TurnSession::Held(_guard) => {
             let (mut read_half, _write_half) = stream.into_split();
             let _ = read_half.read_u8().await;
@@ -736,22 +732,19 @@ mod tests {
             started_at_ms: None,
             position: None,
         };
-        // First turn runs even while critically busy.
         let (first, _first_session) = turns.enter(info("cargo test", 100), None);
         assert_eq!(first["state"], "granted");
         assert_eq!(first["limit"], 1);
 
-        // Second turn waits while load is critical, even though defaultLimit is 2.
         let (second, second_session) = turns.enter(info("pnpm test", 101), None);
         assert_eq!(second["state"], "waiting");
         assert_eq!(second["hostBusy"], true);
         assert_eq!(second["loadLevel"], "critical");
-        let TurnSession::Waiting { mut grant_rx, .. } = second_session else {
+        let Some(TurnSession::Waiting { mut grant_rx, .. }) = second_session else {
             panic!("second turn must wait under critical load");
         };
         assert!(grant_rx.try_recv().is_err());
 
-        // Once host load drops below critical, poll_busy_promotion wakes it.
         busy.store(false, Ordering::Relaxed);
         turns.poll_busy_promotion();
         assert!(grant_rx.try_recv().is_ok());
@@ -780,9 +773,10 @@ mod tests {
         let outer_id = reply["turnId"].as_str().unwrap().to_owned();
         assert_eq!(reply["state"], "granted");
 
-        let (nested, _) = turns.enter(info("inner", 101), Some(&outer_id));
+        let (nested, nested_session) = turns.enter(info("inner", 101), Some(&outer_id));
         assert_eq!(nested["state"], "inherited");
         assert_eq!(nested["turnId"], outer_id);
+        assert!(nested_session.is_none());
 
         let (stale, stale_session) = turns.enter(info("other", 102), Some("turn-stale"));
         assert_eq!(stale["state"], "waiting");

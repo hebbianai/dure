@@ -1,17 +1,19 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import {
   formatTurnDuration,
   formatTurnList,
   formatWaitLine,
   HEAVY_TURN_CAPABILITY,
   parseTurnCommand,
+  runTurnChild,
   runTurnCommand,
 } from "../cli/lib/turn-command.mjs";
 
@@ -599,5 +601,172 @@ describe("dure turn end-to-end", () => {
     expect(skill).toContain("dure turn --");
     expect(guide).toContain("dure turn -- pnpm test");
     expect(guide).toContain("dure turn --list");
+  });
+
+  it("formats --list and --limit errors cleanly in human and --json mode and passes takesChanges as second arg", async () => {
+    const calls = [];
+    const missing = new BackendProfileError("backend_profile_not_found");
+    const out = { stdout: "", stderr: "" };
+    expect(await runTurnCommand(["--list", "--backend", "missing"], {
+      resolveBackend: async (opts, flags) => { calls.push([opts, flags]); return { error: missing }; },
+      stdout: (t) => { out.stdout += t; },
+      stderr: (t) => { out.stderr += t; },
+    })).toBe(2);
+    expect(calls[0]).toEqual([{ backendSpecified: true, backend: "missing" }, { takesChanges: false }]);
+    expect(out.stderr).not.toContain("[object Object]");
+    expect(out.stderr.trim().length).toBeGreaterThan(0);
+
+    const jsonOut = { stdout: "", stderr: "" };
+    expect(await runTurnCommand(["--limit", "3", "--json"], {
+      resolveBackend: async (opts, flags) => { calls.push([opts, flags]); return { error: missing }; },
+      stdout: (t) => { jsonOut.stdout += t; },
+      stderr: (t) => { jsonOut.stderr += t; },
+    })).toBe(2);
+    expect(calls[1]).toEqual([{ backendSpecified: false, backend: undefined }, { takesChanges: true }]);
+    const parsed = JSON.parse(jsonOut.stdout);
+    expect(parsed.kind).toBe("dure.turn.error");
+    expect(parsed.error.code).toBe("backend_profile_not_found");
+    expect(jsonOut.stderr).toBe("");
+  });
+
+  it("retries transient backend_busy admission refusals on acquire instead of bypassing the queue", async () => {
+    const fixture = await startFixtureTurnServer({ limit: 1 });
+    try {
+      let attempts = 0;
+      const errLines = [];
+      const openWithBusyOnce = (profile, input, opts) => {
+        attempts += 1;
+        if (attempts === 1) {
+          const req = JSON.parse(input.toString("utf8"));
+          const busyFrame = Buffer.from(JSON.stringify({
+            schemaVersion: 1,
+            apiVersion: "dure.backend-transport/v1",
+            kind: "dure.backend.error",
+            requestId: req.requestId,
+            backend: {
+              id: profile.expected.backendId,
+              generation: profile.expected.generation,
+              protocol: { major: 1, minor: 0 },
+              capabilities: profile.expected.capabilities,
+              observedAtMs: Date.now(),
+            },
+            error: {
+              code: "backend_busy",
+              message: "backend request capacity is exhausted",
+              details: { disposition: "retry_same" },
+            },
+          }));
+          let sent = false;
+          return {
+            async nextFrame() {
+              if (!sent) { sent = true; return { ok: true, line: busyFrame }; }
+              return { ok: false, reason: "closed" };
+            },
+            close() {},
+          };
+        }
+        return undefined;
+      };
+      // Wrap default openStream: return busy on attempt 1, then fall through to the real socket.
+      const code = await runTurnCommand(["--", "retry-build"], {
+        loadBackend: async () => fixture.backend,
+        stderr: (t) => errLines.push(t),
+        pause: async () => {},
+        openStream: (profile, input, opts) => {
+          const fake = openWithBusyOnce(profile, input, opts);
+          if (fake) return fake;
+          // Reuse real Unix socket via a second call to fixture by connecting directly.
+          const socket = createConnection(profile.transport.endpoint.path);
+          const frames = [], waiters = [];
+          let buf = Buffer.alloc(0), closed = false;
+          const settle = () => {
+            while (waiters.length && (frames.length || closed)) {
+              waiters.shift()(frames.length ? { ok: true, line: frames.shift() } : { ok: false, reason: "closed" });
+            }
+          };
+          socket.on("connect", () => socket.write(input));
+          socket.on("data", (chunk) => {
+            buf = Buffer.concat([buf, chunk]);
+            for (let nl; (nl = buf.indexOf(0x0a)) !== -1;) {
+              frames.push(buf.subarray(0, nl));
+              buf = buf.subarray(nl + 1);
+            }
+            settle();
+          });
+          socket.on("close", () => { closed = true; settle(); });
+          return {
+            nextFrame: () => frames.length ? Promise.resolve({ ok: true, line: frames.shift() }) : new Promise((r) => waiters.push(r)),
+            close: () => socket.destroy(),
+          };
+        },
+        runChild: async () => 0,
+      });
+      expect(code).toBe(0);
+      expect(attempts).toBe(2);
+      expect(errLines).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("prints the offline notice once across nested turns even when a stale profile exists on disk", async () => {
+    const staleBackend = {
+      profile: {
+        id: "local",
+        default: true,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: join(tempDir(), "gone.sock") } },
+        auth: { kind: "peer" },
+        trust: { kind: "local_peer" },
+        expected: {
+          backendId: "dure-local",
+          generation: "local-v1-22222222222222222222222222222222",
+          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+          capabilities: ["backend.connection.persistent", HEAVY_TURN_CAPABILITY],
+        },
+        deadlineMs: 5_000,
+      },
+      transportOptions: {},
+    };
+    const notices = [];
+    const code = await runTurnCommand(["--", "outer"], {
+      environment: {},
+      loadBackend: async () => staleBackend,
+      stderr: (t) => notices.push(t),
+      runChild: async (_cmd, opts) => runTurnCommand(["--", "inner"], {
+        environment: opts.environment,
+        loadBackend: async () => staleBackend,
+        stderr: (t) => notices.push(t),
+        runChild: async () => 0,
+      }),
+    });
+    expect(code).toBe(0);
+    expect(notices).toEqual(["Dure isn't running, so this runs now.\n"]);
+  });
+
+  it("does not double-forward SIGINT when any stdio stream is a TTY, and forwards when none is", async () => {
+    const killed = [];
+    const runWithStreams = async (streams) => {
+      const fakeSignals = new EventEmitter();
+      const fakeChild = Object.assign(new EventEmitter(), {
+        exitCode: null,
+        signalCode: null,
+        kill(sig) { killed.push(sig); },
+      });
+      const promise = runTurnChild(["cmd"], {
+        platform: "darwin",
+        streams,
+        signals: fakeSignals,
+        spawnProcess: () => fakeChild,
+      });
+      fakeSignals.emit("SIGINT", "SIGINT");
+      fakeChild.emit("close", 0, null);
+      await promise;
+    };
+    // Redirected stdin with TTY stdout: kernel sends SIGINT to the process group, so do not double-send.
+    await runWithStreams([{ isTTY: false }, { isTTY: true }, { isTTY: true }]);
+    expect(killed).toEqual([]);
+    // Non-TTY everywhere (agent tool shell / cron): forward SIGINT explicitly.
+    await runWithStreams([{ isTTY: false }, { isTTY: false }, { isTTY: false }]);
+    expect(killed).toEqual(["SIGINT"]);
   });
 });

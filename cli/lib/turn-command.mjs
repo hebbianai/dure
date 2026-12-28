@@ -9,7 +9,7 @@ import { constants as osConstants } from "node:os";
 import { requestPastAdmission } from "./backend-admission.mjs";
 import { localEndpointSupported } from "./backend-profiles.mjs";
 import { recordedLocalBackend } from "./backend-query-context.mjs";
-import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import {
   createBackendTransportRequest,
   gatewayArguments,
@@ -19,7 +19,7 @@ import {
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 import { agentDisplayName, agentsInSession } from "./client-registry.mjs";
-import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { callerClaim, nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { controlPlaneProgram, spawn } from "./program-launch.mjs";
 import { commandLine } from "./secret-run-command.mjs";
 
@@ -196,7 +196,7 @@ export function runTurnChild(
   command,
   {
     cwd = process.cwd(), environment = process.env, platform = process.platform,
-    isTTY = Boolean(process.stdin?.isTTY), spawnProcess = spawn,
+    streams = [process.stdin, process.stdout, process.stderr], spawnProcess = spawn,
     stderr = (text) => process.stderr.write(text), signals = process,
   } = {},
 ) {
@@ -210,7 +210,7 @@ export function runTurnChild(
     catch (error) { return resolve(unstarted(error)); }
     let settled = false;
     const detach = listenSignals(signals, platform, (sig) => {
-      if (sig === "SIGINT" && (platform === "win32" || isTTY)) return;
+      if (sig === "SIGINT" && (platform === "win32" || !nobodyAtTerminal(streams))) return;
       if (child.exitCode === null && child.signalCode === null) { try { child.kill(sig); } catch {} }
     });
     const finish = (exitCode) => { if (settled) return; settled = true; detach(); resolve(exitCode); };
@@ -299,12 +299,13 @@ function openLocalTurnStream(profile, input, { connect = createConnection, lstat
   };
 }
 
-async function acquireTurn(backend, { command, cwd, environment, loadRegistry, platform, stderr, now, signals, openStream }) {
+async function acquireTurn(backend, { command, cwd, environment, loadRegistry, platform, stderr, now, signals, openStream, pause }) {
   const existing = environment[TURN_ID_ENV];
-  const fallback = (notice, alwaysWarn = false) => ({
+  const unmanagedNested = existing === UNMANAGED_TURN_ID;
+  const fallback = (notice) => ({
     mode: "fallback",
     turnId: existing || UNMANAGED_TURN_ID,
-    fallbackNotice: (!existing || alwaysWarn) ? notice : null,
+    fallbackNotice: unmanagedNested ? null : notice,
   });
   if (!backend?.profile) return fallback(NO_BACKEND_LINE);
   const caps = backend.profile.expected?.capabilities ?? [];
@@ -313,51 +314,67 @@ async function acquireTurn(backend, { command, cwd, environment, loadRegistry, p
   }
   const caller = callerClaim(environment);
   const holder = localHolderHint(loadRegistry, caller, environment);
-  let built;
-  try {
-    built = createBackendTransportRequest(backend.profile, {
-      operation: "heavy_turn.acquire",
-      body: {
-        schemaVersion: 1, command: commandLine(command), cwd,
-        ...(caller ? { caller } : {}), ...(holder ? { holder } : {}),
-        ...(existing && existing !== UNMANAGED_TURN_ID ? { parentTurnId: existing } : {}),
-      },
-      requiredCapabilities: [PERSISTENT_CAPABILITY, HEAVY_TURN_CAPABILITY],
-      connection: { mode: "persistent_v1" },
-    });
-  } catch { return fallback(NO_BACKEND_LINE, true); }
-
-  const stream = openStream(backend.profile, built.bytes, { platform, environment });
-  if (!stream) return fallback(NO_BACKEND_LINE, true);
+  const makeRequest = () => createBackendTransportRequest(backend.profile, {
+    operation: "heavy_turn.acquire",
+    body: {
+      schemaVersion: 1, command: commandLine(command), cwd,
+      ...(caller ? { caller } : {}), ...(holder ? { holder } : {}),
+      ...(existing && !unmanagedNested ? { parentTurnId: existing } : {}),
+    },
+    requiredCapabilities: [PERSISTENT_CAPABILITY, HEAVY_TURN_CAPABILITY],
+    connection: { mode: "persistent_v1" },
+  });
 
   const abort = new AbortController();
   let interruptedBy = null;
-  const detach = listenSignals(signals, platform, (sig) => { interruptedBy ??= sig; abort.abort(); stream.close(); });
+  let activeStream = null;
+  const detach = listenSignals(signals, platform, (sig) => {
+    interruptedBy ??= sig;
+    abort.abort();
+    activeStream?.close();
+  });
   try {
-    const first = await stream.nextFrame({ timeoutMs: HANDSHAKE_TIMEOUT_MS, signal: abort.signal });
-    if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
-    if (!first.ok) { stream.close(); return fallback(NO_BACKEND_LINE, true); }
-    let parsed;
+    let opened;
     try {
-      parsed = parseBackendTransportResponse(first.line, {
-        nowMs: now(), profile: backend.profile, requestId: built.request.requestId, requiredCapabilities: built.requiredCapabilities,
-      });
+      opened = await requestPastAdmission(async () => {
+        if (interruptedBy) return { interrupted: true };
+        const built = makeRequest();
+        const stream = openStream(backend.profile, built.bytes, { platform, environment });
+        if (!stream) return { unavailable: true };
+        activeStream = stream;
+        const first = await stream.nextFrame({ timeoutMs: HANDSHAKE_TIMEOUT_MS, signal: abort.signal });
+        if (interruptedBy) { stream.close(); return { interrupted: true }; }
+        if (!first.ok) { stream.close(); return { unavailable: true }; }
+        try {
+          const parsed = parseBackendTransportResponse(first.line, {
+            nowMs: now(), profile: backend.profile, requestId: built.request.requestId, requiredCapabilities: built.requiredCapabilities,
+          });
+          return { stream, built, parsed };
+        } catch (error) {
+          stream.close();
+          throw error;
+        }
+      }, { pause });
     } catch (error) {
-      stream.close();
+      if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
       const unsupported = ["backend_transport_capability_missing", "backend_transport_profile_capability_missing"].includes(error?.code)
         || error?.details?.code === "backend_operation_unsupported";
-      return fallback(unsupported ? OLDER_BACKEND_LINE : NO_BACKEND_LINE, true);
+      return fallback(unsupported ? OLDER_BACKEND_LINE : NO_BACKEND_LINE);
     }
+    if (opened.interrupted || interruptedBy) return { mode: "interrupted", signal: interruptedBy };
+    if (opened.unavailable) return fallback(NO_BACKEND_LINE);
+
+    const { stream, built, parsed } = opened;
     const { result } = parsed;
     if (result?.state === "inherited") { stream.close(); return { mode: "inherited", turnId: result.turnId }; }
     if (result?.state === "granted") return { mode: "held", turnId: result.turnId, release: () => stream.close() };
-    if (result?.state !== "waiting") { stream.close(); return fallback(NO_BACKEND_LINE, true); }
+    if (result?.state !== "waiting") { stream.close(); return fallback(NO_BACKEND_LINE); }
 
     stderr(`${formatWaitLine(result, now())}\n`);
     for (;;) {
       const next = await stream.nextFrame({ signal: abort.signal });
       if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
-      if (!next.ok) { stream.close(); return fallback(NO_BACKEND_LINE, true); }
+      if (!next.ok) { stream.close(); return fallback(NO_BACKEND_LINE); }
       let frame;
       try { frame = JSON.parse(next.line.toString("utf8")); } catch { continue; }
       if (frame?.kind === "dure.backend.event" && frame.event?.topic === "heavy_turn.granted" &&
@@ -387,7 +404,7 @@ export async function runTurnCommand(
   if (parsed.action === "run") {
     const backend = await loadBackend().catch(() => null);
     const turn = await acquireTurn(backend, {
-      command: parsed.command, cwd, environment, loadRegistry, platform, stderr, now, signals, openStream,
+      command: parsed.command, cwd, environment, loadRegistry, platform, stderr, now, signals, openStream, pause,
     });
     if (turn.mode === "interrupted") return signalExitCode(turn.signal);
     if (turn.fallbackNotice) stderr(`${turn.fallbackNotice}\n`);
@@ -397,8 +414,14 @@ export async function runTurnCommand(
   }
 
   const writeError = (error, profile) => {
-    const report = backendRequestErrorReport(error, profile, { json: parsed.json });
-    (parsed.json ? stdout : stderr)(`${report}\n`);
+    const failure = isBackendRequestError(error)
+      ? backendRequestFailure(error, profile)
+      : { code: "backend_transport_unavailable", message: error instanceof Error ? error.message : String(error) };
+    if (parsed.json) {
+      stdout(`${JSON.stringify({ schemaVersion: 1, kind: "dure.turn.error", error: failure }, null, 2)}\n`);
+    } else {
+      stderr(`${failure.message ?? failure.code}\n`);
+    }
     return 2;
   };
   const writeNoBackendList = () => {
@@ -410,7 +433,7 @@ export async function runTurnCommand(
 
   const takesChanges = parsed.action === "configure";
   const backend = (parsed.backend !== undefined || takesChanges) && typeof resolveBackend === "function"
-    ? await resolveBackend({ backendSpecified: parsed.backend !== undefined, backend: parsed.backend, takesChanges })
+    ? await resolveBackend({ backendSpecified: parsed.backend !== undefined, backend: parsed.backend }, { takesChanges })
     : await loadBackend().catch(() => null);
 
   if (!backend || backend.error) {

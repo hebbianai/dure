@@ -16,7 +16,7 @@ use dure_backend_client::local_stream::{LocalStream, LocalWriteHalf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{Notify, OwnedSemaphorePermit, broadcast};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::timeout;
 
 use crate::agent_conversation::{
@@ -1594,12 +1594,26 @@ where
     Streamed: Future<Output = io::Result<()>>,
 {
     let slots = Arc::clone(&state.subscription_slots);
-    serve_persistent_with_slots(state, reader, request, slots, open, stream).await
+    serve_persistent_with_slots(
+        state,
+        reader,
+        request,
+        slots,
+        |state, body| async move {
+            open(state, body)
+                .await
+                .map(|(result, opened)| (result, Some(opened)))
+        },
+        stream,
+    )
+    .await
 }
 
 /// [`serve_subscription`] using a caller-selected pool of long-lived slots
 /// (for example, heavy-command turns keep their own pool so they never compete
-/// with conversation or Work subscriptions).
+/// with conversation or Work subscriptions). When `open` returns `None`, the
+/// response frame is sent and the connection closes immediately without taking
+/// a long-lived slot.
 pub(crate) async fn serve_persistent_with_slots<T, Open, Opened, Stream, Streamed>(
     state: Arc<ServiceState>,
     mut reader: BufReader<LocalStream>,
@@ -1610,7 +1624,7 @@ pub(crate) async fn serve_persistent_with_slots<T, Open, Opened, Stream, Streame
 ) -> io::Result<()>
 where
     Open: FnOnce(Arc<ServiceState>, Value) -> Opened,
-    Opened: Future<Output = Result<(Value, T), BackendDispatchError>>,
+    Opened: Future<Output = Result<(Value, Option<T>), BackendDispatchError>>,
     Stream: FnOnce(Arc<ServiceState>, LocalStream, String, T, OwnedSemaphorePermit) -> Streamed,
     Streamed: Future<Output = io::Result<()>>,
 {
@@ -1652,7 +1666,15 @@ where
                         }))
                     }
                     Ok(Err(failure)) => error(backend_error_body(failure)),
-                    Ok(Ok((result, opened))) => match slots.try_acquire_owned() {
+                    Ok(Ok((result, None))) => json!({
+                        "schemaVersion": 1,
+                        "apiVersion": BACKEND_PROTOCOL_API,
+                        "kind": BACKEND_RESPONSE_KIND,
+                        "requestId": request_id,
+                        "backend": backend_observation(&state.descriptor),
+                        "result": result,
+                    }),
+                    Ok(Ok((result, Some(opened)))) => match slots.try_acquire_owned() {
                         Err(_) => error(json!({
                             "code": "backend_subscription_capacity",
                             "message": "backend subscription capacity is exhausted",
