@@ -3,6 +3,7 @@ import { checkedIdempotencyKey } from "./cli-options.mjs";
 import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
 import { classifyMessageArgs, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
+import { scheduleSetProblem, scheduleUsageProblem } from "./schedule-usage.mjs";
 
 const EDIT_OPTIONS = {
   "--name": 1, "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1,
@@ -16,18 +17,6 @@ const SCHEDULE_MESSAGE_OPTIONS = {
 };
 
 const subcommandUsage = (name) => `Usage: ${commandUsage(SCHEDULE_COMMANDS, name)}`;
-
-/** Whether an option was given that describes the agent a schedule starts,
- * apart from its model and effort: where it works, as which provider and
- * account, and with which permissions. */
-const startsAgentOption = (opts) =>
-  opts.projectSpecified ||
-  opts.pathSpecified ||
-  opts.provider !== undefined ||
-  opts.worktreeSpecified ||
-  Boolean(opts.baseCommit || opts.branch || opts.setupCommand) ||
-  Boolean(opts.credentialReference || opts.credentialGeneration) ||
-  Boolean(opts.skipPermissions);
 
 /** The agent `selector` names on `backend`, as `{ agentId }`, selected as the
  * other backend commands select one (run-agent-selection.mjs); `{ error }`
@@ -126,27 +115,8 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
         ? 0
         : undefined
       : Number(opts.expectedRevision);
-  const invalid =
-    !["put", "list", "show", "delete", "occurrences", "run_once", "inspect"].includes(action) ||
-    (action === "put" &&
-      ((Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
-        (opts.worktreeSpecified && opts.worktree !== false) ||
-        (opts.worktree === false && Boolean(opts.baseCommit || opts.branch || opts.setupCommand)) ||
-        !opts.cron ||
-        !prompt ||
-        (opts.projectSpecified && opts.pathSpecified) ||
-        (opts.projectSpecified && !opts.project) ||
-        (opts.pathSpecified && !opts.path))) ||
-    (sendsToAgent &&
-      (!opts.agent || startsAgentOption(opts) || opts.model !== undefined || opts.effort !== undefined)) ||
-    (action === "list" && opts.rest.length !== 1) ||
-    (action === "show" && (opts.rest.length !== 2 || !scheduleId)) ||
-    (["delete", "run_once"].includes(action) &&
-      (opts.rest.length !== 2 || !scheduleId || expectedRevision === undefined)) ||
-    (action === "occurrences" && opts.rest.length > 2) ||
-    (action === "inspect" && opts.rest.length !== 2) ||
-    (Boolean(opts.credentialReference) !== Boolean(opts.credentialGeneration));
-  if (invalid) fail(subcommandUsage(sub));
+  const problem = scheduleUsageProblem(opts, { action, sub, scheduleId, expectedRevision, prompt, positionalPrompt, sendsToAgent });
+  if (problem) fail(`${problem}\n${subcommandUsage(sub)}`);
 
   if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
   const { collectScheduleCommand, errorReport } = await import("./schedule-client.mjs");
@@ -215,18 +185,8 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
     ...(opts.model === undefined ? {} : { model: opts.model }),
     ...(opts.effort === undefined ? {} : { effort: opts.effort }),
   };
-  const fixedFieldOption = opts.id !== undefined || Boolean(opts.agentSpecified) || startsAgentOption(opts);
-  if (
-    opts.rest.length !== 2 ||
-    !scheduleId ||
-    !Number.isSafeInteger(expectedRevision) ||
-    expectedRevision < 1 ||
-    (opts.enabled && opts.disabled) ||
-    fixedFieldOption ||
-    Object.keys(changes).length === 0
-  ) {
-    fail(subcommandUsage("set"));
-  }
+  const problem = scheduleSetProblem(opts, { scheduleId, expectedRevision, changes });
+  if (problem) fail(`${problem}\n${subcommandUsage("set")}`);
   const idempotencyKey = opts.idempotencyKey ??
     `schedule-set-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   announceRetryKey(idempotencyKey, opts);

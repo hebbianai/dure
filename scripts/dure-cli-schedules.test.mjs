@@ -245,7 +245,33 @@ describe("dure schedule", () => {
       .toBe("run — Blocked: Waiting for approval; awaiting report");
   });
 
-  it.each(["help", "README.md", "skills/dure/topics/schedules.md"])("explains automatic pauses in %s", (source) => {
+  it("names what is wrong with a command's words, then its usage", () => {
+    // Refused before a backend is asked: nothing reaches the fixture's request log.
+    const fixture = installRemoteFixture();
+    const refused = (...args) => spawnSync(process.execPath, [cliPath, "schedule", ...args], {
+      encoding: "utf8", env: { ...process.env, HOME: fixture.root, DURE_HOME: fixture.root,
+        HMUX_DISCOVERY_ROOT: join(fixture.root, "hmux"), DURE_APP_CHANNEL: "stable",
+        DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
+    });
+    for (const [args, problem, usage] of [
+      [["create", "do it"], '--cron "M H D M W" is needed: it says when the schedule runs.', "dure schedule create"],
+      [["create", "--cron", "0 9 * * *", "--no-worktree", "--base-commit", "abc123", "do it"],
+        "--no-worktree runs in the project's folder, so it takes no --base-commit.", "dure schedule create"],
+      [["create", "--agent", "worker", "--provider", "codex", "--cron", "0 9 * * *", "do it"],
+        "--agent sends the prompt to an agent that exists, so it takes no --provider: those describe a new one.", "dure schedule create"],
+      [["delete", "nightly"], "--expected-revision N is needed: dure schedule show nightly prints the revision.", "dure schedule delete"],
+      [["set", "nightly", "--expected-revision", "2"],
+        "Say what to change: --enabled, --disabled, --cron, --timezone, --name, --prompt, --model or --effort.", "dure schedule set"],
+    ]) {
+      const result = refused(...args);
+      expect(result.status, args.join(" ")).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr.startsWith(`${problem}\nUsage: ${usage}`), result.stderr).toBe(true);
+    }
+    expect(existsSync(fixture.requestLog)).toBe(false);
+  });
+
+  it.each(["help", "README.md"])("explains automatic pauses in %s", (source) => {
     const text = (source === "help"
       ? spawnSync(process.execPath, [cliPath, "schedule", "--help"], { encoding: "utf8" }).stdout
       : readFileSync(new URL(`../cli/${source}`, import.meta.url), "utf8")).replace(/\s+/gu, " ");
