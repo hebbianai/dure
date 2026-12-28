@@ -10,7 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.issues.disconnect": "Tous les projets perdront l’accès aux tickets de {name}. Déconnecter {name} ?",
 	"settings.issues.ended": "Votre session a expiré. Après la reconnexion, choisissez à nouveau les projets autorisés à lire les tickets.",
 	"settings.issues.endedProjects": "Votre session a expiré. Les agents de {projects} ne peuvent plus lire les tickets. Après la reconnexion, choisissez à nouveau les projets.",
-	"settings.issues.more": "{count} autres",
+	"settings.issues.more": "{count} de plus",
 	"settings.issues.renewal": "Impossible d’enregistrer la session renouvelée. Déverrouillez le trousseau du système et réessayez avant de quitter Dure.",
 	"settings.issues.missingSignIn": "Les informations de connexion enregistrées sont introuvables. Révoquez l’accès à {address} dans le service de suivi des tickets.",
 	"settings.apps.unsaved": "Impossible d’enregistrer la modification. L’accès peut être rétabli au redémarrage. Déverrouillez le trousseau du système et réessayez.",
