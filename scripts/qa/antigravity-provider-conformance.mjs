@@ -47,6 +47,8 @@ async function agyProgram() {
 const observations = [];
 // The joined messages that each request holds, the whole conversation included.
 const joinedMessages = [];
+// The Dure Agents that the commands' own shells named.
+const callers = new Set();
 const server = http.createServer(async (request, response) => {
   let bytes = "";
   for await (const chunk of request) bytes += chunk;
@@ -57,12 +59,13 @@ const server = http.createServer(async (request, response) => {
   const { contents } = JSON.parse(bytes);
   const newest = JSON.stringify(contents.at(-1));
   joinedMessages.push([...JSON.stringify(contents).matchAll(/DURE_QA_JOINED ([a-z-]+)/gu)].map((match) => match[1]));
+  for (const [, caller] of JSON.stringify(contents.filter((content) => content.parts?.some((part) => part.functionResponse))).matchAll(/released by ([\w-]+)/gu)) callers.add(caller);
   const joined = newest.includes("DURE_QA_JOINED");
   const command = newest.match(/DURE_QA_COMMAND_(\w+?)_END/u)?.[1];
   observations.push(joined ? "joined" : command ? `command ${command}` : "answer");
   // The command runs until the test makes its file.
   const parts = joined ? [{ text: "Read the joined message." }]
-    : command ? [{ functionCall: { name: "run_command", args: { CommandLine: `until [ -e release-${command} ]; do sleep 0.1; done; echo released`, WaitMsBeforeAsync: 9000, toolSummary: "Wait for the test" } } }]
+    : command ? [{ functionCall: { name: "run_command", args: { CommandLine: `until [ -e release-${command} ]; do sleep 0.1; done; echo "released by $DURE_AGENT_ID"`, WaitMsBeforeAsync: 9000, toolSummary: "Wait for the test" } } }]
     : [{ text: "The command ended." }];
   response.writeHead(200, { "Content-Type": "text/event-stream" });
   response.end(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] })}\n\n`);
@@ -99,6 +102,7 @@ try {
   assert.equal(observations.filter((entry) => entry === "joined").length, 2, "each message that joined a turn is answered once");
   assert.deepEqual(joinedMessages.at(-1), ["one", "two"], "the conversation holds each message agy took, once");
   assert.deepEqual([...new Set(joinedMessages.flat())], ["one", "two"], "the model never gets a message agy refused or a Stop dropped");
+  assert.deepEqual([...callers], ["agent-antigravity-scale-0"], "a command's own shell names the Chat's Agent");
   assert(!fs.existsSync(reported), "Chat's agy runs no hook that a terminal launch selected");
   console.log(`agy ${VERSION} conformance passed`);
 } finally {
