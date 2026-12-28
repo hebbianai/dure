@@ -42,9 +42,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRecoveryStore as _, DomainStore as _,
-};
+use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1, DomainStore as _};
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
 use dure_hub_protocol::push::{PushApproval, PushId};
 use dure_phone_hub::alerts::{
