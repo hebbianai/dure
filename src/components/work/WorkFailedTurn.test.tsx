@@ -824,9 +824,9 @@ it.each(["terminal", "chat"])("names the group a %s agent's login used up, and g
 it("offers the model to a terminal agent that goes on by itself after the reset, and its line without one (#4621)", async () => {
 	calls.tell.mockResolvedValue({ taken: true });
 	const continuesAtMs = resetsAtMs + 60_000;
-	const waiting = (failedAtMs: number, faults = {}) => {
+	const waiting = (failedAtMs: number, waitsAt = `failed-${failedAtMs}`) => {
 		const shown = failedInTerminal(undefined, true, failedAtMs, grouped);
-		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: continuesAtMs }, recoveryLimits: {}, recoveryFaults: faults }));
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: continuesAtMs }, recoveryLimits: {}, waitedLimits: { chatty: { agentId: "chatty", terminalEpoch: "epoch-1", attentionId: waitsAt, resetsAtMs } } }));
 		return shown;
 	};
 	const switched = groupLimit(2);
@@ -849,21 +849,41 @@ it("offers the model to a terminal agent that goes on by itself after the reset,
 	expect(screen.queryByRole("button")).toBeNull();
 	full.unmount();
 
-	// It waits after a passing fault, not for a reset.
+	// The wait was for an earlier stop: this error is another one.
 	groupLimit(2);
-	waiting(14_052, { chatty: { cause: "overloaded" } });
+	waiting(14_052, "failed-earlier");
 	await act(async () => {});
 	expect(screen.getByText("the line")).toBeTruthy();
 	expect(screen.queryByRole("button")).toBeNull();
-	act(() => useAgentAttention.setState({ recoveryWaits: {}, recoveryFaults: {} }));
+	act(() => useAgentAttention.setState({ recoveryWaits: {}, waitedLimits: {} }));
 });
 
 it("offers the model to a Chat that goes on by itself after the reset too (#4621)", async () => {
+	calls.tell.mockResolvedValue({ taken: true });
+	const waiting = (failedAtMs: number, faults = {}) => {
+		const shown = failed("usage_limit", {}, groupedChat, true, failedAtMs);
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: resetsAtMs + 60_000 }, recoveryFaults: faults }));
+		return shown;
+	};
+	const switched = groupLimit(2);
+	const card = waiting(14_053);
+	await press(await screen.findByRole("button", { name: withNeon }).then(() => withNeon));
+	expect(switched).toHaveBeenCalledOnce();
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+
+	groupLimit(100);
+	const full = waiting(14_054);
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	full.unmount();
+
+	// It waits after a passing fault, not for a reset.
 	groupLimit(2);
-	failed("usage_limit", {}, groupedChat, true, 14_053);
-	act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: resetsAtMs + 60_000 } }));
-	await screen.findByRole("button", { name: withNeon });
-	act(() => useAgentAttention.setState({ recoveryWaits: {} }));
+	waiting(14_055, { chatty: { cause: "overloaded" } });
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	act(() => useAgentAttention.setState({ recoveryWaits: {}, recoveryFaults: {} }));
 });
 
 it.each(["refused", "failed", "pending"] as const)("tells the agent nothing while its model hasn't changed: %s (#4621)", async (outcome) => {

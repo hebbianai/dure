@@ -53,7 +53,7 @@ import {
 	type TurnFailurePresentation,
 } from "@/lib/agents/chat/turnFailureReason";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
-import { matchedLimitReached, terminalTurnFailure, waitedLimitFailure } from "@/lib/agents/terminalTurnFailure";
+import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
@@ -106,7 +106,7 @@ function TerminalAgentAsks({
 }) {
 	const { runtime, state } = useNativeAgentResponseState(agent);
 	const limitReached = useAgentAttention((s) => s.recoveryLimits[agent.id]);
-	const waitsForReset = useWaitsForGroupReset(agent, state);
+	const waitedLimit = useAgentAttention((s) => s.waitedLimits[agent.id]);
 	// This conversation's one answer, kept for the agent's terminal
 	// generation as its Chat keeps its own.
 	const [requestAnswer, setRequestAnswer] =
@@ -132,13 +132,10 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
-	const matchedLimit = matchedLimitReached(runtime, limitReached);
-	const waitsAt = waitsForReset ? waitedLimitFailure(runtime) : undefined;
-	if (waitsAt && stoppedAtLimit(waitsAt.reason) && !signsInOnItsHost(agent)) {
-		return <TerminalAgentFailedTurn agent={agent} failure={waitsAt} unlessOffered={line} />;
-	}
+	const waits = state === "waiting" && reportsQuotaGroups(agent.provider);
+	const matchedLimit = matchedLimitReached(runtime, waits ? waitedLimit : limitReached);
 	const failure =
-		isFailedDisplayState(state) || state === "input"
+		isFailedDisplayState(state) || state === "input" || (waits && matchedLimit)
 			? terminalTurnFailure(runtime, matchedLimit)
 			: undefined;
 	if (failure && stoppedAtLimit(failure.reason)) {
@@ -150,6 +147,8 @@ function TerminalAgentAsks({
 			<TerminalAgentFailedTurn
 				agent={agent}
 				failure={failure}
+				line={line}
+				onlyOffered={waits}
 				terminalResetAtMs={matchedLimit?.resetsAtMs}
 			/>
 		);
@@ -163,19 +162,6 @@ function TerminalAgentAsks({
 		runtime.attention !== "none" &&
 		requestAnswer.attentionId === runtime.attentionId;
 	return answered ? null : line;
-}
-
-/** Whether the agent goes on by itself once its group of models resets. It may
- * go on now with a model of another group (#4621), so its card then stands in
- * place of the line. */
-function useWaitsForGroupReset(agent: Agent, state: AgentDisplayState): boolean {
-	return useAgentAttention(
-		({ recoveryWaits, recoveryFaults }) =>
-			state === "waiting" &&
-			reportsQuotaGroups(agent.provider) &&
-			recoveryWaits[agent.id] !== undefined &&
-			recoveryFaults[agent.id] === undefined,
-	);
 }
 
 /** The waits a Chat Agent's session holds a request for. */
@@ -194,9 +180,15 @@ function ChatAgentAsks({
 	line: ReactNode;
 }) {
 	const { state } = useAgentDisplayState(agent);
-	const waitsForReset = useWaitsForGroupReset(agent, state);
-	if (isFailedDisplayState(state) || waitsForReset)
-		return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} onlyOffered={waitsForReset} />;
+	const waits = useAgentAttention(
+		({ recoveryWaits, recoveryFaults }) =>
+			state === "waiting" &&
+			reportsQuotaGroups(agent.provider) &&
+			recoveryWaits[agent.id] !== undefined &&
+			recoveryFaults[agent.id] === undefined,
+	);
+	if (isFailedDisplayState(state) || waits)
+		return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} onlyOffered={waits} />;
 	return ASKS.has(state) ? (
 		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
 	) : (
@@ -216,7 +208,8 @@ function ChatAgentFailedTurn({
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
-	/** Keeps the line while there is no model to go on with. */
+	/** It goes on by itself after the reset (#4621): the line stays while there
+	 * is no model to go on with now. */
 	onlyOffered: boolean;
 }) {
 	const session = useAgentChatSession(agent.id, profile);
@@ -280,14 +273,16 @@ function ChatAgentFailedTurn({
 function TerminalAgentFailedTurn({
 	agent,
 	failure,
+	line,
+	onlyOffered,
 	terminalResetAtMs,
-	unlessOffered,
 }: {
 	agent: Agent;
 	failure: LatestTurnFailure;
+	line: ReactNode;
+	/** As `ChatAgentFailedTurn`'s. */
+	onlyOffered: boolean;
 	terminalResetAtMs?: number;
-	/** Shown instead while there is no model to go on with. */
-	unlessOffered?: ReactNode;
 }) {
 	const { launch } = useWorkLaunchSelection(agent);
 	const now = useAppAgentNow(agent.id, undefined);
@@ -300,7 +295,7 @@ function TerminalAgentFailedTurn({
 	);
 	const goOnWithModel = useWorkGoOnWithModel(agent, move.recovery.limit, useTerminalGoOn(agent));
 	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery, goOnWithModel };
-	if (unlessOffered !== undefined && !goOnWithModel) return unlessOffered;
+	if (onlyOffered && !goOnWithModel) return line;
 	return (
 		<FailedTurnCard
 			said={presentTurnFailure(failure.reason, failure.cause)}

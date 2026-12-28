@@ -91,15 +91,6 @@ export function terminalTurnFailure(
 	};
 }
 
-/** The usage limit whose reset recovery waits for at the stop `runtime` shows
- * (#4621): its backend lists that wait, and not the limit. */
-export function waitedLimitFailure(runtime: Parameters<typeof terminalTurnFailure>[0]): LatestTurnFailure | undefined {
-	const { terminalEpoch, attentionId } = runtime ?? {};
-	return terminalEpoch === undefined || attentionId === undefined
-		? undefined
-		: terminalTurnFailure(runtime, { terminalEpoch, attentionId });
-}
-
 /** When the usage limit `runtime` stands at resets, while the backend lists
  * that very episode and the reset is ahead of `nowMs`: what a phone's row
  * says of it (#4708). Only in a `displayState` that waits on the person: one

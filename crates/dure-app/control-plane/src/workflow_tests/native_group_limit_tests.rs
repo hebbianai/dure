@@ -640,6 +640,12 @@ async fn with_recovery_on_a_groups_limit_waits_on_its_own_account() {
     let waits = agy.waits().await;
     assert_eq!(waits["waits"][0]["resumeAtMs"], json!(resume_at_ms));
     assert_eq!(waits["limitsReached"], json!([]));
+    // And at which stop, so a newer error is never taken for it (#4621).
+    assert_eq!(
+        waits["waitedLimits"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal",
+            "attentionId": "attention-3", "resetsAtMs": resets_at_ms}])
+    );
     assert_eq!(
         agy.advance().await,
         Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms))

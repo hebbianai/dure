@@ -588,6 +588,24 @@ pub(crate) async fn invoke(
             if !chat_limits.is_empty() {
                 response["chatLimitsReached"] = json!(chat_limits);
             }
+            // The episode each waiting terminal Agent stopped at: a client that
+            // offers it another model must not take a newer error for it.
+            let waited_limits: Vec<_> = waits
+                .iter()
+                .filter(|wait| !wait.repairs_passing_fault)
+                .filter_map(|wait| {
+                    let failure = wait.native_failure.as_ref()?;
+                    Some(json!({
+                        "agentId": wait.agent_id,
+                        "terminalEpoch": failure.terminal_epoch,
+                        "attentionId": failure.attention_id,
+                        "resetsAtMs": failure.limit_resets_at_ms?,
+                    }))
+                })
+                .collect();
+            if !waited_limits.is_empty() {
+                response["waitedLimits"] = json!(waited_limits);
+            }
             Ok(response)
         }
         FAULT_SETTLE_OPERATION => {

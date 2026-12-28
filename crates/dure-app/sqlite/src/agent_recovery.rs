@@ -2001,7 +2001,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
             for source in &rows {
                 let attempt = decode(source)?;
                 if let Some(resume_at_ms) = attempt.resume_at_ms() {
-                    let fault_cause = match &attempt {
+                    let (fault_cause, native_failure) = match &attempt {
                         AgentRecoveryAttemptV1::Conversation(record) => {
                             // A newer turn took over: nothing waits any more.
                             if attempt.repairs_passing_fault()
@@ -2011,10 +2011,14 @@ impl AgentRecoveryStore for SqliteDomainStore {
                             {
                                 continue;
                             }
-                            passing_cause_on(&mut connection, &record.source, &record.failure)
-                                .await?
+                            let cause =
+                                passing_cause_on(&mut connection, &record.source, &record.failure)
+                                    .await?;
+                            (cause, None)
                         }
-                        AgentRecoveryAttemptV1::Native(_) => None,
+                        AgentRecoveryAttemptV1::Native(record) => {
+                            (None, Some(record.native_failure.clone()))
+                        }
                     };
                     waits.push(dure_app::AgentRecoveryWaitV1 {
                         agent_id: attempt.agent_id().clone(),
@@ -2022,6 +2026,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
                         resume_at_ms,
                         repairs_passing_fault: attempt.repairs_passing_fault(),
                         fault_cause,
+                        native_failure,
                     });
                 }
             }
