@@ -21,6 +21,8 @@ import {
 import {
 	parseCheckoutStorage,
 	parseVolumeSpaces,
+	parseWorktreeAutoRemoveMap,
+	parseWorktreeAutoRemoveState,
 	parseWorktreeReclaimOutcomes,
 	parseWorktreeReclaimScan,
 } from "@/lib/scm/worktrees/worktreeReclaim";
@@ -188,6 +190,26 @@ export const reclaimWorktrees = (
 		...(includeIgnored.length > 0 ? { includeIgnored } : {}),
 	}).then((outcomes) =>
 		parseWorktreeReclaimOutcomes(outcomes, instances.length),
+	);
+
+/** Reads per-project automatic finished-worktree removal preferences and
+ *  quiet last-removed summaries for Settings → Storage (#4806). */
+export const readWorktreeAutoRemove = (repos: readonly string[]) =>
+	invoke<unknown>("read_worktree_auto_remove", { repos }).then(
+		parseWorktreeAutoRemoveMap,
+	);
+
+/** Turns per-project automatic finished-worktree removal on or off (#4806). */
+export const setWorktreeAutoRemove = (repo: string, enabled: boolean) =>
+	invoke<unknown>("set_worktree_auto_remove", { repo, enabled }).then(
+		parseWorktreeAutoRemoveState,
+	);
+
+/** Records that the person dismissed the one-time in-place auto-remove offer
+ *  without turning it on (#4806). */
+export const dismissWorktreeAutoRemoveOffer = (repo: string) =>
+	invoke<unknown>("dismiss_worktree_auto_remove_offer", { repo }).then(
+		parseWorktreeAutoRemoveState,
 	);
 
 /** Free space of the volume holding each local path, in order. */

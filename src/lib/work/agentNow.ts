@@ -21,6 +21,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 import { structuredAgentActivity, type StructuredAgentRuntimeTiers } from "@/lib/agents/structuredAgentRuntime";
 import { workedForIn } from "@/lib/ui/compactDuration";
+import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { Agent } from "@/types";
 
 /** The error that an agent's Host, or a Chat's backend, reports of it. */
@@ -56,6 +57,7 @@ export type AgentNow =
 			reported?: string;
 			sinceMs?: number;
 			compactingSinceMs?: number;
+			heavyTurnWait?: HeavyTurnWait;
 			unconfirmed?: true;
 			switchingAccount?: true;
 	  }
@@ -95,6 +97,8 @@ export interface AgentNowFacts {
 	error?: AgentReportedError;
 	/** What its backend's recovery last reported for it. */
 	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "fault" | "limitResetsAtMs" | "switchingAccount">;
+	/** Privacy-safe heavy-command turn wait (`dure turn`, #4860). */
+	heavyTurnWait?: HeavyTurnWait;
 }
 
 /** The error reported of `agent` now. A Chat's session id may still name the
@@ -166,7 +170,7 @@ export function agentNow(
 	display: AgentDisplayState,
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
-	const { runtime, observed, error } = facts;
+	const { runtime, observed, error, heavyTurnWait } = facts;
 	const compactingSinceMs = facts.chatCompactingSinceMs ?? hostCompactingSince(runtime, observed);
 	// A manual /compact can run at the prompt without opening a turn.
 	if (display === "waiting" && compactingSinceMs !== undefined) {
@@ -187,9 +191,14 @@ export function agentNow(
 			kind: "responding",
 			display,
 			...(display === "working" && compactingSinceMs !== undefined && { compactingSinceMs }),
+			...(display === "working" &&
+				compactingSinceMs === undefined &&
+				heavyTurnWait !== undefined && { heavyTurnWait }),
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
-			...(unconfirmed && compactingSinceMs === undefined ? { unconfirmed: true } : {}),
+			...(unconfirmed && compactingSinceMs === undefined && heavyTurnWait === undefined
+				? { unconfirmed: true }
+				: {}),
 			...(display === "connecting" && recovery.switchingAccount ? { switchingAccount: true } : {}),
 		};
 	}
@@ -211,6 +220,14 @@ export function agentNow(
 	// since is over.
 	if (display === "waiting" && error && recovery.continuesAtMs !== undefined) {
 		return { kind: "continues", atMs: recovery.continuesAtMs, ...(recovery.fault ? { fault: recovery.fault } : {}) };
+	}
+	if (
+		display === "waiting" &&
+		heavyTurnWait !== undefined &&
+		recovery.continuesAtMs === undefined &&
+		recovery.fault === undefined
+	) {
+		return { kind: "responding", display: "working", heavyTurnWait };
 	}
 	if (display === "exited" || display === "unknown") {
 		const { restingSinceMs, restsAfterFailure } = facts;

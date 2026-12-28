@@ -165,6 +165,7 @@
       "mcp_stdio_idle_worker_v1",
       "mcp_memory_idle_worker_v1",
       "projects.list",
+      "projects.reader",
       "projects.register",
       "projects.show",
       "projects.resolve",
