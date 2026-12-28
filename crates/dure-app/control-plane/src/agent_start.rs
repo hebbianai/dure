@@ -197,12 +197,14 @@ pub(crate) async fn suggest_name(
     Ok(json!({"schemaVersion":1,"name":name}))
 }
 
-/// Validates the note and attachment paths using `agent_start`'s exact prompt contract.
+/// Validates the note and attachment files using `agent_start`'s exact prompt contract.
 pub(crate) fn validate_prompt(
     note: &str,
     attachments: &[String],
 ) -> Result<String, BackendDispatchError> {
-    prompt(note, attachments)
+    let written = prompt(note, attachments)?;
+    attachments::validate(attachments)?;
+    Ok(written)
 }
 
 /// Whether `note` and `attachments` match the prompt digest recorded on an

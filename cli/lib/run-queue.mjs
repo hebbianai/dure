@@ -102,6 +102,7 @@ export async function enqueueAgentRun({
   setupCommand,
   runtime,
   interactionPreference,
+  chatFallback = false,
   parent,
   sendDelivery,
   notify,
@@ -143,6 +144,23 @@ export async function enqueueAgentRun({
   const isAuto = providerId === "auto";
   const accountChoice = !isAuto && executionProfile ? (fixedAccount ? "fixed" : "automatic") : undefined;
 
+  const parentFields = spawnParentRequestFields(parent, true);
+  if (parentFields.parentClient) {
+    return {
+      ...base,
+      ok: false,
+      error: {
+        code: "agent_spawn_request_invalid",
+        message: "Cross-backend --parent cannot wait in line yet; omit --parent or start directly without --when-room.",
+      },
+    };
+  }
+  const effectiveInteractionPreference =
+    chatFallback && interactionPreference === "native_cli" && setupCommand === undefined &&
+    sendDelivery === undefined && backend.profile?.transport?.kind === "ssh"
+      ? undefined
+      : interactionPreference;
+
   const baseReq = {
     schemaVersion: 1,
     idempotencyKey,
@@ -154,10 +172,10 @@ export async function enqueueAgentRun({
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(!isAuto && executionProfile ? { executionProfile } : {}),
-    ...(interactionPreference === undefined ? {} : { interactionPreference }),
+    ...(effectiveInteractionPreference === undefined ? {} : { interactionPreference: effectiveInteractionPreference }),
     ...(setupCommand === undefined ? {} : { setupCommand }),
     ...(sendDelivery === undefined ? {} : { sendDelivery }),
-    ...spawnParentRequestFields(parent, true),
+    ...parentFields,
   };
   const start = startRequest(baseReq, {
     prompt,

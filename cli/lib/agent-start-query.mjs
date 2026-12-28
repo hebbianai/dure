@@ -29,6 +29,9 @@ export function cloudRunProblem(providerId, opts) {
   if (opts.whenRoom && (opts.cloud || opts.cloudIfPossible)) {
     return "Pass --when-room for work on a computer, not with --cloud or --cloud-if-possible.";
   }
+  if (opts.whenRoom && opts.issue !== undefined) {
+    return "Pass --issue without --when-room; issue assignment requires a started agent.";
+  }
   if (opts.whenRoom && providerId === "auto" && opts.account !== undefined) {
     return "Omit --account with --provider auto; Dure picks the login when room opens.";
   }

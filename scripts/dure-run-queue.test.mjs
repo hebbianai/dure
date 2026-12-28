@@ -28,6 +28,7 @@ describe("dure run --when-room", () => {
     expect(cloudRunProblem("codex", opts)).toBeUndefined();
     expect(cloudRunProblem("codex", { whenRoom: true, cloud: true })).toMatch(/--when-room.*--cloud/);
     expect(cloudRunProblem("codex", { whenRoom: true, cloudIfPossible: true })).toMatch(/--when-room.*--cloud-if-possible/);
+    expect(cloudRunProblem("codex", { whenRoom: true, issue: "4858" })).toMatch(/--issue without --when-room/);
     expect(cloudRunProblem("auto", { whenRoom: true, account: "work" })).toMatch(/Omit --account with --provider auto/);
   });
 
@@ -82,21 +83,8 @@ describe("dure run --when-room", () => {
     expect(formatQueuedRun(report)).toBe("queued #3 (queue-8f2a1c000001): waits for room on this computer");
   });
 
-  it("sends remote parent as parentClient via spawnParentRequestFields", async () => {
-    const requestBackend = vi.fn(async (_profile, envelope) => {
-      expect(envelope.body.start.parentClient).toEqual({
-        clientId: "client-0123456789abcdef",
-        agentId: "agent-parent-1",
-      });
-      expect(envelope.body.start).not.toHaveProperty("parentClaim");
-      return {
-        result: {
-          schemaVersion: 1,
-          item: { queueId: "queue-remote01", position: 1, waitReason: null },
-        },
-      };
-    });
-
+  it("refuses cross-backend remote parent cleanly instead of dropping local parent links", async () => {
+    const requestBackend = vi.fn();
     const report = await enqueueAgentRun({
       projectPath: "/repo",
       providerId: "claude",
@@ -106,8 +94,40 @@ describe("dure run --when-room", () => {
       backend: queueBackend(),
       requestBackend,
     });
+    expect(report.ok).toBe(false);
+    expect(report.error.code).toBe("agent_spawn_request_invalid");
+    expect(requestBackend).not.toHaveBeenCalled();
+  });
+
+  it("drops native_cli pin when chatFallback is set for an SSH backend", async () => {
+    const requestBackend = vi.fn(async (_profile, envelope) => {
+      expect(envelope.body.start).not.toHaveProperty("interactionPreference");
+      return {
+        result: {
+          schemaVersion: 1,
+          item: { queueId: "queue-ssh00001", position: 1, waitReason: null },
+        },
+      };
+    });
+    const sshBackend = {
+      ...queueBackend(),
+      profile: {
+        ...queueBackend().profile,
+        id: "ssh-1",
+        transport: { kind: "ssh" },
+      },
+    };
+    const report = await enqueueAgentRun({
+      projectPath: "/repo",
+      providerId: "claude",
+      interactionPreference: "native_cli",
+      chatFallback: true,
+      prompt: "Run on remote server",
+      idempotencyKey: "run-ssh-fallback",
+      backend: sshBackend,
+      requestBackend,
+    });
     expect(report.ok).toBe(true);
-    expect(formatQueuedRun(report)).toBe("queued #1 (queue-remote01): starting now");
   });
 
   it("omits executionProfile and accountChoice for providerId auto", async () => {

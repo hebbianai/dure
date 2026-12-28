@@ -1,8 +1,16 @@
 use super::*;
-use crate::agent_start_queue::{self, CAPABILITY};
+use crate::agent_start_queue;
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, ProviderIdV1, ProviderLaunchDefaultV1,
-    ProviderLaunchDefaultsPutRequestV1, ProviderLaunchPermissionModeV1,
+    AGENT_START_QUEUE_CAPABILITY as CAPABILITY,
+    AGENT_START_QUEUE_ENQUEUE_OPERATION as ENQUEUE_OPERATION,
+    AGENT_START_QUEUE_GET_OPERATION as GET_OPERATION,
+    AGENT_START_QUEUE_LIMIT_SET_OPERATION as LIMIT_SET_OPERATION,
+    AGENT_START_QUEUE_LIST_OPERATION as LIST_OPERATION,
+    AGENT_START_QUEUE_REMOVE_OPERATION as REMOVE_OPERATION,
+    AGENT_START_QUEUE_REORDER_OPERATION as REORDER_OPERATION,
+    AGENT_START_QUEUE_START_NOW_OPERATION as START_NOW_OPERATION, AgentExecutionProfileV1,
+    AgentIdV1, ProviderIdV1, ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutRequestV1,
+    ProviderLaunchPermissionModeV1,
 };
 use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad};
 
@@ -110,7 +118,7 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     // Cap working agents at 1 and simulate 1 busy terminal agent.
     let limit = call(
         &state,
-        agent_start_queue::LIMIT_SET_OPERATION,
+        LIMIT_SET_OPERATION,
         json!({ "schemaVersion": 1, "maxWorking": 1 }),
     )
     .await
@@ -125,7 +133,7 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
 
     let first = call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-key-1",
@@ -140,7 +148,7 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
 
     let second = call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-key-2",
@@ -160,7 +168,7 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     // Move second item up ahead of first.
     let reordered = call(
         &state,
-        agent_start_queue::REORDER_OPERATION,
+        REORDER_OPERATION,
         json!({ "schemaVersion": 1, "queueId": second_id, "move": "up" }),
     )
     .await
@@ -178,13 +186,9 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     }));
     agent_start_queue::tick(&state, now + 1000).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
-    let listed = call(
-        &state,
-        agent_start_queue::LIST_OPERATION,
-        json!({ "schemaVersion": 1 }),
-    )
-    .await
-    .unwrap();
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
     assert_eq!(listed["room"]["loadLevel"], "critical");
     assert_eq!(listed["items"][0]["waitReason"]["loadCritical"], true);
 
@@ -200,13 +204,9 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     }));
     agent_start_queue::tick(&state, now + 1500).await.unwrap();
     assert_eq!(launcher.requests().len(), 0);
-    let mem_listed = call(
-        &state,
-        agent_start_queue::LIST_OPERATION,
-        json!({ "schemaVersion": 1 }),
-    )
-    .await
-    .unwrap();
+    let mem_listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
     assert_eq!(mem_listed["room"]["memoryLevel"], "critical");
     assert_eq!(mem_listed["items"][0]["waitReason"]["memoryCritical"], true);
 
@@ -220,13 +220,9 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     agent_start_queue::tick(&state, now + 2000).await.unwrap();
     agent_start_queue::tick(&state, now + 2100).await.unwrap();
     assert_eq!(launcher.requests().len(), 1);
-    let remaining = call(
-        &state,
-        agent_start_queue::LIST_OPERATION,
-        json!({ "schemaVersion": 1 }),
-    )
-    .await
-    .unwrap();
+    let remaining = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
     assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
     assert_eq!(remaining["items"][0]["title"], "First task");
     assert_eq!(remaining["room"]["workingAgents"], 1);
@@ -234,7 +230,7 @@ async fn queued_starts_wait_for_computer_room_and_prevent_terminal_stampede() {
     // Reset limit to Auto.
     let reset = call(
         &state,
-        agent_start_queue::LIMIT_SET_OPERATION,
+        LIMIT_SET_OPERATION,
         json!({ "schemaVersion": 1, "maxWorking": null }),
     )
     .await
@@ -252,7 +248,7 @@ async fn limited_claude_item_does_not_block_codex_item_and_disables_start_now() 
 
     let claude = call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-claude-limit",
@@ -273,7 +269,7 @@ async fn limited_claude_item_does_not_block_codex_item_and_disables_start_now() 
     // Start now refuses while login is at limit.
     let refused = call(
         &state,
-        agent_start_queue::START_NOW_OPERATION,
+        START_NOW_OPERATION,
         json!({ "schemaVersion": 1, "queueId": claude_id }),
     )
     .await
@@ -283,7 +279,7 @@ async fn limited_claude_item_does_not_block_codex_item_and_disables_start_now() 
     // Queue a Codex item behind it; tick skips the Claude-limited item and starts Codex.
     call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-codex-ready",
@@ -296,13 +292,9 @@ async fn limited_claude_item_does_not_block_codex_item_and_disables_start_now() 
         .await
         .unwrap();
     assert_eq!(launcher.requests().len(), 1);
-    let listed = call(
-        &state,
-        agent_start_queue::LIST_OPERATION,
-        json!({ "schemaVersion": 1 }),
-    )
-    .await
-    .unwrap();
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     assert_eq!(listed["items"][0]["queueId"], claude_id);
 
@@ -311,13 +303,9 @@ async fn limited_claude_item_does_not_block_codex_item_and_disables_start_now() 
         .await
         .unwrap();
     assert_eq!(launcher.requests().len(), 2);
-    let listed = call(
-        &state,
-        agent_start_queue::LIST_OPERATION,
-        json!({ "schemaVersion": 1 }),
-    )
-    .await
-    .unwrap();
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 0);
 }
 
@@ -347,7 +335,7 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
 
     call(
         &state,
-        agent_start_queue::LIMIT_SET_OPERATION,
+        LIMIT_SET_OPERATION,
         json!({ "schemaVersion": 1, "maxWorking": 1 }),
     )
     .await
@@ -358,7 +346,7 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
 
     let perm_item = call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-perm-check",
@@ -389,13 +377,9 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
         .await
         .unwrap();
 
-    let listed = call(
-        &state,
-        agent_start_queue::LIST_OPERATION,
-        json!({ "schemaVersion": 1 }),
-    )
-    .await
-    .unwrap();
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
     assert_eq!(
         listed["items"][0]["waitReason"]["kind"],
         "permission_removed"
@@ -405,7 +389,7 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
     // Enqueue a fixed-account item for a missing profile -> account_removed.
     let missing_acct = call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-missing-acct",
@@ -434,7 +418,7 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
     // Enqueue a normal item waiting only on computer room, then Start now succeeds!
     let ready_item = call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-start-now",
@@ -449,7 +433,7 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
 
     let started = call(
         &state,
-        agent_start_queue::START_NOW_OPERATION,
+        START_NOW_OPERATION,
         json!({ "schemaVersion": 1, "queueId": ready_id }),
     )
     .await
@@ -460,7 +444,7 @@ async fn start_now_bypasses_computer_room_and_revoked_permissions_or_account_hol
     // Remove the permission-blocked item.
     let removed = call(
         &state,
-        agent_start_queue::REMOVE_OPERATION,
+        REMOVE_OPERATION,
         json!({ "schemaVersion": 1, "queueId": perm_id }),
     )
     .await
@@ -476,7 +460,7 @@ async fn failed_launch_stays_in_queue_with_reason_and_get_returns_full_note() {
     let long_note = format!("Audit module: {}", "x".repeat(400));
     let enqueued = call(
         &state,
-        agent_start_queue::ENQUEUE_OPERATION,
+        ENQUEUE_OPERATION,
         json!({
             "schemaVersion": 1,
             "idempotencyKey": "q-fail-launch",
@@ -496,7 +480,7 @@ async fn failed_launch_stays_in_queue_with_reason_and_get_returns_full_note() {
     );
     let detail = call(
         &state,
-        agent_start_queue::GET_OPERATION,
+        GET_OPERATION,
         json!({ "schemaVersion": 1, "queueId": queue_id }),
     )
     .await
@@ -506,19 +490,15 @@ async fn failed_launch_stays_in_queue_with_reason_and_get_returns_full_note() {
     // Start now fails cleanly instead of deleting the item or returning success.
     let err = call(
         &state,
-        agent_start_queue::START_NOW_OPERATION,
+        START_NOW_OPERATION,
         json!({ "schemaVersion": 1, "queueId": queue_id }),
     )
     .await
     .unwrap_err();
     assert_eq!(err.code, "agent_start_queue_start_blocked");
-    let listed = call(
-        &state,
-        agent_start_queue::LIST_OPERATION,
-        json!({ "schemaVersion": 1 }),
-    )
-    .await
-    .unwrap();
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     assert_eq!(listed["items"][0]["waitReason"]["kind"], "start_blocked");
     assert_eq!(listed["items"][0]["canStartNow"], false);
@@ -536,7 +516,7 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
         authority(),
         &queue_request(
             &state,
-            agent_start_queue::LIST_OPERATION,
+            LIST_OPERATION,
             json!({ "schemaVersion": 1 }),
             Vec::new(),
         ),
@@ -550,7 +530,7 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
         authority(),
         &queue_request(
             &state,
-            agent_start_queue::LIST_OPERATION,
+            LIST_OPERATION,
             json!({ "schemaVersion": 1 }),
             vec![CAPABILITY.into()],
         ),
@@ -558,4 +538,41 @@ async fn capability_is_required_and_dispatch_routes_queue_operations() {
     .await
     .unwrap();
     assert_eq!(ok["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn enqueue_rejects_missing_attachment_file_and_incomplete_host_pass_does_not_leak() {
+    let (_root, state, project_id, _) = queue_backend(vec![]).await;
+    let missing_file = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "queue-missing-attachment",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "queue-missing-attachment",
+                "note": "Check attached spec",
+                "attachments": ["/nonexistent/dure-queue-missing-attachment.txt"],
+                "place": { "kind": "project", "projectId": project_id },
+                "providerId": "codex",
+                "permissionOverride": "require_approvals"
+            }
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_file.code, "agent_spawn_request_invalid");
+
+    // Simulate an incomplete HostPass seeing a working agent, followed by a
+    // complete pass seeing zero working agents; the stale agent must not leak.
+    use crate::host_pass::HostReader;
+    let mut reader = state.start_queue.reader();
+    reader.record_working_for_test(AgentIdV1::new("agent-stale-pass").unwrap());
+    reader.finish(false);
+    reader.finish(true);
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["room"]["workingAgents"], 0);
 }

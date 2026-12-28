@@ -72,7 +72,7 @@ impl SqliteDomainStore {
         begin_immediate(&mut connection, "enqueue_agent_start").await?;
         let result = async {
             if let Some(existing) = by_key_on(&mut connection, idempotency_key).await? {
-                if existing.request != *request {
+                if !existing.request.same_caller_intent(request) {
                     return Err(DomainStoreErrorV1::IdempotencyConflict {
                         reason: "queue idempotency key was reused with different input".into(),
                     });

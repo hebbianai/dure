@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AGENT_START_QUEUE_SCHEMA_VERSION_V1, AgentExecutionProfileV1,
@@ -595,15 +596,22 @@ impl QueueError {
     }
 }
 
-pub fn unsupported_plan_wait_reason(core: &QueuedStartCoreV1) -> QueuedStartWaitReasonV1 {
+pub fn unsupported_plan_wait_reason(
+    core: &QueuedStartCoreV1,
+    permission_caused: bool,
+) -> QueuedStartWaitReasonV1 {
     if core.model.is_some() || core.effort.is_some() {
         QueuedStartWaitReasonV1::ModelUnavailable {
             provider_id: core.provider_id.as_str().to_owned(),
             model: core.model.as_ref().map(|m| m.as_str().to_owned()),
         }
-    } else {
+    } else if permission_caused {
         QueuedStartWaitReasonV1::PermissionRemoved {
             provider_id: core.provider_id.as_str().to_owned(),
+        }
+    } else {
+        QueuedStartWaitReasonV1::StartBlocked {
+            code: "agent_spawn_plan_unsupported".into(),
         }
     }
 }
@@ -653,6 +661,38 @@ pub async fn build_prepared_queued_start<S: DomainStore>(
     })
 }
 
+pub async fn build_computer_room<S, F, Fut>(
+    store: &S,
+    tracker: &StartQueueTracker,
+    logical_cores: Option<usize>,
+    physical_memory_bytes: Option<u64>,
+    load_level: &'static str,
+    memory_level: &'static str,
+    is_chat_working: F,
+) -> ComputerRoomV1
+where
+    S: DomainStore + AgentTimelineStore + AgentStartQueueStore,
+    F: FnMut(AgentIdV1) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let auto_max = crate::default_max_working_agents(logical_cores, physical_memory_bytes);
+    let configured = store
+        .agent_start_queue_limit()
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.max_working);
+    let working_agents = count_working_queued_agents(store, tracker, is_chat_working).await;
+    ComputerRoomV1 {
+        working_agents,
+        max_working: configured.unwrap_or(auto_max),
+        configured_max_working: configured,
+        auto_max_working: auto_max,
+        load_level,
+        memory_level,
+    }
+}
+
 pub async fn count_working_queued_agents<S, F, Fut>(
     store: &S,
     tracker: &StartQueueTracker,
@@ -694,6 +734,38 @@ where
     u32::try_from(working.len().saturating_add(tracker.in_flight())).unwrap_or(u32::MAX)
 }
 
+pub struct QueueHostStaticConfig<'a> {
+    pub backend_id: &'a str,
+    pub mutation_authority: bool,
+    pub folder_waiting_code: &'static str,
+    pub folder_declined_code: &'static str,
+}
+
+#[derive(Default)]
+pub struct QueueAutoCache<K>(Mutex<Vec<(K, Result<(), QueuedStartWaitReasonV1>)>>);
+
+impl<K: PartialEq> QueueAutoCache<K> {
+    pub fn get(&self, key: &K) -> Option<Result<(), QueuedStartWaitReasonV1>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, o)| o.clone())
+    }
+
+    pub fn insert(&self, key: K, value: Result<(), QueuedStartWaitReasonV1>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((key, value));
+    }
+
+    pub fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 pub trait QueuedStartHost: Sync {
     type Store: DomainStore
         + AgentStartQueueStore
@@ -707,8 +779,7 @@ pub trait QueuedStartHost: Sync {
     fn store(&self) -> &Self::Store;
     fn tracker(&self) -> &Arc<StartQueueTracker>;
     fn wake(&self);
-    fn backend_id(&self) -> &str;
-    fn is_mutation_authority(&self) -> bool;
+    fn config(&self) -> QueueHostStaticConfig<'_>;
     fn valid_token(&self, token: &str) -> bool;
     fn now_ms(&self) -> Result<i64, Self::Error>;
     fn map_error(&self, error: QueueError) -> Self::Error;
@@ -719,8 +790,6 @@ pub trait QueuedStartHost: Sync {
         digest: Option<&AgentSpawnPromptDigestV1>,
     ) -> bool;
     fn is_login_failure_code(&self, code: &str) -> bool;
-    fn folder_waiting_code(&self) -> &'static str;
-    fn folder_declined_code(&self) -> &'static str;
 
     fn computer_room(&self) -> QueueFuture<'_, ComputerRoomV1>;
     fn prepare_enqueue<'a>(
@@ -733,6 +802,7 @@ pub trait QueuedStartHost: Sync {
         now_ms: i64,
         reuse_auto_cache: bool,
     ) -> QueueFuture<'a, Result<(), QueuedStartWaitReasonV1>>;
+    fn clear_auto_cache(&self);
     fn start_agent(
         &self,
         source: QueuedStartSourceV1,
@@ -778,14 +848,13 @@ async fn enqueue<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     }
     let prepared = host.prepare_enqueue(&incoming).await?;
     let now = host.now_ms()?;
-    let queue_id = queue_id_for_key(host.backend_id(), &incoming.idempotency_key)
+    let queue_id = queue_id_for_key(host.config().backend_id, &incoming.idempotency_key)
         .map_err(|_| host.map_error(QueueError::Invalid(None)))?;
 
-    if let Some(existing) = host
-        .store()
-        .agent_spawn_receipt_by_idempotency_key(&incoming.idempotency_key)
-        .await
-        .map_err(|err| host.map_error(QueueError::from_store(err)))?
+    if let Some(existing) =
+        find_terminal_or_active_receipt(host.store(), &incoming.idempotency_key, true)
+            .await
+            .map_err(|err| host.map_error(QueueError::from_store(err)))?
     {
         let same_provider = prepared.provider_id.as_str() == "auto"
             || existing.plan.request.provider_id == prepared.provider_id;
@@ -944,6 +1013,19 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
             let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
             Ok(json!({ "schemaVersion": 1, "queueId": item.queue_id, "started": payload }))
         }
+        Ok(QueuedStartOutcome::AlreadyLaunched {
+            agent_id,
+            operation_id,
+        }) => {
+            let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
+            Ok(json!({
+                "schemaVersion": 1,
+                "queueId": item.queue_id,
+                "alreadyStarted": true,
+                "agentId": agent_id,
+                "operationId": operation_id,
+            }))
+        }
         Ok(QueuedStartOutcome::ParkedFolderTrust { payload }) => {
             let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
             Ok(json!({ "schemaVersion": 1, "queueId": item.queue_id, "started": payload }))
@@ -1044,7 +1126,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
     host: &H,
     observed_at_ms: i64,
 ) -> Result<(), H::Error> {
-    if !host.is_mutation_authority() {
+    if !host.config().mutation_authority {
         return Ok(());
     }
     let wait_snapshot = host.tracker().wait_snapshot();
@@ -1060,22 +1142,39 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
         host.tracker().clear_waiting_if_unchanged(wait_snapshot);
         return Ok(());
     }
+    let mut room_full: Option<QueuedStartWaitReasonV1> = None;
     for listed in items {
-        if let Ok(Some(existing)) = host
-            .store()
-            .agent_spawn_receipt_by_idempotency_key(&listed.idempotency_key)
-            .await
-            && matches!(
-                existing.state,
-                AgentSpawnJournalStateV1::Succeeded
-                    | AgentSpawnJournalStateV1::PromptDeliveryUncertain
-            )
+        let dynamic = listed.request.is_dynamic_account_or_provider();
+        if let Ok(Some(existing)) =
+            find_terminal_or_active_receipt(host.store(), &listed.idempotency_key, dynamic).await
         {
-            let _ = host
-                .store()
-                .remove_queued_agent_start(&listed.queue_id)
-                .await;
-            continue;
+            match existing.state {
+                AgentSpawnJournalStateV1::Succeeded
+                | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
+                    let _ = host
+                        .store()
+                        .remove_queued_agent_start(&listed.queue_id)
+                        .await;
+                    continue;
+                }
+                AgentSpawnJournalStateV1::Failed => {
+                    let reason = QueuedStartWaitReasonV1::StartBlocked {
+                        code: queued_receipt_failure_code(&existing),
+                    };
+                    if listed.wait_reason.as_ref() != Some(&reason) {
+                        let _ = host
+                            .store()
+                            .update_queued_agent_start_wait(
+                                &listed.queue_id,
+                                Some(&reason),
+                                observed_at_ms,
+                            )
+                            .await;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
         }
         if matches!(
             listed.wait_reason,
@@ -1084,13 +1183,22 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
             continue;
         }
         if let Err(reason) = host
-            .check_item_eligibility(&listed, observed_at_ms, false)
+            .check_item_eligibility(&listed, observed_at_ms, true)
             .await
         {
             if listed.wait_reason.as_ref() != Some(&reason) {
                 let _ = host
                     .store()
                     .update_queued_agent_start_wait(&listed.queue_id, Some(&reason), observed_at_ms)
+                    .await;
+            }
+            continue;
+        }
+        if let Some(reason) = &room_full {
+            if listed.wait_reason.as_ref() != Some(reason) {
+                let _ = host
+                    .store()
+                    .update_queued_agent_start_wait(&listed.queue_id, Some(reason), observed_at_ms)
                     .await;
             }
             continue;
@@ -1113,6 +1221,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                     .update_queued_agent_start_wait(&item.queue_id, Some(&reason), observed_at_ms)
                     .await;
             }
+            room_full = Some(reason);
             continue;
         }
         match execute_queued_start(host, &item).await {
@@ -1125,9 +1234,14 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                     host.tracker().note_started_terminal(agent_id);
                 }
                 let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
+                host.clear_auto_cache();
+            }
+            Ok(QueuedStartOutcome::AlreadyLaunched { .. }) => {
+                let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
             }
             Ok(QueuedStartOutcome::ParkedFolderTrust { .. }) => {
                 let _ = host.store().remove_queued_agent_start(&item.queue_id).await;
+                host.clear_auto_cache();
             }
             Ok(QueuedStartOutcome::StageFailed { code }) => {
                 let _ = record_start_failure_code(host, &item, &code, None, observed_at_ms).await;
@@ -1148,6 +1262,10 @@ enum QueuedStartOutcome {
         agent_id: AgentIdV1,
         is_terminal: bool,
     },
+    AlreadyLaunched {
+        agent_id: AgentIdV1,
+        operation_id: crate::OperationIdV1,
+    },
     ParkedFolderTrust {
         payload: Value,
     },
@@ -1156,14 +1274,117 @@ enum QueuedStartOutcome {
     },
 }
 
+const MAX_DYNAMIC_RETRY_ATTEMPTS: usize = 8;
+
+fn attempt_idempotency_key(base_key: &str, attempt: usize) -> String {
+    if attempt == 0 {
+        return base_key.to_owned();
+    }
+    let candidate = format!("{base_key}-r{attempt}");
+    if candidate.len() <= 160 {
+        return candidate;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"dure.agent-start-queue-retry.v1\0");
+    hash.update(base_key.as_bytes());
+    let hex = format!("{:x}", hash.finalize());
+    format!("qr-{}-r{attempt}", &hex[..24])
+}
+
+async fn find_terminal_or_active_receipt<S: AgentSpawnJournalStore>(
+    store: &S,
+    base_key: &str,
+    scan_dynamic_retries: bool,
+) -> Result<Option<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+    let max = if scan_dynamic_retries {
+        MAX_DYNAMIC_RETRY_ATTEMPTS
+    } else {
+        0
+    };
+    let mut latest = None;
+    for attempt in 0..=max {
+        let key = attempt_idempotency_key(base_key, attempt);
+        let Some(receipt) = store.agent_spawn_receipt_by_idempotency_key(&key).await? else {
+            break;
+        };
+        if matches!(
+            receipt.state,
+            AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        ) {
+            return Ok(Some(receipt));
+        }
+        latest = Some(receipt);
+    }
+    Ok(latest)
+}
+
+enum AttemptKeyResolution {
+    UseKey(String),
+    AlreadyLaunched(AgentIdV1, crate::OperationIdV1),
+    TerminalFailed(String),
+}
+
+async fn resolve_attempt_key<S: AgentSpawnJournalStore>(
+    store: &S,
+    item: &QueuedStartRecordV1,
+) -> Result<AttemptKeyResolution, DomainStoreErrorV1> {
+    let dynamic = item.request.is_dynamic_account_or_provider();
+    let max = if dynamic {
+        MAX_DYNAMIC_RETRY_ATTEMPTS
+    } else {
+        0
+    };
+    for attempt in 0..=max {
+        let key = attempt_idempotency_key(&item.idempotency_key, attempt);
+        let Some(receipt) = store.agent_spawn_receipt_by_idempotency_key(&key).await? else {
+            return Ok(AttemptKeyResolution::UseKey(key));
+        };
+        match receipt.state {
+            AgentSpawnJournalStateV1::Succeeded
+            | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
+                return Ok(AttemptKeyResolution::AlreadyLaunched(
+                    receipt.plan.agent_id,
+                    receipt.operation_id,
+                ));
+            }
+            AgentSpawnJournalStateV1::Failed => {
+                return Ok(AttemptKeyResolution::TerminalFailed(
+                    queued_receipt_failure_code(&receipt),
+                ));
+            }
+            AgentSpawnJournalStateV1::RetryRequired if dynamic && attempt < max => continue,
+            _ => return Ok(AttemptKeyResolution::UseKey(key)),
+        }
+    }
+    Ok(AttemptKeyResolution::UseKey(attempt_idempotency_key(
+        &item.idempotency_key,
+        max,
+    )))
+}
+
 async fn execute_queued_start<H: QueuedStartHost>(
     host: &H,
     item: &QueuedStartRecordV1,
 ) -> Result<QueuedStartOutcome, (String, Option<Value>)> {
+    let attempt_key = match resolve_attempt_key(host.store(), item)
+        .await
+        .map_err(|_| ("agent_start_queue_store_failed".into(), None))?
+    {
+        AttemptKeyResolution::UseKey(key) => key,
+        AttemptKeyResolution::AlreadyLaunched(agent_id, operation_id) => {
+            return Ok(QueuedStartOutcome::AlreadyLaunched {
+                agent_id,
+                operation_id,
+            });
+        }
+        AttemptKeyResolution::TerminalFailed(code) => {
+            return Ok(QueuedStartOutcome::StageFailed { code });
+        }
+    };
     let prepared = host
         .start_agent(
             item.request.source,
-            queued_start_prepare_body(&item.request.start_body),
+            queued_start_prepare_body(&item.request.start_body, &attempt_key),
         )
         .await?;
     let receipt: AgentSpawnJournalReceiptV1 =
@@ -1177,7 +1398,7 @@ async fn execute_queued_start<H: QueuedStartHost>(
     let applied = host
         .start_agent(
             item.request.source,
-            queued_start_apply_body(&item.request.start_body, &receipt),
+            queued_start_apply_body(&item.request.start_body, &attempt_key, &receipt),
         )
         .await?;
     let applied_receipt: AgentSpawnJournalReceiptV1 =
@@ -1195,7 +1416,7 @@ async fn execute_queued_start<H: QueuedStartHost>(
         }
         _ => {
             let code = queued_receipt_failure_code(&applied_receipt);
-            if code == host.folder_waiting_code() {
+            if code == host.config().folder_waiting_code {
                 Ok(QueuedStartOutcome::ParkedFolderTrust { payload: applied })
             } else {
                 Ok(QueuedStartOutcome::StageFailed { code })
@@ -1222,13 +1443,35 @@ async fn record_start_failure_code<H: QueuedStartHost>(
         code,
         details,
         host.is_login_failure_code(code),
-        host.folder_declined_code(),
+        host.config().folder_declined_code,
     );
     let _ = host
         .store()
         .update_queued_agent_start_wait(&item.queue_id, Some(&reason), observed_at_ms)
         .await;
     reason
+}
+
+pub fn usage_limit_wait_reason(
+    provider_id: &ProviderIdV1,
+    account_name: Option<String>,
+    resets_at_ms: i64,
+) -> QueuedStartWaitReasonV1 {
+    QueuedStartWaitReasonV1::UsageLimit {
+        provider_id: Some(provider_id.as_str().to_owned()),
+        account_name,
+        resets_at_ms: Some(resets_at_ms),
+    }
+}
+
+pub fn sign_in_wait_reason(
+    provider_id: &ProviderIdV1,
+    account_name: Option<String>,
+) -> QueuedStartWaitReasonV1 {
+    QueuedStartWaitReasonV1::SignInRequired {
+        provider_id: Some(provider_id.as_str().to_owned()),
+        account_name,
+    }
 }
 
 pub fn build_queued_start_body_with_permission(
@@ -1259,18 +1502,24 @@ pub fn build_queued_start_body_with_permission(
 }
 
 #[must_use]
-pub fn queued_start_prepare_body(start_body: &Value) -> Value {
+pub fn queued_start_prepare_body(start_body: &Value, idempotency_key: &str) -> Value {
     let mut body = start_body.clone();
     if let Some(obj) = body.as_object_mut() {
+        obj.insert("idempotencyKey".into(), json!(idempotency_key));
         obj.insert("prepareOnly".into(), json!(true));
     }
     body
 }
 
 #[must_use]
-pub fn queued_start_apply_body(start_body: &Value, receipt: &AgentSpawnJournalReceiptV1) -> Value {
+pub fn queued_start_apply_body(
+    start_body: &Value,
+    idempotency_key: &str,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Value {
     let mut body = start_body.clone();
     if let Some(obj) = body.as_object_mut() {
+        obj.insert("idempotencyKey".into(), json!(idempotency_key));
         obj.insert("prepareOnly".into(), json!(false));
         obj.remove("accountChoice");
         obj.insert("providerId".into(), json!(receipt.plan.request.provider_id));

@@ -261,6 +261,14 @@ impl ConversationOutcome {
         self.provider_exit.as_ref().filter(|_| !self.left_ended)
     }
 
+    /// Whether the conversation is actively working: running without a reported
+    /// provider exit and not paused waiting on a person.
+    pub(crate) fn is_working(&self) -> bool {
+        self.exit_to_report().is_none()
+            && self.activity.working
+            && self.activity.attention == ConversationAttention::None
+    }
+
     /// What a client polling the conversation is told, such as `dure wait`.
     /// `turnCompletedSequence` is the newest finished turn's position
     /// ([`latest_turn_completed`]), so a watcher that saw a smaller one in

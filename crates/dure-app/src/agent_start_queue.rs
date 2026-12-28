@@ -171,6 +171,63 @@ impl QueuedStartRequestV1 {
         }
         Ok(())
     }
+
+    /// Whether another request carries the same caller intent for idempotency
+    /// matching, ignoring server-resolved display names (`project_name`,
+    /// `account_name`) and inherited default permission snapshots.
+    #[must_use]
+    pub fn same_caller_intent(&self, other: &Self) -> bool {
+        if self.schema_version != other.schema_version
+            || self.source != other.source
+            || self.title != other.title
+            || self.notify != other.notify
+            || self.no_recovery != other.no_recovery
+            || self.ephemeral != other.ephemeral
+            || self.permission_inherited != other.permission_inherited
+        {
+            return false;
+        }
+        if !self.permission_inherited {
+            return self.start_body == other.start_body;
+        }
+        let (Some(a), Some(b)) = (self.start_body.as_object(), other.start_body.as_object()) else {
+            return self.start_body == other.start_body;
+        };
+        let keys_match = a
+            .iter()
+            .filter(|(k, _)| k.as_str() != "permissionOverride")
+            .all(|(k, v)| b.get(k) == Some(v));
+        let count_a = a
+            .keys()
+            .filter(|k| k.as_str() != "permissionOverride")
+            .count();
+        let count_b = b
+            .keys()
+            .filter(|k| k.as_str() != "permissionOverride")
+            .count();
+        keys_match && count_a == count_b
+    }
+
+    /// Whether this queued start lets Dure pick a provider (`auto`) or switch to
+    /// an alternative login (`automatic` / `app_selected` / Phone without an
+    /// explicit `executionProfile`).
+    #[must_use]
+    pub fn is_dynamic_account_or_provider(&self) -> bool {
+        if self.start_body["providerId"].as_str() == Some("auto") {
+            return true;
+        }
+        if matches!(
+            self.start_body["accountChoice"].as_str(),
+            Some("automatic" | "app_selected")
+        ) {
+            return true;
+        }
+        matches!(self.source, QueuedStartSourceV1::Phone)
+            && self
+                .start_body
+                .get("executionProfile")
+                .is_none_or(Value::is_null)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -417,5 +474,43 @@ mod tests {
             serde_json::from_value(serde_json::json!({"kind": "future_reason"})).unwrap();
         assert_eq!(parsed, QueuedStartWaitReasonV1::Unknown);
         assert!(!parsed.allows_start_now());
+    }
+
+    #[test]
+    fn caller_intent_ignores_display_names_and_inherited_permission_drift() {
+        let base = QueuedStartRequestV1 {
+            schema_version: 1,
+            start_body: json!({
+                "schemaVersion": 1,
+                "idempotencyKey": "k1",
+                "note": "Check tests",
+                "place": { "kind": "no_project" },
+                "providerId": "claude",
+                "permissionOverride": "require_approvals"
+            }),
+            permission_inherited: true,
+            source: QueuedStartSourceV1::DesktopOrCli,
+            title: "Check tests".into(),
+            project_name: Some("Old Name".into()),
+            account_name: Some("Work".into()),
+            notify: None,
+            no_recovery: false,
+            ephemeral: false,
+        };
+        let mut retry = base.clone();
+        retry.project_name = Some("Renamed Project".into());
+        retry.account_name = Some("Renamed Account".into());
+        retry.start_body["permissionOverride"] = json!("auto_edit");
+        assert!(base.same_caller_intent(&retry));
+
+        let mut explicit = base.clone();
+        explicit.permission_inherited = false;
+        let mut explicit_diff = explicit.clone();
+        explicit_diff.start_body["permissionOverride"] = json!("auto_edit");
+        assert!(!explicit.same_caller_intent(&explicit_diff));
+
+        let mut changed_note = base.clone();
+        changed_note.start_body["note"] = json!("Different task");
+        assert!(!base.same_caller_intent(&changed_note));
     }
 }

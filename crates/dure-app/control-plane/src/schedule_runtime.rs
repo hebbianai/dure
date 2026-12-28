@@ -294,25 +294,8 @@ pub(crate) async fn inspect(
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(SCHEDULE_TICK_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut conversations = state.agent_conversations.state_notifications();
     loop {
-        let scheduled_tick = tokio::select! {
-            _ = interval.tick() => true,
-            () = state.start_queue.notified() => false,
-            event = conversations.recv(), if state.start_queue.has_waiting() => {
-                match event {
-                    Ok(note)
-                        if note.kinds.iter().any(|kind| {
-                            !matches!(
-                                kind,
-                                crate::agent_conversation::AgentConversationNotificationKindV1::LiveText
-                            )
-                        }) => false,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => false,
-                    _ => continue,
-                }
-            }
-        };
+        interval.tick().await;
         if !state.is_mutation_authority() {
             continue;
         }
@@ -320,10 +303,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             Ok(value) => value,
             Err(_) => continue,
         };
-        if scheduled_tick {
-            let _ = tick(&state, observed_at_ms).await;
-        }
-        let _ = crate::agent_start_queue::tick(&state, observed_at_ms).await;
+        let _ = tick(&state, observed_at_ms).await;
     }
 }
 
