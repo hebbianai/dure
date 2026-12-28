@@ -106,6 +106,34 @@ function invalid(message) {
   throw Object.assign(new Error(message), { code: "wait_arguments_invalid" });
 }
 
+/** Each thing a wait can wait for, as it is written. */
+const WAIT_FORMS = {
+  response: "dure wait AGENT", first_prompt: "dure wait SESSION --workspace ID --first-prompt EPOCH",
+  message: "dure wait --message RECEIPT_PATH", run: "dure wait --operation-id ID",
+  task: "dure wait --task ID --dispatch ID --generation N", children: "dure wait --children next|any|all",
+};
+const WAIT_TARGET_OPTIONS = ["first-prompt", "children", "message", "operation-id", "task"];
+
+/** What is wrong with the choice of what to wait for, or null. `stray` are
+ * the options given that the chosen form doesn't take. */
+function waitTargetProblem(subject, stray, positionals, selectedFields) {
+  const form = WAIT_FORMS[subject];
+  if (stray.length > 0) {
+    const targets = WAIT_TARGET_OPTIONS.filter((key) => stray.includes(key) || selectedFields[subject][0] === key || (subject === "first_prompt" && key === "first-prompt"));
+    if (targets.length > 1) return `A wait has one target: give one of ${targets.map((key) => `--${key}`).join(", ")}.`;
+    const owners = Object.keys(selectedFields).filter((owner) => selectedFields[owner].includes(stray[0]) || (owner === "message" && stray[0] === "until"));
+    return `--${stray[0]} goes with ${owners.map((owner) => WAIT_FORMS[owner]).join(" or ")}, not with ${form}.`;
+  }
+  if (subject === "children") return positionals.length > 1 ? "dure wait --children takes one parent at most." : null;
+  if (subject === "response") {
+    if (positionals.length === 0) return "Say what to wait for: an agent's name or ID, or --message, --children, --operation-id or --task. See dure wait --help.";
+    return positionals.length > 1 ? `dure wait takes one agent or session, not ${positionals.length}.` : null;
+  }
+  if (subject === "first_prompt") return positionals.length === 1 ? null : `--first-prompt needs one Session ID: ${form}.`;
+  return positionals.length === 0 ? null
+    : `${form} takes no agent${subject === "message" ? ": the tracking file names it" : ""}. Leave out ${JSON.stringify(positionals[0])}.`;
+}
+
 export function parseWaitArguments(args) {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true,
@@ -125,8 +153,8 @@ export function parseWaitArguments(args) {
     response: ["workspace", "after-turn", "terminal-epoch"], children: ["children", "workspace", "after"],
   };
   const allowed = new Set([...selectedFields[subject], "backend", "timeout", "deadline-ms", "json", ...(subject === "message" ? ["until"] : [])]);
-  if (Object.keys(values).some((key) => !allowed.has(key)) ||
-      (subject === "children" ? positionals.length > 1 : positionals.length !== (["response", "first_prompt"].includes(subject) ? 1 : 0))) invalid("Choose exactly one wait target. See dure wait --help.");
+  const target = waitTargetProblem(subject, Object.keys(values).filter((key) => !allowed.has(key)), positionals, selectedFields);
+  if (target) invalid(target);
   if (subject === "children" && (!CHILDREN_WAIT_MODES.includes(values.children) ||
       (positionals[0] !== undefined && !boundedString(positionals[0])) ||
       (values.workspace !== undefined && (positionals[0] === undefined || !boundedString(values.workspace))))) invalid("Use --children next, any or all; --workspace needs a parent Session ID.");
@@ -676,13 +704,23 @@ function nextChildrenWait(options, cursor) {
     ...(options.backendSpecified ? ["--backend", options.backend] : [])]);
 }
 
+/** The tracking file at `path`; one that isn't there is said as that. */
+function trackingFile(path) {
+  try {
+    return readMessageTracking(path);
+  } catch (error) {
+    if (!["ENOENT", "ENOTDIR"].includes(error?.code)) throw error;
+    return invalid(`No tracking file at ${path}: --message takes the receiptPath that dure send --track printed.`);
+  }
+}
+
 export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal, output = (text) => process.stdout.write(text) }) {
   let options;
   let report;
   try {
     options = parseWaitArguments(args);
     if (options.help) { output(WAIT_HELP); return 0; }
-    const tracking = options.subject === "message" ? readMessageTracking(options.messagePath) : undefined;
+    const tracking = options.subject === "message" ? trackingFile(options.messagePath) : undefined;
     if (tracking) {
       if (options.backendSpecified && options.backend !== tracking.backendId) invalid("Receipt backend mismatch");
       options.backend = tracking.backendId; options.backendSpecified = true;

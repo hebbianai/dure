@@ -2448,11 +2448,8 @@ done
             .map(str::to_owned)
             .collect::<Vec<_>>();
         assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
-        assert!(arguments.contains(&"IdentityFile=none".into()));
         assert!(arguments.contains(&"IdentitiesOnly=no".into()));
-        assert!(!arguments.iter().any(|argument| {
-            argument.starts_with("IdentityFile=") && argument != "IdentityFile=none"
-        }));
+        assert!(!arguments.iter().any(|arg| arg.starts_with("IdentityFile=")));
         state
             .request(
                 root,

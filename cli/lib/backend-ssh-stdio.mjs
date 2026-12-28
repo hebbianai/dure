@@ -4,6 +4,11 @@ import { isReadable } from "node:stream";
 
 export { exchangeCommandStdio as exchangeSshStdio };
 
+const LOGIN_DENIED = [
+  Buffer.from("Permission denied ("),
+  Buffer.from("Too many authentication failures"),
+];
+
 /** Local gateways and SSH share the same bounded, cancellable child.
  * Settle only after close, so the connection can release its SSH material.
  * `input` is a Buffer or a readable stream, such as a large file range.
@@ -25,6 +30,8 @@ export function exchangeCommandStdio(
     let failure;
     let stdoutSize = 0;
     let stderrSize = 0;
+    const matched = LOGIN_DENIED.map(() => 0);
+    let loginDenied = false;
     const stdout = [];
     const sensitive = clearResponse ? Buffer.alloc(maxResponseBytes) : null;
     const stop = (kind) => {
@@ -49,6 +56,7 @@ export function exchangeCommandStdio(
       resolve({
         kind: failure ?? (code === 0 ? "success" : "nonzero"),
         ...(failure ? {} : { code, signal: closeSignal }),
+        ...(!failure && code === 255 && loginDenied && { loginDenied: true }),
         stdout: sensitive?.subarray(0, stdoutSize) ?? Buffer.concat(stdout),
       });
     };
@@ -76,7 +84,17 @@ export function exchangeCommandStdio(
       child.stderr.on("data", (chunk) => {
         if (failure) return;
         stderrSize += chunk.byteLength;
-        if (stderrSize > maxResponseBytes) stop("output_limit");
+        if (stderrSize > maxResponseBytes) return stop("output_limit");
+        // Keep only the length of each matched prefix across reads.
+        if (loginDenied) return;
+        loginDenied = LOGIN_DENIED.some((phrase, index) => {
+          for (const byte of chunk) {
+            const prefix = matched[index];
+            matched[index] = byte === phrase[prefix] ? prefix + 1 : Number(byte === phrase[0]);
+            if (matched[index] === phrase.length) return true;
+          }
+          return false;
+        });
       });
       child.once("error", () => stop("unavailable"));
       child.once("close", finish);

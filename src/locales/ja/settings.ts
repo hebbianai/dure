@@ -156,6 +156,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.link.linking": "そのバックエンドにつないでいます。",
 	"settings.backends.messages.link.why.other": "失敗しました",
 	"settings.backends.messages.link.parked": "つながっていません: {why}。数分後か、同意が変わったときに再試行します。",
+	"settings.backends.messages.link.loginDenied": "つながっていません: そのサーバーはこのコンピューターの SSH キーをどれも受け付けませんでした。1 時間以内に再試行し、キーかこのホストが変わるとすぐに試します。",
 	"settings.backends.messages.link.notYet": "まだつながっていません。",
 	"settings.backends.messages.link.reading": "届いた {delivered} · 届かなかった {notDelivered} · 待機中 {held}",
 	"settings.backends.messages.link.notLinked": "今はつながっていません: {why}。自動で再試行します。",

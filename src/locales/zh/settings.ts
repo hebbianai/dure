@@ -156,6 +156,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.link.linking": "正在连接那个后端。",
 	"settings.backends.messages.link.why.other": "失败了",
 	"settings.backends.messages.link.parked": "未连接：{why}。它会在几分钟后或同意变化时重试。",
+	"settings.backends.messages.link.loginDenied": "未连接：那台服务器没有接受这台计算机的任何 SSH 密钥。它会在一小时内重试，密钥或这台主机变化时会立即重试。",
 	"settings.backends.messages.link.notYet": "尚未连接。",
 	"settings.backends.messages.link.reading": "已送达 {delivered} · 未送达 {notDelivered} · 等待中 {held}",
 	"settings.backends.messages.link.notLinked": "现在未连接：{why}。它会自行重试。",
