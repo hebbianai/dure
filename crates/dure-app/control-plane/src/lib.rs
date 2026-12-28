@@ -5436,14 +5436,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // only to its own session (#2843), and conversation removal only to the
         // person's desktop window (#4898).
         let peer = agent_process::peer_of(&stream);
-        let desktop_peer = agent_process::desktop_peer_of(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
-        io::Result::Ok((stream, peer, desktop_peer))
+        io::Result::Ok((stream, peer))
     };
     let Ok(request) = timeout(REQUEST_IO_TIMEOUT, request).await else {
         return Ok(());
     };
-    let (stream, peer, desktop_peer) = request?;
+    let (stream, peer) = request?;
     let mut reader = BufReader::new(stream);
     let mut first = Some(first);
     let mut persistent = false;
@@ -5556,14 +5555,6 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         // on macOS the kernel names who last used its end (#2843).
                         let remove_conversations =
                             request.operation == storage_api::CONVERSATIONS_REMOVE_OPERATION;
-                        let desktop_peer_for_request = remove_conversations
-                            .then(|| {
-                                let current = agent_process::desktop_peer_of(reader.get_ref());
-                                desktop_peer
-                                    .clone()
-                                    .filter(|initial| current.as_ref() == Some(initial))
-                            })
-                            .flatten();
                         let peer = peer.clone().filter(|peer| {
                             (serve_secret
                                 || remove_conversations
@@ -5572,11 +5563,28 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                         || request.operation == pull_requests::review::ANSWER)))
                                 && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
+                        // Verify the local desktop peer lazily ONLY on
+                        // `storage.conversations.remove`, never on unrelated
+                        // connections (#4898).
+                        let desktop_check = remove_conversations.then(|| {
+                            agent_process::check_local_desktop_peer(
+                                &dispatch_state,
+                                reader.get_ref(),
+                                peer.as_ref(),
+                            )
+                        });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
                                 // caller's process is known.
                                 if remove_conversations {
+                                    let Ok(already_verified) = desktop_check
+                                        .unwrap_or(Err("backend_operation_unavailable"))
+                                    else {
+                                        return Err(BackendDispatchError::terminal(
+                                            "backend_operation_unavailable",
+                                        ));
+                                    };
                                     if !dispatch_state.is_mutation_authority()
                                         || !request
                                             .expected
@@ -5590,7 +5598,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                                             .any(|c| c == "backend.transport.ssh_gateway")
                                         || agent_process::verify_desktop_caller(
                                             &dispatch_state,
-                                            desktop_peer_for_request.as_ref(),
+                                            already_verified,
                                             peer.as_ref(),
                                         )
                                         .await

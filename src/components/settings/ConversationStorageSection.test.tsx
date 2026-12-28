@@ -561,4 +561,42 @@ describe("ConversationStorageSection", () => {
 		expect(screen.queryByText(/in use or changed recently/)).toBeNull();
 		expect(screen.queryByText(/No old conversations remained/)).toBeNull();
 	});
+
+	it("hides removal controls on Windows where local desktop peer verification is unavailable", async () => {
+		const originalPlatform = Object.getOwnPropertyDescriptor(
+			navigator,
+			"platform",
+		);
+		const originalUserAgent = Object.getOwnPropertyDescriptor(
+			navigator,
+			"userAgent",
+		);
+		Object.defineProperty(navigator, "platform", {
+			configurable: true,
+			value: "Win32",
+		});
+		Object.defineProperty(navigator, "userAgent", {
+			configurable: true,
+			value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+		});
+		try {
+			mocks.inspect.mockResolvedValueOnce(report());
+			render(<ConversationStorageSection />);
+			expect(await screen.findByText(/45 GB in 1,240 files/)).toBeTruthy();
+			expect(
+				screen.queryByRole("button", { name: /Remove old ·/ }),
+			).toBeNull();
+		} finally {
+			if (originalPlatform) {
+				Object.defineProperty(navigator, "platform", originalPlatform);
+			} else {
+				delete (navigator as unknown as { platform?: unknown }).platform;
+			}
+			if (originalUserAgent) {
+				Object.defineProperty(navigator, "userAgent", originalUserAgent);
+			} else {
+				delete (navigator as unknown as { userAgent?: unknown }).userAgent;
+			}
+		}
+	});
 });

@@ -38,6 +38,7 @@ import {
 import { showToast } from "@/lib/toast";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { formatSize } from "@/lib/usage/systemResources";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 function elapsedLabel(seconds: number): string {
 	return seconds === 1
@@ -402,7 +403,10 @@ function SnapshotBody({
 		: [];
 	const empty =
 		snapshot !== null && snapshot.totalBytes === 0 && snapshot.fileCount === 0;
-	const allowRemoval = snapshot !== null && !snapshot.stoppedEarly;
+	const allowRemoval =
+		snapshot !== null &&
+		!snapshot.stoppedEarly &&
+		detectDesktopPlatform() !== "windows";
 	const activeConfirmProjectId =
 		allowRemoval &&
 		rows.some(

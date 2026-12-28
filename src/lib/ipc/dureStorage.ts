@@ -348,8 +348,7 @@ export function parseConversationRemovalResult(
 ): ConversationRemovalResult | null {
 	const value = record(raw);
 	if (
-		!value ||
-		value.schemaVersion !== 1 ||
+		value?.schemaVersion !== 1 ||
 		typeof value.projectId !== "string" ||
 		value.projectId.length === 0
 	) {

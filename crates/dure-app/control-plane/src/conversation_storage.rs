@@ -20,18 +20,10 @@ use dure_app::AgentIdV1;
 
 use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms};
 
-/// Loads durable conversation attribution, stop times, and protection from
-/// SQLite, adding the `agent_runtime_stake::manages` (active children) check
-/// shared with `agent_lifecycle.rs` so measurement and removal agree (#4898).
-pub(crate) async fn load_inventory(
+async fn attach_managed_children(
     state: &ServiceState,
-    failure_code: &'static str,
-) -> Result<dure_app_sqlite::ConversationStorageInventoryV1, BackendDispatchError> {
-    let mut inventory = state
-        .store
-        .conversation_storage_inventory()
-        .await
-        .map_err(|_| BackendDispatchError::from(failure_code))?;
+    mut inventory: dure_app_sqlite::ConversationStorageInventoryV1,
+) -> dure_app_sqlite::ConversationStorageInventoryV1 {
     let candidates: Vec<(String, Vec<(String, String)>)> = inventory
         .unprotected_agent_conversations
         .iter()
@@ -51,7 +43,37 @@ pub(crate) async fn load_inventory(
             inventory.protected_conversations.extend(conversations);
         }
     }
-    Ok(inventory)
+    inventory
+}
+
+/// Loads durable conversation attribution, stop times, and protection from
+/// SQLite, adding the `agent_runtime_stake::manages` (active children) check
+/// shared with `agent_lifecycle.rs` so measurement and removal agree (#4898).
+pub(crate) async fn load_inventory(
+    state: &ServiceState,
+    failure_code: &'static str,
+) -> Result<dure_app_sqlite::ConversationStorageInventoryV1, BackendDispatchError> {
+    let inventory = state
+        .store
+        .conversation_storage_inventory()
+        .await
+        .map_err(|_| BackendDispatchError::from(failure_code))?;
+    Ok(attach_managed_children(state, inventory).await)
+}
+
+/// Scoped mid-removal protection refresh limited to the remaining candidate
+/// `(provider, conversation_id)` set (#4898).
+pub(crate) async fn load_removal_inventory(
+    state: &ServiceState,
+    remaining_conversations: &BTreeSet<(String, String)>,
+    failure_code: &'static str,
+) -> Result<dure_app_sqlite::ConversationStorageInventoryV1, BackendDispatchError> {
+    let inventory = state
+        .store
+        .conversation_storage_protection_for(remaining_conversations)
+        .await
+        .map_err(|_| BackendDispatchError::from(failure_code))?;
+    Ok(attach_managed_children(state, inventory).await)
 }
 
 const SNAPSHOT_FILE: &str = "conversation-storage-v1.json";

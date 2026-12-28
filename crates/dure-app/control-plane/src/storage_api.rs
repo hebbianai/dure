@@ -35,8 +35,8 @@ use crate::conversation_storage::{
     clear_snapshot, collect_project_old_conversations, current_wall_ms, ended_within_cutoff,
     filter_snapshot_for_project, is_removable_conversation_provider,
     live_claude_session_protection, live_hmux_conversations, live_hmux_protection, load_inventory,
-    load_snapshot, measure_conversations, old_conversation_cutoff_secs, read_retention,
-    remove_conversation_batch, save_snapshot, save_snapshot_after_removal,
+    load_removal_inventory, load_snapshot, measure_conversations, old_conversation_cutoff_secs,
+    read_retention, remove_conversation_batch, save_snapshot, save_snapshot_after_removal,
 };
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
 use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, projects_catalog};
@@ -64,7 +64,7 @@ const DEFAULT_POST_REMOVE_MEASURE_TIME_LIMIT_MS: u64 = 15_000;
 /// Re-read live SQLite, Hmux, and Claude live-session protection at least this
 /// often during a conversation removal so an agent resumed mid-removal is
 /// protected before its bundle is unlinked (#4898).
-const REMOVAL_RECHECK_BUNDLES: usize = 4;
+const REMOVAL_RECHECK_BUNDLES: usize = 32;
 const REMOVAL_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A request waits this long for the inspection before it, then is told the
@@ -881,15 +881,20 @@ pub(crate) async fn remove_conversations(
         if remove_ends.is_some_and(|ends| Instant::now() >= ends) {
             break;
         }
-        let fresh_inventory = match load_inventory(state, "storage_reclaim_failed").await {
-            Ok(inventory) => inventory,
-            Err(_) => {
-                if cleared_cache {
-                    clear_snapshot(state);
+        let remaining_keys: BTreeSet<(String, String)> = candidates[index..]
+            .iter()
+            .map(|bundle| (bundle.provider.to_owned(), bundle.conversation_id.clone()))
+            .collect();
+        let fresh_inventory =
+            match load_removal_inventory(state, &remaining_keys, "storage_reclaim_failed").await {
+                Ok(inventory) => inventory,
+                Err(_) => {
+                    if cleared_cache {
+                        clear_snapshot(state);
+                    }
+                    return Err(BackendDispatchError::from("storage_reclaim_failed"));
                 }
-                return Err(BackendDispatchError::from("storage_reclaim_failed"));
-            }
-        };
+            };
         let discovery_root = state.hmux_identity.discovery_root.clone();
         let claude_roots = roots.clone();
         let (protection_result, returned_walk) = tokio::task::spawn_blocking(move || {

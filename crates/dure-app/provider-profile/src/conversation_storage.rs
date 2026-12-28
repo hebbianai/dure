@@ -30,7 +30,6 @@ const OLD_CONVERSATION_CUTOFF_SECS: u64 = OLD_CONVERSATION_CUTOFF_DAYS * 24 * 60
 const CLAUDE_DEFAULT_CLEANUP_DAYS: u64 = 30;
 const GEMINI_DEFAULT_MAX_AGE: &str = "30d";
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
-const MAX_LIVE_SESSION_BYTES: u64 = 64 * 1024;
 const MAX_PROJECT_MARKER_BYTES: u64 = 4096;
 const STOP_CHECK_INTERVAL: usize = 256;
 const MAX_SUBDIR_DEPTH: usize = 16;
@@ -517,26 +516,6 @@ struct ClaudeLiveSessionRecord {
     proc_start: Option<String>,
 }
 
-fn decode_claude_live_session(payload: &[u8]) -> Option<ClaudeLiveSessionRecord> {
-    serde_json::from_slice(payload).ok().or_else(|| {
-        // Claude Code 2.1.220 can overwrite a shorter session record without
-        // truncating the previous payload, leaving one stale trailing `}`.
-        payload
-            .strip_suffix(b"}")
-            .and_then(|candidate| serde_json::from_slice(candidate).ok())
-    })
-}
-
-fn claude_proc_start_label(process_start_time: u64) -> Option<String> {
-    if cfg!(target_os = "linux") {
-        return Some(process_start_time.to_string());
-    }
-    let unix_ms = hebbian_process_sampler::process_start_unix_ms(process_start_time)?;
-    let seconds = i64::try_from(unix_ms / 1_000).ok()?;
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .map(|started| started.format("%a %b %e %H:%M:%S %Y").to_string())
-}
-
 /// Inspects Claude Code's `sessions/<pid>.json` live-session registries across
 /// every configured Claude profile so conversations open in external Claude
 /// Code processes, other Dure channels, or terminals without hooks stay
@@ -545,12 +524,64 @@ pub fn live_claude_session_protection(roots: &ConversationRoots) -> RemovalProte
     live_claude_session_protection_with(roots, hebbian_process_sampler::process_start_time)
 }
 
+fn is_shared_default_sessions_link(
+    roots: &ConversationRoots,
+    config_dir: &Path,
+    sessions_dir: &Path,
+    link_meta: &Metadata,
+    default_sessions: &Path,
+    canonical_default_sessions: Option<&Path>,
+    canonical_claude_config: Option<&Path>,
+) -> bool {
+    if config_dir == roots.claude_config || !owned_by_current_user(link_meta) {
+        return false;
+    }
+    if let Ok(resolved) = dunce::canonicalize(sessions_dir) {
+        return canonical_default_sessions == Some(resolved.as_path());
+    }
+    // Before `~/.claude/sessions` is created, Dure's account overlay symlink
+    // can point directly to the absent canonical default sessions path.
+    if canonical_default_sessions.is_some() {
+        return false;
+    }
+    let default_absent = matches!(
+        fs::symlink_metadata(default_sessions),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if !default_absent {
+        return false;
+    }
+    let Ok(target) = fs::read_link(sessions_dir) else {
+        return false;
+    };
+    let resolved_target = if target.is_absolute() {
+        target
+    } else {
+        config_dir.join(target)
+    };
+    resolved_target == default_sessions
+        || canonical_claude_config.is_some_and(|canon| resolved_target == canon.join("sessions"))
+}
+
 fn live_claude_session_protection_with(
     roots: &ConversationRoots,
     process_start: impl Fn(u32) -> Option<u64>,
 ) -> RemovalProtection {
+    use crate::claude_live_session::{
+        MAX_LIVE_SESSION_BYTES, decode_live_session, proc_start_label,
+    };
+
     let mut protection = RemovalProtection::default();
     let mut visited = HashSet::new();
+    let default_sessions = roots.claude_config.join("sessions");
+    let canonical_claude_config = dunce::canonicalize(&roots.claude_config).ok();
+    let canonical_default_sessions = fs::symlink_metadata(&default_sessions)
+        .ok()
+        .filter(|meta| {
+            !meta.file_type().is_symlink() && meta.is_dir() && owned_by_current_user(meta)
+        })
+        .and_then(|_| dunce::canonicalize(&default_sessions).ok());
+
     for config_dir in &roots.claude_configs {
         let sessions_dir = config_dir.join("sessions");
         let meta = match fs::symlink_metadata(&sessions_dir) {
@@ -561,7 +592,27 @@ fn live_claude_session_protection_with(
                 continue;
             }
         };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if meta.file_type().is_symlink() {
+            // Dure's own managed Claude account profiles share `sessions` via a
+            // symlink to the person's canonical `<claude_config>/sessions`
+            // directory (`CLAUDE_SHARED_DIRECTORIES`). Accept only that owned
+            // overlay link (already inspected via `roots.claude_config`); fail
+            // closed on any unexpected or unowned symlink.
+            if is_shared_default_sessions_link(
+                roots,
+                config_dir,
+                &sessions_dir,
+                &meta,
+                &default_sessions,
+                canonical_default_sessions.as_deref(),
+                canonical_claude_config.as_deref(),
+            ) {
+                continue;
+            }
+            protection.uninspected_providers.insert("claude".to_owned());
+            continue;
+        }
+        if !meta.is_dir() || !owned_by_current_user(&meta) {
             protection.uninspected_providers.insert("claude".to_owned());
             continue;
         }
@@ -581,12 +632,6 @@ fn live_claude_session_protection_with(
                 protection.uninspected_providers.insert("claude".to_owned());
                 continue;
             };
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_symlink() || !kind.is_file() {
-                continue;
-            }
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
@@ -598,20 +643,36 @@ fn live_claude_session_protection_with(
                 continue;
             }
             let file_pid = stem.parse::<u32>().ok();
-            let Some(bytes) = read_bounded_bytes(&path, MAX_LIVE_SESSION_BYTES) else {
-                if file_pid.is_some_and(|pid| process_start(pid).is_some()) {
+            let file_pid_is_live = || file_pid.is_some_and(|pid| process_start(pid).is_some());
+            let Ok(kind) = entry.file_type() else {
+                if file_pid_is_live() {
                     protection.uninspected_providers.insert("claude".to_owned());
                 }
                 continue;
             };
-            let Some(record) = decode_claude_live_session(&bytes) else {
-                if file_pid.is_some_and(|pid| process_start(pid).is_some()) {
+            if kind.is_symlink() || !kind.is_file() {
+                if file_pid_is_live() {
+                    protection.uninspected_providers.insert("claude".to_owned());
+                }
+                continue;
+            }
+            let Some(bytes) = read_bounded_bytes(&path, MAX_LIVE_SESSION_BYTES) else {
+                if file_pid_is_live() {
+                    protection.uninspected_providers.insert("claude".to_owned());
+                }
+                continue;
+            };
+            let Some(record) = decode_live_session::<ClaudeLiveSessionRecord>(&bytes) else {
+                if file_pid_is_live() {
                     protection.uninspected_providers.insert("claude".to_owned());
                 }
                 continue;
             };
             let session_id = record.session_id.trim();
-            if session_id.is_empty() {
+            if session_id.is_empty() || file_pid.is_some_and(|pid| record.pid != pid) {
+                if file_pid_is_live() {
+                    protection.uninspected_providers.insert("claude".to_owned());
+                }
                 continue;
             }
             let Some(actual_start) = process_start(record.pid) else {
@@ -624,7 +685,7 @@ fn live_claude_session_protection_with(
                 .filter(|s| !s.is_empty())
             {
                 Some(recorded_start) => {
-                    claude_proc_start_label(actual_start).as_deref() == Some(recorded_start)
+                    proc_start_label(actual_start).as_deref() == Some(recorded_start)
                 }
                 // Fail safe if a live PID's session file omitted `procStart`.
                 None => true,
@@ -996,10 +1057,7 @@ impl ProjectIndex {
         }
     }
 
-    fn unique_deepest_match<'a>(
-        roots: &'a [(PathBuf, String)],
-        candidate: &Path,
-    ) -> Option<&'a str> {
+    fn unique_deepest_match<'a>(roots: &'a [(PathBuf, String)], candidate: &Path) -> TierMatch<'a> {
         let mut best_depth: Option<usize> = None;
         let mut winner: Option<&'a str> = None;
         let mut ambiguous = false;
@@ -1028,20 +1086,28 @@ impl ProjectIndex {
             }
         }
 
-        (!ambiguous).then_some(winner).flatten()
+        if ambiguous {
+            TierMatch::Ambiguous
+        } else if let Some(id) = winner {
+            TierMatch::Unique(id)
+        } else {
+            TierMatch::None
+        }
     }
 
     fn match_tier<'a>(
         roots: &'a [(PathBuf, String)],
         cwd: &Path,
         canonical: Option<&Path>,
-    ) -> Option<&'a str> {
+    ) -> TierMatch<'a> {
         // Check canonical path first when resolvable (so `/var` and `/private/var`
-        // match consistently), falling back to raw path for deleted checkouts.
-        if let Some(canonical) = canonical
-            && let Some(id) = Self::unique_deepest_match(roots, canonical)
-        {
-            return Some(id);
+        // match consistently). Never fall back to the raw symlink path when the
+        // canonical path already tied between two distinct projects.
+        if let Some(canonical) = canonical {
+            match Self::unique_deepest_match(roots, canonical) {
+                TierMatch::None => {}
+                other => return other,
+            }
         }
         Self::unique_deepest_match(roots, cwd)
     }
@@ -1054,19 +1120,22 @@ impl ProjectIndex {
     /// projects are ambiguous and return `None` (`Other folders`).
     fn project_for_cwd(&self, cwd: &Path) -> Option<&str> {
         let canonical = dunce::canonicalize(cwd).ok();
-        if Self::has_any_match(&self.own_roots, cwd, canonical.as_deref()) {
-            return Self::match_tier(&self.own_roots, cwd, canonical.as_deref());
+        match Self::match_tier(&self.own_roots, cwd, canonical.as_deref()) {
+            TierMatch::Unique(id) => Some(id),
+            TierMatch::Ambiguous => None,
+            TierMatch::None => match Self::match_tier(&self.extra_roots, cwd, canonical.as_deref())
+            {
+                TierMatch::Unique(id) => Some(id),
+                TierMatch::None | TierMatch::Ambiguous => None,
+            },
         }
-        Self::match_tier(&self.extra_roots, cwd, canonical.as_deref())
     }
+}
 
-    fn has_any_match(roots: &[(PathBuf, String)], cwd: &Path, canonical: Option<&Path>) -> bool {
-        roots.iter().any(|(root, _)| {
-            cwd == root
-                || cwd.starts_with(root)
-                || canonical.is_some_and(|path| path == root || path.starts_with(root))
-        })
-    }
+enum TierMatch<'a> {
+    None,
+    Unique(&'a str),
+    Ambiguous,
 }
 
 enum BundleSink<'a> {
@@ -3758,8 +3827,9 @@ mod tests {
         fs::create_dir_all(&sessions).unwrap();
 
         let live_start: u64 = 1_750_000_000_000_000;
-        let live_label = claude_proc_start_label(live_start).unwrap();
-        let other_label = claude_proc_start_label(live_start + 5_000_000_000).unwrap();
+        let live_label = crate::claude_live_session::proc_start_label(live_start).unwrap();
+        let other_label =
+            crate::claude_live_session::proc_start_label(live_start + 5_000_000_000).unwrap();
 
         // 1. Live PID with matching `procStart` -> protected.
         fs::write(
@@ -4018,9 +4088,9 @@ mod tests {
             &candidates,
             &allowed,
             now_ms,
-            64,
+            32,
             Duration::from_secs(1),
-            || Ok(RemovalProtection::default()),
+            || Ok(live_claude_session_protection(&roots)),
             || false,
         )
         .unwrap();
@@ -4037,5 +4107,123 @@ mod tests {
         eprintln!(
             "real_size_50k: setup={setup_ms}ms measure={measure_ms}ms discover={discover_ms}ms remove={remove_ms}ms remeasure={remeasure_ms}ms"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_claude_account_sessions_overlay_symlink_does_not_block_claude_while_foreign_links_fail_closed()
+     {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dure = dir.path().join("dure");
+        let repo = dir.path().join("work/app");
+        let default_sessions = home.join(".claude/sessions");
+        let account_dir = dure.join("accounts/claude-work");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(home.join(".claude/projects")).unwrap();
+        fs::create_dir_all(&account_dir).unwrap();
+        // Overlay symlink created before `~/.claude/sessions` exists.
+        symlink(&default_sessions, account_dir.join("sessions")).unwrap();
+
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let now_ms = i64::try_from(now_secs).unwrap() * 1_000;
+        let key = claude_project_key(repo.to_str().unwrap());
+        let old_file = home.join(format!(".claude/projects/{key}/old-conv.jsonl"));
+        write_dated_file(&old_file, 8_192, 20, now_secs);
+
+        let mut inventory = TestInventory::default();
+        inventory
+            .conversation_projects
+            .insert(("claude".into(), "old-conv".into()), "app".into());
+        let roots = ConversationRoots::resolve(&home, &dure, |_| None);
+
+        // Dangling overlay link to absent `~/.claude/sessions` must not block measurement.
+        let protection_absent = live_claude_session_protection_with(&roots, |_| None);
+        assert!(!protection_absent.is_unverified("claude"));
+        let snapshot_absent = measure_conversations(
+            &roots,
+            &read_retention(&roots),
+            &[project_root("app", "app", repo.clone())],
+            &inventory.as_view(),
+            now_ms,
+            || false,
+        );
+        assert_eq!(snapshot_absent.old_conversation_count, 1);
+
+        // Once `~/.claude/sessions` exists with a live session, the managed
+        // account's overlay symlink still succeeds and protects the live session.
+        fs::create_dir_all(&default_sessions).unwrap();
+        let live_start: u64 = 1_785_332_411_000_000;
+        let live_label = crate::claude_live_session::proc_start_label(live_start).unwrap();
+        fs::write(
+            default_sessions.join("4242.json"),
+            format!(r#"{{"pid":4242,"sessionId":"live-conv","procStart":"{live_label}"}}"#),
+        )
+        .unwrap();
+        let protection_present = live_claude_session_protection_with(&roots, |pid| match pid {
+            4242 => Some(live_start),
+            _ => None,
+        });
+        assert!(!protection_present.is_unverified("claude"));
+        assert!(protection_present.is_in_use("claude", "live-conv"));
+
+        // A live PID entry with empty sessionId or mismatched pid fails closed.
+        fs::write(
+            default_sessions.join("5555.json"),
+            r#"{"pid":5555,"sessionId":"   "}"#,
+        )
+        .unwrap();
+        let empty_id = live_claude_session_protection_with(&roots, |pid| match pid {
+            5555 => Some(live_start),
+            _ => None,
+        });
+        assert!(empty_id.is_unverified("claude"));
+        fs::remove_file(default_sessions.join("5555.json")).unwrap();
+
+        fs::write(
+            default_sessions.join("6666.json"),
+            r#"{"pid":9999,"sessionId":"other"}"#,
+        )
+        .unwrap();
+        let mismatched_pid = live_claude_session_protection_with(&roots, |pid| match pid {
+            6666 => Some(live_start),
+            _ => None,
+        });
+        assert!(mismatched_pid.is_unverified("claude"));
+        fs::remove_file(default_sessions.join("6666.json")).unwrap();
+
+        // An account `sessions` symlink pointing outside `<claude_config>/sessions` MUST fail closed.
+        let foreign = dir.path().join("foreign-sessions");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::remove_file(account_dir.join("sessions")).unwrap();
+        symlink(&foreign, account_dir.join("sessions")).unwrap();
+        let foreign_link = live_claude_session_protection_with(&roots, |_| None);
+        assert!(foreign_link.is_unverified("claude"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_and_canonical_project_root_tie_stays_ambiguous_in_other_folders() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real-app");
+        let link = dir.path().join("link-app");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+
+        let projects = vec![
+            project_root("via-link", "Via Link", link.clone()),
+            project_root("via-real", "Via Real", real.clone()),
+        ];
+        let inventory = TestInventory::default();
+        let index = ProjectIndex::build(&projects, &inventory.as_view());
+        assert_eq!(index.project_for_cwd(&link), None);
+        assert_eq!(index.project_for_cwd(&real), None);
     }
 }

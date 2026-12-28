@@ -170,16 +170,89 @@ pub fn desktop(stream: &LocalStream) -> Option<Exact> {
 }
 
 /// Whether this running `dure-control-plane` executable carries the official
-/// macOS Developer ID release signature.
+/// macOS Developer ID release signature. Cached once per backend process.
 #[cfg(target_os = "macos")]
 pub fn self_is_release_backend() -> bool {
-    use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
-    let Ok(requirement) = RELEASE.parse::<SecRequirement>() else {
+    static IS_RELEASE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_RELEASE.get_or_init(|| {
+        use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
+        let Ok(requirement) = RELEASE.parse::<SecRequirement>() else {
+            return false;
+        };
+        SecCode::for_self(Flags::NONE)
+            .and_then(|code| code.check_validity(Flags::NONE, &requirement))
+            .is_ok()
+    })
+}
+
+/// Returns true when `executable` lives in a trusted desktop install location
+/// rather than a spoofed copy in `/tmp` or another arbitrary writable folder:
+/// - owned by root (system install `/usr/bin/dure-desktop`, `/Applications/...`),
+/// - inside a read-only / non-writable directory (AppImage FUSE mount), or
+/// - sharing the app bundle, installation tree, or Cargo target directory of
+///   this running `dure-control-plane` executable.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn is_trusted_desktop_binary_path(executable: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let Ok(canonical_exe) = std::fs::canonicalize(executable) else {
         return false;
     };
-    SecCode::for_self(Flags::NONE)
-        .and_then(|code| code.check_validity(Flags::NONE, &requirement))
-        .is_ok()
+    let Ok(meta) = std::fs::metadata(&canonical_exe) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if meta.uid() == 0 {
+        return true;
+    }
+    if let Some(parent) = canonical_exe.parent()
+        && let Ok(parent_meta) = std::fs::metadata(parent)
+        && parent_meta.mode() & 0o222 == 0
+    {
+        return true;
+    }
+    let Ok(own_exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+        return false;
+    };
+    // Companion app trees:
+    // - Same directory (`Contents/MacOS/Dure` + `dure-control-plane`, or `bin/`).
+    // - Shared installation prefix (`<tree>/bin/dure-desktop` + `<tree>/lib/Dure/dure-control-plane`).
+    // - Same workspace dev build (`<repo>/src-tauri/target/{debug,release}/dure`
+    //   and `<repo>/crates/dure-app/target/{debug,release}/dure-control-plane`).
+    let shares_tree = |peer_dir: &Path, own_dir: &Path| {
+        if peer_dir == own_dir {
+            return true;
+        }
+        // `<prefix>/bin` paired with `<prefix>/lib/Dure` or `<prefix>/bin`.
+        if peer_dir.file_name().and_then(|n| n.to_str()) == Some("bin")
+            && let Some(prefix) = peer_dir.parent()
+            && own_dir.starts_with(prefix)
+        {
+            return true;
+        }
+        // Cargo dev workspace: `.../src-tauri/target/{debug,release}` paired
+        // with `.../crates/dure-app/target/{debug,release}` or `.../target/...`.
+        let mut ancestor = peer_dir;
+        for _ in 0..3 {
+            if ancestor.file_name().and_then(|n| n.to_str()) == Some("src-tauri")
+                && let Some(repo) = ancestor.parent()
+                && own_dir.starts_with(repo)
+            {
+                return true;
+            }
+            let Some(next) = ancestor.parent() else {
+                break;
+            };
+            ancestor = next;
+        }
+        false
+    };
+    match (canonical_exe.parent(), own_exe.parent()) {
+        (Some(peer_dir), Some(own_dir)) => shares_tree(peer_dir, own_dir),
+        _ => false,
+    }
 }
 
 /// Executable path of a macOS audit-token peer (`proc_pidpath_audittoken`).
@@ -204,17 +277,29 @@ pub fn executable_path(peer: &Exact) -> Option<std::path::PathBuf> {
         .then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..length])))
 }
 
-/// Executable path of a Linux peer process (`/proc/<pid>/exe`), refusing
-/// deleted binaries.
+/// Verifies that a Linux peer process runs an installed `dure-desktop` binary
+/// whose on-disk file identity still matches `/proc/<pid>/exe` (refusing
+/// deleted binaries and spoofed copies in `/tmp` or arbitrary writable paths).
 #[cfg(target_os = "linux")]
-pub fn process_executable_path(process: &ProcessDescriptor) -> Option<std::path::PathBuf> {
+pub fn is_installed_linux_desktop(process: &ProcessDescriptor) -> bool {
     use std::os::unix::ffi::OsStrExt as _;
     let running = format!("/proc/{}/exe", process.process_id);
-    let link = std::fs::read_link(&running).ok()?;
+    let Ok(link) = std::fs::read_link(&running) else {
+        return false;
+    };
     if link.as_os_str().as_bytes().ends_with(b" (deleted)") {
-        return None;
+        return false;
     }
-    Some(link)
+    if link.file_name().and_then(|name| name.to_str()) != Some("dure-desktop") {
+        return false;
+    }
+    let Ok(running_id) = LocalFileIdentity::at(Path::new(&running)) else {
+        return false;
+    };
+    let Ok(link_id) = LocalFileIdentity::at(&link) else {
+        return false;
+    };
+    running_id == link_id && is_trusted_desktop_binary_path(&link)
 }
 
 /// The backend program expected at the other end of a local connection.
@@ -378,4 +463,29 @@ async fn only_an_unsupported_pidfd_allows_the_request_to_use_pid_and_start() {
         program.prove(&stream, &path).is_some(),
         crate::test_support::exact_peers()
     );
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[test]
+fn trusted_desktop_binary_path_rejects_writable_spoof_and_accepts_readonly_or_own_tree() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let spoof = tmp.path().join("dure-desktop");
+    std::fs::write(&spoof, b"fake").unwrap();
+    assert!(
+        !is_trusted_desktop_binary_path(&spoof),
+        "a copy inside a user-writable temp directory must be rejected"
+    );
+
+    // Read-only mount / non-writable directory (such as an AppImage FUSE mount) is accepted.
+    let readonly_dir = tmp.path().join("ro");
+    std::fs::create_dir(&readonly_dir).unwrap();
+    let readonly_bin = readonly_dir.join("dure-desktop");
+    std::fs::write(&readonly_bin, b"fake").unwrap();
+    std::fs::set_permissions(&readonly_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let accepted = is_trusted_desktop_binary_path(&readonly_bin);
+    // Restore write permission so tempfile cleanup succeeds.
+    std::fs::set_permissions(&readonly_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(accepted, "a non-writable mount directory is accepted");
 }
