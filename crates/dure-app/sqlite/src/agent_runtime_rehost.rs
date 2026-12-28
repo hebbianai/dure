@@ -232,6 +232,22 @@ pub(crate) async fn commit(
             &request.target_authority,
         )
         .await?;
+        crate::agent_queue::context::runtime_replaced_on(
+            &mut connection,
+            agent_id,
+            None,
+            &dure_app::AgentRuntimeBindingAuthorityV1::NativeCli {
+                authority: request.source_authority.clone(),
+            },
+            request
+                .source_authority
+                .binding
+                .provider_conversation_id
+                .as_deref(),
+            // A handover that still runs sees another runtime and stops.
+            None,
+        )
+        .await?;
         upsert_receipt_on(&mut connection, &target_receipt).await?;
         Ok(AgentRuntimeNativeRehostCommitReceiptV1 {
             selection: target_selection,

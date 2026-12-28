@@ -42,7 +42,16 @@ export function startNote(
 	if (!placeNotice) return account;
 	const { place, provider } = placeNotice;
 	const cloud = cloudProvider(provider)?.name ?? provider;
-	if (place.kind === "cloud") return cloudNote(place, cloud, placeNotice.account, expired);
+	if (place.kind === "cloud") {
+		const note = cloudNote(place, cloud, placeNotice.account, expired);
+		const repository = place.setFor;
+		return repository === undefined
+			? note
+			: {
+					text: sentences([note.text, t("work.place.setFor", { repository })]),
+					whole: [...(note.whole ?? []), repository],
+				};
+	}
 	const why = whyHere(place.why, placeNotice, cloud);
 	const text = why ? t("work.place.here", { why }) : t("work.place.hereOnly");
 	if (!account) return { text };
@@ -139,6 +148,8 @@ function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, 
 			return t("work.place.why.account", { account: elsewhere ?? why.id ?? "", cloud });
 		case "room":
 			return t("work.place.why.room", { cloud });
+		case "unmeasured":
+			return t("work.place.why.unmeasured");
 		case "unused":
 			return t("work.place.why.unused", { cloud });
 		case "refused":

@@ -26,6 +26,7 @@ import {
 import { IconButton } from "@/components/ui/icon-button";
 import { TerminalPage } from "@/components/settings/TerminalPage";
 import { CloudPushes } from "@/components/settings/CloudPushes";
+import { CloudUses } from "@/components/settings/CloudUses";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
 import { AppearancePage, UsageIndicators } from "@/components/settings/AppearancePage";
 import { ShortcutsPage } from "@/components/settings/ShortcutsPage";
@@ -344,6 +345,7 @@ export function SettingsDialog({
                   <AccountsPage embedded target={destination} />
                   <Disclosure label={t("settings.trustedFolders.title")} data-part="trusted" open={trusted} onOpenChange={setTrusted}
                     summaryClassName="text-sm">{trusted && <TrustedFolders />}</Disclosure>
+                  <CloudUses />
                   <CloudPushes />
                   {([
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
