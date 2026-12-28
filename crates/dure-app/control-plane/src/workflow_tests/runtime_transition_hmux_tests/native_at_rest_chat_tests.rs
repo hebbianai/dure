@@ -10,6 +10,7 @@ use super::native_at_rest_tests::{
 };
 use super::*;
 use crate::agent_runtime_transition_apply::Tried;
+use dure_app::AgentRuntimeAtRestStore;
 
 /// A conversation the app-server protocol fixture has saved (its
 /// `SAVED_THREAD`), so a Chat that resumes it starts. The fixture has
