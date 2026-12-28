@@ -290,10 +290,12 @@ fn a_program_its_terminal_silences_gets_the_enter_once_too() {
     });
     submits(&mut replay, SubmitWrite::Admitted);
     shows(&mut replay, LEFT);
-    assert_eq!(claims_over(&mut replay, Instant::now(), LONG), 1);
+    let later = Instant::now() + LEFT_MESSAGE_SETTLE + TICK;
+    assert!(replay.claim_resubmit(later));
+    assert!(replay.resubmit_admitted());
     submits(&mut replay, SubmitWrite::Resubmit);
     shows(&mut replay, LEFT);
-    assert_eq!(claims_over(&mut replay, Instant::now(), LONG), 0);
+    assert_eq!(claims_over(&mut replay, later + LONG, LONG), 0);
 }
 
 /// A change between the claim and the write keeps the Host's Enter out.
