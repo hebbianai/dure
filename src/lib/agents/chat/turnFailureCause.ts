@@ -5,6 +5,7 @@ import type {
 	AgentTimelineItemBodyV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationTypes";
+import { saidUnconfirmedOfDeleted } from "@/lib/agents/chat/deletedMessage";
 import {
 	type AgentTimelineFailureV1,
 	type FailedTurnLogin,
@@ -54,18 +55,20 @@ export function isTurnFailureCauseRow(
 }
 
 /** Whether `row` is Dure's word that nobody knows whether the agent has the
- * message `clientMessageId`. A cloud's agent says it in its own words, which
- * send the person to that cloud: those stand on their own. */
+ * message `clientMessageId`, also as the backend gives that row once the
+ * message was deleted (#5097). A cloud's agent says it in its own words,
+ * which send the person to that cloud: those stand on their own. */
 export function saysTurnUnconfirmed(
 	row: TurnFailureCauseRow,
 	clientMessageId: string | null,
 ): boolean {
 	const { body } = row.item;
+	if (row.item.clientMessageId !== clientMessageId) return false;
 	return (
-		row.item.clientMessageId === clientMessageId &&
-		isDeliveryUnconfirmedRow(row) &&
-		body.type === "error" &&
-		body.message === DELIVERY_UNCONFIRMED_WORDS
+		saidUnconfirmedOfDeleted(body) ||
+		(isDeliveryUnconfirmedRow(row) &&
+			body.type === "error" &&
+			body.message === DELIVERY_UNCONFIRMED_WORDS)
 	);
 }
 
