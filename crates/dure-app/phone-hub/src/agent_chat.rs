@@ -27,7 +27,7 @@ use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::permission::{Asks, PhonePermission};
-use super::server::{self, ConnectionRegistration};
+use super::server::ConnectionRegistration;
 use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
@@ -421,14 +421,25 @@ pub(crate) fn serve_watch(
     route: BoxRoute,
     agent_id: &str,
     pace: WatchPace,
+    contexts: Option<&dyn crate::agent_context::AgentContexts>,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => server::serve_watch(connection, &changes, pace, |signal| {
-            watch::tell(
-                out,
-                encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
-            )
-        }),
+        Ok(changes) => crate::agent_context::serve(
+            connection,
+            Box::new(changes),
+            pace,
+            contexts,
+            crate::agent_context::Target::Chat(agent_id),
+            |signal, agent_load| {
+                watch::tell(
+                    out,
+                    encode_watch_event(&HubAgentChatWatchEvent {
+                        agent_load,
+                        ..HubAgentChatWatchEvent::signal(signal)
+                    }),
+                )
+            },
+        ),
         Err((code, detail)) => {
             let _ = watch::tell(
                 out,
