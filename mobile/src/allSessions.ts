@@ -235,7 +235,26 @@ export interface UnifiedListing {
  * computer. A single placement for two distinct rows cannot name either. */
 export function mergeLayouts(layouts: Record<string, HubLayout>, input: ListingInput): HubLayout {
   const hosts = hostListing(input);
-  const hubs = new Map(input.hubs.map((hub) => [hub.hubId, hub]));
+  // A second distinct key makes the placement ambiguous.
+  type Owners = Map<string, string | null>;
+  function record(owners: Owners, id: string, key: string) {
+    const before = owners.get(id);
+    owners.set(id, before === undefined || before === key ? key : null);
+  }
+  const listed: Owners = new Map();
+  for (const { serverId, session } of input.census) {
+    record(listed, session.session_id, rowKey(session.session_id, input.held?.servers.get(serverId)));
+  }
+  const byHub = new Map<string, Owners>();
+  for (const hub of input.hubs) {
+    const owners: Owners = new Map();
+    byHub.set(hub.hubId, owners);
+    for (const session of hub.sessions) {
+      const key = hubSessionKey(hosts, hub, session);
+      record(owners, session.session_id, key);
+      record(listed, session.session_id, key);
+    }
+  }
   const placements: Record<string, HubPlacement> = {};
   const desktopOrder: string[] = [];
   for (const hubId of Object.keys(layouts).sort()) {
@@ -243,23 +262,22 @@ export function mergeLayouts(layouts: Record<string, HubLayout>, input: ListingI
     for (const name of layout.desktop_order) {
       if (!desktopOrder.includes(name)) desktopOrder.push(name);
     }
-    const hub = hubs.get(hubId);
-    const owners = new Map<string, string | null>();
-    function record(id: string, key: string) {
-      const before = owners.get(id);
-      owners.set(id, before === undefined || before === key ? key : null);
-    }
-    if (hub) {
-      for (const session of hub.sessions) record(session.session_id, hubSessionKey(hosts, hub, session));
-    }
+    const owners = byHub.get(hubId) ?? new Map<string, string | null>();
     for (const [sessionId, seat] of Object.entries(layout.placements)) {
-      // The computer may be offline at launch. Include every paired Host
-      // it placed, even one that has yet to answer this phone.
+      // At launch the computer may be offline. The remembered pin can
+      // come from a different computer than the seat. In that case only
+      // use the match if all remembered and listed rows agree.
       if (!owners.has(sessionId) && input.arranged?.size && input.held) {
+        let remembered = false;
         for (const holder of input.held.hubs.values()) {
           const key = heldRowKey(holder, sessionId);
-          if (input.arranged.get(key)?.from === hubId) record(sessionId, key);
+          const arrangement = input.arranged.get(key);
+          if (!arrangement) continue;
+          remembered = true;
+          record(listed, sessionId, key);
+          if (arrangement.from === hubId) record(owners, sessionId, key);
         }
+        if (remembered && !owners.has(sessionId)) owners.set(sessionId, listed.get(sessionId) ?? null);
       }
       const owner = owners.get(sessionId);
       if (owner === null) continue;

@@ -400,6 +400,21 @@ describe("a computer's rows on a full Host's account", () => {
     }
   });
 
+  it("keeps an offline computer's seat when a different computer supplied the pin", () => {
+    const first = laptop([onBox("s-1", { presentation: { pinned: true } })]);
+    const second = { ...laptop([onBox("s-1")]), hubId: "second" };
+    const account = { ...held, boxes: new Map([...held.boxes, ["second", new Map([[BOX, HOST]])]]) };
+    const own = host(true, [session("s-1")]);
+    const source = { census: [], hubs: [first, second, own], held: account };
+    const saved = { second: { ...layout, placements: { "s-1": { ...layout.placements["s-1"], branch: "topic" } } } };
+    const restarted = { ...source, hubs: [own], arranged: arrangementsOf(source) };
+    expect(mergeLayouts(saved, restarted).placements[heldRowKey(HOST, "s-1")])
+      .toMatchObject({ desktop: "Work", branch: "topic" });
+    const other = { ...laptop([session("s-1")]), hubId: "other" };
+    expect(mergeLayouts(saved, { ...restarted, hubs: [own, other] }).placements).toEqual({});
+    expect(mergeLayouts(saved, { ...restarted, census: [server("s-1", "unrelated")] }).placements).toEqual({});
+  });
+
   it("keeps each computer's sidebar placement when their servers share a session ID", () => {
     const other = { hubId: "other", label: "Other" };
     const boxes = new Map([["a", new Map([[BOX, HOST]])], ["b", new Map([[BOX, other]])]]);
