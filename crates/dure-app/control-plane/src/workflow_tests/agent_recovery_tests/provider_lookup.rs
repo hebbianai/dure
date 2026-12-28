@@ -190,8 +190,7 @@ async fn provider_suggestion_rechecks_a_replaced_generation_under_the_same_refer
         .join("accounts");
     let east = folders.join("codex-east");
     fs::rename(&east, folders.join("previous")).unwrap();
-    fs::create_dir(&east).unwrap();
-    fs::set_permissions(&east, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&east).unwrap();
     let next = state
         .credential_profiles
         .register(
@@ -248,6 +247,7 @@ async fn provider_suggestion_rechecks_a_replaced_generation_under_the_same_refer
 #[derive(Clone)]
 pub(super) enum Probe {
     SignedOut,
+    #[cfg(unix)]
     Slow(std::path::PathBuf),
 }
 
@@ -256,25 +256,28 @@ impl Probe {
         &self,
         within: Duration,
     ) -> Result<bool, StructuredProviderRuntimeErrorV1> {
-        let Self::Slow(executable) = self else {
-            return Err(crate::codex_structured_connection::signed_out());
-        };
-        let home = executable.parent().unwrap();
-        let environment = ProviderStateEnvironment::new(std::collections::BTreeMap::from([(
-            "CODEX_HOME".into(),
-            home.to_string_lossy().into_owned(),
-        )]))
-        .unwrap();
-        crate::codex_structured_connection::confirm_target_login(
-            executable,
-            &environment,
-            Some(home),
-            within,
-        )
-        .await
+        match (self, within) {
+            (Self::SignedOut, _) => Err(crate::codex_structured_connection::signed_out()),
+            #[cfg(unix)]
+            (Self::Slow(executable), within) => {
+                let home = executable.parent().unwrap();
+                let environment = ProviderStateEnvironment::new(std::collections::BTreeMap::from(
+                    [("CODEX_HOME".into(), home.to_string_lossy().into_owned())],
+                ))
+                .unwrap();
+                crate::codex_structured_connection::confirm_target_login(
+                    executable,
+                    &environment,
+                    Some(home),
+                    within,
+                )
+                .await
+            }
+        }
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn provider_suggestion_allows_a_late_codex_process_answer_without_extending_the_question() {
     let (root, mut state, runtime, _) = recovery_pool_fixture(&["east"], &[], |_, _| false).await;
