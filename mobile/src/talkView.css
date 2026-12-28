@@ -181,6 +181,11 @@
   color: var(--error);
 }
 
+/* The same line for one that stands still until the person writes to it. */
+.talk__asks > .talk-ask--untold {
+  color: var(--foreground);
+}
+
 .talk-ask__why > p,
 .talk-ask--offer > p,
 .talk-ask--goes-on > p {

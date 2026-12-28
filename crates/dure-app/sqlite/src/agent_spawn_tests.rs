@@ -462,10 +462,17 @@ async fn current_run_children_omits_old_failures_but_keeps_unanswered_folders() 
                 .unwrap();
         }
     }
-    assert_eq!(
-        store.current_run_children().await.unwrap(),
-        [AgentIdV1::new("held").unwrap()]
-    );
+    let held = [AgentIdV1::new("held").unwrap()];
+    assert_eq!(store.current_run_children().await.unwrap(), held);
+
+    // One damaged receipt hides neither the other children nor the names in use.
+    sqlx::query("UPDATE agent_spawn_receipts SET receipt_json = '{' WHERE operation_id = 'old'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(store.current_run_children().await.unwrap(), held);
+    let names = store.occupied_agent_names().await.unwrap();
+    assert!(names.contains("codex-agent"), "{names:?}");
 }
 
 /// The child of a Run whose first prompt failed runs, so its parent hears of it.

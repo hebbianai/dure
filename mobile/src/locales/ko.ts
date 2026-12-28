@@ -800,6 +800,7 @@ export const ko: Record<string, string> = {
   "agents.chat.recovery.goOnWithModelFailed": "모델이 바뀌지 않았습니다. 다시 눌러 한 번 더 시도하세요.",
   "agents.chat.recovery.goOnWithModelUnconfirmed": "모델이 바뀌었는지 확인하지 못했습니다. 다시 눌러 한 번 더 시도하세요.",
   "agents.chat.recovery.goOnWithModelUntold": "에이전트는 이제 {model} 모델로 실행되지만 이어가라는 메시지가 닿지 않았습니다.",
+  "talk.goOnUntold": "이어가라는 메시지가 에이전트에게 닿지 않았습니다. 여기에서 이어가라고 말해 주세요.",
   "agents.chat.recovery.goOnWithModelAfterWork": "에이전트의 백그라운드 작업이 끝나면 {model} 모델로 바뀝니다.",
   "agents.chat.recovery.goOnWithModelAfterInput": "에이전트 터미널에 입력된 텍스트를 보내거나 지우면 {model} 모델로 바뀝니다.",
   "agents.chat.recovery.goOnWithModelAfterRest": "에이전트가 쉬게 되면 {model} 모델로 바뀝니다.",
