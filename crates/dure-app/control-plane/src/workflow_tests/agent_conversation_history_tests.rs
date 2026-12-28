@@ -21,11 +21,9 @@ async fn history_fixture() -> (
 ) {
     let (root, state, _, _) = fixture(Vec::new()).await;
     let accounts = root.path().join("accounts");
-    fs::create_dir_all(&accounts).unwrap();
-    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&accounts).unwrap();
     let profile_directory = accounts.join("claude-history-test");
-    fs::create_dir(&profile_directory).unwrap();
-    fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&profile_directory).unwrap();
     let profile = state
         .credential_profiles
         .register(

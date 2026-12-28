@@ -16,6 +16,7 @@ import {
   processMemberSnapshots,
 } from "../../lib/process-identity.mjs";
 import { createBoundedConcurrentTests } from "./bounded-concurrent-tests.mjs";
+import { installLsofFixture } from "./webkit-lsof-fixture.mjs";
 import {
   exactOwnedProcessIdentity,
   readOwnedProcessGroup,
@@ -1257,6 +1258,8 @@ function runnerOptions(
     env: {
       ...inheritedEnvironment,
       ...runnerEnvironment,
+      DURE_QA_WEBKIT_LIBRARY: path.join(fs.realpathSync(fixture.root), "Library"),
+      DURE_QA_WEBKIT_REGISTRY: path.join(fs.realpathSync(fixture.root), "registry"),
       DURE_CONTROL_PLANE_BIN: fixture.dureControlPlane,
       HEBBIAN_HMUX_BIN: path.join(fixture.root, "ambient-hmux"),
       HEBBIAN_QA_TEST_APP_GROUP_INSPECTED: fixture.appGroupInspected,
@@ -2112,6 +2115,82 @@ describe("Tauri QA runner pipe ownership", () => {
     expect(runnerSource).toContain(
       'createHash("sha256").update(process.argv[1]).digest("hex").slice(0, 32)',
     );
+  });
+
+  test.skipIf(process.platform === "win32").each([
+    ["exit 0", 0, true],
+    ["exit 23", 23, true],
+    ["kill -INT $$", 130, true],
+    ["kill -TERM $$", 143, true],
+    ["exit 0", 1, false],
+  ])("retires only the verified WebKit store on %s (status %i)", async (end, status, verified) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(suiteTemporaryRoot, "webkit-")));
+    const library = path.join(root, "Library");
+    const stores = path.join(library, "WebKit/dure/WebsiteDataStore");
+    const uuid = "01234567-89AB-CDEF-0123-456789ABCDEF";
+    const store = path.join(stores, uuid);
+    const cache = path.join(library, "Caches/dure/WebKit/WebsiteDataStore", uuid.toLowerCase());
+    const neighbor = "01234567-89AB-CDEF-0123-456789ABCDE0";
+    fs.mkdirSync(path.join(stores, neighbor), { recursive: true });
+    const probe = installLsofFixture(root, `
+test -f "$marker" || exit 2
+if [ ! -e "$marker.busy" ]; then
+  touch "$marker.busy"
+  printf 'p456\\nf12\\nn%s/NetworkCache/blob\\n' "$store"
+fi
+`);
+    // Exercise the actual exit traps with controlled process-group receipts.
+    const cleanup = runnerSource.slice(
+      runnerSource.indexOf("cleanup() {"),
+      runnerSource.indexOf("failure_class=runner_owner_guard"),
+    );
+    const start = runnerSource.indexOf("failure_class=app_execution");
+    const beforeLaunch = runnerSource.slice(start, runnerSource.indexOf('HOME="$qa_home"', start));
+    const result = await run("sh", ["-c", `
+set -e
+qa_name=fixture
+dev_supervisor_pid=21
+dev_descriptor=app
+qa_webview_data_store_identifier=0123456789abcdef0123456789abcdef
+${beforeLaunch}
+mkdir -p "$store" "$cache"
+late_preflight_terminal=1
+client_owner_admitted=0
+close_client_pipe_anchor() { :; }
+stop_monitor() { :; }
+abort_active_qa() { :; }
+freeze_owned_group_with_retry() { :; }
+reap_hmux_sessions() { hmux_reap_receipt=verified; }
+terminate_frozen_owned_group() { :; }
+verify_owned_group_exited() {
+  test -d "$store" && test -d "$cache" || return 1
+  touch "$marker"
+  ${verified ? "echo verified" : "return 1"}
+}
+publish_failure_evidence() { :; }
+stop_launch_owner_guard() { :; }
+publish_runner_completion_receipt() { :; }
+${cleanup}
+${end}
+`], {
+      env: {
+        PATH: `${root}:${process.env.PATH}`,
+        HOME: root,
+        DURE_QA_WEBKIT_LIBRARY: library,
+        DURE_QA_WEBKIT_REGISTRY: path.join(root, "registry"),
+        webkit_store_runner: path.join(directory, "webkit-stores.mjs"),
+        NODE_OPTIONS: probe,
+        marker: path.join(root, "verified"),
+        store, cache,
+      },
+    });
+    expect(result.status, result.stderr).toBe(status);
+    expect(fs.readdirSync(path.join(root, "registry"))).toEqual([uuid.toLowerCase().replaceAll("-", "") + ".store"]);
+    expect(fs.existsSync(path.join(root, "verified"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "verified.busy"))).toBe(verified);
+    expect(fs.existsSync(store)).toBe(!verified);
+    expect(fs.existsSync(cache)).toBe(!verified);
+    expect(fs.readdirSync(stores)).toContain(neighbor);
   });
 
   test.skipIf(process.platform === "win32").each([0, 7])(

@@ -1222,7 +1222,7 @@ fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {
 
 /// The agent `claim` names, once the process that sent it is shown to run
 /// in that agent's own session.
-async fn the_agent(
+pub(crate) async fn the_agent(
     state: &ServiceState,
     peer: Option<&Peer>,
     claim: &CallerAgentClaimV1,
@@ -1584,6 +1584,7 @@ mod tests {
     /// The socket names the process at its other end as it connected:
     /// here, this test, dialing the backend's kind of socket, a path. A
     /// socket with no path names nobody.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_socket_names_the_process_that_connected_and_its_start() {
         let folder = tempfile::tempdir().unwrap();

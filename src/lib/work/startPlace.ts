@@ -1,5 +1,6 @@
 import {
 	CHOOSE_PLACE,
+	UNSAID,
 	type ChosenPlace,
 	type StartPlaceWhy,
 } from "../../../cli/lib/contracts/start-place.mjs";
@@ -66,9 +67,6 @@ async function choosePlace(
 	}
 }
 
-/** What New didn't show is no news: the start is an ordinary one. */
-const UNSAID = new Set(["not_chosen", "files", "picked", "backend", "unchecked"]);
-
 /** The start on the place Dure chose, with the login that was checked for it. */
 export async function placeStart(
 	request: StartNewAgentRequest,
@@ -92,7 +90,9 @@ export async function placeStart(
 			? UNSAID.has(chosenPlace.why.reason)
 			: chosenPlace.why.reason === "not_chosen")
 	)
-		return prepared;
+		return chosenPlace.why.reason === "not_chosen"
+			? { ...prepared, cloudOffer: placeQuestion(request, prepared) }
+			: prepared;
 	if (chosenPlace.kind === "here") return { ...prepared, chosenPlace };
 	const login = parseAgentExecutionProfileV1(chosenPlace.executionProfile);
 	return {

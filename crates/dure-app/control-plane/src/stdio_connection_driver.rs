@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use dure_backend_client::local_stream::LocalStream;
+use dure_provider_adapter::program_files::starting;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -100,7 +101,9 @@ pub(crate) async fn run(
         return Err(format!("{agent} executable must be absolute").into());
     }
     crate::private_driver_socket::validate_socket_target(&endpoint)?;
-    let mut command = Command::new(executable);
+    let (program, script) = starting(&executable, std::env::var_os("PATH").as_deref())?;
+    let mut command = Command::new(program);
+    command.args(script);
     if let Some(provider) = account {
         on_account(&mut command, &provider)?;
     }

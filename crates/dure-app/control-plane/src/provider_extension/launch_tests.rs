@@ -541,6 +541,7 @@ fn launch_only_provider_does_not_inherit_a_recipe_from_its_id() {
     assert!(plan.resume_arguments.is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments() {
     struct Channel;
@@ -609,6 +610,7 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
     assert_eq!(String::from_utf8(output.stdout).unwrap(), literal);
 }
 
+#[cfg(unix)]
 #[test]
 fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
     use std::os::unix::fs::symlink;
@@ -684,6 +686,7 @@ fn agent_path_exposes_dure_without_shadowing_the_user_toolchain() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_agent_from_an_installed_channel_runs_its_current_cli_after_an_update() {
     use std::os::unix::fs::symlink;
@@ -768,6 +771,7 @@ fn an_agent_from_an_installed_channel_runs_its_current_cli_after_an_update() {
     assert_eq!(run(), format!("dure 0.2.85\n{toolchain}"));
 }
 
+#[cfg(unix)]
 #[test]
 fn managed_environment_removes_build_overrides_and_preserves_isolation_and_credentials() {
     let mut plan = AgentProviderLaunchPlanV1 {
@@ -862,18 +866,15 @@ fn claude_with_managed_hooks(
     root: &Path,
 ) -> (BundledAgentProvider, std::path::PathBuf, serde_json::Value) {
     let control_dir = root.join("control");
-    fs::create_dir(&control_dir).unwrap();
-    fs::set_permissions(&control_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_directory(&control_dir).unwrap();
     let hooks = serde_json::json!({
         "SessionStart": [{"hooks": [{"type": "command", "command": "/fixture/managed-hook.sh"}]}],
     });
     let managed = control_dir.join("managed-claude-settings.json");
-    fs::write(
+    crate::fixture_files::write_private(
         &managed,
         serde_json::to_vec(&serde_json::json!({ "hooks": hooks })).unwrap(),
-    )
-    .unwrap();
-    fs::set_permissions(&managed, fs::Permissions::from_mode(0o600)).unwrap();
+    );
     let provider = BundledAgentProvider::new(
         "test.bundled.claude",
         "Test Claude",

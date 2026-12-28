@@ -1,12 +1,18 @@
+#[cfg(unix)]
 use std::fs::Permissions;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::Path;
 
 use serde_json::{Value, json};
+#[cfg(unix)]
 use tokio::task::JoinHandle;
+#[cfg(unix)]
 use tokio::time::{Duration, Instant, sleep, timeout};
 
 use super::relay::{AcpRelay, Allowed, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
+#[cfg(unix)]
 use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
 use crate::stdio_connection_driver::{Error, Output, Relay};
 
@@ -420,6 +426,7 @@ fn only_the_managed_session_contract_reaches_the_agent() {
 /// for a permission first and waits for its answer; before that it writes a
 /// line that is not a message, which the driver skips, and one longer than
 /// the driver reads at once, which it carries whole.
+#[cfg(unix)]
 const AGENT: &str = r#"#!/bin/sh
 log="$1"
 n=0
@@ -446,14 +453,7 @@ while IFS= read -r line; do
 done
 "#;
 
-/// The driver's socket goes only in a folder only its owner can open.
-fn private_root() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap()
-}
-
+#[cfg(unix)]
 fn driver(endpoint: &Path, executable: &Path, log: &Path) -> JoinHandle<Result<(), Error>> {
     tokio::spawn(super::run_from_arguments(
         [
@@ -467,6 +467,7 @@ fn driver(endpoint: &Path, executable: &Path, log: &Path) -> JoinHandle<Result<(
     ))
 }
 
+#[cfg(unix)]
 async fn connect(
     endpoint: &Path,
     driver: &mut JoinHandle<Result<(), Error>>,
@@ -484,6 +485,7 @@ async fn connect(
     }
 }
 
+#[cfg(unix)]
 fn logged(log: &Path) -> Vec<Value> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
@@ -492,9 +494,10 @@ fn logged(log: &Path) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_driver_refuses_a_socket_others_can_reach() {
-    let root = private_root();
+    let root = crate::fixture_files::private_root();
     std::fs::set_permissions(root.path(), Permissions::from_mode(0o755)).unwrap();
     let executable = root.path().join("agent");
     crate::fixture_executable::write_fixture_executable(&executable, AGENT);
@@ -509,9 +512,10 @@ async fn the_driver_refuses_a_socket_others_can_reach() {
     assert!(!root.path().join("agent.log").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_connection_answers_the_agent_and_gets_the_first_ones_prompt_answer() {
-    let root = private_root();
+    let root = crate::fixture_files::private_root();
     let executable = root.path().join("agent");
     crate::fixture_executable::write_fixture_executable(&executable, AGENT);
     let log = root.path().join("agent.log");
@@ -639,9 +643,10 @@ async fn a_second_connection_answers_the_agent_and_gets_the_first_ones_prompt_an
 
 /// The server an agent opens for itself has a password of its own each run,
 /// which the driver's own output never names.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_agent_gets_a_new_secret_each_run() {
-    let root = private_root();
+    let root = crate::fixture_files::private_root();
     let executable = root.path().join("agent");
     crate::fixture_executable::write_fixture_executable(
         &executable,

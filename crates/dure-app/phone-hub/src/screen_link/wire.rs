@@ -62,6 +62,10 @@ pub const SERVER_MESSAGES_WATCH: &str = "server-messages-watch";
 /// reads of a message (`reads`). An app that doesn't list it refuses one that
 /// does.
 pub const SERVER_MESSAGES_READS: &str = "server-messages-reads";
+/// No stream of its own: the app checks `conversations.ask.v1` before sending
+/// a post with `answers` to a server (#4837). An app that doesn't list it
+/// could otherwise forward `answers` to an older server that silently drops it.
+pub const SERVER_MESSAGES_ANSWERS: &str = "server-messages-answers";
 /// A phone's answer to a server key that waits on the person.
 pub const SSH_KEY_ANSWER: &str = "ssh-key-answer";
 /// A phone's answer to whether a provider may trust a folder.

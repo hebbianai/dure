@@ -117,7 +117,7 @@ async fn an_idle_opencode_of_an_older_dure_is_replaced_at_once() {
         let fixture = chat_fixture(ManagedProviderKind::OpenCode, None, Some("completed")).await;
         let files = runtime_files(&fixture.manager.configuration, &fixture.binding).unwrap();
         fs::remove_file(&files.endpoint).unwrap();
-        let older = UnixListener::bind(&files.endpoint).unwrap();
+        let older = tokio::net::UnixListener::bind(&files.endpoint).unwrap();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = older.accept().await {
                 let address = br#"{"version":1,"port":4242,"password":"fixture"}"#;
