@@ -440,7 +440,7 @@ mod tests {
         .to_string();
         sqlx::query(
             "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, journal_revision, record_json, created_at_ms, updated_at_ms) \
-             VALUES (?1, ?2, ?3, 'stopped', 1, ?4, 20, 20)",
+             VALUES (?1, ?2, ?3, 'stopped', 2, ?4, 20, 20)",
         )
         .bind(format!("close-{agent_id}"))
         .bind(format!("close-key-{agent_id}"))
