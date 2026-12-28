@@ -36,7 +36,7 @@ export interface ReadMarkTarget {
 export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
 	const source = view.row.source;
 	const read = view.read;
-	if (source.kind !== "hub" || source.session.mark_read !== true || !read) return undefined;
+	if (source.kind !== "hub" || !source.reachable || source.session.mark_read !== true || !read) return undefined;
 	const agentId = markedAgentId(view);
 	if (!agentId || resultRead(read) === true) return undefined;
 	return {

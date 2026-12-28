@@ -23,6 +23,9 @@ in the repository and commands defined in [package.json](package.json).
 
 ## Implementation and UI
 
+- Make the right thing easy instead of adding a rule. A better default, a single
+  step, or a command that does the work or says what to do next comes before a
+  setting, a warning or an instruction that people and agents have to remember.
 - Prioritize flexibility and extensibility through simple, reusable structures.
   Follow the shared [code design principles](CONTRIBUTING.md#code-design) for
   reuse, composition, dependency boundaries and justified abstraction.
@@ -47,10 +50,8 @@ in the repository and commands defined in [package.json](package.json).
 - Code and behavioral tests define implementation contracts. Keep plans,
   decisions and handoffs on the related issue rather than adding duplicate
   architecture or task-status catalogs.
-- Use English for new code comments, test names and everything scripts, gates
-  and the CLI print, error and assertion messages included. Existing Korean
-  comments can stay until you edit them; Korean text that a test sends or
-  compares is test data.
+- Write code comments, test names and program messages in English. Korean text
+  that a test sends or compares is test data.
 
 ## Platforms and compatibility
 

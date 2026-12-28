@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CensusModel } from "./censusView";
-import { homeRows, readMarkKey } from "./homeProjection";
+import { homeRows, markedAgentId, readMarkKey } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
 import { createReadMarkWriter, readMarkTarget, readMarkTargetOf } from "./sharedReadMarks";
 
@@ -76,6 +76,17 @@ describe("readMarkTarget", () => {
 		])) {
 			expect(readMarkTarget(view), view.row.sessionId).toBeUndefined();
 		}
+		const offline = homeRows({
+			census: [],
+			hubs: [
+				{ hubId: "offline-hub", hubLabel: "Offline", reachable: false, sessions: [session("cross", { ready: false })] },
+				{ hubId: "live-hub", hubLabel: "Live", reachable: true, sessions: [session("cross", { ready: false }, read)] },
+			],
+			layout: { desktop_order: [], placements: {} },
+		} as unknown as CensusModel).rows;
+		expect(markedAgentId(offline[0])).toBe("agent-cross");
+		expect(offline[0].read).toEqual(read);
+		expect(readMarkTarget(offline[0])).toBeUndefined();
 	});
 
 	it("finds the row a seen card key names", () => {

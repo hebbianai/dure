@@ -29,7 +29,13 @@ import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { firstMessageTime, newestIsReaders, recentAgent } from "@/lib/team/recentConversations";
-import type { TeamMessage, TeamRecentConversation, SecretSupport } from "@/lib/team/teamModel";
+import {
+	type ConversationKey,
+	conversationKey,
+	type SecretSupport,
+	type TeamMessage,
+	type TeamRecentConversation,
+} from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
 const PAGE = 50;
@@ -130,6 +136,9 @@ export interface DirectConversationsOptions {
 	personName: string;
 	/** A server has conversations with the person, which are in the list now. */
 	shown(profile: string): void;
+	/** Called once when a direct conversation with an agent is first listed on
+	 * a backend, after `getState()` includes it and before listeners run. */
+	onConversation?(listed: { profile: string; agentId: string; key: ConversationKey }): void;
 	/** Whether the window is seen: nothing is asked while nobody sees it. */
 	visibility?: PageVisibility;
 }
@@ -528,6 +537,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	const listeners = new Set<() => void>();
 	const lists = new Map<string, { source: DirectSource; list: ReturnType<typeof createBackendList> }>();
 	const told = new Set<string>();
+	const seenConversations = new Set<string>();
 	const visibility = options.visibility ?? documentVisibility;
 	/** How many lists show, and what runs for them while the window is seen. */
 	let showing = 0;
@@ -541,21 +551,26 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				.kept(source.profile)
 				.list()
 				.filter((post) => post.notSent);
-			return { source, notSent, ...list.read() };
+			return { source, notSent, organization: list.workspace()?.organization, ...list.read() };
 		});
-		const rows = held.flatMap(({ source, rows: own, notSent: posts }) => {
-			const notSent = new Set(posts.map((post) => post.conversation));
-			return own.map(
-				(row): DirectConversation => ({
-					...row,
-					key: directKey(source.profile, row.conversation),
-					source,
-					notSent: notSent.has(row.conversation),
-				}),
-			);
-		});
+		const organizations = new Map(
+			held.flatMap(({ source, organization }) => (organization ? [[source.profile, organization] as const] : [])),
+		);
+		const rows = held
+			.flatMap(({ source, rows: own, notSent: posts }) => {
+				const notSent = new Set(posts.map((post) => post.conversation));
+				return own.map(
+					(row): DirectConversation => ({
+						...row,
+						key: directKey(source.profile, row.conversation),
+						source,
+						notSent: notSent.has(row.conversation),
+					}),
+				);
+			})
+			.sort((a, b) => b.newest.atMs - a.newest.atMs);
 		state = {
-			rows: rows.sort((a, b) => b.newest.atMs - a.newest.atMs),
+			rows,
 			unread: rows.reduce((all, row) => all + row.unread, 0),
 			asking: rows.reduce((all, row) => all + (row.asking ?? 0), 0),
 			sources: held.map(({ source, state: is, rows: own, notSent, next }) => {
@@ -569,6 +584,21 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			}),
 			more: held.some(({ state, more }) => state === "ready" && more),
 		};
+		// Decide once when a conversation first appears on a backend, after
+		// `state` includes it and before listeners render Work or Quick Message.
+		if (options.onConversation) {
+			for (const row of rows) {
+				const organization = organizations.get(row.source.profile);
+				if (!organization) continue;
+				const key = conversationKey(organization, row.conversation);
+				const seenKey = `${row.source.profile}\n${key}`;
+				if (seenConversations.has(seenKey)) continue;
+				seenConversations.add(seenKey);
+				const agentId = row.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
+				if (!agentId) continue;
+				options.onConversation({ profile: row.source.profile, agentId, key });
+			}
+		}
 		for (const listener of listeners) listener();
 	};
 	const own: DirectConversationsOptions = {

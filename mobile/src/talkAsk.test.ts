@@ -167,6 +167,17 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		);
 	};
 
+	it("says that an agent with another model wasn't told to go on, and nothing beside another card (#4621)", () => {
+		const goOnUntold = true;
+		const words = t("talk.goOnUntold");
+		const line = card("waiting", { goOnUntold });
+		expect(line?.querySelector("[role=status]")?.textContent).toBe(words);
+		expect(line?.querySelector("button")).toBeNull();
+		expect(card("waiting", {})).toBeUndefined();
+		expect(card("error", { goOnUntold })?.textContent).not.toContain(words);
+		expect(card("waiting", { goOnUntold, recoveryFault: { cause: "overloaded" } })?.textContent).not.toContain(words);
+	});
+
 	it("says why it was cut off and when it goes on, and asks nothing", () => {
 		const line = card("waiting", { recoveryFault: { cause: "overloaded" }, continuesAtMs: now + 60_000 });
 		expect(line?.textContent).toMatch(/^The provider was overloaded\. Continues at .+\.$/);
@@ -627,6 +638,14 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(refused.button?.textContent).toBe(t("chat.retry"));
 		// It may have gone, so a second one is the person's to decide there.
 		expect(failed("agentChat.uncertain").button?.textContent).toBe(t("talk.openChat"));
+	});
+
+	it("says what to do about a message nobody confirmed, not in a failure's colour (#4817)", () => {
+		const unsure: AgentChatLastFailure = { ...lost, copy: "work.conversations.deliveryUnconfirmed", detail: null, unconfirmed: true, recoveries: [] };
+		const { node, says } = draw(chatAgent(), unsure);
+		expect(says).toBe(t("ipc.agentConversation.deliveryUnconfirmed"));
+		expect(node?.classList).toContain("talk-ask--unconfirmed");
+		expect(node?.classList).not.toContain("talk-ask--failed");
 	});
 
 	it("stays for an agent that rests after it", () => {

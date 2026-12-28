@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
-import { CHOOSE_PLACE } from "../cli/lib/contracts/start-place.mjs";
-import { chooseRunPlace, placeLine, placeSaysAccount } from "../cli/lib/run-place.mjs";
+import { CHOOSE_PLACE, CLOUD_CHOICE } from "../cli/lib/contracts/start-place.mjs";
+import { chooseRunPlace, placeForRun, placeLine, placeSaysAccount } from "../cli/lib/run-place.mjs";
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -136,6 +136,62 @@ describe("dure run --cloud-if-possible", () => {
     expect(problem("--cloud")).toContain("not both");
     for (const flags of [["--env", "a"], ["--push"], ["--no-push"], ["--list-environments"]]) {
       expect(problem(...flags)).toContain("require --cloud");
+    }
+  });
+});
+
+describe("dure run without a place, for a repository whose person chose the cloud when possible", () => {
+  const set = { kind: "cloud", setFor: "owner/name" };
+  async function run(flags = [], { providerId = "codex", capabilities = [CHOOSE_PLACE, CLOUD_CHOICE], destination = set, answer } = {}) {
+    const opts = parseOpts(["--project", "dure", ...flags, "Do it"], { run: true });
+    const bodies = [];
+    const requestBackend = async (_profile, { operation, body }) => {
+      if (operation !== "agent_spawn.choose_place") return { result: { schemaVersion: 1, projects: [] } };
+      bodies.push(body);
+      return answer ? answer() : { result: { schemaVersion: 1, destination } };
+    };
+    const choice = await placeForRun(opts, { backend: backendWith(capabilities), requestBackend, providerId,
+      executionProfile: work, idempotencyKey: "key-1", parentClaim: { agentId: "lead" } });
+    return { opts, choice, bodies };
+  }
+
+  it("goes to the cloud, also when an agent starts it, and says for which repository", async () => {
+    const { opts, choice, bodies } = await run();
+    expect(bodies).toEqual([expect.objectContaining({ onlyIfChosen: true, idempotencyKey: "key-1", parentClaim: { agentId: "lead" } })]);
+    expect(opts.cloud).toBe(true);
+    expect(line(choice)).toBe("Dure chose Codex Cloud, account “work”. Set for owner/name.");
+  });
+
+  it.each([
+    [{ reason: "unpublished", files: 0, commits: 1 }, "1 commit isn't pushed, so the cloud wouldn't see it."],
+    [{ reason: "unmeasured" }, "Dure can't tell how much of its plan account “work” has left, and a task you don't send to the cloud yourself never uses paid usage."],
+  ])("stays here with the reason when the cloud can't run it: %j", async (why, words) => {
+    const { opts, choice } = await run([], { destination: here(why) });
+    expect(opts.cloud).toBeUndefined();
+    expect(line(choice)).toBe(`Dure chose this computer: ${words}`);
+  });
+
+  it("is an ordinary start while the choice is off, or nothing answers", async () => {
+    for (const options of [{ destination: here({ reason: "not_chosen" }) },
+      { answer: () => Promise.reject(new Error("no answer")) }, { answer: () => ({ result: { schemaVersion: 2 } }) }]) {
+      const { opts, choice, bodies } = await run([], options);
+      expect(choice).toBeUndefined();
+      expect(opts.cloud).toBeUndefined();
+      expect(bodies).toHaveLength(1);
+    }
+  });
+
+  it("asks nothing for a start that names its place, needs a computer or has an older backend", async () => {
+    for (const flags of [["--here"], ["--cloud"], ["--worktree", "fix"], ["--no-worktree"], ["--model", "gpt"], ["--lead"], ["--runtime", "terminal"]]) {
+      expect(await run(flags)).toMatchObject({ choice: undefined, bodies: [] });
+    }
+    expect(await run([], { capabilities: [CHOOSE_PLACE] })).toMatchObject({ choice: undefined, bodies: [] });
+    expect(await run([], { providerId: "opencode" })).toMatchObject({ choice: undefined, bodies: [] });
+  });
+
+  it("refuses --here with a cloud option", () => {
+    for (const flag of ["--cloud", "--cloud-if-possible"]) {
+      expect(cloudRunProblem("codex", parseOpts(["--here", flag], { run: true }))).toContain("not both");
     }
   });
 });
