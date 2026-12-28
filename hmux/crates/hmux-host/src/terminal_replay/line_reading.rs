@@ -363,12 +363,34 @@ impl CursorRow {
 
     /// A marked editor between two rules, with its cursor on the first
     /// blank before the placeholder. The placeholder itself is localized.
+    /// Qwen Code 0.24 drew all of it at the edge, and 0.30 two columns in
+    /// where the terminal is wide enough.
     pub(super) fn at_framed_prompt_start(&self) -> bool {
-        self.column == 2
-            && matches!(self.cells.as_slice(),
-                [RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..]
+        let indent = self.cells.iter().take_while(|cell| cell.is_blank()).count();
+        matches!(indent, 0 | 2)
+            && usize::from(self.column) == indent + 2
+            && matches!(self.cells.get(indent..),
+                Some([RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..])
                     if matches!(text.as_str(), ">" | "*"))
-            && self.rule_above_line().is_some()
+            && self.stands_between_rules(indent)
+    }
+
+    /// Whether a rule starts `indent` columns in, right above the cursor's row
+    /// and right below. Both may have words in them: Qwen Code names the
+    /// conversation in the one above, and how it asks for permission below.
+    fn stands_between_rules(&self, indent: usize) -> bool {
+        let is_line = |cell: &RowCell| matches!(cell, RowCell::Text { text, .. } if text == "─");
+        let is_rule = |row| {
+            drawn(row)
+                .split_at_checked(indent)
+                .is_some_and(|(before, rule)| {
+                    before.iter().all(RowCell::is_blank)
+                        && rule.len() >= 4
+                        && rule.first().is_some_and(is_line)
+                        && rule.last().is_some_and(is_line)
+                })
+        };
+        is_rule(self.above.as_ref()) && is_rule(self.below.as_ref())
     }
 
     /// The first empty prompt after a startup panel, as Codex draws it.

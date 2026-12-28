@@ -148,6 +148,22 @@ describe("DesktopAddMenuButton", () => {
 		expect(screen.getByText("N").tagName).toBe("KBD");
 	});
 
+	it("leaves focus in the new terminal after the menu closes, and returns it on Escape", async () => {
+		render(<>
+			<DesktopAddMenuButton desktop={DESKTOP} onAddAgent={vi.fn()}
+				onAddTerminal={() => queueMicrotask(() => screen.getByRole("textbox").focus())} />
+			<textarea data-terminal-input="" />
+		</>);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: "터미널 열기" }));
+		await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+		expect(document.activeElement).toBe(screen.getByRole("textbox"));
+		openMenu();
+		fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape" });
+		await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+		expect(document.activeElement).toBe(screen.getByRole("button", { name: "desktop 1에 추가" }));
+	});
+
 	it("opens agents, terminals, and the browser on the menu's desktop", async () => {
 		const onAddAgent = vi.fn();
 		const onAddTerminal = vi.fn();

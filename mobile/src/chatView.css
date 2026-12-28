@@ -483,6 +483,30 @@ h2.chat__heading {
   overflow-wrap: anywhere;
 }
 
+/* A cloud agent's branch (`cloudChanges.ts`): the name goes to the next line
+   whole, and one wider than the line breaks only after a "/". */
+.chat__branch {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.chat__branch > span {
+  display: inline-block;
+  max-width: 100%;
+}
+
+/* Its question stands out from the quiet lines while it is open. */
+.chat__cloud-question {
+  color: var(--foreground);
+}
+
+.chat__cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .chat__summary-chevron {
   display: inline-block;
   vertical-align: -1px;

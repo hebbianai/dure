@@ -26,6 +26,11 @@
  * - `hooks`: hooks the provider skips because nobody approved them (#2614).
  *   `&list=long`: more of them than the row names. `&list=new`: before the
  *   first message. `&open`: the row opened.
+ * - `cloud-changes`: a cloud agent's turn that left its changes there, with
+ *   the question whether to bring them here (#4429). `&seen=public|internal|
+ *   unknown`: who would see the branch. `&not-now`: it was put off.
+ *   `&place=here|not_fetched|different|checked_out|own_commits`: what became
+ *   of its branch. `&long`: a long branch name.
  * - `files`: a request to change files outside the working folder, with one
  *   behind a link and one that moves (#2569). `&list=inside`: only files in
  *   it. `&list=long`: more files than a card lists, so only Deny.
@@ -371,11 +376,22 @@ if (shown === "hooks") {
   if (query.get("list") === "new") items.length = 0;
   items.unshift({ kind: "skipped_hooks", sequence: 0, count: query.get("list") === "long" ? 23 : 2, hooks });
 }
+if (shown === "cloud-changes") {
+  items.length = 0;
+  items.push(...turn("prompt-1", "Fix the login test that fails now and then.", undefined, `The test waited for a fixed time. It now waits for the page.${query.has("place") ? "" : "\n\nChanges not pushed."}`));
+  items.push({
+    kind: "cloud_changes",
+    sequence: ++sequence,
+    place: (query.get("place") ?? "waiting") as "waiting",
+    branch: query.has("long") ? "codex/fix-login-session-renewal-integration-tests-on-slow-machines" : "codex/fix-login-test-4k2",
+    seen_by: (query.get("seen") ?? "private") as "private",
+  });
+}
 const wentOn = shown === "cut-off" && query.get("state") === "went";
 const last = wentOn ? undefined : [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
 const timeline: AgentChatTimeline = {
-  provider_id: cloud || shown === "diff" ? "codex" : "claude",
+  provider_id: cloud || shown === "cloud-changes" || shown === "diff" ? "codex" : "claude",
   items,
   older: null,
   history_complete: true,
@@ -419,6 +435,7 @@ const chat = createAgentChatView({
     timeline: before === undefined ? newest : { ...timeline, items: items.slice(0, split) },
   }),
   act: async () => ({ state: "done", delivery: "started" }),
+  cloudAnswers: { has: () => query.has("not-now"), notNow: () => {}, press: (_, newId) => ({ id: newId(), text: "" }), settle: () => {} },
   copyText: async () => true,
   openLink: () => {},
   limitResetsAtMs: () => limited?.limitResetsAtMs,
