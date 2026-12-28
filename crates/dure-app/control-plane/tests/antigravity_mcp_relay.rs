@@ -405,3 +405,363 @@ fn installed_antigravity_plugin_runs_native_relay_without_starting_node() {
         "stderr={stderr}"
     );
 }
+
+#[test]
+fn launch_env_options_validate_variable_names_and_reject_mixing_modes() {
+    let binary = Path::new(env!("CARGO_BIN_EXE_dure-control-plane"));
+    let run = |extra: &[&str]| {
+        Command::new(binary)
+            .arg("mcp-stdio-relay")
+            .args(extra)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+
+    let valid = run(&[
+        "--launch-env",
+        "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
+        "--fallback-env",
+        "DURE_ANTIGRAVITY_ORCHESTRATION",
+        "--fallback-unless-path",
+        "/fixture/.gemini/config/plugins/dure-inbox-v1/mcp_config.json",
+        "--retired-env",
+        "DURE_ANTIGRAVITY_HOOK_PATH",
+        "--marker-env",
+        "HMUX_SESSION_ID",
+        "--marker-env",
+        "DURE_ANTIGRAVITY_HOOK_V2_PATH",
+    ]);
+    assert!(
+        valid.status.success(),
+        "valid launch-env flags must exit 0 on EOF: stderr={}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+
+    let too_long = "A".repeat(129);
+    for invalid in [
+        vec!["--retired-env", "OLD"],
+        vec!["--launch-env"],
+        vec!["--launch-env", ""],
+        vec!["--launch-env", "1BAD"],
+        vec!["--launch-env", "A=B"],
+        vec!["--launch-env", too_long.as_str()],
+        vec!["--launch-env", "A", "--launch-env", "B"],
+        vec!["--launch-env", "A", "--fallback-env", "A"],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--fallback-env",
+            "C",
+        ],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--retired-env",
+            "B",
+        ],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--marker-env",
+            "B",
+        ],
+        vec!["--launch-env", "A", "--fallback-unless-path", "/abs/path"],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--fallback-unless-path",
+            "relative/path",
+        ],
+        vec![
+            "--launch-env",
+            "A",
+            "--fallback-env",
+            "B",
+            "--fallback-unless-path",
+            "/one",
+            "--fallback-unless-path",
+            "/two",
+        ],
+        vec!["--launch-env", "A", "--retired-env", "A"],
+        vec!["--launch-env", "A", "--marker-env", "A"],
+        vec![
+            "--launch-env",
+            "A",
+            "--retired-env",
+            "B",
+            "--retired-env",
+            "B",
+        ],
+        vec![
+            "--launch-env",
+            "A",
+            "--marker-env",
+            "B",
+            "--marker-env",
+            "B",
+        ],
+        vec!["--launch-env", "A", "--node", "/bin/node"],
+    ] {
+        let output = run(&invalid);
+        assert!(
+            !output.status.success(),
+            "expected failure for {invalid:?}, got status {:?}",
+            output.status.code()
+        );
+    }
+}
+
+#[test]
+fn launch_env_selection_stays_inert_outside_dure_and_for_older_versions() {
+    let binary = Path::new(env!("CARGO_BIN_EXE_dure-control-plane"));
+    let root = tempfile::tempdir().unwrap();
+    let v1_config = root.path().join("dure-inbox-v1/mcp_config.json");
+    let echo_server = root.path().join("echo-server.sh");
+    fs::write(&echo_server, "#!/bin/sh\nprintf '%s\\n' \"$1\"\n").unwrap();
+    make_executable(&echo_server);
+
+    let args: Vec<String> = [
+        "mcp-stdio-relay",
+        "--launch-env",
+        "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
+        "--fallback-env",
+        "DURE_ANTIGRAVITY_ORCHESTRATION",
+        "--fallback-unless-path",
+        v1_config.to_str().unwrap(),
+        "--retired-env",
+        "DURE_ANTIGRAVITY_HOOK_PATH",
+        "--marker-env",
+        "HMUX_SESSION_ID",
+        "--marker-env",
+        "DURE_ANTIGRAVITY_HOOK_V2_PATH",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let list_tools = [json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string()];
+
+    // Outside Dure (even when v1 exists on disk): silent no-tools server.
+    fs::create_dir_all(v1_config.parent().unwrap()).unwrap();
+    fs::write(&v1_config, "{}").unwrap();
+    let (code, answers, stderr) = talk(binary, &args, &[], &list_tools);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    assert_eq!(answers[0]["result"], json!({ "tools": [] }));
+    let (code, answers, stderr) = talk(
+        binary,
+        &args,
+        &[("DURE_ANTIGRAVITY_ORCHESTRATION_V2", "")],
+        &list_tools,
+    );
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    assert_eq!(answers[0]["result"], json!({ "tools": [] }));
+
+    // Dure markers without launch variable print only variable names.
+    let secret = "secret-value-never-printed";
+    for marker in ["HMUX_SESSION_ID", "DURE_ANTIGRAVITY_HOOK_V2_PATH"] {
+        let (code, answers, stderr) = talk(binary, &args, &[(marker, secret)], &list_tools);
+        assert_eq!(code, Some(0));
+        assert_eq!(
+            stderr,
+            format!(
+                "Dure orchestration: {marker} is set but DURE_ANTIGRAVITY_ORCHESTRATION_V2 is not, so this server offers no tools.\n"
+            )
+        );
+        assert!(!stderr.contains(secret));
+        assert_eq!(answers[0]["result"], json!({ "tools": [] }));
+    }
+
+    let v2_payload = serde_json::to_string(&json!({
+        "schemaVersion": 1,
+        "mcp": { "command": echo_server.to_str().unwrap(), "args": ["selected-v2"] }
+    }))
+    .unwrap();
+    let v1_payload = serde_json::to_string(&json!({
+        "schemaVersion": 1,
+        "mcp": { "command": echo_server.to_str().unwrap(), "args": ["selected-v1"] }
+    }))
+    .unwrap();
+
+    // First lifecycle version stays inert even when both inbox variables are inherited.
+    let (code, answers, stderr) = talk(
+        binary,
+        &args,
+        &[
+            ("HMUX_SESSION_ID", secret),
+            ("DURE_ANTIGRAVITY_HOOK_PATH", secret),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION", &v1_payload),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload),
+        ],
+        &list_tools,
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        stderr,
+        "Dure orchestration: DURE_ANTIGRAVITY_HOOK_PATH is set, so this launch uses an older plugin version and this server offers no tools.\n"
+    );
+    assert_eq!(answers[0]["result"], json!({ "tools": [] }));
+
+    // Nested older v1 launch while v1 config exists on disk: v2 stays inert.
+    let (code, answers, stderr) = talk(
+        binary,
+        &args,
+        &[
+            ("HMUX_SESSION_ID", secret),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION", &v1_payload),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload),
+        ],
+        &list_tools,
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        stderr,
+        "Dure orchestration: DURE_ANTIGRAVITY_ORCHESTRATION is set, so this launch uses an older plugin version and this server offers no tools.\n"
+    );
+    assert_eq!(answers[0]["result"], json!({ "tools": [] }));
+
+    // Nested older v1 launch after migration removed v1 config: v2 selects the v1 server.
+    fs::remove_file(&v1_config).unwrap();
+    let run_selected = |env: &[(&str, &str)]| {
+        let output = Command::new(binary)
+            .args(&args)
+            .env_clear()
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(
+        run_selected(&[
+            ("DURE_ANTIGRAVITY_ORCHESTRATION", &v1_payload),
+            ("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload),
+        ]),
+        "selected-v1"
+    );
+    assert_eq!(
+        run_selected(&[("DURE_ANTIGRAVITY_ORCHESTRATION_V2", &v2_payload)]),
+        "selected-v2"
+    );
+
+    // Damaged launch payloads fail without printing their value.
+    for damaged in [
+        "{",
+        "{}",
+        r#"{"schemaVersion":2,"mcp":{"command":"/bin/true","args":[]}}"#,
+        r#"{"schemaVersion":1,"mcp":{"command":"relative","args":[]}}"#,
+        r#"{"schemaVersion":1,"mcp":{"command":"/bin/true","args":[1]}}"#,
+    ] {
+        let (code, _, stderr) = talk(
+            binary,
+            &args,
+            &[("DURE_ANTIGRAVITY_ORCHESTRATION_V2", damaged)],
+            &[],
+        );
+        assert_eq!(code, Some(1), "{damaged}");
+        assert!(
+            stderr.contains("DURE_ANTIGRAVITY_ORCHESTRATION_V2 does not name a server"),
+            "{damaged}: {stderr}"
+        );
+    }
+    let (code, _, stderr) = talk(
+        binary,
+        &args,
+        &[("DURE_ANTIGRAVITY_ORCHESTRATION", "{}")],
+        &[],
+    );
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("DURE_ANTIGRAVITY_ORCHESTRATION does not name a server"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn no_tools_server_answers_mcp_requests_batches_and_invalid_json_without_side_effects() {
+    let binary = Path::new(env!("CARGO_BIN_EXE_dure-control-plane"));
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "agy", "version": "fixture" } }
+    });
+    let input = [
+        init.to_string(),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),
+        json!({"jsonrpc":"2.0","id":3,"method":"ping"}).to_string(),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"orchestration_events_read","arguments":{}}}).to_string(),
+        json!([init, {"jsonrpc":"2.0","method":"notifications/initialized"}, {"jsonrpc":"2.0","id":5,"method":"tools/list"}, 7]).to_string(),
+        json!([{"jsonrpc":"2.0","method":"notifications/initialized"}]).to_string(),
+        "[]".into(),
+        "{not json".into(),
+        "42".into(),
+        "   ".into(),
+        json!({"jsonrpc":"2.0","id":9,"method":"initialize"}).to_string(),
+    ]
+    .join("\r\n");
+
+    let mut child = Command::new(binary)
+        .args([
+            "mcp-stdio-relay",
+            "--launch-env",
+            "DURE_ANTIGRAVITY_ORCHESTRATION_V2",
+        ])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let answers: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        answers,
+        vec![
+            json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"dure-orchestration","version":"1"}}}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}}),
+            json!({"jsonrpc":"2.0","id":3,"result":{}}),
+            json!({"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found"}}),
+            json!([
+                {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"dure-orchestration","version":"1"}}},
+                {"jsonrpc":"2.0","id":5,"result":{"tools":[]}},
+                {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}
+            ]),
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}),
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}),
+            json!({"jsonrpc":"2.0","id":9,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"dure-orchestration","version":"1"}}}),
+        ]
+    );
+}
