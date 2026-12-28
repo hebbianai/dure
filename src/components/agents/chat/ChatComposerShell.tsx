@@ -9,6 +9,7 @@ import { DureLoader } from "@/components/ui/dure-loader";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
+import { dispatchCatalogShortcut } from "@/lib/settings/catalogShortcuts";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { composingKey } from "@/lib/ui/imeComposition";
 import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
@@ -111,6 +112,15 @@ export function ChatComposerShell({
 		event.preventDefault();
 		dictation.cancel();
 	};
+	// A binding such as Ctrl+Enter still belongs to the microphone while
+	// the last words are arriving. Never let it fall through to Send.
+	const dictate = (event: KeyboardEvent<HTMLTextAreaElement>) =>
+		dictation.available && dispatchCatalogShortcut(event.nativeEvent, [{
+			id: "toggle-dictation",
+			run: () => { if (dictation.canToggle) dictation.toggle(); },
+			yieldTo: [],
+			ignoreRepeat: true,
+		}]);
 	return (
 		<Place>
 			{/* `w-full`: directly inside a flex column, as in the quick message box,
@@ -122,6 +132,17 @@ export function ChatComposerShell({
 				<form
 					data-slot="chat-composer"
 					className="relative"
+					// A held shortcut can lose its modifier or move focus to
+					// Download. Sending and confirming both need a fresh press.
+					onKeyDownCapture={(event) => {
+						if (!event.repeat || composingKey(event.nativeEvent)) return;
+						const enter = event.key === "Enter";
+						const submit = enter && !event.shiftKey && event.target === draft.field.current;
+						const press = (enter || event.key === " ") && (event.target as Element).closest("button");
+						if (!submit && !press) return;
+						event.preventDefault();
+						event.stopPropagation();
+					}}
 					onSubmit={(event) => {
 						event.preventDefault();
 						draft.submit();
@@ -188,6 +209,7 @@ export function ChatComposerShell({
 									// Before the caller's own Escape, which may close the box.
 									stopOnEscape(event);
 									if (event.defaultPrevented) return;
+									if (dictate(event)) return event.stopPropagation();
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
 									if (event.key === "Enter" && !event.shiftKey) {
@@ -209,7 +231,7 @@ export function ChatComposerShell({
 							</div>
 							<div className="flex shrink-0 items-center gap-1 self-end pl-2">
 								{besideAction}
-								<ChatComposerDictationButton dictation={dictation} disabled={locked} />
+								<ChatComposerDictationButton dictation={dictation} />
 								<Dictating value={dictation.cancellable}>{action}</Dictating>
 							</div>
 						</div>

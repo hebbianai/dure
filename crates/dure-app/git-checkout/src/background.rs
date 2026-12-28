@@ -6,7 +6,7 @@
 //! never keeps it, because Linux would not let it be raised again.
 
 /// Runs `work` on its own thread at background priority.
-pub(super) fn in_background<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+pub fn in_background<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {

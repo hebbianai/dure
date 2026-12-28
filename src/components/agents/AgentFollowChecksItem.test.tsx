@@ -301,3 +301,11 @@ it("hides a branch the backend refused to follow when the menu reopens", async (
 	await open();
 	expect(entry(on)).toBeTruthy();
 });
+
+it.each([true, false])("uses the backend's branch decision (%s) without guessing from the launch", async (canFollow) => {
+	mocks.get.mockResolvedValue(answer({ followChecks: false, canFollow }));
+	await open({ ...agent, branch: canFollow ? "" : agent.branch });
+	expect(Boolean(entry(on))).toBe(canFollow);
+	expect(mocks.status).not.toHaveBeenCalled();
+	expect(mocks.list).not.toHaveBeenCalled();
+});
