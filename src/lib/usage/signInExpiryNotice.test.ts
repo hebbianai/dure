@@ -140,7 +140,7 @@ describe("collectExpiringSignIns", () => {
 		const collected = collectExpiringSignIns(
 			[
 				{
-					backendProfileId: "ssh:box",
+					backendProfileId: "build-box",
 					serverName: "build-box",
 					provider: "claude",
 					snapshot,
@@ -150,8 +150,8 @@ describe("collectExpiringSignIns", () => {
 		);
 		expect(collected).toEqual([
 			{
-				key: "ssh:box\0claude\0gen-work",
-				backendProfileId: "ssh:box",
+				key: "build-box\0claude\0gen-work",
+				backendProfileId: "build-box",
 				serverName: "build-box",
 				provider: "claude",
 				accountName: "work",

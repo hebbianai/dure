@@ -31,8 +31,8 @@ const ALL: ExpiringSignInEntry[] = [
 		loginExpiresAtMs: inDays(1),
 	},
 	{
-		key: "ssh:box\0claude\0gen-build",
-		backendProfileId: "ssh:box",
+		key: "build-box\0claude\0gen-build",
+		backendProfileId: "build-box",
 		serverName: "build-box",
 		provider: "claude",
 		accountName: "ci-runner",
@@ -53,8 +53,8 @@ const ALL: ExpiringSignInEntry[] = [
 		loginExpiresAtMs: inDays(5),
 	},
 	{
-		key: "ssh:lab\0claude\0gen-nightly",
-		backendProfileId: "ssh:lab",
+		key: "gpu-lab\0claude\0gen-nightly",
+		backendProfileId: "gpu-lab",
 		serverName: "gpu-lab",
 		provider: "claude",
 		accountName: "nightly",

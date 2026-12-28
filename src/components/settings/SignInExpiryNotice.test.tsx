@@ -122,4 +122,108 @@ describe("SignInExpiryNotice", () => {
 		expect(screen.queryByText("Claude Code sign-in ending soon")).toBeNull();
 		expect(mocks.openSettingsPage).not.toHaveBeenCalled();
 	});
+
+	it("names remote servers via backendProfileDisplayName and re-arms across 24h timer steps", async () => {
+		vi.useFakeTimers();
+		try {
+			const baseNow = Date.UTC(2026, 11, 28, 12, 0, 0);
+			vi.setSystemTime(baseNow);
+			useStore.setState({
+				accounts: [],
+				agents: [
+					{
+						id: "agent-remote",
+						name: "remote-worker",
+						provider: "claude",
+						sessionId: "sess-1",
+						projectId: "proj-1",
+						runtimeBinding: {
+							runtime: "hmux_managed_v1",
+							source: "ssh",
+							backendProfileId: "box-1",
+							hostId: "host-box",
+						},
+					} as unknown as ReturnType<typeof useStore.getState>["agents"][number],
+				],
+				sshHosts: [
+					{
+						id: "host-box",
+						name: "Build Box",
+						host: "box.example",
+						user: "dev",
+						port: 22,
+						auth: "auto",
+					},
+				],
+			});
+			mocks.get.mockImplementation(async (profileId: string) => {
+				if (profileId === "box-1") {
+					return {
+						routeAuthority: {
+							...testDureBackendRouteAuthority("box-1", "gen-remote", "box-1"),
+							target: {
+								source: "ssh" as const,
+								host: "box.example",
+								user: "dev",
+								port: 22,
+								appHostId: "host-box",
+							},
+						},
+						profiles: [
+							{ providerId: "claude", referenceId: "claude-ci", credentialGeneration: "gen-ci" },
+						],
+						policy: {
+							schemaVersion: 1,
+							providerId: "claude",
+							revision: 1,
+							enabled: false,
+							accounts: [],
+							continueAfterReset: false,
+							groups: [],
+							activatedAtMs: null,
+							updatedAtMs: 0,
+						},
+						names: new Map([["gen-ci", "ci-runner"]]),
+						logins: new Map([
+							["gen-ci", { signedIn: true, loginExpiresAtMs: baseNow + 5 * DAY_MS, usage: null }],
+						]),
+					};
+				}
+				return {
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-local"),
+					profiles: [],
+					policy: {
+						schemaVersion: 1,
+						providerId: "claude",
+						revision: 1,
+						enabled: false,
+						accounts: [],
+						continueAfterReset: false,
+						groups: [],
+						activatedAtMs: null,
+						updatedAtMs: 0,
+					},
+					names: new Map(),
+					logins: new Map(),
+				};
+			});
+
+			render(<Harness />);
+			// Flush initial microtasks for backend reads.
+			await vi.advanceTimersByTimeAsync(10);
+			// 5 days away: not yet within 3-day trigger window.
+			expect(screen.queryByText("Claude Code sign-in ending soon")).toBeNull();
+
+			// Step 1 (24h clamp): still 4 days away, timer must re-arm.
+			await vi.advanceTimersByTimeAsync(DAY_MS);
+			expect(screen.queryByText("Claude Code sign-in ending soon")).toBeNull();
+
+			// Step 2 (48h total): crosses into 3-day trigger window and displays SSH host name.
+			await vi.advanceTimersByTimeAsync(DAY_MS);
+			expect(screen.getByText("Claude Code sign-in ending soon")).toBeTruthy();
+			expect(screen.getByText("ci-runner · Build Box")).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

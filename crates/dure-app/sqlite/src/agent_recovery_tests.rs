@@ -902,6 +902,35 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
         "usage lost at sign-in end ranks ahead of a longer week"
     );
 
+    // Even when neither account reports a weekly window (e.g. only 5h usage
+    // observed), comparing on a single scale ensures 90% room expiring in 20h
+    // beats 20% room with no impending sign-in expiry.
+    let no_week_rooms = [
+        ProviderAccountRoomV1 {
+            usage: ProviderRecoveryUsageV1 {
+                profile: b.profile.clone(),
+                used_percent: Some(80.0),
+                observed_at_ms: now,
+            },
+            week: None,
+            login_expires_at_ms: None,
+        },
+        ProviderAccountRoomV1 {
+            usage: ProviderRecoveryUsageV1 {
+                profile: c.profile.clone(),
+                used_percent: Some(10.0),
+                observed_at_ms: now,
+            },
+            week: None,
+            login_expires_at_ms: Some(now + 20 * HOUR_MS),
+        },
+    ];
+    assert_eq!(
+        ranked(&store, &no_week_rooms, None, now).await,
+        c.profile.reference_id,
+        "weekless candidates still compare on one %/hour scale when one has a sign-in end"
+    );
+
     // For a new agent launch, a login in its last hour (<= 60m) loses to any
     // other login with room — even one with little room (8% left).
     let request = dure_app::AgentSpawnPreviewIntentV1 {

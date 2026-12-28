@@ -317,6 +317,8 @@ struct UsableAccount<'a> {
     account: &'a ProviderRecoveryAccountV1,
     /// The share of its limit a recent reading shows used, else infinite.
     used: f64,
+    /// When `used` was observed, when a room reading was attached.
+    observed_at_ms: Option<i64>,
     /// Its week, with when that was read.
     week: Option<(ProviderAccountWeekV1, i64)>,
     /// When the provider says this sign-in ends (epoch ms), if known.
@@ -330,7 +332,9 @@ impl UsableAccount<'_> {
     /// yet, one whose other model is used up, and then the most room lost per
     /// hour (by the earlier of the week's end and the sign-in's end). Where
     /// the shared room is too small, only its size counts. Without weeks or a
-    /// sign-in end, only the use counts.
+    /// sign-in end, only the use counts. Callers must pass `week: Some(..)`
+    /// uniformly whenever any candidate carries a week or a future sign-in end
+    /// so scores stay on one scale.
     fn rank(
         used: f64,
         week: Option<ProviderAccountWeekV1>,
@@ -347,21 +351,14 @@ impl UsableAccount<'_> {
             return (true, last_hour, [false, shared, false, true], 0.0);
         }
         let room = 100.0 - used;
-        let effective_week = match (week, login_expires_at_ms) {
-            (Some(mut week), Some(expires_at_ms)) if expires_at_ms > now => {
-                week.ends_at_ms = week.ends_at_ms.min(expires_at_ms);
-                Some(week)
-            }
-            (Some(week), _) => Some(week),
-            (None, Some(expires_at_ms)) if expires_at_ms > now => Some(ProviderAccountWeekV1 {
-                ends_at_ms: expires_at_ms,
-                spares_other_model: false,
-            }),
-            (None, _) => None,
-        };
-        let Some(week) = effective_week else {
+        let Some(mut week) = week else {
             return (false, last_hour, [false, shared, false, true], -room);
         };
+        if let Some(expires_at_ms) = login_expires_at_ms
+            && expires_at_ms > now
+        {
+            week.ends_at_ms = week.ends_at_ms.min(expires_at_ms);
+        }
         let share = room / (arrivals + 1) as f64;
         if share < REAL_ROOM_PERCENT {
             let little = room < REAL_ROOM_PERCENT;
@@ -418,6 +415,7 @@ impl UsableAccounts<'_> {
                 && let Some(room) = room_of(rooms, entry.account)
             {
                 entry.used = entry.used.max(room.usage.used_percent.unwrap_or(0.0));
+                entry.observed_at_ms = Some(room.usage.observed_at_ms);
                 entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
                 entry.login_expires_at_ms = room.login_expires_at_ms;
             }
@@ -441,17 +439,33 @@ impl UsableAccounts<'_> {
             [first, ..] => first.account,
         };
         let provider = &first.profile.provider_id;
-        let oldest_reading = self.0.iter().filter_map(|entry| Some(entry.week?.1)).min();
-        // Beside accounts with a week, one whose week isn't known has a whole one.
-        let whole_week = oldest_reading.map(|read_at| {
-            let ends_at_ms = now + ProviderAccountWeekV1::LENGTH_MS;
-            let spares_other_model = false;
-            let week = ProviderAccountWeekV1 {
-                ends_at_ms,
-                spares_other_model,
-            };
-            (week, read_at)
-        });
+        let has_expiry = self
+            .0
+            .iter()
+            .any(|entry| entry.login_expires_at_ms.is_some_and(|at| at > now));
+        let oldest_reading = self
+            .0
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .week
+                    .map(|(_, at)| at)
+                    .or_else(|| has_expiry.then_some(entry.observed_at_ms).flatten())
+            })
+            .min();
+        // Beside accounts with a week or a future sign-in end, one whose week
+        // isn't known has a whole one so every candidate compares on one scale.
+        let whole_week = oldest_reading
+            .or_else(|| has_expiry.then_some(now))
+            .map(|read_at| {
+                let ends_at_ms = now + ProviderAccountWeekV1::LENGTH_MS;
+                let spares_other_model = false;
+                let week = ProviderAccountWeekV1 {
+                    ends_at_ms,
+                    spares_other_model,
+                };
+                (week, read_at)
+            });
         for entry in &mut self.0 {
             entry.week = entry.week.or(whole_week);
         }
@@ -647,6 +661,7 @@ impl OpenAccounts {
                 .map(|(account, used)| UsableAccount {
                     account,
                     used: *used,
+                    observed_at_ms: None,
                     week: None,
                     login_expires_at_ms: None,
                 })
@@ -872,6 +887,7 @@ impl crate::SqliteDomainStore {
                 return false;
             };
             entry.used = room.usage.used_percent.unwrap_or(f64::INFINITY);
+            entry.observed_at_ms = Some(room.usage.observed_at_ms);
             entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
             entry.login_expires_at_ms = room.login_expires_at_ms;
             ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now) && entry.used < 100.0
