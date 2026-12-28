@@ -317,9 +317,7 @@ pub(super) async fn deliver_batch(
     children: &mut BTreeMap<OperationIdV1, LinkedChild>,
     now: i64,
 ) {
-    let TerminalEndingBatch {
-        inbox, mut entries, ..
-    } = batch;
+    let TerminalEndingBatch { inbox, entries, .. } = batch;
     if entries.len() == 1 {
         let (operation_id, entry) = entries.into_iter().next().unwrap();
         let Some(child) = children.get_mut(&operation_id) else {

@@ -673,7 +673,7 @@ async fn deliver_outcomes(
                 Ok(Some(ChildDelivery::Chat(notice))) => notices
                     .entry(notice.conversation())
                     .or_default()
-                    .add(operation_id, notice),
+                    .add(operation_id, *notice),
                 Ok(Some(ChildDelivery::TerminalEnding(ending))) => {
                     TerminalEndingBatch::add(&mut endings, operation_id.clone(), *ending);
                 }
@@ -781,7 +781,7 @@ impl ConversationNotices {
 /// A deferred delivery produced by one child's pass: either an update to its
 /// Chat parent's notice, or a terminal parent's ending held for coalescing.
 enum ChildDelivery {
-    Chat(ChildNotice),
+    Chat(Box<ChildNotice>),
     TerminalEnding(Box<TerminalEnding>),
 }
 
@@ -985,14 +985,14 @@ async fn deliver_outcome(
 ) -> Result<Option<ChildDelivery>, BackendDispatchError> {
     let nothing = |child: &LinkedChild| {
         child.waiting_in.as_ref().map(|conversation| {
-            ChildDelivery::Chat(ChildNotice {
+            ChildDelivery::Chat(Box::new(ChildNotice {
                 target: ChildNoticeTarget::Waiting(conversation.clone()),
                 update: NoticeUpdate {
                     operation_id: operation_id.clone(),
                     heard_turn: child.heard_turn.clone(),
                     outcome: None,
                 },
-            })
+            }))
         })
     };
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
@@ -1282,7 +1282,7 @@ async fn deliver_outcome(
             return Ok(None);
         }
     };
-    Ok(Some(ChildDelivery::Chat(ChildNotice {
+    Ok(Some(ChildDelivery::Chat(Box::new(ChildNotice {
         target: ChildNoticeTarget::Binding(Box::new(binding)),
         update: NoticeUpdate {
             operation_id: operation_id.clone(),
@@ -1298,7 +1298,7 @@ async fn deliver_outcome(
                 markdown,
             }),
         },
-    })))
+    }))))
 }
 
 /// Until when the Agent isn't worth a look, by its records alone, while its
