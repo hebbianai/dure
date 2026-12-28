@@ -102,7 +102,7 @@ function computer(personal = true) {
 				return [];
 			case "hub_open":
 				if (state.failure) throw { code: state.failure, message: state.failure };
-				return { ...probe(personal), sessions: [state.session] };
+				return { ...probe(personal), personal_answers: true, sessions: [state.session] };
 			case "hub_agent_approval_answer":
 				state.approved.push(input);
 				return { state: "written_to_pty", record_id: "record-1" };
@@ -626,6 +626,143 @@ describe("the Work list over the last conversation", () => {
 		dispose?.();
 		dispose = undefined;
 		root.remove();
+	});
+
+	function touch(target: Element, type: string, x: number, at: number, fingers = 1) {
+		const event = new Event(type, { bubbles: true, cancelable: true });
+		const point = { clientX: x, clientY: 150 };
+		Object.defineProperties(event, {
+			touches: { value: type === "touchend" ? [] : Array(fingers).fill(point) },
+			changedTouches: { value: [point] },
+			timeStamp: { value: at },
+		});
+		target.dispatchEvent(event);
+		return event.defaultPrevented;
+	}
+
+	it("pauses reads while sliding and lets native Back open the drawer after cancellation", async () => {
+		const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+		try {
+			const kept = await open();
+			root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+			await vi.waitFor(() => expect(kept.read).toBe(1));
+			const scroll = root.querySelector(".chat__scroll")!;
+			touch(scroll, "touchstart", 10, 0);
+			touch(scroll, "touchmove", 370, 200);
+			kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "Next" });
+			kept.notify!("changed");
+			await settled();
+			expect(kept.read).toBe(1);
+			touch(scroll, "touchcancel", 370, 250);
+			await vi.waitFor(() => expect(kept.read).toBe(2));
+			native.back!();
+			expect(root.querySelector(".workspace--drawer .chat__scroll")).toBe(scroll);
+		} finally {
+			agent.mockRestore();
+		}
+	});
+
+	it("keeps the row under a closing finger until release even as messages arrive", async () => {
+		localStorage.setItem(LAST, JSON.stringify({ talk }));
+		const kept = await open();
+		const row = root.querySelector(".work-row__open")!;
+		touch(row, "touchstart", 300, 0);
+		touch(row, "touchmove", 130, 200);
+		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "Next" });
+		kept.notify!("changed");
+		await settled();
+		expect(row.isConnected).toBe(true);
+		expect(kept.read).toBe(0);
+		touch(row, "touchmove", 280, 300);
+		touch(row, "touchend", 280, 320);
+		await vi.waitFor(() => expect(root.querySelector(".workspace--drawer .work-row__words")?.textContent).toBe("Next"));
+		expect(kept.read).toBe(0);
+	});
+
+	it("peeks without changing the conversation, and keeps both reading positions, files and the answer to a message", async () => {
+		const kept = await open();
+		const body = () => root.querySelector<HTMLElement>(".home__body")!;
+		body().scrollTop = 115;
+		expect(touch(body(), "touchstart", 280, 0)).toBe(false);
+		expect(touch(body(), "touchmove", 90, 200)).toBe(false);
+		touch(body(), "touchend", 90, 220);
+		expect(kept.read).toBe(0);
+		Object.assign(kept.messages[0], {
+			ask: { state: "open", response: { kind: "fields", fields: [{ id: "branch", label: "Which branch?" }] } },
+		});
+		root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+		await vi.waitFor(() => expect(kept.read).toBe(1));
+		const field = root.querySelector<HTMLTextAreaElement>(".talk textarea")!;
+		const answer = () => root.querySelector<HTMLInputElement>(".talk-question input")!;
+		const type = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+			input.value = value;
+			input.dispatchEvent(new Event("input"));
+		};
+		type(answer(), "feature");
+		type(field, "B, please");
+		const picker = root.querySelector<HTMLInputElement>(".talk input[type=file]")!;
+		Object.defineProperty(picker, "files", { value: [new File(["notes"], "plan.txt")] });
+		picker.dispatchEvent(new Event("change"));
+		await vi.waitFor(() => expect(root.querySelector(".chat__picture-name")?.textContent).toBe("plan.txt"));
+		const scroll = root.querySelector<HTMLElement>(".talk .chat__scroll")!;
+		Object.defineProperty(scroll, "scrollHeight", { value: 900 });
+		scroll.scrollTop = 215;
+		scroll.dispatchEvent(new Event("scroll"));
+		const check = () => {
+			expect(root.querySelector(".talk .chat__scroll")).toBe(scroll);
+			expect(scroll.scrollTop).toBe(215);
+			expect(root.querySelector(".talk textarea")).toBe(field);
+			expect(field.value).toBe("B, please");
+			expect(root.querySelector(".chat__picture-name")?.textContent).toBe("plan.txt");
+			expect(answer().value).toBe("feature");
+			expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ talk });
+		};
+		const workspace = root.querySelector<HTMLElement>(".workspace--detail")!;
+		const session = root.querySelector(".session");
+		const list = body();
+		for (const finish of ["short", "reverse", "touchcancel", "second finger", "open"]) {
+			touch(scroll, "touchstart", 20, 0);
+			expect(touch(scroll, "touchmove", 55, 150)).toBe(true);
+			expect(workspace.style.getPropertyValue("--work-offset")).toBe("35px");
+			if (finish !== "short") {
+				touch(scroll, "touchmove", 220, 300);
+				expect(workspace.style.getPropertyValue("--work-offset")).toBe("200px");
+			}
+			expect(root.querySelector(".session")).toBe(session);
+			expect(body()).toBe(list);
+			if (finish === "second finger") touch(scroll, "touchstart", 220, 310, 2);
+			if (finish === "reverse") touch(scroll, "touchmove", 35, 380);
+			const end = finish === "short" ? 55 : finish === "reverse" ? 35 : 220;
+			touch(scroll, finish === "touchcancel" ? finish : "touchend", end, 400);
+			await settled();
+			if (finish !== "open") {
+				expect(root.querySelector(".workspace--detail")).toBe(workspace);
+				expect(workspace.style.cssText).toBe("");
+				expect(workspace.className).toBe("workspace workspace--detail");
+				check();
+			}
+		}
+		expect(root.querySelector(".workspace--drawer .workspace__behind .talk")).not.toBeNull();
+		expect(body().scrollTop).toBe(115);
+		body().scrollTop = 162;
+		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "Still here" });
+		kept.notify!("changed");
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("Still here"));
+		const row = root.querySelector(".work-row__open")!;
+		const drawer = root.querySelector<HTMLElement>(".workspace--drawer")!;
+		touch(row, "touchstart", 300, 0);
+		expect(touch(row, "touchmove", 155, 190)).toBe(true);
+		expect(drawer.style.getPropertyValue("--work-offset")).toBe("-145px");
+		expect(root.querySelector(".workspace__behind .chat__scroll")).toBe(scroll);
+		expect(kept.read).toBe(1);
+		touch(row, "touchend", 155, 210);
+		await vi.waitFor(() => expect(kept.read).toBe(2));
+		check();
+		root.querySelector<HTMLButtonElement>(".list-back")!.click();
+		expect(body().scrollTop).toBe(162);
+		root.querySelector<HTMLButtonElement>(".workspace__peek")!.click();
+		await settled();
+		check();
 	});
 
 	it("opens on it, under the list as a drawer, and reads nothing there until it is opened", async () => {
