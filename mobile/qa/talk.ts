@@ -778,7 +778,9 @@ if (failedTurn) {
 // `&works` has its agent work now, as home's row for it says.
 view.agentWorks(scene === "working"
 	? { turnClock: turnClock(now), workingSinceMs: ahead ? now : now - 10 * MINUTE, programReport: query.has("report") ? "Running tests" : undefined }
-	: query.has("works"));
+	: scene === "heavy-turn"
+		? { turnClock: turnClock(now), heavyTurnWait: { program: "cargo", ahead: 1, sinceMs: now - 2 * MINUTE } }
+		: query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },

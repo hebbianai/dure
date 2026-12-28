@@ -1,10 +1,10 @@
 import { t } from "@/lib/i18n";
-import { asRecord, nonNegativeInteger, positiveInteger } from "@/lib/payloadGuards";
+import { asRecord, positiveInteger } from "@/lib/payloadGuards";
 import {
 	HEAVY_TURN_MAX_LIMIT,
 	HEAVY_TURN_MIN_LIMIT,
 	type HeavyTurnWait,
-	heavyTurnProgramName,
+	parseHeavyTurnWait,
 } from "@/lib/work/heavyTurnWait";
 import {
 	createDureBackendRequester,
@@ -70,6 +70,7 @@ function parseStatus(
 		typeof loadLevel !== "string"
 	) {
 		throw new DureBackendRequestError(
+			// Not a refusal: heavy_turn_response_invalid
 			"heavy_turn_response_invalid",
 			t("ipc.dureRun.invalidResponse"),
 			{ kind: "contract" },
@@ -85,9 +86,9 @@ function parseStatus(
 	};
 }
 
-/** Reads the backend's heavy-command turn limit and waiting agents.
- * Returns `undefined` when the backend predates `heavy_turn.v1`. Strips all
- * command arguments, paths, and working directories immediately here. */
+/** Reads the backend's heavy-command turn limit and privacy-safe per-agent wait
+ * summaries. Returns `undefined` when the backend predates `heavy_turn.v1`.
+ * Never reads raw command lines or working directories. */
 export async function readHeavyTurns(
 	profileId: string,
 	invokeCommand?: DureBackendInvoke,
@@ -103,30 +104,14 @@ export async function readHeavyTurns(
 	});
 	if (!response) return undefined;
 	const status = parseStatus(response.result, response.routeAuthority);
-	const runningCount = Array.isArray(response.result.running) ? response.result.running.length : 0;
-	const waiting = Array.isArray(response.result.waiting) ? response.result.waiting : [];
+	const rawWaits = asRecord(response.result.waitingByAgent);
 	const waitingByAgent: Record<string, HeavyTurnWait> = {};
-	for (let index = 0; index < waiting.length; index += 1) {
-		const entry = asRecord(waiting[index]);
-		if (
-			!entry ||
-			typeof entry.agentId !== "string" ||
-			!entry.agentId ||
-			typeof entry.command !== "string" ||
-			!nonNegativeInteger(entry.enqueuedAtMs) ||
-			entry.enqueuedAtMs < 1 ||
-			waitingByAgent[entry.agentId] !== undefined
-		) {
-			continue;
+	if (rawWaits) {
+		for (const [agentId, rawWait] of Object.entries(rawWaits)) {
+			if (!agentId) continue;
+			const wait = parseHeavyTurnWait(rawWait);
+			if (wait) waitingByAgent[agentId] = wait;
 		}
-		const position = positiveInteger(entry.position) ? entry.position : index + 1;
-		const ahead = Math.max(1, runningCount + position - 1);
-		const program = heavyTurnProgramName(entry.command);
-		waitingByAgent[entry.agentId] = {
-			...(program ? { program } : {}),
-			ahead,
-			sinceMs: entry.enqueuedAtMs,
-		};
 	}
 	return { ...status, waitingByAgent };
 }

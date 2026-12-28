@@ -41,55 +41,6 @@ function validProgramName(value: string): string | undefined {
 	return trimmed;
 }
 
-/** Extracts only the executable's base name from a display command string so
- * Work, notices, and the phone never show arguments, paths, or secrets. */
-export function heavyTurnProgramName(command: string): string | undefined {
-	const trimmed = command.trimStart();
-	if (!trimmed) return undefined;
-	let token = "";
-	if (trimmed.startsWith("'")) {
-		let index = 1;
-		let closed = false;
-		while (index < trimmed.length) {
-			if (trimmed[index] === "'") {
-				if (trimmed.slice(index, index + 4) === "'\\''") {
-					token += "'";
-					index += 4;
-					continue;
-				}
-				closed = true;
-				break;
-			}
-			token += trimmed[index];
-			index += 1;
-		}
-		if (!closed) return undefined;
-	} else if (trimmed.startsWith('"')) {
-		let index = 1;
-		let closed = false;
-		while (index < trimmed.length) {
-			if (trimmed[index] === "\\" && trimmed[index + 1] === '"') {
-				token += '"';
-				index += 2;
-				continue;
-			}
-			if (trimmed[index] === '"') {
-				closed = true;
-				break;
-			}
-			token += trimmed[index];
-			index += 1;
-		}
-		if (!closed) return undefined;
-	} else {
-		const end = trimmed.search(/\s/u);
-		token = end === -1 ? trimmed : trimmed.slice(0, end);
-	}
-	const slash = Math.max(token.lastIndexOf("/"), token.lastIndexOf("\\"));
-	const base = slash === -1 ? token : token.slice(slash + 1);
-	return validProgramName(base);
-}
-
 /** Defensive parser for wire `heavyTurnWait` records (desktop and mobile). */
 export function parseHeavyTurnWait(value: unknown): HeavyTurnWait | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;

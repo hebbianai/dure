@@ -412,6 +412,7 @@ impl<W> HeavyTurnQueue<W> {
             "hardware": hardware,
             "running": self.running,
             "waiting": self.waiting_snapshot(),
+            "waitingByAgent": self.waiting_by_agent(),
         })
     }
 
@@ -569,5 +570,23 @@ mod tests {
                 since_ms: 3_000,
             })
         );
+        let snap = queue.snapshot_json(
+            HeavyTurnHardwareProfileV1 {
+                logical_cores: Some(8),
+                physical_memory_bytes: Some(16 * GIB),
+            },
+            1,
+            "normal",
+            false,
+        );
+        let wire = &snap["waitingByAgent"];
+        assert_eq!(wire["agent-wait-1"]["program"], "pnpm");
+        assert_eq!(wire["agent-wait-1"]["ahead"], 1);
+        assert_eq!(wire["agent-wait-1"]["sinceMs"], 2_000);
+        assert!(wire["agent-wait-2"].get("program").is_none());
+        let wire_text = wire.to_string();
+        assert!(!wire_text.contains("xyz"));
+        assert!(!wire_text.contains("123"));
+        assert!(!wire_text.contains("/private/repo"));
     }
 }

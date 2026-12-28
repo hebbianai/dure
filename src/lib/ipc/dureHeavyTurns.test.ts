@@ -15,7 +15,7 @@ function envelope(result: Record<string, unknown>) {
 }
 
 describe("dureHeavyTurns IPC", () => {
-	it("parses heavy_turn.list into privacy-safe per-agent wait summaries", async () => {
+	it("reads privacy-safe waitingByAgent summaries and ignores raw command fields", async () => {
 		const invoke = vi.fn().mockResolvedValue(
 			envelope({
 				limit: 2,
@@ -33,20 +33,12 @@ describe("dureHeavyTurns IPC", () => {
 						enqueuedAtMs: 2_000,
 						position: 1,
 					},
-					{
-						turnId: "t-3",
-						command: "pytest -q",
-						enqueuedAtMs: 2_500,
-						position: 2,
-					},
-					{
-						turnId: "t-4",
-						agentId: "agent-b",
-						command: "TOKEN=secret pnpm test",
-						enqueuedAtMs: 3_000,
-						position: 3,
-					},
 				],
+				waitingByAgent: {
+					"agent-a": { program: "cargo", ahead: 1, sinceMs: 2_000 },
+					"agent-b": { program: "TOKEN=secret", ahead: 3, sinceMs: 3_000 },
+					"agent-bad": { ahead: 0, sinceMs: 4_000 },
+				},
 			}),
 		);
 
@@ -66,6 +58,20 @@ describe("dureHeavyTurns IPC", () => {
 		expect(JSON.stringify(snapshot)).not.toContain("mysecret");
 		expect(JSON.stringify(snapshot)).not.toContain("runsecret");
 		expect(JSON.stringify(snapshot)).not.toContain("/private/project");
+	});
+
+	it("returns an empty waitingByAgent map when an older backend omits waitingByAgent", async () => {
+		const invoke = vi.fn().mockResolvedValue(
+			envelope({
+				limit: 2,
+				defaultLimit: 2,
+				configuredLimit: null,
+				hostBusy: false,
+				loadLevel: "normal",
+			}),
+		);
+		const snapshot = await readHeavyTurns("local", invoke);
+		expect(snapshot?.waitingByAgent).toEqual({});
 	});
 
 	it("returns undefined cleanly when the backend predates heavy_turn.v1", async () => {

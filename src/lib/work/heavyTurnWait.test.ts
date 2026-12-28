@@ -2,32 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
 	formatHeavyTurnWait,
 	HEAVY_TURN_PROGRAM_MAX_BYTES,
-	heavyTurnProgramName,
 	normalizeHeavyTurnLimit,
 	parseHeavyTurnWait,
 	sameHeavyTurnWait,
 } from "./heavyTurnWait";
-
-describe("heavyTurnProgramName", () => {
-	it("extracts only the safe executable basename and drops arguments and paths", () => {
-		expect(heavyTurnProgramName("cargo test --token=supersecret")).toBe("cargo");
-		expect(heavyTurnProgramName("/Users/dev/.cargo/bin/cargo build --release")).toBe("cargo");
-		expect(heavyTurnProgramName("C:\\tools\\nodejs\\node.exe script.mjs")).toBe("node.exe");
-		expect(heavyTurnProgramName("'/opt/my tools/pytest' -k secret")).toBe("pytest");
-		expect(heavyTurnProgramName("'/opt/o'\\''clock/cargo' test")).toBe("cargo");
-		expect(heavyTurnProgramName('"C:\\Program Files\\Rust\\cargo.exe" test')).toBe("cargo.exe");
-		expect(heavyTurnProgramName("env API_TOKEN=secret node app.js")).toBe("env");
-	});
-
-	it("rejects assignments, traversal names, unterminated quotes, and oversized names", () => {
-		expect(heavyTurnProgramName("API_TOKEN=secret cargo test")).toBeUndefined();
-		expect(heavyTurnProgramName("..")).toBeUndefined();
-		expect(heavyTurnProgramName(".")).toBeUndefined();
-		expect(heavyTurnProgramName("   ")).toBeUndefined();
-		expect(heavyTurnProgramName("'unterminated")).toBeUndefined();
-		expect(heavyTurnProgramName("a".repeat(HEAVY_TURN_PROGRAM_MAX_BYTES + 1))).toBeUndefined();
-	});
-});
 
 describe("parseHeavyTurnWait", () => {
 	it("accepts valid wait summaries and strips unsafe program strings", () => {
@@ -39,6 +17,13 @@ describe("parseHeavyTurnWait", () => {
 		).toEqual({ ahead: 1, sinceMs: 1_700_000_000_000 });
 		expect(
 			parseHeavyTurnWait({ program: "/usr/bin/cargo", ahead: 1, sinceMs: 1_700_000_000_000 }),
+		).toEqual({ ahead: 1, sinceMs: 1_700_000_000_000 });
+		expect(
+			parseHeavyTurnWait({
+				program: "a".repeat(HEAVY_TURN_PROGRAM_MAX_BYTES + 1),
+				ahead: 1,
+				sinceMs: 1_700_000_000_000,
+			}),
 		).toEqual({ ahead: 1, sinceMs: 1_700_000_000_000 });
 	});
 
