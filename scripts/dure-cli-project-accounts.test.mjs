@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { collectAgentProjectMove } from "./agent-project-move-command.mjs";
+import { collectAgentProjectMove } from "../cli/lib/agent-project-move-command.mjs";
 import {
   collectProjectAccounts,
   formatProjectAccounts,
   PROJECT_ACCOUNTS_CAPABILITY,
   projectAccountsExitCode,
-} from "./project-accounts-client.mjs";
-import { PROJECTS_COMMANDS } from "./projects-commands-help.mjs";
-import { collectRunAccountSwitch } from "./run-account-switch.mjs";
+} from "../cli/lib/project-accounts-client.mjs";
+import { PROJECTS_COMMANDS } from "../cli/lib/projects-commands-help.mjs";
+import { collectRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
 
 const BACKEND_PROFILE = {
   id: "local",
@@ -65,7 +65,7 @@ describe("dure projects accounts (read-only)", () => {
           projectId: "proj-co",
           restricted: true,
           accounts: [
-            { providerId: "claude", accountId: "work-1", providerIdentity: "u1\0org1" },
+            { providerId: "claude", accountId: "work-1", providerIdentity: '["u1","org1"]' },
           ],
           updatedAtMs: 200,
           outsideAgents: [
@@ -164,9 +164,6 @@ describe("CLI switch and project move refusals under project account sets", () =
             names: [{ credentialGeneration: "gen-p1", name: "Personal" }],
           },
         };
-      }
-      if (request.operation === "provider_credential_profile.servers.list") {
-        return { backend: BACKEND_INFO, result: { schemaVersion: 1, servers: [] } };
       }
       if (request.operation === "agent_runtime.transition") {
         throw Object.assign(new Error("not allowed"), {

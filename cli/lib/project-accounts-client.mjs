@@ -73,18 +73,18 @@ function parsePayload(value, projectId) {
     value.accounts.length > MAX_ACCOUNTS ||
     !Array.isArray(value.outsideAgents)
   ) {
-    return { error: "backend_project_accounts_payload_invalid" };
+    return { error: "backend_projects_payload_invalid" };
   }
   if (
     value.updatedAtMs !== undefined &&
     (!Number.isSafeInteger(value.updatedAtMs) || value.updatedAtMs < 0)
   ) {
-    return { error: "backend_project_accounts_payload_invalid" };
+    return { error: "backend_projects_payload_invalid" };
   }
   const accounts = value.accounts.map(parseAllowedAccount);
   const outsideAgents = value.outsideAgents.map(parseOutsideAgent);
   if (accounts.some((item) => item === null) || outsideAgents.some((item) => item === null)) {
-    return { error: "backend_project_accounts_payload_invalid" };
+    return { error: "backend_projects_payload_invalid" };
   }
   return {
     restricted: value.restricted,
