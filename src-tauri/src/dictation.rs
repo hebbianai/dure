@@ -46,13 +46,9 @@ fn home() -> Result<std::path::PathBuf, String> {
     Ok(root.join("dictation"))
 }
 
-#[cfg(not(windows))]
 fn record_fault(fault: DictationFault, count: u32) {
     crate::dictation_diagnostics::record_fault(fault, count);
 }
-
-#[cfg(windows)]
-fn record_fault(_fault: DictationFault, _count: u32) {}
 
 #[cfg(not(target_os = "macos"))]
 fn microphone<R: Runtime>(
