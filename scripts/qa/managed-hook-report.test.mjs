@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs, { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -187,83 +187,68 @@ test("Pi's extension reports in order, and a refused report stops neither Pi nor
   }
 });
 
-for (const [provider, variable, home, event] of [
-  ["gemini", "DURE_GEMINI_HOOK_PATH", "GEMINI_CLI_HOME", "BeforeAgent"],
-  ["qwen", "DURE_QWEN_HOOK_PATH", "QWEN_HOME", "Stop"],
-]) {
-  test(provider + " installs an immutable Windows extension and runs one command across shells", (t) => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "managed & windows ")));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const resources = dirname(reporter);
-    const installer = join(root, "managed-" + provider + "-extension.mjs");
-    copyFileSync(join(resources, "managed-" + provider + "-extension.mjs"), installer);
-    copyFileSync(join(resources, "managed-hook-extension.mjs"), join(root, "managed-hook-extension.mjs"));
-    const preload = join(root, "windows.cjs");
-    writeFileSync(preload, "Object.defineProperty(process, 'platform', {value:'win32'}); delete process.getuid;"
-      + "if (process.env.TEST_PROFILE) require('node:os').homedir = () => process.env.TEST_PROFILE;");
-    const install = (environment = { [home]: root }) => spawnSync(process.execPath, ["--require", preload, installer],
-      { env: { ...process.env, ...environment }, encoding: "utf8" });
-    const installed = install();
-    assert.equal(installed.status, 0, installed.stderr);
-    const hook = join(root, "managed-" + provider + "-hook.mjs");
-    assert.equal(installed.stdout, hook);
-    const extensions = join(root, provider === "gemini" ? ".gemini" : "", "extensions");
-    const directory = join(extensions, "dure-lifecycle-windows-v1");
-    const hooks = join(directory, "hooks", "hooks.json");
-    const original = readFileSync(hooks, "utf8");
-    assert.equal(install().status, 0);
-    assert.equal(readFileSync(hooks, "utf8"), original);
-    const { command, env: own } = JSON.parse(original).hooks[event][0].hooks[0];
-    // Gemini CLI always takes PowerShell, which never looks in the project's folder.
-    assert.deepEqual(own, provider === "qwen" ? { NoDefaultCurrentDirectoryInExePath: "1" } : undefined);
-    // The programs take the profile's folder on Windows, whatever HOME says.
-    const [profile, elsewhere] = ["profile", "elsewhere"].map((name) => join(root, name));
-    for (const folder of [profile, elsewhere]) mkdirSync(folder);
-    const plain = install({ [home]: "", HOME: elsewhere, TEST_PROFILE: profile });
-    assert.equal(plain.status, 0, plain.stderr);
-    assert.deepEqual(readdirSync(elsewhere), []);
-    assert.deepEqual(readdirSync(profile), [provider === "gemini" ? ".gemini" : ".qwen"]);
-    assert.match(command, /^node\.exe -e "[^"$`%!^\\\r\n]+"$/u);
-    assert.ok(command.includes(variable));
-    writeFileSync(hook, "import fs from 'node:fs'; process.stdout.write(process.argv[1] + fs.readFileSync(0));");
-    const bin = join(root, "bin");
-    mkdirSync(bin);
-    if (process.platform !== "win32") symlinkSync(process.execPath, join(bin, "node.exe"));
-    const shells = [["bash", "-c"]];
-    if (!spawnSync("pwsh", ["-NoProfile", "-Command", "exit"]).error) {
-      shells.push(["pwsh", "-NoProfile", "-NonInteractive", "-Command"]);
-    }
-    for (const [shell, ...args] of shells) {
-      for (const active of [false, true]) {
-        const env = { ...process.env, PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter) };
-        if (active) env[variable] = hook;
-        else delete env[variable];
-        const result = spawnSync(shell, [...args, command], { env, encoding: "utf8", input: "stdin" });
-        assert.equal(result.status, 0, result.stderr);
-        assert.equal(result.stdout, active ? hook + "stdin" : "{}");
-      }
-    }
-    const extra = join(directory, "foreign");
-    writeFileSync(extra, "keep");
-    assert.match(install().stderr, /unrecognized files/u);
-    assert.equal(readFileSync(extra, "utf8"), "keep");
-    rmSync(extra);
-    writeFileSync(hooks, "modified");
-    assert.match(install().stderr, /refusing to overwrite/u);
-    assert.equal(readFileSync(hooks, "utf8"), "modified");
-    rmSync(join(directory, "hooks"), { recursive: true });
-    const linked = join(root, "linked");
-    mkdirSync(linked);
-    writeFileSync(join(linked, "hooks.json"), original);
-    symlinkSync(linked, join(directory, "hooks"), "junction");
-    assert.notEqual(install().status, 0);
-  });
-}
+test("Qwen Code gets an immutable Windows extension whose command runs without a shell", (t) => {
+  const variable = "DURE_QWEN_HOOK_PATH";
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "managed & windows ")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const resources = dirname(reporter);
+  const installer = join(root, "managed-qwen-extension.mjs");
+  copyFileSync(join(resources, "managed-qwen-extension.mjs"), installer);
+  copyFileSync(join(resources, "managed-hook-extension.mjs"), join(root, "managed-hook-extension.mjs"));
+  const preload = join(root, "windows.cjs");
+  writeFileSync(preload, "Object.defineProperty(process, 'platform', {value:'win32'}); delete process.getuid;"
+    + "if (process.env.TEST_PROFILE) require('node:os').homedir = () => process.env.TEST_PROFILE;");
+  const install = (environment = { QWEN_HOME: root }) => spawnSync(process.execPath, ["--require", preload, installer],
+    { env: { ...process.env, ...environment }, encoding: "utf8" });
+  const installed = install();
+  assert.equal(installed.status, 0, installed.stderr);
+  const hook = join(root, "managed-qwen-hook.mjs");
+  assert.equal(installed.stdout, hook);
+  const extensions = join(root, "extensions");
+  const directory = join(extensions, "dure-lifecycle-windows-v1");
+  const hooks = join(directory, "hooks", "hooks.json");
+  const original = readFileSync(hooks, "utf8");
+  assert.equal(install().status, 0);
+  assert.equal(readFileSync(hooks, "utf8"), original);
+  const { command, args, env: own } = JSON.parse(original).hooks.Stop[0].hooks[0];
+  assert.deepEqual(own, { NoDefaultCurrentDirectoryInExePath: "1" });
+  // Qwen Code takes the profile's folder on Windows, whatever HOME says.
+  const [profile, elsewhere] = ["profile", "elsewhere"].map((name) => join(root, name));
+  for (const folder of [profile, elsewhere]) mkdirSync(folder);
+  const plain = install({ QWEN_HOME: "", HOME: elsewhere, TEST_PROFILE: profile });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.deepEqual(readdirSync(profile), [".qwen"]);
+  assert.equal(command, "node.exe");
+  assert.equal(args[0], "-e");
+  writeFileSync(hook, "import fs from 'node:fs'; process.stdout.write(process.argv[1] + fs.readFileSync(0));");
+  for (const active of [false, true]) {
+    const env = { ...process.env };
+    if (active) env[variable] = hook;
+    else delete env[variable];
+    const result = spawnSync(process.execPath, args, { env, encoding: "utf8", input: "stdin" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, active ? hook + "stdin" : "{}");
+  }
+  const extra = join(directory, "foreign");
+  writeFileSync(extra, "keep");
+  assert.match(install().stderr, /unrecognized files/u);
+  assert.equal(readFileSync(extra, "utf8"), "keep");
+  rmSync(extra);
+  writeFileSync(hooks, "modified");
+  assert.match(install().stderr, /refusing to overwrite/u);
+  assert.equal(readFileSync(hooks, "utf8"), "modified");
+  rmSync(join(directory, "hooks"), { recursive: true });
+  const linked = join(root, "linked");
+  mkdirSync(linked);
+  writeFileSync(join(linked, "hooks.json"), original);
+  symlinkSync(linked, join(directory, "hooks"), "junction");
+  assert.notEqual(install().status, 0);
+});
 
-test("Windows reports model completion without getuid and never treats a shell as Qwen", async (t) => {
+test("Windows reports work without getuid and never treats a helper process as Qwen", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "managed reports "));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const { normalizeGeminiReport } = await import("../../crates/dure-app/resources/managed-gemini-hook.mjs");
   const { normalizeQwenReport } = await import("../../crates/dure-app/resources/managed-qwen-hook.mjs");
   const platform = Object.getOwnPropertyDescriptor(process, "platform");
   const getuid = Object.getOwnPropertyDescriptor(process, "getuid");
@@ -278,10 +263,6 @@ test("Windows reports model completion without getuid and never treats a shell a
   writeFileSync(transcript, JSON.stringify({ sessionId: session, kind: "main" }) + "\n");
   const event = (name) => ({ hook_event_name: name, session_id: session, transcript_path: transcript,
     timestamp: "2026-09-17T10:00:00.000Z" });
-  const gemini = (name, fields) => normalizeGeminiReport({ ...event(name), ...fields }, environment, root);
-  assert.equal(gemini("BeforeModel").report.activity, "working");
-  gemini("AfterModel", { llm_response: { candidates: [{ finishReason: "STOP" }] } });
-  assert.equal(gemini("AfterAgent", { prompt_response: "Done" }).report.turn_completed, true);
   mkdirSync(join(root, "sessions"));
   writeFileSync(join(root, "sessions", process.ppid + ".json"), JSON.stringify({ pid: process.ppid, kind: "headless" }));
   const qwen = (input) => normalizeQwenReport(input, { ...environment, QWEN_HOME: root });

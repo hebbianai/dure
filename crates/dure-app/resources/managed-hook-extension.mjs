@@ -7,16 +7,15 @@ function unsafePermissions(stat, mask) {
   return process.platform !== "win32" && (stat.uid !== process.getuid() || (stat.mode & mask) !== 0);
 }
 
-// cmd looks for a program in the project's folder first. This stops it there,
-// for the hook alone: the agent's own commands may count on that search.
-// PowerShell and bash never look there.
+// For a version that would still give the hook to cmd, which looks for a
+// program in the project's folder first. It stops that for the hook alone:
+// the agent's own commands may count on that search.
 export const windowsHookEnvironment = { NoDefaultCurrentDirectoryInExePath: "1" };
 
-// The three shells all pass this one quoted argument literally. Dure's launcher
-// sees to a node.exe on PATH. Restore argv[1] so the module's normal entry
-// point reads the hook's stdin.
-export function windowsHookCommand(variable) {
-  return `node.exe -e "const p=process.env.${variable};if(p){process.argv[1]=p;import(require('node:url').pathToFileURL(p).href)}else process.stdout.write('{}')"`;
+// Dure's launcher sees to a node.exe on PATH. Restore argv[1] so the module's
+// normal entry point reads the hook's stdin.
+export function windowsHookArguments(variable) {
+  return ["-e", `const p=process.env.${variable};if(p){process.argv[1]=p;import(require('node:url').pathToFileURL(p).href)}else process.stdout.write('{}')`];
 }
 
 function ownedDirectory(directory, privateMode = false) {

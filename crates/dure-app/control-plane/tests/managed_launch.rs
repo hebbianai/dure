@@ -138,7 +138,6 @@ fn an_agent_that_is_not_there_is_named() {
 
 #[test]
 fn the_launcher_installs_only_its_own_hooks_and_keeps_the_providers_arguments() {
-    use std::os::windows::process::CommandExt;
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("agent & hooks");
     dure_private_files::create_private_directory(&root).unwrap();
@@ -162,7 +161,6 @@ fn the_launcher_installs_only_its_own_hooks_and_keeps_the_providers_arguments() 
         let output = Command::new(launcher)
             .args(&command[1..])
             .current_dir(&root)
-            .env("GEMINI_CLI_HOME", &root)
             .env("QWEN_HOME", &root)
             .env("DURE_GEMINI_HOOK_PATH", "outer")
             .env("DURE_QWEN_HOOK_PATH", "outer")
@@ -175,17 +173,7 @@ fn the_launcher_installs_only_its_own_hooks_and_keeps_the_providers_arguments() 
     };
     let plain = serde_json::json!([HARD_ARGUMENTS, null, null, null]);
     assert_eq!(run(None).0, plain);
-    for (provider, profile, event, key, index) in [
-        ("pi", "", "", "", 0),
-        (
-            "gemini",
-            ".gemini",
-            "BeforeAgent",
-            "DURE_GEMINI_HOOK_PATH",
-            1,
-        ),
-        ("qwen-code", "", "Stop", "DURE_QWEN_HOOK_PATH", 2),
-    ] {
+    for provider in ["pi", "qwen-code"] {
         let rendered = dure_app::managed_hook_integration_v1(
             provider,
             &root,
@@ -212,38 +200,29 @@ fn the_launcher_installs_only_its_own_hooks_and_keeps_the_providers_arguments() 
         }
         let reporter = path.replace("-extension.mjs", "-hook.mjs");
         let mut expected = plain.clone();
-        expected[index] = serde_json::json!(reporter);
+        expected[2] = serde_json::json!(reporter);
         assert_eq!(said, expected);
 
-        let file = root
-            .join(profile)
-            .join("extensions/dure-lifecycle-windows-v1/hooks/hooks.json");
+        let file = root.join("extensions/dure-lifecycle-windows-v1/hooks/hooks.json");
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        let command = settings["hooks"][event][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
+        let hook = &settings["hooks"]["Stop"][0]["hooks"][0];
         std::fs::write(&reporter, "process.stdout.write('selected')").unwrap();
         for active in [false, true] {
-            let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/d", "/s", "/c"]).raw_arg(command);
-            let mut ps = Command::new("powershell.exe");
-            ps.args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg(format!(
-                    "{command}; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
-                ));
-            for shell in [&mut cmd, &mut ps] {
-                shell.env_remove(key);
-                if active {
-                    shell.env(key, &reporter);
-                }
-                let output = shell.output().unwrap();
-                assert!(output.status.success(), "{output:?}");
-                assert_eq!(
-                    output.stdout,
-                    if active { "selected" } else { "{}" }.as_bytes()
-                );
+            // As Qwen Code does: it starts Node with these arguments itself.
+            let mut node = Command::new(hook["command"].as_str().unwrap());
+            let arguments = hook["args"].as_array().unwrap();
+            node.args(arguments.iter().map(|value| value.as_str().unwrap()))
+                .env_remove("DURE_QWEN_HOOK_PATH");
+            if active {
+                node.env("DURE_QWEN_HOOK_PATH", &reporter);
             }
+            let output = node.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                output.stdout,
+                if active { "selected" } else { "{}" }.as_bytes()
+            );
         }
         std::fs::write(
             &path,

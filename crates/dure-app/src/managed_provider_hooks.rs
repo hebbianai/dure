@@ -43,7 +43,11 @@ pub fn published_hook_providers_v1() -> impl Iterator<Item = &'static str> {
 /// launch without one still starts. On Windows these three do too: their
 /// reports are optional and the native launcher handles the step itself.
 pub fn managed_hook_integration_required_v1(provider: &str) -> bool {
-    cfg!(not(windows)) && managed_hook_step_v1(provider).is_some()
+    cfg!(not(windows)) && takes_launch_settings(provider)
+}
+
+fn takes_launch_settings(provider: &str) -> bool {
+    matches!(provider, "pi" | "gemini" | "qwen-code")
 }
 
 /// Whether a launch of `provider` must go through its managed launcher:
@@ -287,7 +291,9 @@ impl ExtensionLaunch {
     }
 }
 
-/// The steps shared by the Unix wrappers and the native Windows launcher.
+/// The steps of the native Windows launcher, which the Unix wrappers of the
+/// same providers share. Gemini CLI has none: it loads no extension that its
+/// own command didn't install.
 pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
     if provider == "pi" {
         return Some(ManagedHookStepV1 {
@@ -297,10 +303,7 @@ pub fn managed_hook_step_v1(provider: &str) -> Option<ManagedHookStepV1> {
             argument: Some("--extension"),
         });
     }
-    [&GEMINI, &QWEN]
-        .into_iter()
-        .find(|launch| launch.provider == provider)
-        .map(ExtensionLaunch::step)
+    (provider == QWEN.provider).then(|| QWEN.step())
 }
 
 /// The exit status of an installer (`managed-antigravity-plugin.mjs`) that put
@@ -417,7 +420,7 @@ fn render(
             // A provider that needs its integration stops when the extension
             // can't be installed; one whose integration only reports activity
             // starts without it, and the installer's refusal stays on screen.
-            let script = match (step.is_some(), &launch.beside) {
+            let script = match (takes_launch_settings(provider), &launch.beside) {
                 (true, _) => format!(
                     "#!/bin/sh\nset -eu\n{account}unset {unset}\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
                     variable = settings.variable.expect("installer variable"),
@@ -1092,11 +1095,6 @@ mod launch_tests {
         for (provider, entry, variable) in [
             ("pi", "managed-pi-extension.mjs", None),
             (
-                "gemini",
-                "managed-gemini-extension.mjs",
-                Some("DURE_GEMINI_HOOK_PATH"),
-            ),
-            (
                 "qwen-code",
                 "managed-qwen-extension.mjs",
                 Some("DURE_QWEN_HOOK_PATH"),
@@ -1149,6 +1147,7 @@ mod launch_tests {
             assert!(windows.files.iter().all(|file| file.name.ends_with(".mjs")));
         }
         for provider in [
+            "gemini",
             "antigravity",
             "cursor",
             "openclaude",

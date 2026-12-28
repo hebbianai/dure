@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { prepareHookExtension, windowsHookCommand, windowsHookEnvironment } from "./managed-hook-extension.mjs";
+import { prepareHookExtension, windowsHookArguments, windowsHookEnvironment } from "./managed-hook-extension.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,12 +9,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const windows = process.platform === "win32";
 const name = windows ? "dure-lifecycle-windows-v1" : "dure-lifecycle-v1";
 // Keep exec on Unix. The reporter identifies the Qwen process by its parent PID.
-const command = windows ? windowsHookCommand("DURE_QWEN_HOOK_PATH")
+const command = windows ? "node.exe"
   : 'if [ -n "$DURE_QWEN_HOOK_PATH" ]; then exec node "$DURE_QWEN_HOOK_PATH"; else printf "{}"; fi';
 const hooks = Object.fromEntries(["SessionStart", "UserPromptSubmit", "PreToolUse",
   "PostToolUse", "PostToolUseFailure", "Notification", "PermissionDenied", "Stop",
   "StopFailure", "SessionEnd"].map((event) => [event, [{ hooks: [{
-    type: "command", command, timeout: 3, ...(windows && { env: windowsHookEnvironment }),
+    type: "command", command, timeout: 3,
+    // With `args` Qwen Code starts the program itself. Through cmd it would
+    // escape the quotes of a line, which cmd then takes literally.
+    ...(windows && { args: windowsHookArguments("DURE_QWEN_HOOK_PATH"), env: windowsHookEnvironment }),
   }] }]]));
 const files = {
   "qwen-extension.json": JSON.stringify({ name, version: "1.0.0" }),

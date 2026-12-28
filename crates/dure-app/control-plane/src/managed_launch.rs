@@ -114,10 +114,9 @@ fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
         // A shared extension may still run its inert command in a channel
         // that did not publish an integration.
         use hmux_runtime_contract::windows_launch::{is_of_npm_package, windows_executable_name};
-        if ["gemini", "qwen"].iter().any(|name| {
-            windows_executable_name(launch.program).eq_ignore_ascii_case(name)
-                || is_of_npm_package(name, launch.program)
-        }) {
+        if windows_executable_name(launch.program).eq_ignore_ascii_case("qwen")
+            || is_of_npm_package("qwen", launch.program)
+        {
             let _ = see_to_node(&mut command, node(), path.as_deref());
         }
     }
@@ -212,12 +211,7 @@ mod tests {
         // has no integration, including when its files have gone missing.
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("node.exe"), "").unwrap();
-        for file in [
-            "gemini.exe",
-            "qwen.exe",
-            "node_modules/@google/gemini-cli/cli.js",
-            "node_modules/@qwen-code/qwen-code/cli.js",
-        ] {
+        for file in ["qwen.exe", "node_modules/@qwen-code/qwen-code/cli.js"] {
             let program = root.path().join(file);
             let launch = WindowsLaunch {
                 channel: "stable",
@@ -251,14 +245,14 @@ mod tests {
             .output()
             .unwrap();
         let node = PathBuf::from(String::from_utf8(node.stdout).unwrap().trim());
-        let input = folder.join("managed-gemini-extension.mjs");
-        let hook = folder.join("managed-gemini-hook.mjs");
+        let input = folder.join("managed-qwen-extension.mjs");
+        let hook = folder.join("managed-qwen-hook.mjs");
         let write =
             |path: &Path, bytes: &[u8]| crate::private_record::write_bytes(path, bytes).unwrap();
         for name in [
             "managed-hook-extension.mjs",
             "managed-hook-report.mjs",
-            "managed-gemini-hook.mjs",
+            "managed-qwen-hook.mjs",
             "managed-pi-extension.mjs",
         ] {
             write(&folder.join(name), b"");
@@ -305,7 +299,7 @@ mod tests {
                     .any(|(key, value)| key.eq_ignore_ascii_case(name) && value.is_none())
             );
         }
-        let variable = "DURE_GEMINI_HOOK_PATH";
+        let variable = "DURE_QWEN_HOOK_PATH";
         for script in [
             "process.exit(9)",
             "console.log('relative')",
@@ -350,6 +344,6 @@ mod tests {
         );
         crate::fixture_files::share_directory(&folder);
         assert!(prepare(&input).1.is_err());
-        assert!(!folder.join("managed-gemini-extension.mjs.ran").exists());
+        assert!(!folder.join("managed-qwen-extension.mjs.ran").exists());
     }
 }

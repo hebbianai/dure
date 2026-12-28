@@ -11,8 +11,9 @@ const digest = (value) => createHash("sha256").update(JSON.stringify(value)).dig
 // On Unix the extension execs the hook, so its parent is Qwen itself. Qwen replaces
 // its session registration on restart, even when it keeps the same PID.
 function editor(input, environment) {
-  // The Windows parent is a shell. Keep activity and completion reports,
-  // but never announce an in-place conversation change on that PID.
+  // On Windows the parent can be a shell or another helper. Keep activity and
+  // completion reports, but never announce an in-place conversation change on
+  // that PID.
   if (process.platform === "win32") return;
   const home = environment.QWEN_HOME || join(environment.HOME || os.homedir(), ".qwen");
   try {
