@@ -7,7 +7,7 @@ import {
 import { openFileSnapshot } from "./webkit-open-files.mjs";
 import { inspectWebKitTree } from "./webkit-origins.mjs";
 import {
-  directDirectory, recordStores, registeredStores, runStores, webKitRoots,
+  directDirectory, ownerGone, recordStores, registeredStores, runStores, webKitRoots,
 } from "./webkit-store-registry.mjs";
 
 // The unbundled app and the storage smoke's native example. Installed and
@@ -54,15 +54,6 @@ function discover(library, scope, recovered = []) {
     }
   }
   return groups.values();
-}
-
-function ownerGone(pid) {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return error.code === "ESRCH";
-  }
 }
 
 function storagePath(target) {

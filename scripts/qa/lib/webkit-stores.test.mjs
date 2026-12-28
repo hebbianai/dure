@@ -368,9 +368,27 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     expect(fs.existsSync(registry)).toBe(false);
   });
 
-  test("protects a live runner between launches even when no handle is open", () => {
+  test("protects a live runner between launches even when no handle is open and history passes 1,024 markers", () => {
     expect(command([runner, "record", identifier]).status).toBe(0);
+    const liveMarker = join(registry, identifier + ".store");
+    // Make the live runner's marker the oldest entry in the registry.
+    fs.utimesSync(liveMarker, 1, 1);
     const data = origin(join(stores, uuid), "http://localhost");
+    // Seed 1,024 exited-runner markers so the next registration triggers pruning past the 1,024 cap.
+    const exited = other.replaceAll("-", "");
+    const seed = spawnSync("sh", ["-c", 'node "$1" record "$2" && :', "runner", runner, exited], {
+      encoding: "utf8", env,
+    });
+    expect(seed.status, seed.stderr).toBe(0);
+    const seedMarker = join(registry, exited + ".store");
+    for (let index = 0; index < 1024; index++) {
+      const target = join(registry, index.toString(16).padStart(32, "0") + ".store");
+      fs.copyFileSync(seedMarker, target);
+      fs.chmodSync(target, 0o600);
+    }
+    expect(command([runner, "record", "f".repeat(32)]).status).toBe(0);
+    expect(fs.readdirSync(registry).length).toBeLessThanOrEqual(1024);
+    expect(fs.existsSync(liveMarker)).toBe(true);
     clean("--apply");
     expect(fs.existsSync(data)).toBe(true);
     expect(command([runner, "retire", identifier]).status).toBe(0);

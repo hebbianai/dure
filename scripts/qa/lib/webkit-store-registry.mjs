@@ -108,6 +108,15 @@ export function runStores(identifier, environment = process.env) {
   return stores;
 }
 
+export function ownerGone(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === "ESRCH";
+  }
+}
+
 // Exclusive markers let concurrent runners record ownership without losing
 // one another's updates. Only the runner writes or prunes history.
 export function recordStores(root, stores) {
@@ -125,9 +134,12 @@ export function recordStores(root, stores) {
     }
   }
   if (fs.readdirSync(root).length <= limit) return;
-  const older = [...registeredStores(root)]
-    .filter(([id, entry]) => entry && !stores.has(id))
+  const all = registeredStores(root);
+  const excess = all.size - limit;
+  if (excess <= 0) return;
+  const older = [...all]
+    .filter(([id, entry]) => entry && !stores.has(id) && ownerGone(entry.pid))
     .map(([, entry]) => entry)
     .sort((a, b) => a.time - b.time);
-  for (const { path } of older.slice(0, stores.size - limit)) fs.rmSync(path, { force: true });
+  for (const { path } of older.slice(0, excess)) fs.rmSync(path, { force: true });
 }
