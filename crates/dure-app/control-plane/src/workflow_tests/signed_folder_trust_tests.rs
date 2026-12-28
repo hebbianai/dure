@@ -731,7 +731,7 @@ async fn a_sign_of_life_keeps_only_the_app_that_said_it_gives_them() {
         wire.connection = Some(BackendConnection {
             mode: PERSISTENT_CONNECTION_MODE.into(),
         });
-        let (client, served) = UnixStream::pair().unwrap();
+        let (client, served) = tokio::net::UnixStream::pair().unwrap();
         let feed = crate::agent_change_feed::handle_subscription(
             Arc::clone(&state),
             BufReader::new(served),

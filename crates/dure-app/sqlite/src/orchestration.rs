@@ -3262,9 +3262,21 @@ pub(crate) async fn load_state(
         let prompt_delivery_state: Option<String> = row
             .try_get("prompt_delivery_state")
             .map_err(|_| corrupt())?;
+        let dispatch_id = DispatchId::new(
+            row.try_get::<String, _>("dispatch_id")
+                .map_err(|_| corrupt())?,
+        )
+        .map_err(|_| corrupt())?;
         let delivery_is_ready = delivery_mode == "durable_inbox"
             || (delivery_mode == "pty_prompt"
-                && prompt_delivery_state.as_deref() == Some("written_to_pty"));
+                && match prompt_delivery_state.as_deref() {
+                    Some("written_to_pty") => true,
+                    // Completion checks the exact worker and its capability. A second
+                    // send can reach it without changing the first delivery record.
+                    Some("uncertain" | "failed") => matches!(scope, Scope::Complete(request)
+                        if request.target.dispatch_id == dispatch_id),
+                    _ => false,
+                });
         let state = if dispatch_state == "completed" {
             DispatchState::Completed
         } else if blocked_by.is_some() && delivery_is_ready {
@@ -3295,11 +3307,7 @@ pub(crate) async fn load_state(
                     .map_err(|_| corrupt())?,
                 task_id: TaskId::new(row.try_get::<String, _>("task_id").map_err(|_| corrupt())?)
                     .map_err(|_| corrupt())?,
-                dispatch_id: DispatchId::new(
-                    row.try_get::<String, _>("dispatch_id")
-                        .map_err(|_| corrupt())?,
-                )
-                .map_err(|_| corrupt())?,
+                dispatch_id,
                 generation: Generation::new(u64::try_from(generation).map_err(|_| corrupt())?)
                     .map_err(|_| corrupt())?,
             },

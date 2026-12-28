@@ -366,6 +366,7 @@ describe("a failed turn in the chat", () => {
     expect(lastTurnFailure(failedTimeline(lost))).toEqual({
       sequence: 4,
       copy: "agents.chat.turnFailure.connectionLost",
+      passing: "agents.recovery.fault.connectionLost",
       detail: "gone",
       recoveries: [{ kind: "retry", text: "Fix the build" }],
     });
