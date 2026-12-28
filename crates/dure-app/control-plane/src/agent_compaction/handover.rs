@@ -191,6 +191,8 @@ pub(super) async fn request_locked(
         }
         job
     } else {
+        // A phone's message on its way to the terminal arrives first.
+        let _start = state.compactions.starts.acquire(&id).await;
         let Observed::Stable {
             selection,
             authority,
@@ -1059,6 +1061,14 @@ fn person_message(id: String, text: String) -> InboxMessage {
         hearing: Hearing::PersonsTurn,
         chat_notice: None,
     }
+}
+
+/// While these are held no action starts for the agents.
+pub(crate) async fn hold_starts(
+    state: &ServiceState,
+    agents: &[AgentIdV1],
+) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    state.compactions.starts.acquire_all(agents.to_vec()).await
 }
 
 /// A Dispatch can accept the message now and rebind its wake. Without

@@ -360,6 +360,10 @@ struct TerminalState {
 #[derive(Default)]
 pub(super) struct Compactions {
     presses: phone::Presses,
+    /// Shared by starting an action and writing a phone's message, and by
+    /// nothing slower: other operations hold an agent for minutes. Taken after
+    /// the agent's own lock, never before it.
+    starts: crate::agent_operation_lock::AgentOperationLocks,
     restored: tokio::sync::OnceCell<()>,
     actions: Mutex<std::collections::BTreeSet<AgentIdV1>>,
     writes: Mutex<BTreeMap<AgentIdV1, String>>,

@@ -177,21 +177,23 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
     }
 }
 
-// A handover starts in moments. Other operations hold an agent for minutes, and
-// a phone's message never waited for those: past this it goes to the Host as is.
-const LOCK_WITHIN: Duration = Duration::from_secs(1);
+// Neither lock is held for long unless the terminal is slow. Past this the text
+// goes back to the phone's message box: nothing was written.
+const LOCK_WITHIN: Duration = Duration::from_secs(4);
 // Older rows of one terminal can name it again, so an owner is not one row.
 const MAX_OWNERS: u32 = 8;
 
-// Return the owned operation guards to the synchronous caller. They must live
-// through the Host's confirmed write, including any attachment transfer. Only
-// a handover changes what happens to a message: without one, a stale or
-// doubled binding is no reason to refuse what the Host itself still checks.
+// Return the owned guards to the synchronous caller. They must live through the
+// Host's confirmed write, including any attachment transfer, so that no
+// handover starts under it. Only a handover changes what happens to a message:
+// without one, neither another operation on the agent nor a stale or doubled
+// binding is a reason to wait or to refuse what the Host itself still checks.
 pub(crate) async fn terminal_prompt(
     state: &crate::ServiceState,
     request: &PromptRequest,
     permission: &PhonePermission,
 ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, HubAgentPromptResult> {
+    use crate::agent_compaction::handover;
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1 as Observed, read_locked};
     use dure_app::AgentRuntimeBindingAuthorityV1::NativeCli;
     let refuse = || {
@@ -200,7 +202,14 @@ pub(crate) async fn terminal_prompt(
             "This agent cannot take this message now",
         )
     };
-    let owners: Vec<_> = crate::agent_runtime_session_lookup::session_owners(
+    let queues = async || {
+        state
+            .store
+            .context_queues_input(&request.session_id)
+            .await
+            .map_err(|_| refuse())
+    };
+    let mut owners: Vec<_> = crate::agent_runtime_session_lookup::session_owners(
         state,
         &request.session_id,
         Some(&request.workspace_id),
@@ -211,26 +220,29 @@ pub(crate) async fn terminal_prompt(
     .into_iter()
     .map(|owner| owner.binding.agent_id)
     .collect();
-    let guards = tokio::time::timeout(
-        LOCK_WITHIN,
-        state.agent_operations.acquire_all(owners.clone()),
-    )
-    .await;
-    if guards.as_ref().is_ok_and(|held| !held.is_empty()) && !state.is_mutation_authority() {
+    owners.sort();
+    owners.dedup();
+    if !owners.is_empty() && !state.is_mutation_authority() {
         return Err(refuse());
     }
-    if !state
-        .store
-        .context_queues_input(&request.session_id)
+    let writing = tokio::time::timeout(LOCK_WITHIN, handover::hold_starts(state, &owners))
         .await
-        .map_err(|_| refuse())?
-    {
-        return Ok(guards.unwrap_or_default());
+        .map_err(|_| refuse())?;
+    if !queues().await? {
+        return Ok(writing);
     }
-    let guards = guards.map_err(|_| refuse())?;
-    let Some(id) = owners.first().filter(|_| guards.len() == 1) else {
+    // The agent's own lock comes first for whoever takes both.
+    drop(writing);
+    let [id] = owners.as_slice() else {
         return Err(refuse());
     };
+    let guard = tokio::time::timeout(LOCK_WITHIN, state.agent_operations.acquire(id))
+        .await
+        .map_err(|_| refuse())?;
+    if !queues().await? {
+        // It ended meanwhile, and none starts while the agent is held.
+        return Ok(vec![guard]);
+    }
     let observed = read_locked(state, id).await.map_err(|_| refuse())?;
     let (selection, authority) = match &observed {
         Observed::Stable {
@@ -255,13 +267,8 @@ pub(crate) async fn terminal_prompt(
     {
         return Err(refuse());
     }
-    crate::agent_compaction::handover::hold_input(
-        state,
-        selection,
-        authority,
-        request.text.clone(),
-    )
-    .await
-    .map_err(|_| refuse())?;
+    handover::hold_input(state, selection, authority, request.text.clone())
+        .await
+        .map_err(|_| refuse())?;
     Err(HubAgentPromptResult::waiting())
 }

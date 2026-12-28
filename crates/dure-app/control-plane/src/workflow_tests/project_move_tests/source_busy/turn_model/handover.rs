@@ -336,7 +336,13 @@ async fn phone_context_holds_only_accepted_terminal_text_and_locks_direct_writes
     let direct = terminal_prompt(&state, &request, &permission)
         .await
         .unwrap();
-    assert!(state.agent_operations.try_acquire(&id).is_none());
+    // No handover starts under a message on its way to the terminal.
+    let early = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        ask(&state, &ask_body),
+    );
+    assert!(early.await.is_err());
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
     drop(direct);
     // Without a handover the Host alone judges the terminal, as before.
     let bound = std::mem::replace(
@@ -348,12 +354,7 @@ async fn phone_context_holds_only_accepted_terminal_text_and_locks_direct_writes
     // Another operation can hold the agent for minutes; its terminal still takes
     // messages. Once a handover waits, the text goes back instead.
     let taken = state.agent_operations.acquire(&id).await;
-    assert!(
-        terminal_prompt(&state, &request, &permission)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(terminal_prompt(&state, &request, &permission).await.is_ok());
     drop(taken);
     ask(&state, &ask_body).await.unwrap();
     let mut job = state.store.context_action(&id).await.unwrap().unwrap();
@@ -489,6 +490,42 @@ async fn phone_context_holds_only_accepted_terminal_text_and_locks_direct_writes
             .len(),
         20
     );
+}
+
+#[tokio::test]
+async fn phone_context_start_key_outlives_a_cancel_an_end_and_a_backend_restart() {
+    use crate::agent_compaction::phone;
+    use dure_hub_protocol::agent_context::{ContextOutcome::*, ContextRequest::*};
+    use dure_phone_hub::permission::PhonePermission;
+    let (_root, _dest, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let press = async |state: &ServiceState, request| {
+        phone::act(state, &id, "device", request, &PhonePermission::always())
+            .await
+            .unwrap()
+    };
+    let start = |action_id: &str| Handover {
+        action_id: action_id.into(),
+    };
+    assert_eq!(press(&state, start("one")).await, Accepted);
+    let job = state.store.context_action(&id).await.unwrap().unwrap();
+    assert_eq!(press(&state, Cancel { episode: job.key }).await, Accepted);
+    state.compactions = Default::default();
+    assert_eq!(press(&state, start("one")).await, Accepted);
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+
+    let compact = Compact {
+        action_id: "two".into(),
+    };
+    assert_eq!(press(&state, compact.clone()).await, Accepted);
+    state.store.finish_context_action(&id).await.unwrap();
+    state.compactions = Default::default();
+    assert_eq!(press(&state, compact).await, Accepted);
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+
+    assert_eq!(press(&state, start("three")).await, Accepted);
+    assert!(state.store.context_action(&id).await.unwrap().is_some());
 }
 
 #[tokio::test]

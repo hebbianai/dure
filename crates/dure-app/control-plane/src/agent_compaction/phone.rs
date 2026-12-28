@@ -130,12 +130,15 @@ pub(crate) async fn act(
                 });
             }
             // The same key also names the Chat turn and restart journal.
-            // Even a replacement backend recognizes an action still on disk.
-            if current
-                .as_ref()
-                .is_some_and(|j| j.key == restart || j.key == summary)
-            {
-                return Ok(if current.is_some_and(|j| j.compact == compact) {
+            // Even a replacement backend recognizes the agent's latest action,
+            // also one that was cancelled or has ended.
+            let latest = state
+                .store
+                .latest_context_key(id)
+                .await
+                .map_err(|_| STORE)?;
+            if let Some(latest) = latest.filter(|key| *key == restart || *key == summary) {
+                return Ok(if (latest == summary) == compact {
                     Outcome::Accepted
                 } else {
                     Outcome::Refused
