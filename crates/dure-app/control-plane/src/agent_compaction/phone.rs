@@ -65,11 +65,10 @@ pub(crate) async fn reading(
     id: &AgentIdV1,
 ) -> Result<(Option<AgentLoad>, i64)> {
     let (line, until) = line(state, id, None).await?;
-    let handover = state
-        .store
-        .context_action(id)
-        .await
-        .map_err(|_| STORE)?
+    let row = state.store.context_action(id).await.map_err(|_| STORE)?;
+    // Neither can start while messages still wait for their turn.
+    let waiting = row.as_ref().is_some_and(|job| !job.messages.is_empty());
+    let handover = row
         .filter(|job| job.step != Step::Draining)
         .map(|job| Handover {
             episode: handover::episode(&job),
@@ -80,7 +79,7 @@ pub(crate) async fn reading(
             },
             compact: job.compact,
         });
-    let offer = line.is_some() && handover.is_none();
+    let offer = line.is_some() && handover.is_none() && !waiting;
     let load = (line.is_some() || handover.is_some()).then_some(AgentLoad {
         line,
         handover,
@@ -160,9 +159,9 @@ pub(crate) async fn act(
             if answers().len() >= 65536 {
                 return Ok(Outcome::Busy);
             }
-            let outcome = if current
-                .is_some_and(|j| !matches!(j.step, Step::Failed(_)) || !j.messages.is_empty())
-            {
+            let outcome = if current.is_some_and(|j| {
+                !matches!(j.step, Step::Failed(_) | Step::Draining) || !j.messages.is_empty()
+            }) {
                 Outcome::Busy
             } else {
                 let action = if compact { "compact" } else { "handover" };

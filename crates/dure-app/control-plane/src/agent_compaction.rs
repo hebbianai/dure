@@ -808,10 +808,17 @@ pub(super) async fn read(
         .ok_or_else(|| BackendDispatchError::terminal("agent_runtime_inspect_request_invalid"))?;
     let id = &request.agent_id;
     let mut answer = json!({"schemaVersion":1});
-    let handover = handover::load(state, id, request.hide_episode.as_deref()).await?;
-    if let Some(handover) = &handover {
-        answer["load"] = json!({"handover":handover,"heldUpSeconds":0,
+    let handover::Shown { handover, messages } =
+        handover::load(state, id, request.hide_episode.as_deref()).await?;
+    if handover.is_some() || messages.is_some() {
+        answer["load"] = json!({"heldUpSeconds":0,
             "todayCompactionCount":0,"todayHeldUpSeconds":0,"untilMs":0});
+        if let Some(handover) = &handover {
+            answer["load"]["handover"] = handover.clone();
+        }
+        if let Some(messages) = &messages {
+            answer["load"]["messages"] = messages.clone();
+        }
     }
     let Some(slot) = bound(state, id, false, false).await else {
         return Ok(answer);
@@ -881,9 +888,17 @@ pub(super) async fn read(
             value["messageCount"] = json!(count);
             value["senders"] = json!(track.messages.breakdown());
         }
+        // A handover can't start while messages still wait for their turn.
+        let waiting = messages
+            .as_ref()
+            .is_some_and(|m| m.get("waiting").is_some());
+        if let Some(messages) = messages {
+            value["messages"] = messages;
+        }
         if let Some(handover) = handover {
             value["handover"] = handover;
         } else if line == Some("long")
+            && !waiting
             && track.live
             && track.chat.as_ref().is_none_or(|b| {
                 b.provider_id.as_str() == "claude" && b.provider_conversation_ref.is_some()

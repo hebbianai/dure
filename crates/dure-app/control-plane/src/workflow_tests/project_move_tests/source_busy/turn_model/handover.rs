@@ -630,6 +630,15 @@ async fn phone_context_follows_the_rebound_terminal_among_desktop_messages_once(
             );
         }
     }
+    // None is typed under a phone's message on its way to the terminal.
+    let writing =
+        crate::agent_compaction::handover::hold_starts(&state, std::slice::from_ref(&id)).await;
+    for _ in 0..3 {
+        let step = advance(&state, &id);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(300), step).await;
+    }
+    assert!(deliverer.requests().iter().all(|r| r.handoff == message));
+    drop(writing);
     for _ in 0..6 {
         advance(&state, &id).await.unwrap();
     }

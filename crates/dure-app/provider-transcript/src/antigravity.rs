@@ -9,7 +9,10 @@
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
-use crate::{ConversationTurnRole, safe_id};
+use crate::{
+    ConversationTurnRole, Found, NewestRecords, ProviderSessionSettings, ProviderTurnRun,
+    recorded_at, safe_id,
+};
 
 const USER_REQUEST_OPEN: &str = "<USER_REQUEST>";
 const USER_REQUEST_CLOSE: &str = "</USER_REQUEST>";
@@ -83,6 +86,70 @@ pub(crate) fn antigravity_final_reply(value: &Value) -> bool {
         .and_then(Value::as_array)
         .is_some_and(|calls| !calls.is_empty());
     status_done && !has_tool_calls
+}
+
+/// The levels `agy --effort` takes, lowest first (agy 1.5.30 `--help`).
+pub const ANTIGRAVITY_EFFORT_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
+
+/// `gemini-4-neon-high` is `gemini-4-neon` at `high`. An ID without an effort
+/// suffix is a model of its own.
+#[must_use]
+pub fn split_antigravity_effort(id: &str) -> (&str, Option<&'static str>) {
+    ANTIGRAVITY_EFFORT_LEVELS
+        .iter()
+        .find_map(|level| {
+            id.strip_suffix(level)
+                .and_then(|base| base.strip_suffix('-'))
+                .filter(|base| !base.is_empty())
+                .map(|base| (base, Some(*level)))
+        })
+        .unwrap_or((id, None))
+}
+
+/// The model and level a `PLANNER_RESPONSE` step ran on, which agy (1.6.4)
+/// names on each. A model without a level says nothing: agy starts its default
+/// model, without a word, when `--effort` names a level the model lacks, and a
+/// relaunch adds the level it had before.
+pub(crate) fn antigravity_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
+    let (model, effort) = antigravity_step_model(value)?;
+    Some(
+        effort.map_or_else(ProviderSessionSettings::default, |effort| {
+            ProviderSessionSettings {
+                model: Some(model.to_owned()),
+                effort: Some(effort.to_owned()),
+            }
+        }),
+    )
+}
+
+fn antigravity_step_model(value: &Value) -> Option<(&str, Option<&'static str>)> {
+    if value.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
+        return None;
+    }
+    let id = value.get("model").and_then(Value::as_str)?;
+    (!id.trim().is_empty()).then(|| split_antigravity_effort(id))
+}
+
+/// What the latest model step ran on. agy asked for it once the step before it,
+/// the person's prompt or a tool's result, was there.
+pub(crate) fn antigravity_latest_run(
+    mut newest_first: NewestRecords<'_>,
+) -> Option<Found<ProviderTurnRun>> {
+    let mut run = newest_first.find_map(|value| {
+        let (model, effort) = antigravity_step_model(&value)?;
+        Some(ProviderTurnRun {
+            model: Some(model.to_owned()),
+            effort: effort.map(str::to_owned),
+            recorded_at: recorded_at(&value),
+            asked_at: None,
+        })
+    })?;
+    run.asked_at = newest_first.next().as_ref().and_then(recorded_at);
+    Some(if run.asked_at.is_some() {
+        Found::Settled(run)
+    } else {
+        Found::SoFar(run)
+    })
 }
 
 /// The full transcript file of Antigravity conversation `conversation_id` under

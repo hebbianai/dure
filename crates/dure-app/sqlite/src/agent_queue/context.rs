@@ -50,10 +50,102 @@ pub struct ContextAction {
     pub terminal: Option<String>,
     pub key: String,
     pub compact: bool,
-    pub earlier: BTreeSet<String>,
+    pub earlier: ContextAside,
     #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
     pub messages: std::collections::VecDeque<(String, String)>,
     pub step: ContextStep,
+}
+
+/// What a record holds beside the messages that wait. It is stored in
+/// `earlier`, a list of strings that every version since the first handover
+/// (#4785) reads and writes back whole: the wake receipts as they are, and the
+/// rest as one JSON object, which no receipt ID can be. A field of its own
+/// would make such a version discard the step, and with it a handover.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "BTreeSet<String>", into = "BTreeSet<String>")]
+pub struct ContextAside {
+    /// Wakes that came before a request and go ahead of it.
+    pub receipts: BTreeSet<String>,
+    /// The conversation the waiting messages are for, once it is known.
+    pub meant_for: Option<String>,
+    /// Messages that only a person may send again, in the order they wrote
+    /// them.
+    pub unconfirmed: Vec<UnconfirmedMessage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnconfirmedMessage {
+    pub id: String,
+    pub text: String,
+    /// The conversation it was typed into or meant for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// Never typed: the agent goes on in another conversation. Otherwise it
+    /// was about to be typed, and nobody knows whether it arrived.
+    #[serde(default)]
+    pub elsewhere: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredAside {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meant_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unconfirmed: Vec<UnconfirmedMessage>,
+}
+
+impl From<BTreeSet<String>> for ContextAside {
+    fn from(stored: BTreeSet<String>) -> Self {
+        let mut aside = Self::default();
+        for entry in stored {
+            match serde_json::from_str::<StoredAside>(&entry) {
+                Ok(StoredAside {
+                    meant_for,
+                    unconfirmed,
+                }) => {
+                    aside.meant_for = meant_for.or(aside.meant_for);
+                    aside.unconfirmed.extend(unconfirmed);
+                }
+                Err(_) => {
+                    aside.receipts.insert(entry);
+                }
+            }
+        }
+        aside
+    }
+}
+
+impl From<ContextAside> for BTreeSet<String> {
+    fn from(aside: ContextAside) -> Self {
+        let mut stored = aside.receipts;
+        if aside.meant_for.is_some() || !aside.unconfirmed.is_empty() {
+            let rest = StoredAside {
+                meant_for: aside.meant_for,
+                unconfirmed: aside.unconfirmed,
+            };
+            stored.insert(serde_json::to_string(&rest).expect("strings serialize"));
+        }
+        stored
+    }
+}
+
+impl ContextAction {
+    /// The conversation the waiting messages are for. Those kept during a
+    /// handover that failed, or while compacting, are for the one it began in.
+    /// `None` until the conversation after a handover is known.
+    pub fn meant_for(&self) -> Option<&str> {
+        self.earlier.meant_for.as_deref().or_else(|| {
+            ((self.compact || matches!(self.step, ContextStep::Failed(_)))
+                && !self.conversation.is_empty())
+            .then_some(self.conversation.as_str())
+        })
+    }
+
+    /// Whether a person's words are still in this record.
+    pub fn keeps_messages(&self) -> bool {
+        !self.messages.is_empty() || !self.earlier.unconfirmed.is_empty()
+    }
 }
 
 fn error(error: sqlx::Error) -> DomainStoreErrorV1 {
@@ -137,15 +229,103 @@ async fn withdraw_on(
     Ok(original)
 }
 
+async fn write_on(
+    connection: &mut SqliteConnection,
+    action: &ContextAction,
+    input: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    let active = !matches!(
+        action.step,
+        ContextStep::Failed(_) | ContextStep::Uncertain(_) | ContextStep::Draining
+    );
+    sqlx::query(
+        "INSERT INTO agent_context_actions(agent_id,chat,terminal,input_id,active,record_json,asked_at_ms)
+        VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(agent_id) DO UPDATE SET
+        chat=excluded.chat, terminal=excluded.terminal,input_id=excluded.input_id,
+        active=excluded.active,record_json=excluded.record_json,asked_at_ms=excluded.asked_at_ms",
+    )
+    .bind(action.agent.as_str())
+    .bind(action.chat.as_ref().map(|s| s.as_str()))
+    .bind(&action.terminal)
+    .bind(input)
+    .bind(active)
+    .bind(serde_json::to_string(action).map_err(|e| serialization("agent_context_action", e))?)
+    .bind(action.asked_at_ms)
+    .execute(connection)
+    .await
+    .map_err(error)?;
+    Ok(())
+}
+
+/// Part of the commit that gives the agent another runtime. A running request
+/// goes on in the new terminal. Messages that only wait for their turn
+/// remember the conversation of the terminal they lose, so that they are typed
+/// into that one alone (#4782). `own` names the change: one the handover asked
+/// for itself brings the conversation they wait for. A record that can't be
+/// read stops nothing.
+pub(crate) async fn runtime_replaced_on(
+    connection: &mut SqliteConnection,
+    agent: &AgentIdV1,
+    own: Option<&str>,
+    source: &dure_app::AgentRuntimeBindingAuthorityV1,
+    conversation: Option<&str>,
+    terminal: Option<&str>,
+) -> Result<(), DomainStoreErrorV1> {
+    if let Some(terminal) = terminal {
+        sqlx::query(REBIND_TERMINAL)
+            .bind(terminal)
+            .bind(agent.as_str())
+            .execute(&mut *connection)
+            .await
+            .map_err(error)?;
+    }
+    let raw = sqlx::query_as::<_, (String, String)>(
+        "SELECT record_json,input_id FROM agent_context_actions
+        WHERE agent_id=?1 AND NOT active AND terminal IS NOT NULL",
+    )
+    .bind(agent.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(error)?;
+    let Some((raw, input)) = raw else {
+        return Ok(());
+    };
+    let Ok(mut action) = serde_json::from_str::<ContextAction>(&raw) else {
+        return Ok(());
+    };
+    if action.messages.is_empty() || action.meant_for().is_some() {
+        return Ok(());
+    }
+    if own == Some(action.key.as_str()) {
+        let Some(terminal) = terminal else {
+            return Ok(());
+        };
+        action.terminal = Some(terminal.to_owned());
+    } else if let dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority } = source
+        && action.terminal.as_ref() == Some(&authority.binding.session_id)
+        && let Some(conversation) = conversation
+    {
+        action.earlier.meant_for = Some(conversation.to_owned());
+    } else {
+        return Ok(());
+    }
+    write_on(connection, &action, &input).await
+}
+
 /// The messages of a record this version can't read otherwise.
-fn kept_messages(raw: &str) -> std::collections::VecDeque<(String, String)> {
+fn kept_messages(raw: &str) -> (std::collections::VecDeque<(String, String)>, ContextAside) {
     let record: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
-    record["messages"]
+    let messages = record["messages"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|message| serde_json::from_value(message.clone()).ok())
-        .collect()
+        .collect();
+    let mut aside: ContextAside =
+        serde_json::from_value(record["earlier"].clone()).unwrap_or_default();
+    // Those wakes belonged to the request that is gone.
+    aside.receipts.clear();
+    (messages, aside)
 }
 
 impl SqliteDomainStore {
@@ -174,8 +354,9 @@ impl SqliteDomainStore {
             // What a person wrote must still arrive. An unknown record without
             // messages stays intact for a newer reader. Detach its queue fence
             // once, even if several readers discover it together.
-            let messages = kept_messages(&raw);
-            let left = (!messages.is_empty()).then(|| ContextAction {
+            let (messages, earlier) = kept_messages(&raw);
+            let kept = !messages.is_empty() || !earlier.unconfirmed.is_empty();
+            let left = kept.then(|| ContextAction {
                 asked_at_ms,
                 progress_at_ms: asked_at_ms,
                 attempts: 0,
@@ -187,7 +368,7 @@ impl SqliteDomainStore {
                 terminal,
                 key: key.clone(),
                 compact: false,
-                earlier: BTreeSet::new(),
+                earlier,
                 messages,
                 step: ContextStep::Draining,
             });
@@ -250,6 +431,11 @@ impl SqliteDomainStore {
         {
             return Ok(false);
         }
+        if action.keeps_messages() {
+            let mut left = action.clone();
+            left.step = ContextStep::Draining;
+            write_on(&mut tx, &left, &left.key).await?;
+        }
         tx.commit().await.map_err(error)?;
         Ok(true)
     }
@@ -259,11 +445,12 @@ impl SqliteDomainStore {
         // confirm an uncertain first prompt after a backend restart.
         sqlx::query_scalar::<_, String>(
             "SELECT agent_id FROM agent_context_actions
-            WHERE active OR (terminal IS NOT NULL AND json_valid(record_json) AND (
+            WHERE active OR (json_valid(record_json) AND (
                 json_type(record_json,'$.messages') IS NOT NULL
-                OR json_extract(record_json,'$.step') = 'Draining'
-                OR (json_type(record_json,'$.step.Uncertain') IS NOT NULL
-                    AND json_extract(record_json,'$.attempts') > 0)))",
+                OR (terminal IS NOT NULL AND (
+                    json_extract(record_json,'$.step') = 'Draining'
+                    OR (json_type(record_json,'$.step.Uncertain') IS NOT NULL
+                        AND json_extract(record_json,'$.attempts') > 0)))))",
         )
         .fetch_all(&self.pool)
         .await
@@ -273,14 +460,21 @@ impl SqliteDomainStore {
         .collect()
     }
 
-    /// Direct input joins any messages still being handed on. Wakes
-    /// themselves must be free to deliver those messages by then.
-    pub async fn context_queues_input(&self, session: &str) -> Result<bool, DomainStoreErrorV1> {
+    /// Direct input joins any messages still being handed on, whichever
+    /// terminal the agent runs in by now. Wakes themselves must be free to
+    /// deliver those messages by then.
+    pub async fn context_queues_input(
+        &self,
+        id: &AgentIdV1,
+        session: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
         sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE terminal=?1
+            "SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE agent_id=?1
             AND CASE WHEN json_valid(record_json)
-                THEN active OR json_type(record_json,'$.messages') IS NOT NULL END)",
+                THEN (active AND terminal=?2)
+                    OR json_type(record_json,'$.messages') IS NOT NULL END)",
         )
+        .bind(id.as_str())
         .bind(session)
         .fetch_one(&self.pool)
         .await
@@ -300,14 +494,14 @@ impl SqliteDomainStore {
     pub async fn context_has_earlier(
         &self,
         session: &str,
-        earlier: &BTreeSet<String>,
+        earlier: &ContextAside,
         reasons: &[&str],
         since: i64,
     ) -> Result<bool, DomainStoreErrorV1> {
         let mut conn = self.pool.acquire().await.map_err(error)?;
         Ok(!outstanding(&mut conn, session, Some((reasons, since)))
             .await?
-            .is_disjoint(earlier))
+            .is_disjoint(&earlier.receipts))
     }
 
     /// Caller holds the agent operation lock. A request and its queue
@@ -328,7 +522,7 @@ impl SqliteDomainStore {
             && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE agent_id=?1 AND input_id=?2)")
                 .bind(action.agent.as_str()).bind(&action.key).fetch_one(&mut *tx).await.map_err(error)?
         {
-            action.earlier = outstanding(&mut tx, session, None).await?;
+            action.earlier.receipts = outstanding(&mut tx, session, None).await?;
         }
         let failed = matches!(
             action.step,
@@ -374,22 +568,7 @@ impl SqliteDomainStore {
         } else if failed && let Some(session) = &action.chat {
             withdraw_on(&mut tx, session, &key).await?;
         }
-        sqlx::query(
-            "INSERT INTO agent_context_actions(agent_id,chat,terminal,input_id,active,record_json,asked_at_ms)
-            VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(agent_id) DO UPDATE SET
-            chat=excluded.chat, terminal=excluded.terminal,input_id=excluded.input_id,
-            active=excluded.active,record_json=excluded.record_json,asked_at_ms=excluded.asked_at_ms",
-        )
-        .bind(action.agent.as_str())
-        .bind(action.chat.as_ref().map(|s| s.as_str()))
-        .bind(&action.terminal)
-        .bind(key)
-        .bind(!failed && action.step != ContextStep::Draining)
-        .bind(serde_json::to_string(&action).map_err(|e| serialization("agent_context_action", e))?)
-        .bind(action.asked_at_ms)
-        .execute(&mut *tx)
-        .await
-        .map_err(error)?;
+        write_on(&mut tx, &action, &key).await?;
         tx.commit().await.map_err(error)
     }
 

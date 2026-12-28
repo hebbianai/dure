@@ -202,13 +202,6 @@ pub(crate) async fn terminal_prompt(
             "This agent cannot take this message now",
         )
     };
-    let queues = async || {
-        state
-            .store
-            .context_queues_input(&request.session_id)
-            .await
-            .map_err(|_| refuse())
-    };
     let mut owners: Vec<_> = crate::agent_runtime_session_lookup::session_owners(
         state,
         &request.session_id,
@@ -222,6 +215,19 @@ pub(crate) async fn terminal_prompt(
     .collect();
     owners.sort();
     owners.dedup();
+    let queues = async || {
+        for id in &owners {
+            if state
+                .store
+                .context_queues_input(id, &request.session_id)
+                .await
+                .map_err(|_| refuse())?
+            {
+                return Ok::<_, HubAgentPromptResult>(true);
+            }
+        }
+        Ok(false)
+    };
     if !owners.is_empty() && !state.is_mutation_authority() {
         return Err(refuse());
     }
@@ -267,8 +273,11 @@ pub(crate) async fn terminal_prompt(
     {
         return Err(refuse());
     }
-    handover::hold_input(state, selection, authority, request.text.clone())
+    let kept = handover::hold_input(state, selection, authority, &request.text)
         .await
         .map_err(|_| refuse())?;
+    if kept.is_none() {
+        return Ok(vec![guard]);
+    }
     Err(HubAgentPromptResult::waiting())
 }

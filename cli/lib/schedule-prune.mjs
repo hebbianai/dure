@@ -4,7 +4,7 @@ import { isScheduleRuntimeIdle, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILI
 import { formatAgentRemovalReport } from "./agent-remove-command.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listRunRecords } from "./run-agent-selection.mjs";
-import { collectScheduleCommand, errorReport, MAX_SCHEDULE_OCCURRENCES, occurrenceStatus } from "./schedule-client.mjs";
+import { collectScheduleCommand, errorReport, OCCURRENCE_LIMIT_NOTICE, occurrenceStatus } from "./schedule-client.mjs";
 
 /** The Agent ID a schedule occurrence launched, from its Run record. */
 async function occurrenceAgentId({ backend, requestBackend, operationId }) {
@@ -60,7 +60,7 @@ export async function collectSchedulePrune({
         : await removeAgent(agent.agentId, backend);
     }
   }
-  return { ...base, kind: "dure.schedules.prune", action: "prune", complete: occurrences.length < MAX_SCHEDULE_OCCURRENCES,
+  return { ...base, kind: "dure.schedules.prune", action: "prune",
     scheduleId, applied: apply, runs, skipped };
 }
 
@@ -98,7 +98,7 @@ export function formatSchedulePrune(report) {
   const skipped = Object.entries(report.skipped).map(([status, count]) => SKIPPED_LABELS[status]?.(count) ??
     `${count} ${status}`);
   if (skipped.length > 0) lines.push(`Left alone: ${skipped.join(", ")}.`);
-  if (!report.complete) lines.push(`Read the newest ${MAX_SCHEDULE_OCCURRENCES} occurrences only; older Runs are not included.`);
+  if (!report.complete) lines.push(OCCURRENCE_LIMIT_NOTICE);
   if (!applied && runs.length > 0) {
     lines.push(`Stop them: ${dureCommandLine(["schedule", "prune", scheduleId, "--backend", report.source.profileId, "--yes"])}`);
   }

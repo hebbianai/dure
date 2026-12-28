@@ -24,6 +24,11 @@ const chatContext = {
   about: "Chat composer with conversation context usage and its tooltip",
 };
 
+const agentKeptMessages = {
+  page: "scripts/qa/agent-kept-messages.fixture.html",
+  about: "The line above a terminal agent's message box about messages behind a handover: how many wait, during it and after, one that may not have arrived, and those for another conversation",
+};
+
 const restingTerminal = {
   page: "scripts/qa/native-conversation-launch.fixture.html",
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
@@ -135,8 +140,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1100, height: 760 },
     scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
-      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible, a limited account, a start that failed, and one that waits about its folder",
+      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
+      "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -190,8 +196,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud-question": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko"],
-    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, and those repositories in Settings",
+    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko", "cloud_uses", "cloud_uses-ko", "cloud_uses-narrow", "cloud_uses-narrow-ko"],
+    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, those repositories in Settings, and the ones that use the cloud when possible",
   },
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -213,6 +219,17 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "agent-kept-messages": {
+    ...agentKeptMessages,
+    viewport: { width: 760, height: 300 },
+    scenes: ["writing", "waiting", "uncertain", "other", "failed", "long"],
+  },
+  "agent-kept-messages-narrow": {
+    ...agentKeptMessages,
+    viewport: { width: 380, height: 420 },
+    scenes: ["en", "es", "fr", "ja", "ko", "pt", "zh"].flatMap((lang) =>
+      ["writing", "uncertain", "other", "failed"].map((scene) => `${scene}-${lang}`)),
+  },
   "chat-unconfirmed": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },

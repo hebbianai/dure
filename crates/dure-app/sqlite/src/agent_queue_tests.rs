@@ -825,7 +825,12 @@ async fn an_unreadable_handover_still_hands_on_a_persons_messages() {
             .await
             .unwrap()
     );
-    assert!(store.context_queues_input("terminal-1").await.unwrap());
+    assert!(
+        store
+            .context_queues_input(&job.agent, "terminal-1")
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -846,7 +851,12 @@ async fn a_damaged_handover_record_stops_nothing() {
             .await
             .unwrap()
     );
-    assert!(!store.context_queues_input("terminal-1").await.unwrap());
+    assert!(
+        !store
+            .context_queues_input(&job.agent, "terminal-1")
+            .await
+            .unwrap()
+    );
     assert!(!store.cancel_waiting_context_action(&job).await.unwrap());
     let rebind = crate::agent_queue::context::REBIND_TERMINAL;
     sqlx::query(rebind)
@@ -884,4 +894,115 @@ async fn handover_failure_withdraws_the_unread_copy_too() {
         inputs[0].client_message_id,
         queued_input(3).client_message_id
     );
+}
+
+/// The record as the first backend with handovers reads it (#4785), for the
+/// samples below. It refuses a field it doesn't know.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct FirstRecord {
+    asked_at_ms: i64,
+    progress_at_ms: i64,
+    attempts: u8,
+    waiting: bool,
+    agent: dure_app::AgentIdV1,
+    revision: i64,
+    conversation: String,
+    chat: Option<dure_app::AgentInteractionSessionIdV1>,
+    terminal: Option<String>,
+    key: String,
+    compact: bool,
+    earlier: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    messages: std::collections::VecDeque<(String, String)>,
+    step: crate::ContextStep,
+}
+
+/// What the first backend with handovers stored while a message waited behind
+/// one that may not have arrived.
+const FIRST_RECORD: &str = r#"{"asked_at_ms":100,"progress_at_ms":120,"attempts":1,"waiting":false,"agent":"agent-1","revision":2,"conversation":"old","chat":null,"terminal":"terminal-1","key":"handover-1","compact":false,"earlier":["receipt-1"],"messages":[["message-1","First"]],"step":{"Uncertain":"The handover"}}"#;
+
+#[test]
+fn a_waiting_record_reads_the_same_in_the_first_version_and_in_this_one() {
+    let mut read: crate::ContextAction = serde_json::from_str(FIRST_RECORD).unwrap();
+    assert_eq!(read.messages, [("message-1".into(), "First".into())]);
+    assert_eq!(read.meant_for(), None);
+    assert!(read.earlier.unconfirmed.is_empty());
+    assert!(read.earlier.receipts.contains("receipt-1"));
+    // Without anything new to say, the record stays as that version wrote it.
+    assert_eq!(serde_json::to_string(&read).unwrap(), FIRST_RECORD);
+
+    read.earlier.meant_for = Some("new".into());
+    read.earlier.unconfirmed = ["Zero", "Another"]
+        .map(|text| crate::UnconfirmedMessage {
+            id: format!("message-{text}"),
+            text: text.into(),
+            conversation: Some("new".into()),
+            elsewhere: false,
+        })
+        .into();
+    let stored = serde_json::to_string(&read).unwrap();
+    // The first version keeps the handover and types only what waits.
+    let first: FirstRecord = serde_json::from_str(&stored).unwrap();
+    assert_eq!(first.step, read.step);
+    assert_eq!(first.messages, read.messages);
+    assert!(first.earlier.contains("receipt-1"));
+    // It writes the rest back, so a return to this version still has it.
+    let back = serde_json::to_string(&first).unwrap();
+    assert_eq!(
+        serde_json::from_str::<crate::ContextAction>(&back).unwrap(),
+        read
+    );
+}
+
+#[tokio::test]
+async fn a_record_of_a_newer_version_still_shows_its_unconfirmed_messages() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed.sqlite")).await;
+    let mut job = handover_job();
+    job.chat = None;
+    job.terminal = Some("terminal-1".into());
+    job.step = crate::ContextStep::Draining;
+    job.earlier.unconfirmed = vec![crate::UnconfirmedMessage {
+        id: "message-1".into(),
+        text: "First".into(),
+        conversation: None,
+        elsewhere: false,
+    }];
+    store.keep_context_action(&job, None).await.unwrap();
+    // It waits for the person, so it holds back nothing they write now.
+    assert!(
+        !store
+            .context_queues_input(&job.agent, "terminal-1")
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE agent_context_actions SET record_json=json_set(record_json,'$.future',1)")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let left = store.context_action(&job.agent).await.unwrap().unwrap();
+    assert_eq!(left.earlier, job.earlier);
+}
+
+#[tokio::test]
+async fn canceling_a_request_in_chat_keeps_what_only_the_person_may_send() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cancel.sqlite")).await;
+    let mut job = handover_job();
+    job.earlier.unconfirmed = vec![crate::UnconfirmedMessage {
+        id: "message-1".into(),
+        text: "First".into(),
+        conversation: None,
+        elsewhere: true,
+    }];
+    store
+        .keep_context_action(&job, Some(&queued_input(2)))
+        .await
+        .unwrap();
+    assert!(store.cancel_waiting_context_action(&job).await.unwrap());
+    let left = store.context_action(&job.agent).await.unwrap().unwrap();
+    assert_eq!(left.step, crate::ContextStep::Draining);
+    assert_eq!(left.earlier, job.earlier);
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
 }

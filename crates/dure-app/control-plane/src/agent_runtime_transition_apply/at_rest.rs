@@ -708,6 +708,7 @@ pub(crate) async fn ask(
     } else {
         kept_wish
     };
+    let asked_launch = body.target_launch_selection.clone();
     let kept = match apply_marked(
         state,
         attempt_id,
@@ -738,7 +739,7 @@ pub(crate) async fn ask(
         }
         Ok(Applied::Kept(kept)) => *kept,
         Ok(Applied::TargetRefused(error)) => return Err(error),
-        Err(error) => match kept_by_its_stop(state, &idempotency_key, error).await? {
+        Err(error) => match kept_by_its_stop(state, &idempotency_key, asked_launch, error).await? {
             Ok(kept) => kept,
             Err(error) => return Err(error),
         },
@@ -818,10 +819,13 @@ async fn limit_stood_at(
 }
 
 /// The source a stop kept busy, from the journal the request admitted while
-/// its Agent seemed at rest: the second busy answer a change waits after.
+/// its Agent seemed at rest: the second busy answer a change waits after. It
+/// chose the model and effort of `asked_launch`, or none: the journal of a move
+/// into Chat can name the ones its conversation last ran on (#1925).
 async fn kept_by_its_stop(
     state: &ServiceState,
     idempotency_key: &str,
+    asked_launch: Option<AgentRuntimeLaunchSelectionV1>,
     error: crate::BackendDispatchError,
 ) -> Result<Result<KeptSource, crate::BackendDispatchError>, String> {
     if !crate::agent_runtime_stop_boundary::retained_reason(&error).is_some_and(waits_on) {
@@ -846,12 +850,15 @@ async fn kept_by_its_stop(
     Ok(match waitable {
         Some(journal) => {
             let intent = journal.intent;
+            let launch = asked_launch.unwrap_or_else(|| {
+                AgentRuntimeAtRestChoiceV1::default().launch_over(&intent.source)
+            });
             Ok(KeptSource {
                 choice: AgentRuntimeAtRestChoiceV1::between(
                     &intent.source,
                     intent.target_interaction_profile,
                     &intent.target_execution_profile,
-                    &intent.effective_launch_selection(),
+                    &launch,
                 ),
                 source: intent.source,
                 refusal: error,
@@ -1247,7 +1254,10 @@ async fn body_over(
         share_conversations: change.shares_conversations,
         target_execution_profile,
         target_provider_id: None,
-        target_launch_selection: Some(change.choice.launch_over(source)),
+        // Without a model or effort of its choice, the Agent keeps what it
+        // last ran on, as in a change that doesn't wait.
+        target_launch_selection: (change.choice.model.is_some() || change.choice.effort.is_some())
+            .then(|| change.choice.launch_over(source)),
     })
 }
 
@@ -1406,11 +1416,8 @@ async fn go_back(
         share_conversations: false,
         target_execution_profile: None,
         target_provider_id: None,
-        target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
-            model: source.model.clone(),
-            effort: source.effort.clone(),
-            permission_mode: None,
-        }),
+        // Its terminal starts with what the conversation last ran on.
+        target_launch_selection: None,
     };
     let attempt_id = format!("{}:{}:back", change.change_id, change.tries);
     if let Err(error) = Box::pin(apply_marked(
