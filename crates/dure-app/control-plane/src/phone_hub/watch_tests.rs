@@ -2925,56 +2925,58 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
     }
 }
 
-struct LimitCase {
+async fn host_limits(
+    msgs: bool,
+    dlgs: &[(&str, &str)],
+    fail: Option<(&str, &str)>,
+) -> (Watched, String, Vec<AgentIdV1>) {
+    let mut w = Watched::hosting().await;
+    let phone = w.phone("aa", PushPreference::All);
+    w.alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: msgs,
+        });
+    w.hosts.state.phone_hub.notices = crate::phone_hub::notices::Notices::new(w.home.path(), true);
+    let mut ids = vec![];
+    for (n, p) in dlgs
+        .iter()
+        .map(|(n, _)| (*n, "claude"))
+        .chain(fail.map(|(n, _)| (n, "gemini")))
+    {
+        ids.push(w.hosts.add(n, p).await);
+        w.hosts.converse(n).await;
+        let s = working(&format!("{n}-terminal"), 0);
+        w.hosts.inspect(n, p, &s);
+        w.hosts.show(n, s);
+    }
+    assert_eq!(w.pass().await, []);
+    for (n, a) in dlgs {
+        let mut d = state(&format!("{n}-terminal"), 0, Some(("input_required", a)));
+        d["input_reason"] = "terminal_dialog".into();
+        w.hosts.inspect(n, "claude", &d);
+        w.hosts.show(n, d);
+    }
+    if let Some((n, a)) = fail {
+        let mut f = crate::host_pass::tests::usage_limit(a);
+        f["terminal_epoch"] = format!("{n}-terminal").into();
+        w.hosts.inspect(n, "gemini", &f);
+        w.hosts.show(n, f);
+    }
+    (w, phone, ids)
+}
+
+struct LimitWatch {
     st: Arc<ServiceState>,
-    clk: Arc<AtomicU64>,
-    pushes: Arc<Pushes>,
-    phone: String,
-    ids: Vec<AgentIdV1>,
     pass: HostPass,
     watch: AlertWatch,
     evs: tokio::sync::mpsc::Receiver<crate::phone_hub::notices::FeedEvent>,
-    _home: tempfile::TempDir,
 }
 
-impl LimitCase {
-    async fn start(msgs: bool, dlgs: &[(&str, &str)], fail: Option<(&str, &str)>) -> Self {
-        let mut w = Watched::hosting().await;
-        let phone = w.phone("aa", PushPreference::All);
-        w.alerting()
-            .owner
-            .follow_rules(dure_phone_hub::alerts::AlertRules {
-                agent_messages: msgs,
-            });
-        w.hosts.state.phone_hub.notices =
-            crate::phone_hub::notices::Notices::new(w.home.path(), true);
-        let mut ids = vec![];
-        for (n, p) in dlgs
-            .iter()
-            .map(|(n, _)| (*n, "claude"))
-            .chain(fail.map(|(n, _)| (n, "gemini")))
-        {
-            ids.push(w.hosts.add(n, p).await);
-            w.hosts.converse(n).await;
-            let s = working(&format!("{n}-terminal"), 0);
-            w.hosts.inspect(n, p, &s);
-            w.hosts.show(n, s);
-        }
-        assert_eq!(w.pass().await, []);
-        for (n, a) in dlgs {
-            let mut d = state(&format!("{n}-terminal"), 0, Some(("input_required", a)));
-            d["input_reason"] = "terminal_dialog".into();
-            w.hosts.inspect(n, "claude", &d);
-            w.hosts.show(n, d);
-        }
-        if let Some((n, a)) = fail {
-            let mut f = crate::host_pass::tests::usage_limit(a);
-            f["terminal_epoch"] = format!("{n}-terminal").into();
-            w.hosts.inspect(n, "gemini", &f);
-            w.hosts.show(n, f);
-        }
-        let st = Arc::new(w.hosts.state);
-        let c = Arc::clone(&w.clock);
+impl LimitWatch {
+    fn new(clock: &Arc<AtomicU64>, st: ServiceState) -> Self {
+        let st = Arc::new(st);
+        let c = Arc::clone(clock);
         let watch = AlertWatch::start(
             &st,
             Arc::downgrade(&st),
@@ -2983,14 +2985,9 @@ impl LimitCase {
         let evs = st.phone_hub.notices.join().unwrap().1;
         Self {
             st,
-            clk: w.clock,
-            pushes: w.pushes,
-            phone,
-            ids,
             pass: HostPass::default(),
             watch,
             evs,
-            _home: w.home,
         }
     }
     fn dec(&self, a: &AgentIdV1, d: &str, v: crate::agent_recovery::LimitDecisionV1) {
@@ -3011,19 +3008,20 @@ impl LimitCase {
 async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
     use crate::agent_recovery::{LimitDecisionV1 as D, ReachedRefreshV1::UntilEpisodeEnds};
 
-    let mut c = LimitCase::start(true, &[("r", "d1"), ("nr", "d2"), ("p", "d3")], None).await;
-    let [r, nr, p] = c.ids.clone().try_into().unwrap();
-    let now = c.clk.load(Ordering::SeqCst) as i64;
+    let (w, phone, ids) = host_limits(true, &[("r", "d1"), ("nr", "d2"), ("p", "d3")], None).await;
+    let [r, nr, p] = &ids[..] else { unreachable!() };
+    let now = w.clock.load(Ordering::SeqCst) as i64;
+    let mut c = LimitWatch::new(&w.clock, w.hosts.state);
     let reached = |at| D::Reached {
         models: None,
         resets_at_ms: at,
         refresh: UntilEpisodeEnds,
     };
     for (a, d, v, owns) in [
-        (&r, "d1", reached(now + 3_600_000), true),
-        (&nr, "d2", D::Undecided { read_at_ms: None }, true),
+        (r, "d1", reached(now + 3_600_000), true),
+        (nr, "d2", D::Undecided { read_at_ms: None }, true),
         (
-            &p,
+            p,
             "d3",
             D::Unread {
                 first_looked_at_ms: now,
@@ -3063,7 +3061,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
     }
     let mut sent = vec![];
     for _ in 0..50 {
-        sent.extend(c.pushes.take());
+        sent.extend(w.pushes.take());
         if sent.len() >= 2 {
             break;
         }
@@ -3075,7 +3073,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         c.st.phone_hub
             .notices
             .store
-            .answer(&e.id, &c.phone, t0)
+            .answer(&e.id, &phone, t0)
             .limit_count
             .is_none()
     }));
@@ -3088,23 +3086,26 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         )
         .await
     );
-    c.st.native_limits.forget(&r);
-    c.clk.fetch_add(50_000, Ordering::SeqCst);
-    c.dec(&p, "d3", D::NeverALimit);
+    c.st.native_limits.forget(r);
+    w.clock.fetch_add(50_000, Ordering::SeqCst);
+    c.dec(p, "d3", D::NeverALimit);
     c.pass().await;
     assert_eq!(
-        c.pushes.take(),
+        w.pushes.take(),
         [alert("input", "p", "p-terminal:attention:d3")]
     );
 
-    let mut c = LimitCase::start(
+    let (w, _, ids) = host_limits(
         false,
         &[("s", "d1"), ("m", "d2"), ("u", "d3")],
         Some(("f", "l1")),
     )
     .await;
-    let [s, m, u, _] = c.ids.clone().try_into().unwrap();
-    let now = c.clk.load(Ordering::SeqCst) as i64;
+    let [s, m, u, _] = &ids[..] else {
+        unreachable!()
+    };
+    let now = w.clock.load(Ordering::SeqCst) as i64;
+    let mut c = LimitWatch::new(&w.clock, w.hosts.state);
     let pid = ProviderIdV1::new("claude").unwrap();
     let mut pol =
         c.st.store
@@ -3133,7 +3134,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         .await
         .unwrap();
     let mut aids = vec![];
-    for (a, d) in [(&s, "d1"), (&m, "d2")] {
+    for (a, d) in [(s, "d1"), (m, "d2")] {
         let f = AgentNativeTurnFailureV1 {
             terminal_epoch: format!("{}-terminal", a.as_str()),
             attention_id: d.into(),
@@ -3157,20 +3158,20 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         .stop_agent_recovery(&aids[0], &AgentRecoveryStopV1::Exhausted)
         .await
         .unwrap();
-    c.dec(&s, "d1", reached(now + 3_600_000));
-    c.dec(&u, "d3", D::Undecided { read_at_ms: None });
+    c.dec(s, "d1", reached(now + 3_600_000));
+    c.dec(u, "d3", D::Undecided { read_at_ms: None });
     c.pass().await;
     assert_eq!(
-        c.pushes.take(),
+        w.pushes.take(),
         [
             alert("failure", "f", "f-terminal:attention:l1"),
             alert("input", "s", "s-terminal:attention:d1")
         ]
     );
     assert_eq!(std::iter::from_fn(|| c.evs.try_recv().ok()).count(), 2);
-    c.clk.fetch_add(35_000, Ordering::SeqCst);
+    w.clock.fetch_add(35_000, Ordering::SeqCst);
     c.pass().await;
-    assert_eq!(c.pushes.take(), []);
+    assert_eq!(w.pushes.take(), []);
     assert!(c.evs.try_recv().is_err());
     c.st.store
         .stop_agent_recovery(&aids[1], &AgentRecoveryStopV1::Exhausted)
@@ -3178,7 +3179,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         .unwrap();
     c.pass().await;
     assert_eq!(
-        c.pushes.take(),
+        w.pushes.take(),
         [alert("input", "m", "m-terminal:attention:d2")]
     );
 }
