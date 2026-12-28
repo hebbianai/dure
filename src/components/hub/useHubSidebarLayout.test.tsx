@@ -935,8 +935,8 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const waiting = { ...working("x"), terminalEpoch: stopFenceFixture().terminalEpoch, activity: "waiting" as const };
 		useStore.setState({
 			agents: [fenced],
-			sessionAgentRuntimeState: { "hmux-1": waiting },
-			sessionScheduleNotices: { "hmux-1": { local: {
+			sessionAgentRuntimeState: { [agent.sessionId]: waiting },
+			sessionScheduleNotices: { [agent.sessionId]: { local: {
 				ownerKey: agentRuntimePresentationOwnerKey(fenced), routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
 				selectionRevision: 4, state: "failed", revision: 2, turn: true,
 			} } },
@@ -946,7 +946,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnUntold;
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "waiting" } }));
 		expect(sent()).toBe(true);
-		act(() => useStore.setState({ sessionAgentRuntimeState: { "hmux-1": { ...waiting, turnCompletedCount: "1" } } }));
+		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: { ...waiting, turnCompletedCount: "1" } } }));
 		expect(sent()).toBeUndefined();
 		act(() => useStore.setState({ sessionScheduleNotices: {} }));
 	});
