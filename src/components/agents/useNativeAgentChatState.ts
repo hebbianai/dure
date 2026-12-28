@@ -116,6 +116,9 @@ export function useNativeAgentChatState(
 	// nothing of a prompt queued since, which the others still wait for.
 	const { idleSinceMs } = owned;
 	useEffect(() => {
+		if (!idle) nativeTranscriptReads.workBegan(ownerKey);
+	}, [idle, ownerKey]);
+	useEffect(() => {
 		if (!idle) setOwned({ idleSinceMs: undefined });
 		else if (nativeAgentChatOwnedStates.read(ownerKey).idleSinceMs === undefined) {
 			setOwned({ idleSinceMs: Date.now() });

@@ -52,6 +52,8 @@ interface Entry {
 	wanted?: WantedRead;
 	/** The whole read in flight. The same cursor can come around again. */
 	reading?: WantedRead;
+	/** Work began after the newest whole read was asked for. */
+	outdated?: boolean;
 	followers: number;
 	endFollow?: () => void;
 }
@@ -119,14 +121,24 @@ export class NativeTranscriptReads {
 			entry.reading?.cursor === wanted.cursor ||
 			(entry.wanted?.cursor === wanted.cursor &&
 				entry.snapshot?.cursor === wanted.cursor &&
-				!entry.failed)
+				!entry.failed &&
+				!entry.outdated)
 		) {
 			return;
 		}
 		// Work can start and stop without a new completed turn. Give each
 		// refresh its own identity even when the idle cursor repeats.
 		entry.wanted = { ...wanted };
+		entry.outdated = false;
 		void this.readWhole(ownerKey, entry);
+	}
+
+	/** The Agent began to work: the kept read may lack what it writes now,
+	 * also when no view reads meanwhile (its pane shows the terminal) and the
+	 * work ends at the same count. The next `readAt` reads again. */
+	workBegan(ownerKey: string) {
+		const entry = this.entries.get(ownerKey);
+		if (entry) entry.outdated = true;
 	}
 
 	/** Follows `ownerKey`'s transcript while any view on screen asks to. */

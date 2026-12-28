@@ -5,6 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useNativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
+import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
+import { readProviderConversationTranscript } from "@/lib/ipc/conversations";
+
+vi.mock("@/lib/ipc/conversations", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/conversations")>()),
+	readProviderConversationTranscript: vi.fn(),
+}));
 
 // The agent works: nothing here releases a sent prompt by itself.
 const rest = { idle: false, turnCompletedCount: "1" };
@@ -97,6 +104,42 @@ describe("useNativeAgentChatState", () => {
 		later.rerender({ rest: atRest });
 		expect(later.result.current.pending).toMatchObject([{ text: "Ship it", released: true }]);
 		expect(pane.result.current.pending).toEqual(later.result.current.pending);
+	});
+
+	it("has the conversation read again after a turn that was cancelled while the pane showed the terminal", async () => {
+		const read = vi.mocked(readProviderConversationTranscript);
+		const answer = (text: string) => ({
+			schemaVersion: 1 as const,
+			provider: "claude",
+			conversationId: "conversation-1",
+			historyComplete: true,
+			finalResponse: null,
+			entries: [{ role: "agent" as const, text }],
+			size: { textBytes: text.length, toolBytes: 0 },
+		});
+		read.mockResolvedValueOnce(answer("before")).mockResolvedValueOnce(answer("after"));
+		const atRest = { idle: true, turnCompletedCount: "1" };
+		const pane = renderHook(({ rest }) => useNativeAgentChatState("cancelled", rest), {
+			initialProps: { rest: atRest },
+		});
+		// What the Conversation view asks for each time it is shown.
+		const showConversation = () =>
+			act(async () =>
+				nativeTranscriptReads.readAt("cancelled", {
+					source: { provider: "claude", conversationId: "conversation-1" },
+					cursor: "idle at 1",
+					turnCompletedCount: "1",
+				}),
+			);
+		await showConversation();
+		expect(pane.result.current.snapshot?.transcript.entries[0]?.text).toBe("before");
+
+		// The terminal is shown: a turn starts and is cancelled, and the
+		// Host's count of completed turns stays.
+		pane.rerender({ rest });
+		pane.rerender({ rest: atRest });
+		await showConversation();
+		expect(pane.result.current.snapshot?.transcript.entries[0]?.text).toBe("after");
 	});
 
 	it("keeps each surface's own answer to a request", () => {

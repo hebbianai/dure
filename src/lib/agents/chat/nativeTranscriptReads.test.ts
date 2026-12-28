@@ -135,6 +135,25 @@ describe("NativeTranscriptReads", () => {
 		expect(reads.readFailure("owner")).toBeUndefined();
 	});
 
+	it("reads again at the same cursor once work began while no view was reading", async () => {
+		const { io, reads, answers } = desktop();
+		reads.retain("owner");
+		reads.readAt("owner", at("idle"));
+		answers[0]?.answer(read(["before"], 10));
+		await vi.advanceTimersByTimeAsync(0);
+		reads.readAt("owner", at("idle"));
+		expect(io.read).toHaveBeenCalledTimes(1);
+		reads.workBegan("owner");
+		reads.readAt("owner", at("idle"));
+		answers[1]?.answer(read(["before", "after"], 20));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(
+			reads.snapshot("owner")?.transcript.entries.map((entry) => entry.text),
+		).toEqual(["before", "after"]);
+		reads.readAt("owner", at("idle"));
+		expect(io.read).toHaveBeenCalledTimes(2);
+	});
+
 	it("reports a failed read until one succeeds", async () => {
 		const { reads, answers } = desktop();
 		reads.retain("owner");
