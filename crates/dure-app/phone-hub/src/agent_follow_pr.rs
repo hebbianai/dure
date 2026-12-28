@@ -16,7 +16,8 @@
 //! currently follows its pull request (`follow_pull_request`) and whether the
 //! phone may switch it (`follow_pull_request` in `agent_settings`, offered only
 //! when the agent has a followable branch or is already following so it can be
-//! turned off). Rows of other boxes stay as the screen sent them.
+//! turned off). Rows of other boxes never carry `follow_pull_request` from this
+//! hub.
 
 use crate::permission::PhonePermission;
 use dure_hub_protocol::agent_setting::HubAgentSettingResult;
@@ -59,26 +60,24 @@ pub fn present(
 ) {
     let mut asked = Vec::new();
     for session in &mut catalog.sessions {
-        if let Some(presentation) = session
-            .presentation
-            .as_mut()
-            .filter(|_| local(&session.box_id))
-        {
+        if let Some(presentation) = session.presentation.as_mut() {
             presentation.follow_pull_request = None;
             presentation.agent_settings.retain(|kind| kind != KIND);
-            if let Some(agent_id) = presentation.agent_id.clone() {
+            if local(&session.box_id)
+                && let Some(agent_id) = presentation.agent_id.clone()
+            {
                 asked.push(agent_id);
             }
         }
     }
     for chat in &mut catalog.chat_sessions {
+        if let Some(presentation) = chat.presentation.as_mut() {
+            presentation.follow_pull_request = None;
+            presentation.agent_settings.retain(|kind| kind != KIND);
+        }
         // `mark_read` names the chat agents this box's own backend runs; remote
-        // chats also carry `THIS_BOX_ID` as `box_id` and must stay untouched.
+        // chats also carry `THIS_BOX_ID` as `box_id` and must not be asked here.
         if chat.mark_read && local(&chat.box_id) {
-            if let Some(presentation) = chat.presentation.as_mut() {
-                presentation.follow_pull_request = None;
-                presentation.agent_settings.retain(|kind| kind != KIND);
-            }
             asked.push(chat.agent_id.clone());
         }
     }
@@ -144,18 +143,20 @@ mod tests {
     fn said(agent_id: &str, following: bool) -> Option<SessionPresentation> {
         Some(SessionPresentation {
             agent_id: Some(agent_id.into()),
+            notifications_muted: Some(true),
             follow_pull_request: following.then_some(true),
-            agent_settings: vec![KIND.to_owned()],
+            agent_settings: vec!["notifications_muted".into(), KIND.to_owned()],
             ..SessionPresentation::default()
         })
     }
 
     fn row_summary(
         presentation: &Option<SessionPresentation>,
-    ) -> Option<(Option<&str>, Option<bool>, usize)> {
+    ) -> Option<(Option<&str>, Option<bool>, Option<bool>, usize)> {
         presentation.as_ref().map(|p| {
             (
                 p.agent_id.as_deref(),
+                p.notifications_muted,
                 p.follow_pull_request,
                 p.agent_settings
                     .iter()
@@ -166,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn local_rows_say_what_this_backend_holds_and_remote_rows_keep_what_the_screen_said() {
+    fn local_rows_say_what_this_backend_holds_and_remote_rows_strip_it() {
         let terminal = |box_id: &str, agent_id: &str| {
             let descriptor = crate::test_hub::descriptor();
             let mut row = crate::catalog::entry_from(&descriptor, box_id, "Box", None);
@@ -222,9 +223,10 @@ mod tests {
                 .map(|s| row_summary(&s.presentation))
                 .collect::<Vec<_>>(),
             [
-                Some((Some("can-follow"), None, 1)),
-                Some((Some("no-branch"), None, 0)),
-                Some((Some("no-branch"), Some(true), 1)),
+                Some((Some("can-follow"), Some(true), None, 1)),
+                Some((Some("no-branch"), Some(true), None, 0)),
+                // Remote terminal row strips follow_pull_request while keeping other settings.
+                Some((Some("no-branch"), Some(true), None, 0)),
             ]
         );
         assert_eq!(
@@ -234,11 +236,11 @@ mod tests {
                 .map(|c| row_summary(&c.presentation))
                 .collect::<Vec<_>>(),
             [
-                Some((Some("following"), Some(true), 1)),
+                Some((Some("following"), None, Some(true), 1)),
                 // Unfollowable local chat keeps presentation = None (no empty struct allocated).
                 None,
-                // Remote chat (`mark_read: false`) keeps what the screen published.
-                Some((Some("remote-chat"), Some(true), 1)),
+                // Remote chat (`mark_read: false`) strips follow_pull_request while keeping other settings.
+                Some((Some("remote-chat"), Some(true), None, 0)),
             ]
         );
     }

@@ -3,10 +3,12 @@
 //!
 //! # Who answers
 //!
-//! The mute ([`super::agent_mute`]) and pull request following
-//! ([`super::agent_follow_pr`]) of an agent this box's backend runs are that
-//! backend's. Any other setting, and those of an agent another backend runs,
-//! are the desktop client's to change: this module delivers the request to the
+//! The mute ([`super::agent_mute`]) of an agent this box's backend runs is
+//! that backend's; mutes of an agent another backend runs fall through to the
+//! desktop client. Pull request following ([`super::agent_follow_pr`]) is
+//! always answered by this box's own backend and never forwarded to the screen
+//! (each Host's own hub offers it for its own agents). Every other setting is
+//! the desktop client's to change: this module delivers the request to the
 //! screen and waits, like [`super::session_account`].
 //!
 //! # What is decided here
@@ -72,9 +74,10 @@ impl super::screen_link::ScreenKind for HubAgentSettingResult {
     }
 }
 
-/// Change the setting, once the request names an agent. `mutes` and `follows`
-/// hold those of the agents this box's own backend runs; every other setting,
-/// and any other agent's, is the screen's.
+/// Change the setting, once the request names an agent. `mutes` handles this
+/// box's own agents (falling through to the screen for remote ones), `follows`
+/// handles pull request following exclusively on this box's backend, and every
+/// other setting goes to the screen.
 pub fn answer(
     mutes: Option<&dyn AgentMutes>,
     follows: Option<&dyn PullRequestFollows>,

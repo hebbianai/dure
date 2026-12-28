@@ -158,11 +158,14 @@ pub(crate) async fn statuses(
             .filter(|id| !out.contains_key(*id))
             .collect();
         if !wanted.is_empty()
-            && let Ok(claims) = observations
-                .failures
-                .claims
-                .active(state.store.as_ref(), now, None)
-                .await
+            && let Ok(Ok(claims)) = tokio::time::timeout(
+                Duration::from_millis(500),
+                observations
+                    .failures
+                    .claims
+                    .active(state.store.as_ref(), now, None),
+            )
+            .await
         {
             for (claim, _) in claims {
                 let id = claim.agent_id.as_str();

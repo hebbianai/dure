@@ -270,22 +270,22 @@ if (menu && (follow === "on" || follow === "off")) {
 		...model,
 		hubs: model.hubs.map((hub) => ({
 			...hub,
-			sessions: hub.sessions.map((session) =>
-				session.session_id === menu
-					? {
-							...session,
-							presentation: {
-								...session.presentation,
-								agentId: session.presentation?.agentId ?? `qa-agent-${menu}`,
-								agentSettings: [
-									...(session.presentation?.agentSettings ?? ["recovery_pinned", "notifications_muted"]),
-									"follow_pull_request",
-								],
-								...(follow === "on" ? { followPullRequest: true as const } : {}),
-							},
-						}
-					: session,
-			),
+			sessions: hub.sessions.map((session) => {
+				if (session.session_id !== menu) return session;
+				const { followPullRequest: _ignored, ...rest } = session.presentation ?? {};
+				return {
+					...session,
+					presentation: {
+						...rest,
+						agentId: rest.agentId ?? `qa-agent-${menu}`,
+						agentSettings: [
+							...(rest.agentSettings ?? ["recovery_pinned", "notifications_muted"]),
+							"follow_pull_request",
+						],
+						...(follow === "on" ? { followPullRequest: true as const } : {}),
+					},
+				};
+			}),
 		})),
 	};
 }
