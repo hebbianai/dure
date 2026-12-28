@@ -37,8 +37,7 @@
 //!
 //! While the message stands, it holds other senders back as a person's unsent
 //! text does: also after the Host's Enter, and once a key left it to the
-//! person. An exact match bounds this wait for the very same message once its
-//! Enter is spent. A different draft still belongs to the person.
+//! person.
 //!
 //! Before the message shows, nothing on the screen says what became of it, and
 //! another one written then would not stay a message of its own (#4546).
@@ -58,7 +57,7 @@
 //! text, which their draft holds.
 use std::time::{Duration, Instant};
 
-use super::agent_runtime::{InputAcknowledgement, SubmitWrite};
+use super::agent_runtime::SubmitWrite;
 use super::held_prompts::AgentPromptKey;
 use super::line_reading::{
     Editor, LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting,
@@ -75,10 +74,6 @@ pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
 /// 450 ms). Count from that frame, allowing five of Gemini's 30 ms newline
 /// windows. An Enter then cleared the editor in 5–23 ms in both runs.
 const GEMINI_SETTLE: Duration = Duration::from_millis(150);
-
-/// After the last possible Enter, allow the same grace as for a message
-/// the program has not drawn yet. Only unchanged rows qualify.
-const SPENT_HOLD: Duration = UNSEEN_MESSAGE_HOLD;
 
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
@@ -97,12 +92,8 @@ const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 
 /// The last message a sender submitted, until the program has taken it.
 pub(super) struct SentMessage {
-    /// Only the text to compare. A deferred label hidden before its first
-    /// draw may outlive its Enter solely to release the unchanged draft.
+    /// Only the text to compare, discarded as soon as the Enter is spent.
     expected: Option<ExpectedPaste>,
-    /// The last complete rows that matched. Once spent, this key alone
-    /// distinguishes the same text from another draft.
-    matched_rows: Option<AgentPromptKey>,
     /// A finished frame hid the editor, possibly before even the first
     /// draw. Its absence is not the unseen-message timeout.
     paused: bool,
@@ -145,8 +136,6 @@ enum HostEnter {
     /// The working program takes this message into its own queue. Only
     /// the guarded queue key may follow this Enter.
     Queued { at: Instant },
-    /// Spent over a known draft. The hold on those rows is bounded.
-    SpentHolding { at: Instant },
     /// Written, or a key left the message to the person.
     Spent,
 }
@@ -229,17 +218,8 @@ impl PasteEditor {
 }
 
 impl SentMessage {
-    fn spent_hold_over(&self, now: Instant) -> bool {
-        matches!(self.enter, HostEnter::SpentHolding { at }
-            if now.saturating_duration_since(at) >= SPENT_HOLD)
-    }
-
-    fn spend_enter(&mut self, now: Instant) {
-        if self.matched_rows.is_none() {
-            self.enter = HostEnter::Spent;
-        } else if self.expected.is_some() {
-            self.enter = HostEnter::SpentHolding { at: now };
-        }
+    fn spend_enter(&mut self) {
+        self.enter = HostEnter::Spent;
         self.expected = None;
     }
 }
@@ -286,13 +266,7 @@ impl TerminalReplay {
             return None;
         }
         if now.saturating_duration_since(id) >= LEFT_MESSAGE_WAITS {
-            // A dialog can cover even the first draw. Keep the exact label
-            // for the bounded hold, without letting any writer submit it.
-            if sent.paused && !sent.shown {
-                sent.enter = HostEnter::SpentHolding { at: now };
-            } else {
-                sent.spend_enter(now);
-            }
+            sent.spend_enter();
             return None;
         }
         let since = sent.stands_since;
@@ -326,7 +300,7 @@ impl TerminalReplay {
                 || (sent.enter == HostEnter::Deferred
                     && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief))
             {
-                sent.spend_enter(Instant::now());
+                sent.spend_enter();
                 return;
             }
         }
@@ -363,7 +337,6 @@ impl TerminalReplay {
             .and_then(|text| provider?.expected(text, self.terminal.size().0));
         self.sent_message = Some(SentMessage {
             expected,
-            matched_rows: None,
             paused: false,
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
@@ -392,17 +365,8 @@ impl TerminalReplay {
         if let Some(sent) = &mut self.sent_message
             && !sent.paused
         {
-            sent.spend_enter(Instant::now());
+            sent.spend_enter();
         }
-    }
-
-    pub(super) fn released_draft(&self, editor: &Editor) -> bool {
-        self.sent_message.as_ref().is_some_and(|sent| {
-            sent.enter == HostEnter::Spent
-                && sent
-                    .matched_rows
-                    .is_some_and(|key| editor.key() == Some(key))
-        })
     }
 
     /// Reads the line the message was typed at from what the program drew by
@@ -415,23 +379,15 @@ impl TerminalReplay {
             return;
         };
         let provider = self.paste_editor();
-        let mut key = sent.matched_rows;
         let mut label = None;
         let line = if let Some(provider) = provider {
             provider.read(self).map(|editor| {
-                if sent.expected.is_none() && key.is_some() && key == editor.key() {
-                    return MessageLine::Text { command: false };
-                }
                 let line = editor.line(sent.expected.as_ref());
-                key = match line {
-                    MessageLine::Text { .. } => {
-                        if matches!(sent.expected, Some(ExpectedPaste::OpenClaudeLabel { .. })) {
-                            label = editor.matched_label();
-                        }
-                        editor.key()
-                    }
-                    _ => None,
-                };
+                if matches!(line, MessageLine::Text { .. })
+                    && matches!(sent.expected, Some(ExpectedPaste::OpenClaudeLabel { .. }))
+                {
+                    label = editor.matched_label();
+                }
                 line
             })
         } else {
@@ -455,17 +411,13 @@ impl TerminalReplay {
             if let Some(label) = label {
                 sent.expected = Some(ExpectedPaste::Exact(label));
             }
-            if key.is_some() && matches!(sent.enter, HostEnter::SpentHolding { .. }) {
-                sent.expected = None;
-            }
-            sent.matched_rows = key;
             sent.paused = provider.is_some() && line.is_none();
             if provider.is_some() && (sent.line != line || reading) {
                 sent.stands_since = None;
                 if line == Some(MessageLine::Different)
                     || (line == Some(MessageLine::Empty) && (sent.shown || reading))
                 {
-                    sent.spend_enter(now);
+                    sent.spend_enter();
                 } else if matches!(sent.enter, HostEnter::Claimed { .. }) {
                     sent.enter = HostEnter::Unwritten;
                 }
@@ -477,7 +429,6 @@ impl TerminalReplay {
                 Some(MessageLine::Text { .. } | MessageLine::Different)
             );
             sent.stands_since = match line {
-                _ if sent.matched_rows.is_some() && sent.enter == HostEnter::Spent => None,
                 Some(MessageLine::Text { .. } | MessageLine::Different) => {
                     sent.stands_since.or(Some(now))
                 }
@@ -522,18 +473,7 @@ impl TerminalReplay {
                     .stands_since
                     .is_some_and(|since| now.saturating_duration_since(since) >= LEFT_MESSAGE_WAITS)
             {
-                sent.spend_enter(now);
-            }
-            if sent.spent_hold_over(now)
-                && sent.stands_since.is_some()
-                && !self.synchronized_update.is_open()
-            {
-                // No turn took the unchanged draft within the grace.
-                // Release both the line and its pending submit.
-                sent.enter = HostEnter::Spent;
-                sent.stands_since = None;
-                self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
-                return;
+                sent.spend_enter();
             }
             let empty = sent.line == Some(MessageLine::Empty) && !sent.reading;
             if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
@@ -571,8 +511,7 @@ impl TerminalReplay {
             });
             let gone =
                 sent.shown && matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint));
-            (sent.stands_since.is_some()
-                && (self.synchronized_update.is_open() || !sent.spent_hold_over(now)))
+            sent.stands_since.is_some()
                 || sent.reading
                 || (!(gone || taken_up)
                     && sent.sent_at.is_some_and(|sent_at| {
@@ -635,10 +574,7 @@ impl TerminalReplay {
                 && match sent.enter {
                     HostEnter::Unwritten => true,
                     HostEnter::Claimed { at } => self.message_settled(now, Some(at)),
-                    HostEnter::Deferred
-                    | HostEnter::Queued { .. }
-                    | HostEnter::SpentHolding { .. }
-                    | HostEnter::Spent => false,
+                    HostEnter::Deferred | HostEnter::Queued { .. } | HostEnter::Spent => false,
                 }
         }) && self.left_message_takes_enter();
         if let Some(sent) = self.sent_message.as_mut().filter(|_| due) {

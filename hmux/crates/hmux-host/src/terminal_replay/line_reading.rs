@@ -38,7 +38,6 @@ use std::time::{Duration, Instant};
 
 use super::DraftText;
 use super::choice_keys::OfferingCard;
-use super::held_prompts::AgentPromptKey;
 use super::left_message::{ExpectedPaste, PasteEditor};
 
 /// How long after the last key the Host waits before it reads the line: a
@@ -496,7 +495,7 @@ pub(super) struct LineView {
     /// by about 100 ms. Require a settled editor for the first brief
     /// while waiting for the launch layout to become clear.
     gemini_start: SteadyLooks,
-    /// With no start report, time on a blank screen counts for nothing.
+    /// Neither startup grace counts time on a blank screen.
     pub(super) gemini_drawn: SteadyLooks,
     prompt: KnownPrompt,
     anchor: Option<LineAnchor>,
@@ -878,20 +877,6 @@ impl Editor {
         };
         Some(super::approval_dialog::text_of(lines.first()?).into_boxed_str())
     }
-
-    /// Identify the rows that already matched before the Enter was spent.
-    /// This key is only for releasing a hold, never for authorizing an Enter.
-    pub(super) fn key(&self) -> Option<AgentPromptKey> {
-        let Self::Draft { lines, .. } = self else {
-            return None;
-        };
-        let mut text = String::new();
-        for row in lines.iter().rev() {
-            text.push_str(&super::approval_dialog::text_of(row));
-            text.push('\n');
-        }
-        Some(AgentPromptKey::of(text.as_bytes()))
-    }
 }
 
 impl PasteEditor {
@@ -1055,6 +1040,51 @@ impl super::TerminalReplay {
     }
 }
 
+// Banner.tsx and UpdateNotification.tsx use full-width rounded boxes
+// with horizontal padding only. Banner text comes from an experiment,
+// so identify it by its place directly under AppHeader's version and
+// account rows. The update message has a stable or nightly heading.
+fn gemini_notice(rows: &[&str], first: usize, bottom: usize, width: u16, text: &str) -> bool {
+    let Some(top) = first.checked_sub(1) else {
+        return false;
+    };
+    if !rows[top].starts_with('╭')
+        || !rows[top].ends_with('╮')
+        || rows[top].chars().count() != usize::from(width)
+        || rows[bottom].chars().count() != usize::from(width)
+        || text.trim() != text
+        || text.is_empty()
+        || !rows[first..bottom]
+            .iter()
+            .all(|row| row.starts_with("│ ") && row.ends_with(" │"))
+    {
+        return false;
+    }
+    if text.starts_with("Gemini CLI update available! ")
+        || text.starts_with("A new version of Gemini CLI is available! ")
+    {
+        return text.contains(" → ");
+    }
+    // AppHeader draws a four-row logo and a bottom margin. At 30
+    // columns only the account row may still be visible, and /auth
+    // can wrap onto the next row.
+    let header = &rows[top.saturating_sub(5)..top];
+    header.last() == Some(&"")
+        && !rows[first].starts_with("│  ")
+        && header
+            .iter()
+            .rev()
+            .take_while(|row| {
+                !row.starts_with('╰') && !row.starts_with("Tips for getting started:")
+            })
+            .any(|row| {
+                row.starts_with("Gemini CLI v")
+                    || row.starts_with("▝▜▄     Gemini CLI v")
+                    || row.starts_with("Authenticated with ")
+                    || row.starts_with("Signed in with Google")
+            })
+}
+
 // Gemini CLI 0.74.1 draws sent messages between the very same two rules.
 // With focus, only the box containing the hidden cursor is the editor.
 // After CSI O, Ink leaves the cursor below the footer. Only the box
@@ -1067,9 +1097,8 @@ impl super::TerminalReplay {
             return false;
         };
         let editor = provider.read(self);
-        editor.as_ref().is_some_and(|editor| {
-            matches!(editor, Editor::Draft { .. }) && !self.released_draft(editor)
-        }) || provider.queued(self)
+        matches!(editor, Some(Editor::Draft { .. }))
+            || provider.queued(self)
             || (provider == PasteEditor::Gemini
                 && (editor.is_none() || self.provider_start != super::ProviderStart::Ready)
                 && self.gemini_question())
@@ -1082,57 +1111,77 @@ impl super::TerminalReplay {
         let screen = self.screen_contents();
         let starting = self.provider_start != super::ProviderStart::Ready;
         if starting {
-            // Screen-reader mode draws no border and may wrap inside a
-            // word. Only at launch can even a quoted trust question wait.
+            // Screen-reader mode drops borders and can wrap inside words.
+            // Only at launch can even a quoted question hold the brief.
             let compact: String = screen
                 .chars()
                 .filter(|c| !c.is_whitespace() && *c != '│')
                 .collect();
-            if compact.contains("Doyoutrustthefilesinthisfolder?") {
-                return true;
-            }
-        }
-        let mut rows = screen
-            .lines()
-            .rev()
-            .map(str::trim)
-            .take_while(|row| !row.starts_with('▀'));
-        if !rows.any(|row| row.starts_with('╰') && row.ends_with('╯')) {
-            return false;
-        }
-        let mut contents = Vec::new();
-        for row in rows {
-            let Some(inner) = row
-                .strip_prefix('│')
-                .and_then(|line| line.strip_suffix('│'))
-            else {
-                break;
-            };
-            let inner = inner.trim();
-            // A banner or an update notice uses the same rounded box.
-            if starting
-                && (inner.starts_with("● ")
-                    || inner.split_once(". ").is_some_and(|(number, _)| {
-                        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-                    }))
+            if [
+                "Doyoutrustthefilesinthisfolder?",
+                "?Getstarted",
+                "Howwouldyouliketoauthenticateforthisproject?",
+                "1.SigninwithGoogle",
+                "2.UseGeminiAPIKey",
+                "Noauthenticationmethodselected.",
+                "EnterGeminiAPIKey",
+                "Waitingforauthentication...",
+            ]
+            .iter()
+            .any(|title| compact.contains(title))
             {
                 return true;
             }
-            if !inner.is_empty() {
-                contents.push(inner);
+        }
+        // A lone bordered row can be tool output. Look for the lower
+        // border and read the panel above it, including clipped dialogs.
+        let rows: Vec<_> = screen.lines().map(str::trim).collect();
+        let mut above_editor = false;
+        for (bottom, row) in rows.iter().enumerate().rev() {
+            if row.starts_with('▀') {
+                if !starting {
+                    break;
+                }
+                above_editor = true;
+            }
+            if !row.starts_with('╰') || !row.ends_with('╯') {
+                continue;
+            }
+            let mut first = bottom;
+            let mut contents = Vec::new();
+            while let Some(inner) = first
+                .checked_sub(1)
+                .and_then(|i| rows[i].strip_prefix('│')?.strip_suffix('│'))
+            {
+                contents.push(inner.trim());
+                first -= 1;
+            }
+            // After a trust restart the tail of the old answer can
+            // remain at the top of the screen above the new editor.
+            if contents.is_empty() || (above_editor && first == 0) {
+                continue;
+            }
+            contents.reverse();
+            let text = contents.join(" ");
+            if [
+                "1. Sign in with Google",
+                "Enter Gemini API Key",
+                "Waiting for authentication...",
+                "Do you trust the files in this folder?",
+                "1. Trust folder",
+                "Apply this change?",
+                "1. Allow once",
+            ]
+            .iter()
+            .any(|question| text.contains(question))
+            {
+                return true;
+            }
+            if starting && !gemini_notice(&rows, first, bottom, self.terminal.size().1, &text) {
+                return true;
             }
         }
-        contents.reverse();
-        let text = contents.join(" ");
-        [
-            "1. Sign in with Google",
-            "Do you trust the files in this folder?",
-            "1. Trust folder",
-            "Apply this change?",
-            "1. Allow once",
-        ]
-        .iter()
-        .any(|question| text.contains(question))
+        false
     }
 
     pub(super) fn at_available_gemini_editor(&self) -> bool {
